@@ -660,9 +660,13 @@ Rules:
                 raise ValueError(f"Agent {agent.key} references unknown parent {agent.parent_key}")
             agent.depends_on = [key for key in agent.depends_on if key in key_set and key != agent.key]
             requested = list(dict.fromkeys(agent.requested_tools))
+            # A made-up name from a provider that IS connected ("mcp__cua__close_window") is a wording slip, not a
+            # missing integration: it becomes that provider's real tool closest in meaning. Only a provider that is
+            # not connected at all blocks the job.
+            requested = [t for t in (substitute_tool(name, catalog, catalog_names) for name in requested) if t]
             unavailable.extend(name for name in requested if name not in catalog_names)
             # Exact-match catalog filtering prevents fabricated or unavailable tools.
-            agent.requested_tools = [name for name in requested if name in catalog_names]
+            agent.requested_tools = list(dict.fromkeys(name for name in requested if name in catalog_names))
             # Small local models sometimes echo the schema's "a|b|c" template literally.
             agent.role = self._normalize_choice(agent.role, self.ROLES, "specialist")
             agent.lifecycle_type = self._normalize_choice(agent.lifecycle_type, self.LIFECYCLES, "task")
@@ -971,6 +975,37 @@ NEEDS = {
                          "is 'send_chat_message', not this)",
 }
 _NEEDS_SCHEMA = {"type": "object", "properties": {k: {"type": "boolean"} for k in NEEDS}, "required": list(NEEDS)}
+
+
+def _provider(name: str) -> str:
+    """'mcp__cua__click' -> 'mcp__cua__'; 'int__telegram_001__send' -> 'int__telegram_001__'; else ''."""
+    head, sep, _ = name.rpartition("__")
+    return head + sep if head and "__" in head else ""
+
+
+def substitute_tool(name: str, catalog: list[dict[str, Any]], catalog_names: set[str]) -> str:
+    """Return `name` if it exists; else the closest real tool (by meaning) of the same connected provider; else `name`."""
+    if name in catalog_names:
+        return name
+    prefix = _provider(name)
+    same = [item for item in catalog if prefix and item["name"].startswith(prefix)]
+    if not same:
+        return name
+    try:
+        from agentoodle.tools.semantic import rank
+
+        words = name[len(prefix):].replace("_", " ")
+        best = rank(words, same)
+        if best and best[0][1] > 0:
+            return best[0][0]["name"]
+    except Exception:  # noqa: BLE001 — no embeddings: word overlap below
+        words = name[len(prefix):].replace("_", " ")
+    want = set(re.findall(r"[a-z]+", words.lower()))
+    scored = sorted(((len(want & set(re.findall(r"[a-z]+", (item["name"][len(prefix):] + " " + str(item.get("description") or "")[:200]).lower()))), item["name"])
+                     for item in same), reverse=True)
+    if scored and scored[0][0] > 0:
+        return scored[0][1]
+    return ""  # the provider is connected but nothing fits: drop the made-up name instead of blocking the job
 
 
 _REMIND_WORDS = re.compile(r"\b(remind|reminder|reminders|to-?do|todo|deadline)\b", re.I)

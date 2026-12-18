@@ -369,6 +369,10 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   objective first and last; a schedule is kept only when the independent needs judgement agrees
   (new NEEDS key `later_or_recurring`, or `reminder` for reminders). Tests: `tests/test_schedule_agreement.py`.
   Any job whose plan looked unrelated to its request before this date likely hit the same bug.
+- Second blocker found by the same test: the model asked for tools that do not exist (`mcp__cua__close_window`,
+  `mcp__cua__browser_get_page_heading`) and the job stopped as "needs configuration". Now a made-up name from a
+  CONNECTED provider becomes that provider's closest real tool (embeddings, else word overlap) or is dropped; only a
+  provider that is not connected at all blocks the job (`substitute_tool` in prompt_planner.py).
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 

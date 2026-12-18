@@ -39,3 +39,15 @@ def test_fitting_keeps_the_request_at_the_end():
     out = fit(msgs, max_tokens=4096)
     assert out[-1]["content"].endswith("Open Notepad and type OK")
     assert out[-1]["content"].startswith("AVAILABLE_TOOLS=")
+
+
+def test_made_up_tool_of_connected_provider_does_not_block():
+    from agentoodle.planning.prompt_planner import substitute_tool
+
+    catalog = [{"name": "mcp__cua__kill_app", "description": "Close (quit) an application window"},
+               {"name": "mcp__cua__browser_get_text", "description": "Read the page text and headings in the browser"}]
+    names = {c["name"] for c in catalog}
+    assert substitute_tool("mcp__cua__close_window", catalog, names) == "mcp__cua__kill_app"
+    assert substitute_tool("mcp__cua__browser_get_page_heading", catalog, names) == "mcp__cua__browser_get_text"
+    assert substitute_tool("mcp__cua__fly_to_moon", catalog, names) == ""            # dropped, not blocking
+    assert substitute_tool("mcp__gmail__send", catalog, names) == "mcp__gmail__send"  # provider missing: still reported
