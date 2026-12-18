@@ -409,7 +409,9 @@ class Orchestrator:
 
         solo = len((task.plan_json or {}).get("agents") or []) <= 1      # the loop owns the whole request: one-agent jobs
         direct = None
-        loop_kind = ("desktop" if desktop_loop.wants(agent) else "browser" if browser_loop.wants(agent) else None) if solo else None
+        # Every step that drives the screen uses the observe → act loop (not only one-agent jobs): in a planned job the
+        # loop works on THIS step's part, and the judge checks that part, with the whole request as context.
+        loop_kind = "desktop" if desktop_loop.wants(agent) else "browser" if browser_loop.wants(agent) else None
         if loop_kind:
             # General observe → act loop: the model chooses one action per step from a fresh observation; the engine
             # executes it through the gateway (all guards apply) and a judge checks the final screen. No app rules.
@@ -435,16 +437,21 @@ class Orchestrator:
 
             cls = desktop_loop.DesktopLoop if loop_kind == "desktop" else browser_loop.BrowserLoop
             loop = cls(tool_gateway, db, agent, task, _chat, _read, _log, _event)
-            context = (f"What you know (memory, including procedures that worked before):\n{memory_context}"
+            # A planned step's own part is its "specific responsibility"; the judge checks only that part.
+            own = re.search(r"Your specific responsibility:\s*(.+?)(?:\n\n|\Z)", user_input or "", re.S)
+            goal = task.prompt if solo or not own or not own.group(1).strip() else own.group(1).strip()
+            context = ((f"The person's whole request (other steps do the rest; do only your part):\n{task.prompt[:1500]}\n\n"
+                        if not solo else "")
+                       + f"What you know (memory, including procedures that worked before):\n{memory_context}"
                        + skills_prompt(db, agent) + _owner_expectations(task))
-            direct = await loop.run(task.prompt, context)
+            direct = await loop.run(goal, context)
             answer, used_tools = direct["output"], direct["tools_used"]
             if not direct["verified"]:
                 raise ToolsFailed(direct["output"])
             try:   # learn: the next similar request starts from what worked
                 from agentoodle.memory.work_graph import record_work
-                record_work(db, agent, task, f"{loop_kind.title()} procedure: {task.prompt[:150]}",
-                            desktop_loop.procedure_summary(task.prompt, used_tools), kind="note",
+                record_work(db, agent, task, f"{loop_kind.title()} procedure: {goal[:150]}",
+                            desktop_loop.procedure_summary(goal, used_tools), kind="note",
                             data={"procedure": True, "kind": loop_kind}, source=f"{loop_kind}_loop")
             except Exception:  # noqa: BLE001
                 pass

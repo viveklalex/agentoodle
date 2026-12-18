@@ -425,6 +425,13 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   Fixes: a step the check could not confirm after its retries stays succeeded-with-output but is listed as
   unconfirmed, and the job outcome is "partial"; fan-out (map) steps carry their items' unconfirmed/refused flags
   up; grounding now also refuses text ids (tab_id, target_id) that no earlier result contains.
+- Root cause of runs 1-4: the structured observe -> act -> verify loop (desktop_loop.py: 11 generic actions, the
+  engine fills pid/window ids, confirms each action, a judge checks the screen) only ran for ONE-agent jobs. A
+  planned job (Notepad step + browser step) fell back to the free-form tool loop with 15+ raw CUA tools, where the
+  4B invents ids and loses sessions. Now every step that drives the screen uses the loop, judged on its own
+  "specific responsibility" with the whole request as context; verified procedures are recorded per step.
+  (agent-designer skill scored the requirement as supervisor + specialist: platform/judge supervises, one screen
+  operator acts at a time with a small action set.)
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 
