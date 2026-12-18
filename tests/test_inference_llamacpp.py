@@ -133,3 +133,18 @@ def test_request_sends_priority_header_and_streams():
         assert data["message"]["content"] == "Hello" and parts[-1] == "Hello" and data["eval_count"] == 2
         assert seen["prio"] == "high" and current() == "normal"
     run(go())
+
+
+def test_context_fit_keeps_instruction_and_recent_turns():
+    from agentoodle.llm.context import fit
+    msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "ORIGINAL: book the 9am slot"}]
+    for i in range(60):
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "web_fetch", "arguments": {}}}]})
+        msgs.append({"role": "tool", "content": "x" * 3000})
+    msgs.append({"role": "user", "content": "latest note"})
+    out = fit(msgs, 4096, reserve_tokens=512)
+    text = "".join(str(m.get("content")) for m in out)
+    assert out[0]["content"] == "sys" and out[1]["content"].startswith("ORIGINAL")
+    assert out[-1]["content"] == "latest note" and len(text) < 4096 * 3.2
+    assert any("condensed" in str(m.get("content")) for m in out)
+    assert not (out[2].get("role") == "tool")          # never a tool result without its call

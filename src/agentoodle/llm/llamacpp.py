@@ -28,7 +28,10 @@ def wants_llamacpp(settings, payload: dict[str, Any]) -> bool:
 def to_openai(payload: dict[str, Any]) -> dict[str, Any]:
     options = payload.get("options") or {}
     messages = []
-    for m in payload.get("messages") or []:
+    from agentoodle.config import get_settings
+    from agentoodle.llm.context import fit
+    ctx = int(getattr(get_settings(), "llamacpp_ctx_tokens", 0) or 8192)
+    for m in fit(list(payload.get("messages") or []), ctx, reserve_tokens=int(options.get("num_predict") or 1024)):
         item: dict[str, Any] = {"role": m.get("role", "user"), "content": m.get("content") or ""}
         if m.get("tool_calls"):
             item["tool_calls"] = [{

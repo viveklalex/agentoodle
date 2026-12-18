@@ -6,8 +6,8 @@ pass before high-impact proposals. Everything is written as decision records and
 Act: proposals go to the Guardian; ALLOW verdicts are executed by the Gateway. The Brain cannot do anything else.
 
 Run:  python -m agentoodle.overseer   (its own container)."""
-from agentoodle.llm.priority import set_priority as set_llm_priority
 from __future__ import annotations
+from agentoodle.llm.priority import set_priority as set_llm_priority
 
 import asyncio
 import json

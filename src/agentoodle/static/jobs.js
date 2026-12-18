@@ -134,4 +134,6 @@
   });
   if (document.readyState !== 'loading') byId('jbRoot')?.querySelectorAll('[data-jb-tab]').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.jbTab; refresh(); }));
   window.AgentoodleJobs = { refresh };
+  // Opened directly on #/jobs: app.js routed before this script loaded, so load now.
+  if (/^#\/jobs/.test(location.hash)) setTimeout(() => refresh().catch(console.warn), 0);
 })();

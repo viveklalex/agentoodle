@@ -98,7 +98,7 @@ function renderOllama() {
     badge.className = 'service-badge pending';
     dot.className = 'dot';
   } else {
-    badge.textContent = 'Ollama offline';
+    badge.textContent = `${backend} offline`;
     badge.className = 'service-badge offline';
     dot.className = 'dot offline';
   }
@@ -552,7 +552,9 @@ function showRoute() {
   currentRoute = route;
   pages.forEach(page => { page.hidden = page.dataset.page !== route; });
   navLinks.forEach(link => {
-    const active = link.dataset.route === route;
+    // Views reached from Jobs keep Jobs highlighted (they were separate sidebar entries before).
+    const family = { executions: 'jobs', lineage: 'jobs', workflows: 'jobs', schedules: 'jobs', overview: 'jobs' };
+    const active = link.dataset.route === (family[route] || route);
     link.classList.toggle('active', active);
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   });

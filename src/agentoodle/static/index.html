@@ -59,24 +59,19 @@
         <p class="nav-group">Agents</p>
         <a href="#/agents" data-route="agents"><svg><use href="#i-bot"/></svg>Agents</a>
         <a href="#/memory" data-route="memory"><svg><use href="#i-brain"/></svg>Memory</a>
-        <a href="#/lineage" data-route="lineage"><svg><use href="#i-flow"/></svg>Lineage</a>
 
         <p class="nav-group">Control</p>
         <a href="#/approvals" data-route="approvals"><svg><use href="#i-shield"/></svg>Access<span class="nav-badge" id="navHitlBadge" hidden>0</span></a>
         <a href="#/overseer" data-route="overseer"><svg><use href="#i-shield"/></svg>Overseer<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
         <a href="#/overseer-live" data-route="overseer-live"><svg><use href="#i-pulse"/></svg>Live Intelligence</a>
 
-        <p class="nav-group">Details</p>
-        <a href="#/overview" data-route="overview"><svg><use href="#i-grid"/></svg>Overview</a>
-        <a href="#/executions" data-route="executions"><svg><use href="#i-play"/></svg>Run history</a>
-        <a href="#/workflows" data-route="workflows"><svg><use href="#i-flow"/></svg>Job designer</a>
-        <a href="#/schedules" data-route="schedules"><svg><use href="#i-clock"/></svg>Reminders</a>
+        <p class="nav-group">Connect</p>
         <a href="#/tools" data-route="tools"><svg><use href="#i-plug"/></svg>MCP &amp; tools</a>
         <a href="#/integrations" data-route="integrations"><svg><use href="#i-link"/></svg>Integrations</a>
       </nav>
 
       <div class="sidebar-foot">
-        <div class="runtime-row"><i id="ollamaDot" class="dot"></i><span>Ollama</span><small id="connectedModel">local model</small></div>
+        <div class="runtime-row"><i id="ollamaDot" class="dot"></i><span id="backendName">Model</span><small id="connectedModel">local model</small></div>
         <div class="runtime-row"><i class="dot online"></i><span>PostgreSQL</span><small>control store</small></div>
         <div class="runtime-row"><i id="mcpDot" class="dot online"></i><span>MCP</span><small id="connectedMcp">tool gateway</small></div>
         <p class="poll-status" id="pollStatus">Live polling paused</p>
@@ -242,6 +237,7 @@
         <section class="page" data-page="jobs" id="jobsSection" data-title="Jobs" data-subtitle="Everything your agents work on: running jobs with their sub-jobs, jobs that run on a schedule, 24/7 or after other jobs, and agent groups." hidden>
           <div id="jbRoot">
             <div class="seg"><button type="button" data-jb-tab="runs" class="active">Running &amp; recent</button><button type="button" data-jb-tab="defs">Job definitions</button><button type="button" data-jb-tab="new">New job</button><button type="button" data-jb-tab="groups">Agent groups</button></div>
+            <p class="jb-views">More views: <a href="#/executions">Run history</a> · <a href="#/lineage">Lineage</a> · <a href="#/workflows">Job designer</a> · <a href="#/schedules">Reminders &amp; schedules</a> · <a href="#/overview">Platform overview</a></p>
             <div id="jbBody"><p class="empty-note">Loading…</p></div>
           </div>
         </section>
@@ -472,7 +468,7 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=12x"></script>
   <script src="/static/chat.js?v=11"></script>
   <script src="/static/viz.js?v=4"></script>
   <script src="/static/knowledge.js?v=4"></script>
@@ -482,7 +478,7 @@
   <script src="/static/capabilities.js?v=1"></script>
   <script src="/static/websearch.js?v=1"></script>
   <script src="/static/access.js?v=1"></script>
-  <script src="/static/jobs.js?v=1"></script>
+  <script src="/static/jobs.js?v=2"></script>
   <script src="/static/approvals.js?v=5"></script>
   <script src="/static/settings.js?v=2"></script>
   <script src="/static/executions.js?v=3"></script>

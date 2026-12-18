@@ -223,6 +223,16 @@ def _run(db: Session, p: OverseerProposal) -> dict[str, Any]:
                                                                  OverseerMessage.created_at > _dt.now(_tz.utc) - _td(hours=6)))):
             return {"summary": "Not sent: the owner already got this message in the last 6 hours.", "skipped": True}
         from agentoodle.services.execution_events import add_execution_event
+        # Interrupt the owner only when it matters now: urgent or high-risk items, or replies in a conversation the
+        # owner is having. Routine findings go to the quiet digest (no badge, no push) and into the next briefing —
+        # the "agent sent me 500 messages" failure is designed out, not rate-limited.
+        now_worthy = (bool(prm.get("urgent")) or (p.risk or "").lower() in {"high", "critical"}
+                      or (prm.get("thread") not in (None, "", "overseer-initiated")) or (p.proposer or "").startswith("owner"))
+        if not now_worthy:
+            db.add(OverseerMessage(thread="digest", role="overseer", text=text, initiated=False,
+                                   refs={"proposal": str(p.id), "correlation_id": p.correlation_id, "title": title}))
+            db.flush()
+            return {"summary": f"Added to the owner's digest (next briefing): {text[:120]}", "digest": True}
         qm = OverseerMessage(thread=prm.get("thread") or "overseer-initiated", role="overseer", text=text, initiated=True,
                              refs={"proposal": str(p.id), "correlation_id": p.correlation_id,
                                    **({"answers": prm["answers"]} if isinstance(prm.get("answers"), list) else {})})

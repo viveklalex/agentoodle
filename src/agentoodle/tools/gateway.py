@@ -540,6 +540,12 @@ class ToolGateway:
             return result
 
     async def _execute(self, db: Session, agent: Agent, name: str, arguments: dict[str, Any], task_id=None) -> dict[str, Any]:
+        result = await self._execute_inner(db, agent, name, arguments, task_id)
+        from agentoodle import taint
+        taint.mark(task_id, name, arguments, result)
+        return result
+
+    async def _execute_inner(self, db: Session, agent: Agent, name: str, arguments: dict[str, Any], task_id=None) -> dict[str, Any]:
         # Overseer ceiling (no indirect bypass): kill switch, suspended agents, class-D and per-action class-C approvals.
         from agentoodle.overseer.guardian import check_agent_tool
         ok, why = check_agent_tool(db, agent, name, arguments)

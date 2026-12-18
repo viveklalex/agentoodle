@@ -32,6 +32,11 @@ async def lifespan(_: FastAPI):
     with SessionLocal() as db:
         seed_default_agents(db)
         seed_skills(db)
+        try:
+            from agentoodle.jobs.self_improve import ensure as ensure_self_improve
+            ensure_self_improve(db)
+        except Exception:  # noqa: BLE001 — never block startup on this
+            db.rollback()
     try:  # make sure the computer-files server sees the saved scope (also after the helper restarted)
         from agentoodle.api.routes.desktop import files_scope, sync_files_scope
 

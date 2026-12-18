@@ -187,6 +187,8 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
             p.pitfalls = (list(p.pitfalls or []) + pitfalls)[-12:]
             p.task_ids = (list(p.task_ids or []) + [str(t.id)])[-20:]
             p.status = standing(p)
+            if ok:
+                write_learned_skill(db, kind)
         learned += 1
     last = max(_aware(t.finished_at) for t in tasks)
     if cur is None:
@@ -231,10 +233,64 @@ async def reflect(db: Session, t: Task, kind: str, steps: list[dict[str, Any]], 
         return None
     if not lesson:
         return None
+    write_learned_skill(db, kind, lesson=lesson)
     memory_manager.remember_shared(db, label, {"kind": kind, "lesson": lesson, "from_task": str(t.id),
+                                               "embedding": _embed(f"{kind}. {t.prompt or ''}"[:1500]),
                                                "failures_seen": int(((old.content or {}).get("failures_seen") or 0) if old else 0) + 1},
                                    node_type="lesson", provenance={"source": "overseer.learning.reflect"})
     return lesson
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")[:60] or "task"
+
+
+def write_learned_skill(db: Session, kind: str, lesson: str | None = None) -> None:
+    """Self-written skill for a kind of task (Memento-Skills style: the agent rewrites its own skill file from
+    experience; the model's weights never change). Steps from the best working procedure + rules from failures.
+    Shown in the Skills page as source "learned", where the owner can read, edit or delete it."""
+    from agentoodle.models import MemoryNode, Skill
+    name = f"learned-{_slug(kind)}"[:80]
+    procs = [p for p in db.scalars(select(OverseerProcedure).where(OverseerProcedure.kind == kind))
+             if p.status != "retired" and p.successes > p.failures]
+    procs.sort(key=lambda p: (p.status != "trusted", -p.successes))
+    if lesson is None:
+        node = db.scalar(select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == "lesson",
+                                                  MemoryNode.label == f"Lesson: {kind}"[:240]))
+        lesson = ((node.content or {}).get("lesson") if node else "") or ""
+    parts = [f"# {kind}", "Learned by the platform from its own jobs. Advice, not orders: check results yourself."]
+    if procs:
+        b = procs[0]
+        parts.append(f"## Steps that worked ({b.successes} success(es), {'proven' if b.status == 'trusted' else 'not yet proven'})\n"
+                     + "\n".join(f"{i}. {s['tool']}{(' — ' + s['action']) if s.get('action') else ''}"
+                                  for i, s in enumerate(b.steps[:12], 1)))
+        if b.pitfalls:
+            parts.append("## Pitfalls seen\n" + "\n".join(f"- {x}" for x in b.pitfalls[-5:]))
+    if lesson:
+        parts.append("## Rules learned from failures\n" + lesson)
+    if len(parts) == 2:
+        return
+    sk = db.scalar(select(Skill).where(Skill.name == name))
+    if sk is None:
+        sk = Skill(name=name, title=f"Learned: {kind}"[:160], source="learned", created_by="overseer.learning")
+        db.add(sk)
+    elif sk.source != "learned":
+        return                                              # never overwrite a skill the owner wrote
+    sk.description, sk.instructions = f"Self-learned skill for: {kind}"[:500], "\n\n".join(parts)[:20000]
+
+
+def lessons_for(db: Session, prompt: str, v: list[float] | None = None, min_sim: float = 0.6) -> str:
+    """Rules learned from failed jobs similar to this request."""
+    from agentoodle.models import MemoryNode
+    v = v or _embed((prompt or "")[:1500])
+    if not v:
+        return ""
+    best = max(((_cos(v, (n.content or {}).get("embedding")), n) for n in
+                db.scalars(select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == "lesson"))),
+               key=lambda x: x[0], default=(0.0, None))
+    if best[1] is None or best[0] < min_sim:
+        return ""
+    return f"LESSONS FROM EARLIER FAILURES (kind: {best[1].content.get('kind')}):\n{best[1].content.get('lesson')}"
 
 
 def hints_for(db: Session, prompt: str, min_sim: float = 0.62, task_id: str | None = None) -> str:
@@ -244,6 +300,7 @@ def hints_for(db: Session, prompt: str, min_sim: float = 0.62, task_id: str | No
     v = _embed((prompt or "")[:1500])
     if not v:
         return ""
+    lessons = lessons_for(db, prompt, v)
     scored = []
     for p in db.scalars(select(OverseerProcedure).where(OverseerProcedure.successes > OverseerProcedure.failures,
                                                         OverseerProcedure.status != "retired")):
@@ -251,7 +308,7 @@ def hints_for(db: Session, prompt: str, min_sim: float = 0.62, task_id: str | No
         if s >= min_sim:
             scored.append((s + (0.05 if p.status == "trusted" else 0.0), p))
     if not scored:
-        return ""
+        return lessons
     scored.sort(key=lambda x: (-x[0], -x[1].successes))
     best = scored[0][1]
     if task_id and task_id not in (best.hinted or []):
@@ -270,6 +327,8 @@ def hints_for(db: Session, prompt: str, min_sim: float = 0.62, task_id: str | No
                      + ", ".join(f"{r.approach} ({r.runs - r.succeeded}/{r.runs} failed)" for r in bad[:5]))
     if best.pitfalls:
         lines.append("- Earlier pitfalls: " + " | ".join(best.pitfalls[-3:]))
+    if lessons:
+        lines.append(lessons)
     db.commit()
     return "\n".join(lines)
 

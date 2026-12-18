@@ -39,6 +39,13 @@ class TaskWorker:
             return None  # Overseer kill switch: claim nothing until the owner clears it
         with SessionLocal.begin() as db:
             stale_before = now - timedelta(seconds=self.settings.task_lock_timeout_seconds)
+            # A cancel that was asked for while its worker died (or before it ever ran) is finished here: no worker
+            # holds it any more, so nothing else would ever complete the cancel.
+            for orphan in db.scalars(select(Task).where(Task.status == "cancel_requested",
+                                                        (Task.locked_at.is_(None)) | (Task.locked_at < stale_before))
+                                     .limit(50).with_for_update(skip_locked=True)):
+                orphan.status, orphan.finished_at, orphan.locked_by, orphan.locked_at = "cancelled", now, None, None
+                orphan.error = orphan.error or "Cancelled (the cancel was completed after a worker restart)."
             stale_tasks = list(db.scalars(
                 select(Task)
                 .where(Task.status == "running", Task.locked_at.is_not(None), Task.locked_at < stale_before)

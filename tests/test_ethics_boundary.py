@@ -62,3 +62,20 @@ def test_parent_can_stop_only_its_own_children():
     assert ok["ok"] and ok["stopped"] == ["Kid"]
     with SessionLocal() as db:
         assert db.query(Agent).filter(Agent.name == "Kid").one().status == "paused"
+
+
+def test_routine_overseer_notes_go_to_digest_urgent_ones_interrupt():
+    from agentoodle.db import SessionLocal
+    from agentoodle.overseer import gateway as og
+    from agentoodle.overseer.models import OverseerMessage, OverseerProposal
+    with SessionLocal() as db:
+        routine = OverseerProposal(action="notify_owner", params={"message": "Would you like more research on X?"},
+                                   action_hash="h1", risk="low")
+        urgent = OverseerProposal(action="notify_owner", params={"message": "Agent suspended for a violation", "urgent": True},
+                                  action_hash="h2", risk="low")
+        db.add_all([routine, urgent]); db.flush()
+        assert og._run(db, routine).get("digest") is True
+        assert not og._run(db, urgent).get("digest")
+        db.flush()
+        threads = {m.thread: m.initiated for m in db.query(OverseerMessage)}
+        assert threads["digest"] is False and threads["overseer-initiated"] is True

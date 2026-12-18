@@ -6,6 +6,8 @@ from time import perf_counter
 
 import httpx
 
+from agentoodle.llm.context import fit as fit_context
+
 from agentoodle.config import get_settings
 from agentoodle.llm import llamacpp
 
@@ -62,7 +64,7 @@ class OllamaClient:
         options["num_predict"] = int(max_tokens or self.settings.ollama_max_output_tokens)
         payload: dict[str, Any] = {
             "model": model or self.settings.ollama_model,
-            "messages": messages,
+            "messages": fit_context(list(messages), int(self.settings.ollama_num_ctx), reserve_tokens=options["num_predict"]),
             "stream": False,
             "options": options,
         }

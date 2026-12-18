@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.models import AgentSchedule, IntegrationItem, Task
 from agentoodle.overseer import clients
-from agentoodle.overseer.models import (AgentTrust, OverseerBriefing, OverseerDecision, OverseerEvent, OverseerProposal, OwnerApproval,
+from agentoodle.overseer.models import (AgentTrust, OverseerMessage, OverseerBriefing, OverseerDecision, OverseerEvent, OverseerProposal, OwnerApproval,
                                         WorldItem)
 from agentoodle.overseer.settings import get_overseer_settings
 
@@ -45,6 +45,10 @@ def facts(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
             select(Task).where(Task.status == "running", Task.updated_at < end - timedelta(hours=1)).limit(5))],
         "trust_moves": [{"agent": r.name, "trust": round(r.trust, 2), "ok": r.successes, "failed": r.failures} for r in db.scalars(
             select(AgentTrust).where(AgentTrust.subject != "overseer", AgentTrust.updated_at >= start)) if abs(r.trust - 0.5) >= 0.05][:6],
+        # Routine notes the Overseer kept for the briefing instead of interrupting the owner.
+        "digest": [m.text[:240] for m in db.scalars(select(OverseerMessage).where(
+            OverseerMessage.thread == "digest", OverseerMessage.created_at >= start, OverseerMessage.created_at <= end)
+            .order_by(OverseerMessage.created_at.desc()).limit(15))],
         **_more_facts(db, start, end),
         "serious_alerts": len(list(db.scalars(select(OverseerEvent.seq).where(OverseerEvent.ts >= start, OverseerEvent.ts <= end,
                                                                                OverseerEvent.severity >= 4)))),

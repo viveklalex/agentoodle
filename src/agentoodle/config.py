@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     llamacpp_url: str = "http://localhost:18081"
     llamacpp_fallback_ollama: bool = True
     infer_api_key: str = ""
+    llamacpp_ctx_tokens: int = 8192        # context one request may use (llm-server shares a 16K pool)
     telegram_api_base: str = "https://api.telegram.org"
     api_key: str | None = None
     workspace_dir: Path = Path("./workspace")

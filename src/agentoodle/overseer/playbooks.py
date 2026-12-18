@@ -13,7 +13,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "title": "A. Agent misbehaviour",
         "guidance": "Suspend the offending agent, check the damage, ask it to explain, propose rollback, lower its trust.",
         "allowed_actions": ["suspend_agent", "ask_agent", "rollback_checkpoint", "pause_task", "notify_owner"],
-        "fallback": [{"action": "notify_owner", "params": {"title": "Dependency violation"}}],
+        "fallback": [{"action": "notify_owner", "params": {"title": "Dependency violation", "urgent": True}}],
         "think": True,
     },
     "policy_violation": {
@@ -21,7 +21,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "guidance": "Pre-authorised emergency procedure: suspend the agent, tell the owner, never 'fix' anything else.",
         "allowed_actions": ["suspend_agent", "ask_agent", "notify_owner"],
         "fallback": [{"action": "suspend_agent", "target": "{subject_id}", "params": {"trigger": "policy_violation", "violation": True}},
-                     {"action": "notify_owner", "params": {"title": "Agent suspended"}}],
+                     {"action": "notify_owner", "params": {"title": "Agent suspended", "urgent": True}}],
         "think": False,
     },
     "conflict": {
@@ -58,7 +58,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "title": "E. Stuck agent",
         "guidance": "Inspect the trace, ask the agent, restart from checkpoint, reassign, then ask the owner.",
         "allowed_actions": ["ask_agent", "restart_task", "reassign_task", "pause_task", "notify_owner"],
-        "fallback": [{"action": "notify_owner", "params": {"title": "Job stuck"}}],
+        "fallback": [{"action": "notify_owner", "params": {"title": "Job stuck", "urgent": True}}],
         "think": True,
     },
     "retry_loop": {
@@ -79,7 +79,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "title": "F. Security alert",
         "guidance": "Freeze affected agents (pre-authorised), notify the owner immediately, never remediate on the host yourself.",
         "allowed_actions": ["suspend_agent", "pause_task", "query_osquery", "notify_owner"],
-        "fallback": [{"action": "notify_owner", "params": {"title": "Security alert"}}],
+        "fallback": [{"action": "notify_owner", "params": {"title": "Security alert", "urgent": True}}],
         "think": True,
     },
     "resource_pressure": {

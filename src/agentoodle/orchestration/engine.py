@@ -500,6 +500,11 @@ class Orchestrator:
                     db.commit()
                     review = None
                     policy, policy_why = hitl.effective_tool_policy(db, hitl_cfg, str(tool_name), arguments)
+                    if policy != "always":
+                        from agentoodle import taint
+                        why_taint = taint.needs_owner(task.id, task.prompt or "", str(tool_name), arguments)
+                        if why_taint and policy_why != "message to the owner's own linked chat":
+                            policy, policy_why = "always", why_taint
                     if policy == "always" and str(tool_name) != "request_tool" and not (owner_blocked and str(tool_name) in WORKAROUND_TOOLS):
                         # HITL trigger 1: this tool needs a person before it runs (arguments can be edited).
                         review = await hitl.request_and_wait(
