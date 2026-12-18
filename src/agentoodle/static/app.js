@@ -536,7 +536,27 @@ document.getElementById('taskForm').addEventListener('submit', async event => {
 // ---------------------------------------------------------------------------
 const pages = Array.from(document.querySelectorAll('.page[data-page]'));
 const navLinks = Array.from(document.querySelectorAll('.nav a[data-route]'));
-const DEFAULT_ROUTE = 'home';
+const DEFAULT_ROUTE = 'dashboard';
+// Simple navigation: a few sections in the sidebar; each section's pages are tabs at the top of the page.
+// Every page and function is still here — only grouped.
+const SECTIONS = {
+  agents: [['agents', 'Agents'], ['memory', 'Memory'], ['lineage', 'Lineage']],
+  jobs: [['jobs', 'Jobs'], ['deliveries', 'Deliveries'], ['executions', 'Run history'], ['workflows', 'Job designer'], ['schedules', 'Reminders']],
+  knowledge: [['knowledge', 'Knowledge'], ['boards', 'AI Boards']],
+  tools: [['tools', 'MCP & tools'], ['integrations', 'Integrations']],
+  overseer: [['overseer', 'Overseer'], ['overseer-live', 'Live Intelligence'], ['overview', 'Metrics']],
+};
+const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).flatMap(([sec, items]) => items.map(([r]) => [r, sec])));
+function renderSubnav(route) {
+  let bar = document.getElementById('subnav');
+  if (!bar) {
+    bar = document.createElement('nav'); bar.id = 'subnav'; bar.className = 'subnav'; bar.setAttribute('aria-label', 'Section');
+    const content = document.getElementById('content'); content?.prepend(bar);
+  }
+  const items = SECTIONS[SECTION_OF[route]] || [];
+  bar.hidden = items.length < 2;
+  bar.innerHTML = items.map(([r, label]) => `<a href="#/${r}" class="${r === route ? 'active' : ''}"${r === route ? ' aria-current="page"' : ''}>${label}</a>`).join('');
+}
 let currentRoute = '';
 
 function navigate(route) {
@@ -551,10 +571,9 @@ function showRoute() {
   const changed = route !== currentRoute;
   currentRoute = route;
   pages.forEach(page => { page.hidden = page.dataset.page !== route; });
+  renderSubnav(route);
   navLinks.forEach(link => {
-    // Views reached from Jobs keep Jobs highlighted (they were separate sidebar entries before).
-    const family = { executions: 'jobs', lineage: 'jobs', workflows: 'jobs', schedules: 'jobs', overview: 'jobs' };
-    const active = link.dataset.route === (family[route] || route);
+    const active = link.dataset.route === (SECTION_OF[route] || route);
     link.classList.toggle('active', active);
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   });

@@ -6,9 +6,11 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=52">
+  <link rel="stylesheet" href="/static/style.css?v=53">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/overseer.css?v=7">
+  <link rel="stylesheet" href="/static/overseer.css?v=8">
+  <link rel="stylesheet" href="/static/theme.css?v=6">
+  <script src="/static/ambient.js?v=2"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
 </head>
 <body>
@@ -49,25 +51,14 @@
       <div class="new-actions"><button id="newWorkflowBtn" class="button primary block" type="button" title="Create a job from a request or a JSON definition (also: agentoodle run / agentoodle import in the CLI)"><svg><use href="#i-flow"/></svg>New job</button></div>
 
       <nav class="nav" aria-label="Main navigation">
-        <p class="nav-group">Work</p>
-        <a href="#/home" data-route="home"><svg><use href="#i-home"/></svg>Chat</a>
-        <a href="#/jobs" data-route="jobs"><svg><use href="#i-play"/></svg>Jobs</a>
-        <a href="#/deliveries" data-route="deliveries"><svg><use href="#i-inbox"/></svg>Deliveries</a>
-        <a href="#/boards" data-route="boards"><svg><use href="#i-board"/></svg>AI Boards<span class="nav-count" id="navBoardCount" hidden></span></a>
-        <a href="#/knowledge" data-route="knowledge"><svg><use href="#i-db"/></svg>Knowledge</a>
-
-        <p class="nav-group">Agents</p>
+        <a href="#/dashboard" data-route="dashboard"><svg><use href="#i-grid"/></svg>Overview</a>
+        <a href="#/home" data-route="home"><svg><use href="#i-send"/></svg>Chat</a>
         <a href="#/agents" data-route="agents"><svg><use href="#i-bot"/></svg>Agents</a>
-        <a href="#/memory" data-route="memory"><svg><use href="#i-brain"/></svg>Memory</a>
-
-        <p class="nav-group">Control</p>
+        <a href="#/jobs" data-route="jobs"><svg><use href="#i-play"/></svg>Jobs</a>
+        <a href="#/knowledge" data-route="knowledge"><svg><use href="#i-db"/></svg>Knowledge<span class="nav-count" id="navBoardCount" hidden></span></a>
+        <a href="#/tools" data-route="tools"><svg><use href="#i-plug"/></svg>Tools &amp; Integrations</a>
+        <a href="#/overseer" data-route="overseer"><svg><use href="#i-pulse"/></svg>Observability<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
         <a href="#/approvals" data-route="approvals"><svg><use href="#i-shield"/></svg>Access<span class="nav-badge" id="navHitlBadge" hidden>0</span></a>
-        <a href="#/overseer" data-route="overseer"><svg><use href="#i-shield"/></svg>Overseer<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
-        <a href="#/overseer-live" data-route="overseer-live"><svg><use href="#i-pulse"/></svg>Live Intelligence</a>
-
-        <p class="nav-group">Connect</p>
-        <a href="#/tools" data-route="tools"><svg><use href="#i-plug"/></svg>MCP &amp; tools</a>
-        <a href="#/integrations" data-route="integrations"><svg><use href="#i-link"/></svg>Integrations</a>
       </nav>
 
       <div class="sidebar-foot">
@@ -178,6 +169,10 @@
         </section>
 
         <!-- ------------------------------ OVERVIEW ------------------------------ -->
+        <section class="page" data-page="dashboard" id="dashboardSection" data-title="Overview" data-subtitle="Your agent workspace at a glance." hidden>
+          <div id="dbRoot"><p class="empty-note">Loading…</p></div>
+        </section>
+
         <section class="page" data-page="overview" id="overview" data-title="Overview" data-subtitle="Platform health and activity at a glance." hidden>
           <div class="metric-grid" aria-label="Platform metrics">
             <article class="metric-card c-blue"><span class="metric-label">Total agents</span><strong id="totalAgents">—</strong><small id="activeAgentsSub">registered definitions</small></article>
@@ -237,8 +232,7 @@
         <section class="page" data-page="jobs" id="jobsSection" data-title="Jobs" data-subtitle="Everything your agents work on: running jobs with their sub-jobs, jobs that run on a schedule, 24/7 or after other jobs, and agent groups." hidden>
           <div id="jbRoot">
             <div class="seg"><button type="button" data-jb-tab="runs" class="active">Running &amp; recent</button><button type="button" data-jb-tab="defs">Job definitions</button><button type="button" data-jb-tab="new">New job</button><button type="button" data-jb-tab="groups">Agent groups</button></div>
-            <p class="jb-views">More views: <a href="#/executions">Run history</a> · <a href="#/lineage">Lineage</a> · <a href="#/workflows">Job designer</a> · <a href="#/schedules">Reminders &amp; schedules</a> · <a href="#/overview">Platform overview</a></p>
-            <div id="jbBody"><p class="empty-note">Loading…</p></div>
+                        <div id="jbBody"><p class="empty-note">Loading…</p></div>
           </div>
         </section>
 
@@ -468,7 +462,7 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=12x"></script>
+  <script src="/static/app.js?v=13"></script>
   <script src="/static/chat.js?v=11"></script>
   <script src="/static/viz.js?v=4"></script>
   <script src="/static/knowledge.js?v=4"></script>
@@ -478,6 +472,7 @@
   <script src="/static/capabilities.js?v=1"></script>
   <script src="/static/websearch.js?v=1"></script>
   <script src="/static/access.js?v=1"></script>
+  <script src="/static/dashboard.js?v=1"></script>
   <script src="/static/jobs.js?v=2"></script>
   <script src="/static/approvals.js?v=5"></script>
   <script src="/static/settings.js?v=2"></script>
