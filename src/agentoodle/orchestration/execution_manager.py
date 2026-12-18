@@ -632,7 +632,7 @@ class AgentExecutionManager:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 — one item failing never fails the whole map
-                    errors.append(f"item {i + 1}: {str(exc)[:200]}")
+                    errors.append(f"item {i + 1}: {(str(exc) or type(exc).__name__)[:200]}")   # never a blank reason
         await asyncio.gather(*(one(i, it) for i, it in enumerate(items)))
         done = [(items[i], r) for i, r in enumerate(results) if r]
         if not done:
