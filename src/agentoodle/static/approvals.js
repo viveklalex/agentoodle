@@ -25,6 +25,7 @@
       if (state.tab === 'pending') await renderPending(body);
       else if (state.tab === 'history') await renderHistory(body);
       else if (state.tab === 'evaluations') await renderEvaluations(body);
+      else if (window.AgentoodleAccess?.tabs[state.tab]) await window.AgentoodleAccess.tabs[state.tab](body);
       else await renderLibrary(body);
     } catch (error) { body.innerHTML = `<p class="widget-error">${esc(error.message)}</p>`; }
   }

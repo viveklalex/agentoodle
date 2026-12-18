@@ -40,6 +40,8 @@ class PlannedAgent(BaseModel):
     model_name: str | None = Field(default=None, max_length=120)  # per-agent Ollama model (blank = default)
     hitl: dict[str, Any] | None = None        # Human-in-the-Loop policy for this agent (see hitl/controller.py)
     evaluation: dict[str, Any] | None = None  # Output Evaluation policy for this agent
+    refine: dict[str, Any] | None = None      # {"until","reviewer","max_rounds"}: judge + improve (orchestration/patterns.py)
+    route_to: list[str] = Field(default_factory=list)   # router: branches chosen after this agent
 
 
 class PromptPlan(BaseModel):
@@ -73,6 +75,9 @@ _PLAN_SCHEMA: dict[str, Any] = {
                 "parent_key": {"anyOf": [{"type": "null"}, {"type": "string"}]},
                 "depends_on": {"type": "array", "items": {"type": "string"}},
                 "requested_tools": {"type": "array", "items": {"type": "string"}},
+                "refine": {"anyOf": [{"type": "null"}, {"type": "object", "properties": {
+                    "until": {"type": "string"}, "reviewer": {"type": "string"}, "max_rounds": {"type": "integer"}}}]},
+                "route_to": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["key", "name", "role", "description", "system_prompt", "lifecycle_type",
                          "parent_key", "depends_on", "requested_tools"],
@@ -552,6 +557,15 @@ Rules:
   assistants may have sub-assistants for narrower subtasks.
 - Build a valid DAG with depends_on. Independent research agents may run in parallel. A parent coordinator should depend on its children when it must synthesize their results.
 - Do not create a separate agent for trivial tasks. Usually 1-4 agents; maximum 12.
+- Patterns you can combine (only when the job needs them):
+  sequential = depends_on chain; parallel = no edges; fan-out = several agents depend on one; fan-in = one agent
+  depends on several; hierarchical = parent_key (manager -> sub-agents);
+  "refine":{"until":"<acceptance bar>","reviewer":"<who judges>","max_rounds":3} on an agent = it is reviewed and
+  improves its own work until it meets the bar (reflection, generator-critic, evaluator-optimizer, loop-until-done:
+  e.g. code until the tests pass, a report until every claim has a source);
+  "route_to":["branch_key",...] on an agent = router: after it runs, only the fitting branches run (e.g. a SQL
+  question goes to the SQL agent, a Python question to the Python agent).
+  Add "refine" when quality matters more than speed; it costs another model run per round.
 - Research requiring current web information should use the available Playwright/browser MCP tools. Saving a result should request the available filesystem write tool.
 - For computer/desktop interaction (screenshots, opening apps or a named browser, clicking, typing, shortcuts, windows) use the CUA Driver tools (mcp__cua__*: get_desktop_state for a screenshot, list_windows, list_apps, launch_app, bring_to_front, get_window_state, click, type_text, press_key, hotkey, scroll). Only if no mcp__cua__ tools exist, use mcp__computer__* if present. A screenshot result includes a workspace file path; to deliver it to Telegram use int__<namespace>__send_file with that path.
 - For files and folders on the user's computer (a path such as C:/Users/me/Downloads/x or ~/Documents, or "my Downloads folder") use the single tool mcp__computer_files__files with an action: info, list, read, search (and write, append, mkdir, copy, move, delete, open only when asked to change something). Read every relevant file before answering. Never use web search for a local path.

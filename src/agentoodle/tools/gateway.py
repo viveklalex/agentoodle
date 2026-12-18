@@ -168,6 +168,8 @@ class ToolGateway:
             "work_memory_record": self._work_memory_record,
             "tool_create": self._tool_create,
             "request_tool": self._request_tool,
+            "job_create": self._job_create,
+            "job_status": self._job_status,
             "skill_search": self._skill_search,
             "skill_run": self._skill_run,
             "world_recall": self._world_recall,
@@ -286,6 +288,18 @@ class ToolGateway:
                 "parameters": {"type": "object", "properties": {"query": {"type": "string"},
                                                                 "limit": {"type": "integer", "minimum": 1, "maximum": 25}},
                                "required": ["query"]}}},
+            "job_create": {"type": "function", "function": {
+                "name": "job_create",
+                "description": "Start a sub-job: a separate team of agents works on a goal you describe, in parallel with "
+                               "you. Use it for a large independent part of your work (e.g. research 5 competitors at "
+                               "once). Its agents can only use tools you have. Returns job_id; check it with job_status.",
+                "parameters": {"type": "object", "properties": {
+                    "goal": {"type": "string", "description": "complete, self-contained goal for the sub-job"}},
+                    "required": ["goal"]}}},
+            "job_status": {"type": "function", "function": {
+                "name": "job_status",
+                "description": "Status and, when finished, the result of a job you started with job_create.",
+                "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}}},
             "request_tool": {"type": "function", "function": {
                 "name": "request_tool",
                 "description": "Ask for a tool you were not given, in the middle of your work. Describe the capability you "
@@ -529,7 +543,13 @@ class ToolGateway:
                              "another tool, capability or route to do the same thing. Stop this part and report to the "
                              "person that it is blocked and why."}
         if not permission_engine.can_use_tool(agent, name, db=db, arguments=arguments):
-            raise HTTPException(status_code=403, detail=f"Agent is not allowed to use tool '{name}'")
+            if getattr(agent, "status", "") == "paused":
+                return {"ok": False, "blocked_by": "stopped", "final": True,
+                        "error": f"{agent.name} was stopped by the owner or its parent agent. Stop work now."}
+            return {"ok": False, "blocked_by": "grant", "final": False,
+                    "error": f"{agent.name} holds no active grant for '{name}' (never given, revoked, or its parent "
+                             "lost it). Use request_tool to ask for it, or continue without it. The owner manages "
+                             "grants in Access."}
         if task_id and _read_only_task(db, task_id) and _changes_things(name, arguments):
             return {"ok": False, "error": "This job is a read-only investigation: it may analyse and report, not change "
                                           "anything. Put the change you recommend in your findings instead."}
@@ -597,7 +617,7 @@ class ToolGateway:
             raise HTTPException(status_code=404, detail=f"Tool '{name}' is not registered")
         try:
             internal_args = dict(arguments)
-            if name.startswith(("ai_board_", "work_memory_")) or name in {"tool_create", "notify", "reminder", "skill_run"}:
+            if name.startswith(("ai_board_", "work_memory_")) or name in {"tool_create", "notify", "reminder", "skill_run", "job_create", "job_status"}:
                 internal_args["_caller_agent_id"] = str(agent.id)
                 internal_args["_caller_task_id"] = str(task_id) if task_id else None
             return await handler(internal_args)
@@ -917,6 +937,28 @@ class ToolGateway:
                 return {"ok": True, **out}
 
         return await asyncio.to_thread(run)
+
+    async def _job_create(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.db import SessionLocal
+        from uuid import UUID
+
+        from agentoodle.jobs.service import create_subjob
+
+        goal = str(args.get("goal") or "").strip()
+        if len(goal) < 10:
+            return {"ok": False, "error": "Describe the sub-job's goal in a full sentence."}
+        with SessionLocal() as db:
+            agent = db.get(Agent, UUID(str(args.get("_caller_agent_id")))) if args.get("_caller_agent_id") else None
+            if agent is None:
+                return {"ok": False, "error": "Only an agent inside a job can start a sub-job."}
+            return await create_subjob(db, agent=agent, parent_task_id=args.get("_caller_task_id"), goal=goal)
+
+    async def _job_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.db import SessionLocal
+        from agentoodle.jobs.service import job_status
+
+        with SessionLocal() as db:
+            return job_status(db, str(args.get("job_id") or ""))
 
     async def _request_tool(self, args: dict[str, Any]) -> dict[str, Any]:
         """Outside an agent run there is nobody to approve: just list the closest tools (the engine handles grants)."""

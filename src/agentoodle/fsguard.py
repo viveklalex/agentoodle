@@ -49,7 +49,11 @@ class FsGrant(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     path: Mapped[str] = mapped_column(String(1000))
-    ops: Mapped[list[str]] = mapped_column(JSON, default=list)            # create, modify, delete, move
+    ops: Mapped[list[str]] = mapped_column(JSON, default=list)            # read, create, modify, delete, move
+    # allow: these operations need no approval under the folder. deny: never, for anyone it applies to (no approval
+    # can override a deny rule; the owner removes the rule instead). agent_id None = every agent.
+    mode: Mapped[str] = mapped_column(String(8), default="allow")
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     note: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str] = mapped_column(String(120), default="owner")
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -289,6 +293,7 @@ def denied_for(db: Session, effs: list[Effect]) -> FsDecision | None:
 def granted(db: Session, effs: list[Effect]) -> bool:
     now = _now()
     grants = [g for g in db.scalars(select(FsGrant).where(FsGrant.revoked.is_(False)))
+              if (g.mode or "allow") == "allow"
               if g.expires_at is None or (g.expires_at if g.expires_at.tzinfo else g.expires_at.replace(tzinfo=timezone.utc)) > now]
     return bool(effs) and all(any(e.op in (g.ops or []) and _covers(g.path, e.target) for g in grants) for e in effs)
 
@@ -309,12 +314,67 @@ def _refusal(effs: list[Effect], why: str) -> dict[str, Any]:
                      "change and why."}
 
 
+_PATH_KEYS = ("path", "paths", "destination", "file", "file_path", "folder", "directory", "dir", "source", "target", "cwd")
+
+
+def call_paths(name: str, args: dict[str, Any]) -> list[str]:
+    """Absolute host paths a tool call touches, from its arguments (any tool, not a per-tool list)."""
+    out: list[str] = []
+    for key in _PATH_KEYS:
+        vals = args.get(key)
+        for raw in (vals if isinstance(vals, list) else [vals]):
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            p = _resolve_local(raw) if not name.startswith("workspace_") else _workspace_target(raw)
+            if p:
+                out.append(p)
+    return out
+
+
+def _active_rules(db: Session, agent: Any) -> list[FsGrant]:
+    now = _now()
+    aid = getattr(agent, "id", None)
+    return [g for g in db.scalars(select(FsGrant).where(FsGrant.revoked.is_(False)))
+            if (g.agent_id is None or g.agent_id == aid)
+            and (g.expires_at is None or (g.expires_at if g.expires_at.tzinfo else g.expires_at.replace(tzinfo=timezone.utc)) > now)]
+
+
+def folder_rule_refusal(db: Session, agent: Any, name: str, args: dict[str, Any], effs: list[Effect]) -> dict[str, Any] | None:
+    """Owner's folder rules: a deny rule blocks every listed operation under the folder (reads included) for the
+    agents it applies to, and no approval overrides it. With FS_READ_SCOPE=rules, reading is allowed only under
+    folders that have an allow rule with "read"."""
+    rules = _active_rules(db, agent)
+    paths = call_paths(name, args)
+    ops = {e.op for e in effs} or {"read"}
+    commands = [e.target for e in effs if e.op in {"execute", "install"}]
+    for g in rules:
+        if (g.mode or "allow") != "deny":
+            continue
+        g_ops = set(g.ops or []) or {"read", "create", "modify", "delete", "move", "execute"}
+        hit = any(_covers(g.path, p) for p in paths) or any(_norm(g.path) in _norm(c) for c in commands)
+        if hit and (ops & g_ops or "execute" in ops):
+            return {"ok": False, "blocked_by": "folder_rule", "final": True, "rule_id": str(g.id),
+                    "error": f"The owner's folder rule blocks access to {g.path} ({', '.join(sorted(g_ops))}). "
+                             "Do NOT try to reach it another way. Change it in Access > Folders if the owner wants."}
+    if os.environ.get("FS_READ_SCOPE", "all").lower() == "rules" and ops == {"read"} and paths:
+        allowed = [g for g in rules if (g.mode or "allow") == "allow" and "read" in (g.ops or [])]
+        outside = [p for p in paths if not any(_covers(g.path, p) for g in allowed)]
+        if outside:
+            return {"ok": False, "blocked_by": "folder_rule", "final": True,
+                    "error": f"{outside[0]} is outside the folders this agent may read. The owner can add it in "
+                             "Access > Folders."}
+    return None
+
+
 async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | None, task_id: Any = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """(refusal or None, arguments to use). Asks the owner and waits when the call changes something."""
     args = dict(args or {})
     if mode() == "off":
         return None, args
     effs = effects(name, args)
+    blocked = folder_rule_refusal(db, agent, name, args, effs)
+    if blocked:
+        return blocked, args
     if not effs:
         return None, args
     agent_name = getattr(agent, "name", "agent")
@@ -364,9 +424,12 @@ async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | Non
 
 
 # ------------------------------------------------------------------------------------------------ owner API helpers
-def add_grant(db: Session, path: str, ops: list[str], note: str = "", hours: float | None = None, by: str = "owner") -> FsGrant:
-    ops = [o for o in ops if o in {"create", "modify", "delete", "move"}]
-    g = FsGrant(path=(host_abs(path) if os.name != "nt" else None) or os.path.abspath(os.path.expanduser(path)), ops=ops, note=note, created_by=by,
+def add_grant(db: Session, path: str, ops: list[str], note: str = "", hours: float | None = None, by: str = "owner",
+              mode: str = "allow", agent_id: Any = None) -> FsGrant:
+    ops = [o for o in ops if o in {"read", "create", "modify", "delete", "move", "execute"}]
+    resolved = host_abs(path) or (os.path.abspath(os.path.expanduser(path)) if os.name == "nt" else path)
+    g = FsGrant(path=resolved, ops=ops, note=note, created_by=by, mode="deny" if mode == "deny" else "allow",
+                agent_id=uuid.UUID(str(agent_id)) if agent_id else None,
                 expires_at=_now() + timedelta(hours=hours) if hours else None)
     db.add(g)
     db.commit()
@@ -375,7 +438,9 @@ def add_grant(db: Session, path: str, ops: list[str], note: str = "", hours: flo
 
 def status(db: Session) -> dict[str, Any]:
     return {"mode": mode(),
-            "grants": [{"id": str(g.id), "path": g.path, "ops": g.ops, "note": g.note, "expires_at": g.expires_at.isoformat() if g.expires_at else None}
+            "grants": [{"id": str(g.id), "path": g.path, "ops": g.ops, "note": g.note, "mode": g.mode or "allow",
+                        "agent_id": str(g.agent_id) if g.agent_id else None,
+                        "expires_at": g.expires_at.isoformat() if g.expires_at else None}
                        for g in db.scalars(select(FsGrant).where(FsGrant.revoked.is_(False)))],
             "recent": [{"op": d.op, "target": d.target, "approved": d.approved, "agent": d.agent, "at": d.created_at.isoformat()}
                        for d in db.scalars(select(FsDecision).order_by(FsDecision.created_at.desc()).limit(50))]}

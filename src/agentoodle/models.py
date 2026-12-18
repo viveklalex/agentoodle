@@ -163,6 +163,8 @@ class AgentSchedule(Base, TimestampMixin):
     next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     plan_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # Event-driven jobs (jobs/service.py): {"kind": continuous|after|manual|schedule, ...}
+    trigger_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
 class AuditLog(Base):
@@ -247,6 +249,12 @@ class AgentPermission(Base):
     scope_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
+    # Delegation chain: a child's grant points at the parent grant it was carved from. Revoking a grant revokes
+    # every grant delegated from it (access/service.py). None = granted directly by the owner or platform policy.
+    parent_grant_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True, index=True)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True, index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
 
 class AgentDelegation(Base):

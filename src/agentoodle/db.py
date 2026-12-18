@@ -35,6 +35,7 @@ def init_db() -> None:
     from agentoodle import models  # noqa: F401
     from agentoodle.overseer import models as _overseer_models  # noqa: F401  (Overseer tables)
     from agentoodle.cognition import models as _cognition_models  # noqa: F401  (cognitive core tables)
+    from agentoodle.jobs import service as _jobs  # noqa: F401  (agent groups)
     from agentoodle import fsguard as _fsguard  # noqa: F401  (filesystem permission grants and decisions)
 
     if engine.dialect.name == "postgresql":
@@ -69,7 +70,7 @@ def _ensure_compat_columns() -> None:
             "delegation_depth_limit": "INTEGER NOT NULL DEFAULT 2",
         },
         "tasks": {"plan_json": "JSON", "trigger_json": "JSON"},
-        "agent_schedules": {"plan_json": "JSON"},
+        "agent_schedules": {"plan_json": "JSON", "trigger_json": "JSON"},
         "memory_nodes": {"namespace": "VARCHAR(80)"},
         "approval_requests": {"node_key": "VARCHAR(120)", "payload": "JSON", "expires_at": "TIMESTAMP WITH TIME ZONE",
                               "on_timeout": "VARCHAR(16)"},
@@ -77,6 +78,10 @@ def _ensure_compat_columns() -> None:
         # Learning loop: a procedure's standing, and how jobs went when it was offered as a hint.
         "overseer_procedures": {"status": "VARCHAR(16) NOT NULL DEFAULT 'candidate'", "hinted": "JSON",
                                 "helped": "INTEGER NOT NULL DEFAULT 0", "hurt": "INTEGER NOT NULL DEFAULT 0"},
+        # One access model: delegation chains with cascading revoke, and folder allow/deny rules per agent.
+        "agent_permissions": {"parent_grant_id": "UUID", "task_id": "UUID", "revoked_at": "TIMESTAMP WITH TIME ZONE",
+                              "revoked_by": "VARCHAR(120)"},
+        "fs_grants": {"mode": "VARCHAR(8) NOT NULL DEFAULT 'allow'", "agent_id": "UUID"},
     }
     with engine.begin() as connection:
         inspector = inspect(connection)

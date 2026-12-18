@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from agentoodle.models import Agent, AgentPermission
 
 
-BASELINE_TOOLS = frozenset({"work_memory_search", "work_memory_record", "tool_create", "request_tool", "skill_search", "skill_run", "history_search", "world_recall"})
+BASELINE_TOOLS = frozenset({"work_memory_search", "work_memory_record", "tool_create", "request_tool", "skill_search", "skill_run", "history_search", "world_recall", "job_create", "job_status"})
 
 
 class PermissionManager:

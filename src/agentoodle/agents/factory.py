@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from agentoodle.permission_manager import BASELINE_TOOLS
 from datetime import datetime, timezone
 
 from typing import Any
@@ -28,6 +29,14 @@ class AgentFactory:
             system_agent = db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active"))
         if system_agent is None:
             raise RuntimeError("The permanent Main Orchestrator is missing")
+        # A sub-job started by an agent: its root agents are that agent's children, so they can only receive what
+        # it holds (access/service.py delegation), and revoking the parent's access revokes theirs.
+        from agentoodle.models import Task as _Task
+        _trigger = (getattr(db.get(_Task, task_id), "trigger_json", None) or {})
+        if _trigger.get("parent_agent_id"):
+            _owner = db.get(Agent, UUID(str(_trigger["parent_agent_id"])))
+            if _owner is not None and _owner.status == "active":
+                system_agent = _owner
         for item in nodes:
             key = item["key"]
             name = self._unique_name(db, item["name"])
@@ -125,9 +134,22 @@ class AgentFactory:
         catalog_descriptions = plan.get("tool_descriptions") or {}
         tool_scopes = tool_scopes or {}
         now = datetime.now(timezone.utc)
+        from agentoodle.access import service as access
+
         for item in nodes:
             agent = by_key[item["key"]]
             tools = list(dict.fromkeys(item.get("requested_tools") or []))
+            # The plan is the issuer's decision: the orchestrator for a normal job (it holds every tool), or the agent
+            # that started this sub-job (it can only hand out what it holds). Revoking the issuer's grant cascades.
+            parent = system_agent
+            if parent is not None and not parent.is_system:
+                held = {g.resource_name for g in access.active_grants(db, parent.id, "tool")}
+                refused = [t for t in tools if t not in held and t not in BASELINE_TOOLS]
+                if refused:
+                    add_execution_event(db, "access.delegation_refused",
+                                        f"{parent.name} cannot give {agent.name}: {', '.join(refused[:10])} (it does not hold them)",
+                                        task_id=task_id, agent_id=agent.id, details={"refused": refused, "parent": parent.name})
+                tools = [t for t in tools if t not in refused]
             for tool_name in tools:
                 scope = {"required": True, "agent_key": item["key"], "parent_key": item.get("parent_key"),
                          **(tool_scopes.get(tool_name) or {})}
@@ -137,8 +159,10 @@ class AgentFactory:
                     scope_json=scope, status="approved", requested_by="prompt_planner", decided_by="policy:auto-grant",
                     decision_reason="Granted with the job; risky actions still ask at run time.", decided_at=now,
                 ))
-                db.add(AgentPermission(agent_id=agent.id, resource_type="tool", resource_name=tool_name, permission="execute",
-                                       status="active", granted_by="policy:auto-grant", scope_json=scope))
+                if parent is not None and not parent.is_system:
+                    access.delegate(db, parent, agent, "tool", tool_name, task_id=task_id, scope=scope)
+                else:
+                    access.grant(db, agent, "tool", tool_name, by="policy:auto-grant", scope=scope, task_id=task_id)
                 if tool_name.startswith("int__"):
                     from agentoodle.integrations.platform.service import sync_grant_from_tool_approval
 

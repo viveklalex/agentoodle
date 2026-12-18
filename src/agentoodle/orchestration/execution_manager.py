@@ -43,6 +43,7 @@ from agentoodle.config import get_settings
 from agentoodle.db import SessionLocal
 from agentoodle.models import ExecutionCheckpoint
 from agentoodle.services.execution_events import add_execution_event
+from agentoodle.orchestration.patterns import choose_routes, judge, refine_spec
 
 TERMINAL = {"succeeded", "failed", "timed_out", "blocked", "skipped", "cancelled"}
 NOT_OK = {"failed", "timed_out", "blocked", "cancelled"}
@@ -88,6 +89,9 @@ class NodePolicy:
     fallback_model: str | None
     critical: bool
     children: list[str] = field(default_factory=list)
+    refine: dict[str, Any] | None = None          # patterns.refine_spec: judge + rerun until it passes
+    route_to: list[str] = field(default_factory=list)   # router: branches chosen after this node
+    routed_by: str | None = None                  # this node is a branch of that router
 
     @property
     def waits_for(self) -> list[str]:
@@ -124,7 +128,15 @@ def build_policies(nodes: list[dict[str, Any]]) -> dict[str, NodePolicy]:
             fallback_model=(node.get("fallback_model") or settings.fallback_model or None),
             critical=bool(node.get("critical")) if node.get("critical") is not None else key in roots,
             children=children,
+            refine=refine_spec(node),
+            route_to=[k for k in (node.get("route_to") or []) if k in keys and k != key],
         )
+    for key, policy in policies.items():          # router branches wait for the router and know who routes them
+        for branch in policy.route_to:
+            other = policies[branch]
+            other.routed_by = key
+            if key not in other.depends_on:
+                other.depends_on.append(key)
     return policies
 
 
@@ -220,6 +232,10 @@ def decide(policy: NodePolicy, states: dict[str, str], outputs: dict[str, dict[s
             return "wait", f"waiting for condition source {ref}"
         if not evaluate_condition(policy.condition, states, outputs):
             return "skipped", f"condition not met: {ref} {policy.condition.get('op', 'succeeded')} {policy.condition.get('value', '')}".strip()
+    if policy.routed_by:
+        chosen = (outputs.get(policy.routed_by) or {}).get("route")
+        if states.get(policy.routed_by) == "succeeded" and chosen is not None and policy.key not in chosen:
+            return "skipped", f"router {policy.routed_by} chose: {', '.join(chosen) or 'none'}"
     return "ready", ""
 
 
@@ -521,6 +537,16 @@ class AgentExecutionManager:
                     self.set_state(key, "retrying", reason=last_error[:300], attempt=attempt, error=last_error,
                                    error_class="unverified", level="warning")
                     continue
+                if policy.refine:
+                    result = await self._refine(key, node, policy, result, trimmed, missing, model)
+                if policy.route_to:
+                    branches = {b: str(self.by_key[b].get("task") or self.by_key[b].get("name") or b)[:300] for b in policy.route_to}
+                    result["route"] = await choose_routes(node, str(result.get("output") or ""), branches)
+                    with SessionLocal() as db:
+                        add_execution_event(db, "node.routed", f"{node.get('name', key)} routed to: {', '.join(result['route'])}",
+                                            task_id=self.task.id, agent_id=self._agent_id(key),
+                                            details={"node": key, "route": result["route"], "options": list(branches)})
+                        db.commit()
                 self.outputs[key] = result
                 self.set_state(key, "succeeded", attempt=attempt, output=result, model=result.get("model"))
                 return
@@ -558,6 +584,29 @@ class AgentExecutionManager:
         self.errors[key] = {"error": last_error, "class": last_class}
         self.set_state(key, final_state, reason=last_error[:400], error=last_error, error_class=last_class,
                        attempt=len(attempts_plan), level="error")
+
+    async def _refine(self, key, node, policy, result, trimmed, missing, model):
+        """Reflection / evaluator-optimizer / loop-until: judge, and rerun with the feedback until it passes."""
+        spec = policy.refine or {}
+        for round_no in range(1, spec.get("max_rounds", 3) + 1):
+            passed, feedback = await judge(node, str(result.get("output") or ""), spec)
+            with SessionLocal() as db:
+                add_execution_event(db, "node.reviewed", f"{node.get('name', key)} review {round_no}: "
+                                    f"{'passed' if passed else 'needs work'}" + (f" — {feedback[:200]}" if feedback else ""),
+                                    task_id=self.task.id, agent_id=self._agent_id(key),
+                                    level="info" if passed else "warning",
+                                    details={"node": key, "round": round_no, "passed": passed, "feedback": feedback[:1500]})
+                db.commit()
+            if passed or round_no == spec.get("max_rounds", 3):
+                if not passed:
+                    result = {**result, "unverified": [*(result.get("unverified") or []), f"review not passed: {feedback[:300]}"]}
+                return result
+            node["replan_note"] = (f"Your previous result was reviewed and fell short. Reviewer feedback: {feedback}\n"
+                                   f"Previous result:\n{str(result.get('output') or '')[:4000]}\nImprove it.")
+            self.set_state(key, "running", attempt=round_no + 1, model=model, reason="improving after review")
+            async with self.semaphore:
+                result = normalize_output(await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds))
+        return result
 
     # ------------------------------------------------------------- scheduler (Execution Lifecycle Manager)
     def _propagate_cancel(self, key: str, reason: str) -> None:

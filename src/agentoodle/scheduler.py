@@ -41,7 +41,8 @@ def poll_due_schedules() -> int:
     with SessionLocal.begin() as db:
         stmt = (
             select(AgentSchedule)
-            .where(AgentSchedule.enabled.is_(True), AgentSchedule.next_run_at <= now)
+            .where(AgentSchedule.enabled.is_(True), AgentSchedule.next_run_at <= now,
+                   AgentSchedule.cron_expression.not_in(("@continuous", "@after", "@manual")))
             .order_by(AgentSchedule.next_run_at.asc())
             .limit(50)
             .with_for_update(skip_locked=True)
@@ -104,6 +105,10 @@ def poll_due_schedules() -> int:
             schedule.last_run_at = now
             record_audit(db, "schedule.triggered", "schedule", str(schedule.id))
             created += 1
+    with SessionLocal.begin() as db:
+        from agentoodle.jobs.service import poll_event_driven
+
+        created += poll_event_driven(db)
     if created:
         logger.info("Enqueued %s scheduled task(s)", created)
     return created
