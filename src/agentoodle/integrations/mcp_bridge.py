@@ -5,7 +5,9 @@ computer-use sessions) can reuse the same server context across successive calls
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import re
 import sys
 import time
@@ -454,7 +456,16 @@ class MCPBridge:
 
         # Do not automatically replay tool calls after a transport failure: some
         # browser/desktop/file actions are not idempotent.
-        result = await session.call_tool(item["remote_name"], arguments)
+        # A reply that never comes (a lost response, a wedged helper) must not hang the job forever: after the time
+        # limit the agent gets a clear failure it can act on, and the next call opens a fresh connection.
+        limit = call_timeout(item["remote_name"])
+        try:
+            result = await asyncio.wait_for(session.call_tool(item["remote_name"], arguments), timeout=limit)
+        except asyncio.TimeoutError:
+            self._sessions.pop(server_name, None)  # reconnect next time; the old one may be wedged
+            return {"ok": False, "content": [], "images": [], "structured_content": None,
+                    "error": f"{public_name} did not answer within {int(limit)} s. The connection was reset; check the "
+                             "current state (for example take a screenshot or list windows) before trying again."}
         text_parts: list[str] = []
         images: list[dict[str, str]] = []
         for part in (result.content or []):
@@ -485,3 +496,11 @@ class MCPBridge:
 
 
 mcp_bridge = MCPBridge()
+
+def call_timeout(remote_name: str) -> float:
+    """Seconds one MCP tool call may take: MCP_CALL_TIMEOUT_SECONDS (default 180). Commands and long processes get
+    the terminal's own allowance plus a margin (TERMINAL_MAX_SECONDS, default 600)."""
+    base = float(os.environ.get("MCP_CALL_TIMEOUT_SECONDS", "180") or 180)
+    if any(w in remote_name for w in ("run_command", "start_process", "run_script", "install")):
+        return max(base, float(os.environ.get("TERMINAL_MAX_SECONDS", "600") or 600) + 60)
+    return base

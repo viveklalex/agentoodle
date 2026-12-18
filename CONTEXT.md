@@ -373,6 +373,11 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   `mcp__cua__browser_get_page_heading`) and the job stopped as "needs configuration". Now a made-up name from a
   CONNECTED provider becomes that provider's closest real tool (embeddings, else word overlap) or is dropped; only a
   provider that is not connected at all blocks the job (`substitute_tool` in prompt_planner.py).
+- Third blocker: a job's `mcp__cua__list_apps` call never returned (the same call made directly takes 14 s; list_windows
+  1 s) and the job hung with no limit. `integrations/mcp_bridge.py` now limits each MCP call
+  (MCP_CALL_TIMEOUT_SECONDS, default 180; commands/installs get TERMINAL_MAX_SECONDS + 60). On timeout the agent gets
+  a clear failure telling it to check the current state, and the session is dropped so the next call reconnects.
+  Tests: `tests/test_mcp_call_timeout.py`.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 
