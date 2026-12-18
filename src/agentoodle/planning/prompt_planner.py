@@ -1012,7 +1012,8 @@ NEEDS = {
                           "doing it now, once, is not this",
     "send_chat_message": "the person wants a NEW text message to go OUT through a connected chat app (Telegram, Slack, "
                          "Discord…): send, post, reply, or tell someone or a bot something there. Reading, searching, "
-                         "listing or summarising messages that are already there is NOT this",
+                         "listing or summarising messages that are already there is NOT this, and neither is 'tell me' / 'report' / "
+                         "'let me know': answering the person who asked is the job's normal result",
     "send_file_to_chat": "send an existing FILE, image or screenshot through a connected chat app (a plain text message "
                          "is 'send_chat_message', not this)",
 }
