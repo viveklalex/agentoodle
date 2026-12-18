@@ -215,6 +215,13 @@ def _run(db: Session, p: OverseerProposal) -> dict[str, Any]:
     if a == "notify_owner":
         title = prm.get("title") or "Overseer"
         text = prm.get("message") or prm.get("text") or p.reason
+        # Never spam the owner: the same message already sent in the last 6 hours is not sent again.
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        norm = " ".join(str(text).lower().split())[:400]
+        if any(" ".join((m.text or "").lower().split())[:400] == norm
+               for m in db.scalars(select(OverseerMessage).where(OverseerMessage.role == "overseer",
+                                                                 OverseerMessage.created_at > _dt.now(_tz.utc) - _td(hours=6)))):
+            return {"summary": "Not sent: the owner already got this message in the last 6 hours.", "skipped": True}
         from agentoodle.services.execution_events import add_execution_event
         qm = OverseerMessage(thread=prm.get("thread") or "overseer-initiated", role="overseer", text=text, initiated=True,
                              refs={"proposal": str(p.id), "correlation_id": p.correlation_id,

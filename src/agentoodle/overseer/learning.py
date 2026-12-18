@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -156,6 +157,8 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
         steps, pitfalls, revisions = _steps(db, t.id)
         ok = task_succeeded(t)
         _judge_hints(db, t, ok)
+        if not ok:
+            await reflect(db, t, kind, steps, pitfalls)
         secs = ((_aware(t.finished_at) - _aware(t.started_at)).total_seconds() if t.started_at and t.finished_at else 0.0)
         for aid in t.agent_ids or []:
             try:
@@ -192,6 +195,46 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
         cur.position = last.isoformat()
     db.commit()
     return {"learned": learned, "new_procedures": procs}
+
+
+async def reflect(db: Session, t: Task, kind: str, steps: list[dict[str, Any]], pitfalls: list[Any]) -> str | None:
+    """Turn a failure into a lesson (self-improvement through memory, not retraining): why it failed and what to do
+    differently next time. Stored in shared memory under the task kind, so similar jobs see it in their context;
+    the same kind's lesson is rewritten as more failures teach more."""
+    import os
+    if os.environ.get("REFLECT_ON_FAILURE", "on").lower() in {"0", "off", "false"}:
+        return None
+    from agentoodle.llm.ollama import OllamaClient
+    from agentoodle.memory.manager import memory_manager
+
+    result = t.result if isinstance(t.result, dict) else {}
+    label = f"Lesson: {kind}"[:240]
+    from agentoodle.models import MemoryNode
+    old = db.scalar(select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == "lesson",
+                                             MemoryNode.label == label))
+    prior = ((old.content or {}).get("lesson") if old else "") or ""
+    evidence = json.dumps({"request": (t.prompt or "")[:800], "error": str(t.error or result.get("error") or "")[:800],
+                           "outcome": (result.get("execution") or {}).get("outcome"),
+                           "steps": [{"tool": s.get("tool"), "ok": s.get("ok")} for s in steps][:25],
+                           "pitfalls": [str(p)[:200] for p in pitfalls][:8]}, ensure_ascii=False)
+    try:
+        msg = await OllamaClient().chat([
+            {"role": "system", "content": "You improve an agent platform by learning from its failed jobs. From the "
+                                          "evidence, write at most 5 short, general, reusable rules (no names, no "
+                                          "secrets, nothing specific to this one request) that would make the next "
+                                          "job of this kind succeed. Merge with the earlier lesson, keeping what is "
+                                          "still right. Plain text, one rule per line."},
+            {"role": "user", "content": f"Kind of task: {kind}\nEarlier lesson:\n{prior or '(none)'}\n\nFailed job:\n{evidence}"}],
+            temperature=0.1, max_tokens=500)
+        lesson = re.sub(r"<think>.*?</think>", "", msg.get("content") or "", flags=re.S).strip()[:1500]
+    except Exception:  # noqa: BLE001 - learning never breaks the platform
+        return None
+    if not lesson:
+        return None
+    memory_manager.remember_shared(db, label, {"kind": kind, "lesson": lesson, "from_task": str(t.id),
+                                               "failures_seen": int(((old.content or {}).get("failures_seen") or 0) if old else 0) + 1},
+                                   node_type="lesson", provenance={"source": "overseer.learning.reflect"})
+    return lesson
 
 
 def hints_for(db: Session, prompt: str, min_sim: float = 0.62, task_id: str | None = None) -> str:
