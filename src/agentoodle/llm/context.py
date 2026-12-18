@@ -9,17 +9,25 @@ failure). This keeps, in order of priority:
 """
 from __future__ import annotations
 
+import json
+import os
 from typing import Any
 
 CHARS_PER_TOKEN = 3.2
 
 
+def char_cap() -> int:
+    """The model gateway's prompt limit (INFER_MAX_PROMPT_CHARS, counted as JSON), with a margin."""
+    return int(int(os.environ.get("INFER_MAX_PROMPT_CHARS", "60000") or 60000) * 0.95)
+
+
 def _size(m: dict[str, Any]) -> int:
-    return len(str(m.get("content") or "")) + 40 * len(m.get("tool_calls") or []) + 20
+    # Counted the way the gateway counts it (JSON-escaped), so quotes, newlines and non-ASCII text are not undercounted.
+    return len(json.dumps(str(m.get("content") or ""))) + 40 * len(m.get("tool_calls") or []) + 20
 
 
 def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1024) -> list[dict[str, Any]]:
-    budget = int(max(1024, max_tokens - reserve_tokens) * CHARS_PER_TOKEN)
+    budget = min(int(max(1024, max_tokens - reserve_tokens) * CHARS_PER_TOKEN), char_cap())
     if sum(_size(m) for m in messages) <= budget:
         return messages
     first_user = next((i for i, m in enumerate(messages) if m.get("role") == "user"), None)
@@ -62,7 +70,15 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
         out.insert(min(at, len(out)), {"role": "user", "content": f"[Work so far, condensed ({dropped} earlier messages) so "
                                                                       "this job can keep going without limit. The original "
                                                                       f"instruction above still applies.]\n{gist}"[:min(1500, budget // 6)]})
-    # 3) last resort: shorten the pinned instruction's MIDDLE. Its start (what it is) and its end (often the actual
+    # 3) recent turns too (a few huge tool results, e.g. a full app list): middle-cut the largest non-pinned ones
+    for i in sorted((i for i in range(len(out)) if i not in pinned), key=lambda i: -_size(out[i])):
+        over = sum(_size(x) for x in out) - budget
+        if over <= 0:
+            break
+        c = str(out[i].get("content") or "")
+        if len(c) > 1200:
+            out[i]["content"] = shorten_middle(c, max(1000, len(c) - over - 200))
+    # 4) last resort: shorten the pinned instruction's MIDDLE. Its start (what it is) and its end (often the actual
     #    request, after long reference material) both stay: cutting the end made a planner plan its own example.
     if sum(_size(x) for x in out) > budget and first_user is not None:
         fu = out[min(first_user, len(out) - 1)]

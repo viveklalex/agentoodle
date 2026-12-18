@@ -378,6 +378,15 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   (MCP_CALL_TIMEOUT_SECONDS, default 180; commands/installs get TERMINAL_MAX_SECONDS + 60). On timeout the agent gets
   a clear failure telling it to check the current state, and the session is dropped so the next call reconnects.
   Tests: `tests/test_mcp_call_timeout.py`.
+- Fourth round (same desktop test, task bfc119b7):
+  - HTTP 413 "prompt larger than 60000 characters": fit() counted raw text against a token budget and never shortened
+    the last 4 turns (two huge list_apps results). Now it counts like the gateway (JSON-escaped), caps at
+    INFER_MAX_PROMPT_CHARS x 0.95, and middle-cuts the largest recent tool results when needed.
+  - The Notepad step had NO tools: the desktop kit went to one agent only, and a "coordinator"-labelled parent loses its
+    tools. Now every desktop worker step (or a worker with no tools in a desktop job) gets the kit; a root that has its
+    own tools and children is demoted to a step under a real Job Leader; only a tool-less coordinator can lead.
+  - Order: steps that drive the one screen run one after another in plan order; a reporter waits for its sibling steps
+    (`_order_shared_resources`). Tests: `tests/test_job_structure_order.py`.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 

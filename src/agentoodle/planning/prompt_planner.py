@@ -178,10 +178,24 @@ class PromptPlanner:
                 child.requested_tools = list(dict.fromkeys([*child.requested_tools, *leaders[0].requested_tools]))
                 plan.agents = [child]
         roots = [agent for agent in plan.agents if not agent.parent_key]
-        single_worker_root = (len(roots) == 1 and roots[0].role != "coordinator" and roots[0].requested_tools
+        # A root that has its own tools AND sub-agents is a worker, whatever its label: a parent runs after its
+        # children, so its own step (often the FIRST step of the request) would run last. It becomes an assistant.
+        single_worker_root = (len(roots) == 1 and roots[0].requested_tools
                               and any(agent.parent_key == roots[0].key for agent in plan.agents))
+        if single_worker_root:
+            former_children = {a.key for a in plan.agents if a.parent_key == roots[0].key}
+            roots[0].depends_on = [d for d in roots[0].depends_on if d not in former_children]
+            if roots[0].role == "coordinator":
+                roots[0].role = "specialist"
+            for agent in plan.agents:
+                if agent.parent_key == roots[0].key:
+                    agent.parent_key = None
+            roots = [agent for agent in plan.agents if not agent.parent_key]
+            single_worker_root = False
         if len(roots) > 1 or single_worker_root:
-            leader = None if single_worker_root else next((agent for agent in roots if agent.role == "coordinator"), None)
+            # Only a coordinator with no tools of its own can lead: one with tools has its own step to do first.
+            leader = None if single_worker_root else next((agent for agent in roots if agent.role == "coordinator"
+                                                            and not agent.requested_tools), None)
             if leader is None:
                 key = "job_leader"
                 while key in {agent.key for agent in plan.agents}:
@@ -215,9 +229,28 @@ class PromptPlanner:
             if len(ancestors) + 1 > max_depth:
                 # ancestors[-1] is the root; keep the deepest allowed ancestor as the new parent.
                 agent.parent_key = ancestors[len(ancestors) - (max_depth - 1)]
+        self._order_shared_resources(plan)
         limit = max_agents or self.settings.max_planned_agents
         if len(plan.agents) > limit:
             raise ValueError(f"The plan exceeds the agent limit ({limit})")
+
+    # Tools that drive the ONE screen, keyboard and mouse: two agents using them at once would fight over the desktop.
+    _SCREEN_PREFIXES = ("mcp__cua__", "mcp__computer__")
+
+    def _order_shared_resources(self, plan: "PromptPlan") -> None:
+        """Agents that drive the screen run one after another in plan order (resource-aware, not a fixed cap), and a
+        reporter waits for its sibling workers so it reports what actually happened."""
+        parents = {a.parent_key for a in plan.agents if a.parent_key}
+        workers = [a for a in plan.agents if a.key not in parents]  # a leader is one that HAS assistants, not a label
+        screen = [a for a in workers if any(t.startswith(self._SCREEN_PREFIXES) for t in a.requested_tools)]
+        for before, after in zip(screen, screen[1:]):
+            if before.key not in after.depends_on and after.key not in before.depends_on:
+                after.depends_on.append(before.key)
+        for rep in [a for a in plan.agents if a.role in {"reporter", "aggregator"}]:
+            for sib in workers:
+                if (sib.key != rep.key and sib.parent_key == rep.parent_key and sib.role not in {"reporter", "aggregator"}
+                        and rep.key not in sib.depends_on and sib.key not in rep.depends_on):
+                    rep.depends_on.append(sib.key)
 
     # Browser tools that act on a page (forms, uploads, code) need a clear user request.
     _INTERACTIVE_BROWSER = {"browser_fill_form", "browser_file_upload", "browser_run_code_unsafe", "browser_evaluate",
@@ -761,13 +794,22 @@ Rules:
                 wanted += kit[provider]["shot"]
             other = "mcp__computer__" if provider == "cua" else "mcp__cua__"
             risky = {prefix + t for t in kit[provider]["hands"]}
-            doer = next((a for a in plan.agents if any(t.startswith(("mcp__cua__", "mcp__computer__")) for t in a.requested_tools)),
-                        next((a for a in plan.agents if a.role != "coordinator"), plan.agents[0]))
+            # Every desktop STEP gets the kit, not only the first: a plan with "open Notepad" and "open the browser" as
+            # two steps left the second with no tools at all. A worker with no tools in a desktop job is such a step;
+            # reporters and validators only read hand-offs. (A leader is one that HAS assistants, not a label.)
+            parents = {a.parent_key for a in plan.agents if a.parent_key}
+            desk = lambda a: any(t.startswith(("mcp__cua__", "mcp__computer__")) for t in a.requested_tools)  # noqa: E731
+            doers = [a for a in plan.agents if a.key not in parents
+                     and (desk(a) or (not a.requested_tools and a.role not in {"reporter", "aggregator", "validator"}))]
+            if not doers:
+                doers = [next((a for a in plan.agents if a.role != "coordinator"), plan.agents[0])]
             for agent in plan.agents:
                 # One desktop provider per job, and least privilege: no clicking/typing unless the request asks for it.
                 agent.requested_tools = [t for t in agent.requested_tools if not t.startswith(other)
                                          and (hands_on or t not in risky)]
-            doer.requested_tools = list(dict.fromkeys([*doer.requested_tools, *[prefix + w for w in wanted if prefix + w in tool_names]]))
+            for doer in doers:
+                doer.requested_tools = list(dict.fromkeys([*doer.requested_tools, *[prefix + w for w in wanted if prefix + w in tool_names]]))
+            self._order_shared_resources(plan)  # the steps that now drive the screen run one after another
         terminal_intent = want("terminal", False) if needs is not None else any(w in prompt_lower for w in (
             "terminal", "command line", "powershell", "cmd ", "shell", "run the command", "run command", "pip install",
             "npm ", "git ", "install the package", "install package", "run the script", "execute"))

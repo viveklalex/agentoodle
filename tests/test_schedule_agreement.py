@@ -51,3 +51,19 @@ def test_made_up_tool_of_connected_provider_does_not_block():
     assert substitute_tool("mcp__cua__browser_get_page_heading", catalog, names) == "mcp__cua__browser_get_text"
     assert substitute_tool("mcp__cua__fly_to_moon", catalog, names) == ""            # dropped, not blocking
     assert substitute_tool("mcp__gmail__send", catalog, names) == "mcp__gmail__send"  # provider missing: still reported
+
+
+def test_fit_respects_gateway_char_cap_even_for_recent_tool_results(monkeypatch):
+    """A job died with HTTP 413 'prompt larger than 60000 characters': the last turns held huge tool results."""
+    import json as _json
+
+    from agentoodle.llm.context import fit
+
+    monkeypatch.setenv("INFER_MAX_PROMPT_CHARS", "60000")
+    big = _json.dumps([{"app": f"App {i}", "path": f"C:\\\\Program Files\\\\App{i}\\\\app.exe"} for i in range(1500)])
+    msgs = [{"role": "system", "content": "agent"}, {"role": "user", "content": "Open Notepad"},
+            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "list_apps"}}]},
+            {"role": "tool", "content": big}, {"role": "tool", "content": big}]
+    out = fit(msgs, max_tokens=65536)
+    assert sum(len(_json.dumps(m.get("content") or "")) for m in out) <= 60000
+    assert out[1]["content"] == "Open Notepad"
