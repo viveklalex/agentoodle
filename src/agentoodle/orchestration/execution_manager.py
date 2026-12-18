@@ -369,6 +369,17 @@ class AgentExecutionManager:
             db.add(row)
         return row
 
+    def _stop_reason(self) -> str:
+        """Why this job was stopped, attributed honestly (the person, or the Overseer with its reason)."""
+        from agentoodle.models import Task
+        from agentoodle.orchestration.engine import stop_reason
+
+        try:
+            with SessionLocal() as db:
+                return "cancelled: " + stop_reason(db.scalar(select(Task.error).where(Task.id == self.task.id)))
+        except Exception:  # noqa: BLE001
+            return "cancelled"
+
     def set_state(self, key: str, state: str, *, reason: str = "", attempt: int | None = None, error: str | None = None,
                   error_class: str | None = None, output: dict[str, Any] | None = None, model: str | None = None,
                   level: str = "info", log: bool = True) -> None:
@@ -570,7 +581,7 @@ class AgentExecutionManager:
                                   if key in self.unconfirmed else {}))
                 return
             except asyncio.CancelledError:
-                self.set_state(key, "cancelled", reason="cancelled by user", error_class="cancelled", level="warning")
+                self.set_state(key, "cancelled", reason=self._stop_reason(), error_class="cancelled", level="warning")
                 raise
             except Exception as exc:  # noqa: BLE001 — every failure is classified, logged and contained here
                 from agentoodle.orchestration.engine import WorkflowCancelled
@@ -710,8 +721,8 @@ class AgentExecutionManager:
                 if key in self.running:
                     self.running[key].cancel()
                 else:
-                    self.set_state(key, "cancelled", reason="cancelled by user", error_class="cancelled", level="warning")
-                self._propagate_cancel(key, "cancelled by user")
+                    self.set_state(key, "cancelled", reason=self._stop_reason(), error_class="cancelled", level="warning")
+                self._propagate_cancel(key, self._stop_reason())
 
             progressed = True
             while progressed:
@@ -746,8 +757,8 @@ class AgentExecutionManager:
                     finished.result()
                 except asyncio.CancelledError:
                     if self.states.get(key) not in TERMINAL:
-                        self.set_state(key, "cancelled", reason="cancelled by user", error_class="cancelled", level="warning")
-                    self._propagate_cancel(key, "cancelled by user")
+                        self.set_state(key, "cancelled", reason=self._stop_reason(), error_class="cancelled", level="warning")
+                    self._propagate_cancel(key, self._stop_reason())
                 except Exception as exc:  # WorkflowCancelled from inside an agent
                     from agentoodle.orchestration.engine import WorkflowCancelled
 

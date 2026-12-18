@@ -48,3 +48,11 @@ def test_every_part_refused_means_blocked():
     assert critic.refused_parts(refused) == ["open Notepad", "type the line"]
     mixed = {"verdict": "pass", "parts": [{"part": "a", "status": "done"}, {"part": "b", "status": "cannot_be_done"}]}
     assert critic.refused_parts(mixed) == [] and critic.refused_parts({"parts": []}) == []
+
+
+def test_a_job_stopped_by_the_overseer_is_never_shown_as_the_person_stopping_it():
+    from agentoodle.orchestration.engine import stop_reason
+
+    assert stop_reason("merged into 3eb0e41c by overseer").startswith("stopped by the Overseer")
+    assert stop_reason("paused by overseer").startswith("stopped by the Overseer")
+    assert stop_reason(None) == "stopped by user"

@@ -46,6 +46,14 @@ class WorkflowError(RuntimeError):
     pass
 
 
+def stop_reason(error: str | None) -> str:
+    """Who stopped a job, honestly: the Overseer's own reason (a merge, a pause) is never shown as the person's."""
+    why = str(error or "").strip()
+    if why and ("overseer" in why.lower() or why.startswith("merged into")):
+        return f"stopped by the Overseer ({why[:200]})"
+    return "stopped by user"
+
+
 class WorkflowCancelled(WorkflowError):
     pass
 
@@ -80,9 +88,10 @@ class Orchestrator:
     def _check_cancel_requested(task_id: UUID, agent_id: UUID | None = None) -> None:
         with SessionLocal() as check_db:
             status = check_db.scalar(select(Task.status).where(Task.id == task_id))
+            why = check_db.scalar(select(Task.error).where(Task.id == task_id))
             agent_status = check_db.scalar(select(Agent.status).where(Agent.id == agent_id)) if agent_id else "active"
         if status in {"cancel_requested", "cancelled"}:
-            raise WorkflowCancelled("Workflow stop requested by user")
+            raise WorkflowCancelled(stop_reason(why))
         if agent_id and agent_status != "active":
             raise WorkflowCancelled(f"Agent {agent_id} was stopped or deleted")
 
@@ -201,7 +210,7 @@ class Orchestrator:
             instances = list(db.scalars(select(AgentInstance).where(AgentInstance.task_id == task.id)))
             for instance in instances:
                 if instance.state not in {"terminated", "archived"}:
-                    lifecycle_manager.transition(db, instance, "terminated", "Workflow stopped by user")
+                    lifecycle_manager.transition(db, instance, "terminated", f"Workflow {exc}")
             task.status = "cancelled"
             task.finished_at = datetime.now(timezone.utc)
             task.error = str(exc)

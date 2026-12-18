@@ -437,6 +437,10 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   every action the platform CONFIRMED, the judge checks the step goal at once and the step finishes when it is
   met (the model then gets one turn to write the report, so answers such as a page heading are kept); typing text
   that was already confirmed is refused instead of repeated.
+- Runs 6-7 were cancelled by the Overseer's duplicate_work playbook (merge_tasks kept an older identical job that a
+  test script had started), but the job log said "cancelled by user / Workflow stopped by user". Trust fix: the
+  stop reason is attributed honestly (engine.stop_reason: "stopped by the Overseer (merged into ...)" vs "stopped
+  by user"), and the Overseer's reason is no longer overwritten when the job stops.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 
