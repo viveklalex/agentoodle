@@ -394,6 +394,14 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   daily reminder as long_running_process (even with the clarified needs definition).
   DECISION (owner, 2026-12-18): the 4B is the default. .env: LLAMACPP_MODEL_PATH -> Qwen3-4B-Q4_K_M.gguf,
   OLLAMA_MODEL=qwen3:4b. The 8B file stays on disk; switch back by restoring those two lines.
+- Desktop+browser test on the 4B (job 41f3f720, 2026-12-18): plan correct (Notepad step, then browser step, each
+  with desktop tools). Failures found: the model invented ids (window_id=12345, session "browser_session_123") and
+  the failure nudge showed "last error: None" because the tool put its reason in `content`. Fixes (general, no app
+  knowledge): orchestration/grounding.py refuses a numeric id argument (pid/*_id/handle) that appears in no earlier
+  result or the request, before the call, and says how to get the real one; failure reasons are read from
+  `content` when `error` is empty. The planner no longer guesses needs from word lists: an unanswered needs
+  judgement is asked once more, and if still unanswered nothing is added (the planning model's own tools stand).
+  The job then asked the owner to approve installing Chromium (capability_install) - left for the owner.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 

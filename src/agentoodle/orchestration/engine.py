@@ -552,7 +552,12 @@ class Orchestrator:
                                                f"({owner_blocked}). Installing or creating tools to get around it is not "
                                                "allowed. Report that it is blocked."}
                         else:
-                            result = await tool_gateway.execute(db, agent, str(tool_name), arguments, task_id=task.id)
+                            from agentoodle.orchestration.grounding import refusal, ungrounded_ids
+
+                            seen = [str(m.get("content") or "") for m in messages if m.get("role") in {"tool", "user", "system"}]
+                            bad = ungrounded_ids(arguments if isinstance(arguments, dict) else {}, seen)
+                            result = (refusal(str(tool_name), bad) if bad else
+                                      await tool_gateway.execute(db, agent, str(tool_name), arguments, task_id=task.id))
                         if isinstance(result, dict) and result.get("blocked_by") in {"overseer", "owner"} and not owner_blocked:
                             owner_blocked = str(result.get("error") or "")[:160]
                         tool_ok = not (isinstance(result, dict) and result.get("ok") is False)
@@ -582,7 +587,9 @@ class Orchestrator:
                                         f"{' — ' + review.reason if review.reason else ''}. Describe the results for these arguments.]\n" + tool_content)
                     messages.append({"role": "tool", "tool_name": str(tool_name), "content": tool_content})
                     if not tool_ok:
-                        failures.setdefault(str(tool_name), []).append(str((result or {}).get("error") if isinstance(result, dict) else result)[:200])
+                        from agentoodle.orchestration.grounding import error_text
+
+                        failures.setdefault(str(tool_name), []).append(error_text(result)[:200])
                         nudge = _repeated_failure_nudge(str(tool_name), failures[str(tool_name)], tool_specs)
                         if nudge:
                             if len(failures[str(tool_name)]) >= 3:

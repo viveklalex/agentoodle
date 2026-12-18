@@ -516,8 +516,8 @@ class PromptPlanner:
 
     async def judge_needs(self, prompt: str, apps: list[str] | None = None) -> dict[str, Any] | None:
         """What this request needs, judged by the model (true/false per need, plus which connected apps it is about).
-        Tools are granted from these judgements; the person still approves every tool. None when the model is
-        unavailable — only then do the word lists act as a fallback."""
+        Tools are granted from these judgements; the person still approves every tool. None when the model could not
+        answer twice; the planner then adds nothing on its own (no guessing from words) and keeps the model's plan."""
         from agentoodle.llm.decider import configured_decision_model
 
         questions = "\n".join(f"- {k}: {v}" for k, v in NEEDS.items())
@@ -528,22 +528,24 @@ class PromptPlanner:
             schema["required"].append("apps")
             questions += ("\n- apps: the connected apps (from this list only: " + ", ".join(apps) + ") whose messages or data "
                           "the request is about or must act through; [] when none")
-        try:
-            r = await self.ollama.chat(
-                [{"role": "system", "content": "Decide what a request to a computer agent needs. Answer each question with "
-                                               "true or false, judging the request's meaning (not its words). Only what "
-                                               "the request actually needs; thinking or writing an answer needs nothing.\n"
-                                               + questions},
-                 {"role": "user", "content": prompt[:3000]}],
-                model=configured_decision_model(), temperature=0.0, response_format=schema, max_tokens=500)
-            data = json.loads(r.get("content") or "{}")
+        for temperature in (0.0, 0.3):  # one retry: an unanswered judgement is asked again, never guessed from words
+            try:
+                r = await self.ollama.chat(
+                    [{"role": "system", "content": "Decide what a request to a computer agent needs. Answer each question with "
+                                                   "true or false, judging the request's meaning (not its words). Only what "
+                                                   "the request actually needs; thinking or writing an answer needs nothing.\n"
+                                                   + questions},
+                     {"role": "user", "content": prompt[:3000]}],
+                    model=configured_decision_model(), temperature=temperature, response_format=schema, max_tokens=500)
+                data = json.loads(r.get("content") or "{}")
+            except Exception:  # noqa: BLE001
+                continue
             if not isinstance(data, dict) or sum(k in data for k in NEEDS) < len(NEEDS) // 2:
-                return None                     # the reply did not answer the questions: use the fallback
+                continue
             out: dict[str, Any] = {k: bool(data.get(k)) for k in NEEDS}
             out["_apps"] = [a for a in (data.get("apps") or []) if a in (apps or [])]
             return out
-        except Exception:  # noqa: BLE001
-            return None
+        return None
 
     async def plan(self, prompt: str, timezone_name: str | None = None, run_now: bool | None = None,
                    resource_context: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -719,7 +721,11 @@ Rules:
         self._merge_sequential_chain(plan)
         self._enforce_job_structure(plan)
         apps = sorted({name[5:].rsplit("__", 1)[0] for name in catalog_names if name.startswith("int__") and "__" in name[5:]})
-        needs = await self.judge_needs(prompt, apps)    # None only when the model could not answer
+        needs = await self.judge_needs(prompt, apps)
+        if needs is None:
+            # No word-list guessing: without the model's judgement nothing extra is added; the tools the planning model
+            # itself chose still stand, and the person approves tools as always.
+            needs = {**{k: False for k in NEEDS}, "_apps": [], "_unanswered": True}
         self._apply_tool_policy(plan, prompt, catalog_names, needs)
         # Deterministic guard for agent-managed workspace trackers. When the request
         # clearly requires creating/updating records in a managed dataset, ensure a
@@ -769,6 +775,8 @@ Rules:
                          "shot": ["screenshot"], "hands": ["click", "type_text", "press_keys", "scroll", "drag"]},
         }
         required_gaps = []
+        # The planning model asking for a browser tool that is not installed is itself the browser intent.
+        browser_intent = browser_intent or any(str(n).startswith("mcp__playwright__") for n in unavailable)
         if browser_intent and not has_browser:
             required_gaps.append("Playwright MCP is required for browser/web research but is not connected.")
         if desktop_intent and not has_desktop:
@@ -941,7 +949,7 @@ Rules:
                 plan.run_now = False
         if plan.schedule and not (plan.schedule.get("run_at") or plan.schedule.get("cron_expression")):
             plan.schedule = None
-        if plan.schedule and needs is not None:
+        if plan.schedule and needs is not None and not needs.get("_unanswered"):
             # Two independent judgements must agree before anything is deferred: the planner wrote a schedule, and
             # the needs judgement says the person asked for later/recurring (or a reminder). Otherwise the schedule is
             # an artefact (e.g. the prompt's example copied by a small model) and the work runs now.
