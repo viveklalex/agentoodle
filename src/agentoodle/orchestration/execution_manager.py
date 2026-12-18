@@ -347,6 +347,7 @@ class AgentExecutionManager:
         self.reasons: dict[str, str] = {}
         self.running: dict[str, asyncio.Task] = {}
         self.retryable_failure = False
+        self.unconfirmed: dict[str, list[str]] = {}   # finished with parts the independent check could not confirm
         self.dependents: dict[str, list[str]] = {k: [] for k in self.by_key}
         for key, policy in self.policies.items():
             for dep in policy.waits_for:
@@ -562,7 +563,11 @@ class AgentExecutionManager:
                                             details={"node": key, "route": result["route"], "options": list(branches)})
                         db.commit()
                 self.outputs[key] = result
-                self.set_state(key, "succeeded", attempt=attempt, output=result, model=result.get("model"))
+                if result.get("unverified"):
+                    self.unconfirmed[key] = [str(u) for u in result["unverified"]][:10]
+                self.set_state(key, "succeeded", attempt=attempt, output=result, model=result.get("model"),
+                               **({"reason": "finished, but not confirmed: " + "; ".join(self.unconfirmed[key])[:300]}
+                                  if key in self.unconfirmed else {}))
                 return
             except asyncio.CancelledError:
                 self.set_state(key, "cancelled", reason="cancelled by user", error_class="cancelled", level="warning")
@@ -589,6 +594,7 @@ class AgentExecutionManager:
         if best_unverified is not None:
             # Every retry failed, but an earlier answer exists: deliver it, with its "not confirmed" note, not nothing.
             self.outputs[key] = best_unverified
+            self.unconfirmed[key] = [str(u) for u in best_unverified.get("unverified") or []][:10] or ["not confirmed"]
             self.set_state(key, "succeeded", attempt=len(attempts_plan), output=best_unverified,
                            model=best_unverified.get("model"), reason="delivered with unconfirmed parts")
             return
@@ -641,8 +647,15 @@ class AgentExecutionManager:
                                 details={"node": key, "done": len(done), "failed": len(errors), "errors": errors[:20]})
             db.commit()
         out = {"output": combined, "tools_used": tools, "map": {"items": len(items), "done": len(done), "failed": len(errors)}}
+        # Each item's own check results carry up: unconfirmed parts stay unconfirmed, and if every item was refused
+        # by the owner the whole step was refused.
+        unverified = [str(u) for _, r in done for u in (r.get("unverified") or [])]
         if errors:
-            out["unverified"] = [f"{len(errors)} of {len(items)} items failed"]
+            unverified.insert(0, f"{len(errors)} of {len(items)} items failed")
+        if unverified:
+            out["unverified"] = unverified[:10]
+        if not errors and all(r.get("refused") for _, r in done):
+            out["refused"] = [str(p) for _, r in done for p in r["refused"]][:10]
         return out
 
     async def _refine(self, key, node, policy, result, trimmed, missing, model):
@@ -751,9 +764,11 @@ class AgentExecutionManager:
             counts[state] = counts.get(state, 0) + 1
         critical_bad = [k for k, p in self.policies.items() if p.critical and self.states.get(k) in NOT_OK]
         any_bad = [k for k, s in self.states.items() if s in NOT_OK]
-        outcome = "failed" if critical_bad else ("partial" if any_bad else "success")
+        # A step that finished without the check confirming it is not a full success: the job says so.
+        outcome = "failed" if critical_bad else ("partial" if any_bad or self.unconfirmed else "success")
         return {
             "outcome": outcome, "counts": counts, "critical_failed": critical_bad,
+            "unconfirmed": {k: v for k, v in self.unconfirmed.items()},
             "nodes": {k: {"state": s, "reason": self.reasons.get(k, ""), **({"error": self.errors[k]} if k in self.errors else {})}
                       for k, s in self.states.items()},
             "retryable": self.retryable_failure,

@@ -420,6 +420,11 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
      before older refusals, and a desktop-control refusal holds for its own job only.
   3. A step whose every part was refused passed the check (it reported honestly) and was marked "succeeded".
      Now critic.refused_parts -> the step ends "blocked" with the reason, and is not retried.
+- Run 3 (job 9a2df780): Notepad opened but nothing typed, yet the step showed "succeeded" and the job "success";
+  the browser step used invented text ids (tab_12345/target_12345) and called browser_prepare without a pid.
+  Fixes: a step the check could not confirm after its retries stays succeeded-with-output but is listed as
+  unconfirmed, and the job outcome is "partial"; fan-out (map) steps carry their items' unconfirmed/refused flags
+  up; grounding now also refuses text ids (tab_id, target_id) that no earlier result contains.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 

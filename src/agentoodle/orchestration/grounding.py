@@ -24,18 +24,24 @@ def _numeric(value: Any) -> str | None:
 
 
 def ungrounded_ids(arguments: dict[str, Any] | None, seen: list[str]) -> list[str]:
-    """Names of numeric id arguments whose value appears in none of the `seen` texts (earlier tool results, the
-    request and the instructions). 0 and 1 are allowed (common defaults such as a first screen or tab)."""
+    """Names of id arguments (pid, *_id, handle) whose value appears in none of the `seen` texts (earlier tool
+    results, the request and the instructions). Numbers and opaque text ids (tab_id, target_id) both count; 0 and 1
+    are allowed (common defaults such as a first screen or tab)."""
     out = []
     for key, value in (arguments or {}).items():
         if not _ID_KEY.search(str(key)):
             continue
         num = _numeric(value)
-        if num is None or num in {"0", "1"}:
+        if num is not None:
+            if num in {"0", "1"}:
+                continue
+            pattern = re.compile(rf"(?<!\d){re.escape(num)}(?!\d)")
+        elif isinstance(value, str) and 2 < len(value.strip()) <= 200 and " " not in value.strip():
+            pattern = re.compile(rf"(?<![\w-]){re.escape(value.strip())}(?![\w-])")
+        else:
             continue
-        pattern = re.compile(rf"(?<!\d){re.escape(num)}(?!\d)")
         if not any(pattern.search(text or "") for text in seen):
-            out.append(f"{key}={num}")
+            out.append(f"{key}={value}")
     return out
 
 

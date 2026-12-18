@@ -14,3 +14,10 @@ def test_error_text_reads_content_when_error_missing():
     r = {"ok": False, "content": ["Page text extraction failed: ElementFromHandle failed"], "error": None}
     assert "ElementFromHandle" in error_text(r)
     assert error_text({"ok": False, "error": "boom"}) == "boom"
+
+
+def test_text_ids_must_come_from_results():
+    seen = ['{"target_id": "B7F2A9", "tabs": [{"tab_id": "t-41"}]}']
+    assert ungrounded_ids({"target_id": "target_12345", "tab_id": "tab_12345"}, seen) == ["target_id=target_12345",
+                                                                                          "tab_id=tab_12345"]
+    assert ungrounded_ids({"target_id": "B7F2A9", "tab_id": "t-41", "session": "anything"}, seen) == []
