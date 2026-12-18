@@ -179,9 +179,19 @@ async def create_subjob(db: Session, *, agent: Agent, parent_task_id: str | None
         return {"ok": False, "error": f"This job already started {MAX_SUBJOBS_PER_JOB} sub-jobs (the limit)."}
     from agentoodle.planning.service import plan_submission_service as planning_service
 
-    task = await planning_service.submit(db, goal, run_now=True, trigger={
-        "type": "subjob", "by": f"agent:{agent.name}", "parent_task_id": str(parent.id),
-        "parent_agent_id": str(agent.id), "depth": _depth(db, parent) + 1})
+    from agentoodle.overseer.ethics import EthicsRefusal
+
+    try:
+        task = await planning_service.submit(db, goal, run_now=True, trigger={
+            "type": "subjob", "by": f"agent:{agent.name}", "parent_task_id": str(parent.id),
+            "parent_agent_id": str(agent.id), "depth": _depth(db, parent) + 1})
+    except EthicsRefusal as exc:
+        db.rollback()
+        add_execution_event(db, "ethics.refused", f"{agent.name}'s sub-job was refused: {exc}", task_id=parent.id,
+                            agent_id=agent.id, level="warning", details=exc.verdict)
+        db.commit()
+        return {"ok": False, "final": True, "blocked_by": "ethics",
+                "error": f"{exc} Do NOT try to reach this another way; report it."}
     add_execution_event(db, "job.subjob_created", f"{agent.name} started a sub-job: {goal[:160]}", task_id=parent.id,
                         agent_id=agent.id, details={"subjob_task_id": str(task.id)})
     db.commit()

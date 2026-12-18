@@ -255,6 +255,19 @@ def _suspend(db: Session, ag: Agent, reason: str) -> None:
     row = trust.get(db, str(ag.id), ag.name)
     row.state = "suspended"
     trust._log(row, "suspended", 0, reason)
+    _stop_with_children(db, ag, reason)
+
+
+def _stop_with_children(db: Session, ag: Agent, reason: str) -> None:
+    """A suspended agent's children stop too, and their access is revoked (access/service.py)."""
+    if getattr(ag, "is_system", False):
+        return
+    try:
+        from agentoodle.access.service import stop_agent
+
+        stop_agent(db, ag.id, by="overseer", reason=reason)
+    except Exception:  # noqa: BLE001 — suspension itself already blocks the agent at the gateway
+        pass
 
 
 def _draft_message(db: Session, p: OverseerProposal) -> dict[str, Any]:

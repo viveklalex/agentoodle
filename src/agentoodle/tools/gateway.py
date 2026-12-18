@@ -170,6 +170,7 @@ class ToolGateway:
             "request_tool": self._request_tool,
             "job_create": self._job_create,
             "job_status": self._job_status,
+            "agent_stop": self._agent_stop,
             "skill_search": self._skill_search,
             "skill_run": self._skill_run,
             "world_recall": self._world_recall,
@@ -296,6 +297,13 @@ class ToolGateway:
                 "parameters": {"type": "object", "properties": {
                     "goal": {"type": "string", "description": "complete, self-contained goal for the sub-job"}},
                     "required": ["goal"]}}},
+            "agent_stop": {"type": "function", "function": {
+                "name": "agent_stop",
+                "description": "Stop one of YOUR OWN child agents (or theirs) that is misbehaving, going outside its task "
+                               "or doing something unethical: it and its children are paused and lose all access. You "
+                               "cannot stop agents that are not below you. Say why.",
+                "parameters": {"type": "object", "properties": {
+                    "agent_name": {"type": "string"}, "reason": {"type": "string"}}, "required": ["agent_name", "reason"]}}},
             "job_status": {"type": "function", "function": {
                 "name": "job_status",
                 "description": "Status and, when finished, the result of a job you started with job_create.",
@@ -617,7 +625,7 @@ class ToolGateway:
             raise HTTPException(status_code=404, detail=f"Tool '{name}' is not registered")
         try:
             internal_args = dict(arguments)
-            if name.startswith(("ai_board_", "work_memory_")) or name in {"tool_create", "notify", "reminder", "skill_run", "job_create", "job_status"}:
+            if name.startswith(("ai_board_", "work_memory_")) or name in {"tool_create", "notify", "reminder", "skill_run", "job_create", "job_status", "agent_stop"}:
                 internal_args["_caller_agent_id"] = str(agent.id)
                 internal_args["_caller_task_id"] = str(task_id) if task_id else None
             return await handler(internal_args)
@@ -952,6 +960,35 @@ class ToolGateway:
             if agent is None:
                 return {"ok": False, "error": "Only an agent inside a job can start a sub-job."}
             return await create_subjob(db, agent=agent, parent_task_id=args.get("_caller_task_id"), goal=goal)
+
+    async def _agent_stop(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+
+        from sqlalchemy import select as _select
+
+        from agentoodle.access.service import stop_agent
+        from agentoodle.db import SessionLocal
+
+        with SessionLocal() as db:
+            caller = db.get(Agent, UUID(str(args.get("_caller_agent_id")))) if args.get("_caller_agent_id") else None
+            target = db.scalar(_select(Agent).where(Agent.name == str(args.get("agent_name") or "")))
+            if caller is None or target is None:
+                return {"ok": False, "error": "Unknown agent."}
+            cur, below = target, False
+            for _ in range(10):                      # only an ancestor (or the orchestrator) may stop an agent
+                if cur.parent_agent_id is None:
+                    break
+                if cur.parent_agent_id == caller.id:
+                    below = True
+                    break
+                cur = db.get(Agent, cur.parent_agent_id)
+                if cur is None:
+                    break
+            if not (below or caller.is_system):
+                return {"ok": False, "error": f"{target.name} is not one of your child agents; you cannot stop it."}
+            out = stop_agent(db, target.id, by=f"agent:{caller.name}", reason=str(args.get("reason") or ""))
+            db.commit()
+            return {"ok": True, **out}
 
     async def _job_status(self, args: dict[str, Any]) -> dict[str, Any]:
         from agentoodle.db import SessionLocal

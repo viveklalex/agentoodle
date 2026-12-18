@@ -547,4 +547,10 @@ async def _run_request(payload: ChatRequest, db: Session, board_override: bool |
         }
     except Exception as exc:
         db.rollback()
+        from agentoodle.overseer.ethics import EthicsRefusal
+
+        if isinstance(exc, EthicsRefusal):
+            return {"kind": "answer", "message": f"I won't do this: it conflicts with the platform's ethics rules "
+                                                 f"(rule {exc.verdict.get('rule')}). {exc.verdict.get('reason', '')}",
+                    "refused": exc.verdict}
         raise HTTPException(status_code=422, detail=f"Could not plan this request: {str(exc)[:700]}") from exc

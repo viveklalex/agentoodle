@@ -26,6 +26,16 @@ class PlanSubmissionService:
                      tool_scopes: dict[str, dict[str, Any]] | None = None,
                      trigger: dict[str, Any] | None = None, definition: dict[str, Any] | None = None,
                      schedule_override: dict[str, Any] | None = None) -> Task:
+        # Platform ethics boundary: reviewed before any agent exists (overseer/ethics.py). No plan can lower it.
+        import os as _os
+
+        from agentoodle.overseer.ethics import EthicsRefusal, review_goal
+
+        verdict = {"allowed": True, "checked": False, "reason": "disabled"}
+        if _os.environ.get("ETHICS_REVIEW", "on").lower() != "off":
+            verdict = await review_goal(prompt)
+            if not verdict["allowed"]:
+                raise EthicsRefusal(verdict)
         if definition is not None:
             from agentoodle.planning.prompt_planner import definition_to_plan
 
@@ -51,7 +61,7 @@ class PlanSubmissionService:
             status="planning",
             plan_json=plan,
             max_attempts=3,
-            trigger_json=trigger or {"type": "api"},
+            trigger_json={**(trigger or {"type": "api"}), "ethics": {"checked": verdict.get("checked"), "reason": verdict.get("reason", "")[:200]}},
         )
         db.add(task)
         db.flush()

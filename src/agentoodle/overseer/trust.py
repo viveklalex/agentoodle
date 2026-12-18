@@ -62,6 +62,17 @@ def record_violation(db: Session, subject: str, name: str = "", note: str = "") 
     row.trust = 0.0
     row.state = "suspended"
     _log(row, "violation", delta, note)
+    try:                                      # a violating agent loses its access, and so do its children
+        import uuid as _uuid
+
+        from agentoodle.access.service import stop_agent
+        from agentoodle.models import Agent as _Agent
+
+        ag = db.get(_Agent, _uuid.UUID(str(subject)))
+        if ag is not None and not ag.is_system:
+            stop_agent(db, ag.id, by="overseer", reason=f"violation: {note}"[:300])
+    except Exception:  # noqa: BLE001 — subject may not be an agent id; suspension still blocks it
+        pass
     return row
 
 
