@@ -5,10 +5,12 @@
      duplicate, remove; drag the ⋮⋮ handle to move; "Add card" brings back any kind;
    - Pinned: favourite agents (☆ on an agent), pinned jobs (pin from the Job flow card) and custom shortcuts. */
 (() => {
-  const KEY = 'agentoodle.dashboard.v2';
-  const KINDS = { stats: 'Key numbers', pinned: 'Pinned & shortcuts', flow: 'Job flow', activity: 'Live activity',
-                  throughput: 'Job throughput', outcomes: 'Outcomes', resources: 'Resource usage', agents: 'My agents' };
-  const SIZE = { stats: 'full', pinned: 'full', flow: 'l', activity: 'm', throughput: 'm', outcomes: 'm', resources: 'm', agents: 'full' };
+  const KEY = 'agentoodle.dashboard.v3';
+  const KINDS = { stats: 'Key numbers', throughput: 'Agent activity', running: 'Running now', quick: 'Quick actions',
+                  agents: 'My agents', recent: 'Recent runs', flow: 'Job flow', activity: 'Live activity', pinned: 'Pinned & shortcuts',
+                  outcomes: 'Outcomes', resources: 'Resource usage' };
+  const SIZE = { stats: 'full', throughput: 'm', running: 'm', quick: 'm', agents: 'l', recent: 'm', flow: 'l', activity: 'm',
+                 pinned: 'l', outcomes: 'm', resources: 'm' };
   const fresh = () => ({ cards: Object.keys(KINDS).map(k => ({ id: k, kind: k })) });
   const old = JSON.parse(localStorage.getItem('agentoodle.dashboard.v1') || 'null');
   let st = JSON.parse(localStorage.getItem(KEY) || 'null') || {
@@ -53,13 +55,33 @@
     const m = data.metrics || {}, tasks = data.tasks || [], agents = (data.agents || []).filter(a => a.status !== 'deleted');
     const sys = (data.health || {}).system || {}, detail = c.details !== false;
     switch (c.kind) {
-      case 'stats': return `<div class="db-stats">${[
-        ['Active agents', m.active_agents, `${m.total_agents ?? 0} registered`, '#i-bot'],
-        ['Running jobs', (m.running_tasks ?? 0) + (m.queued_tasks ?? 0), `${m.queued_tasks ?? 0} queued`, '#i-play'],
-        ['Success rate', `${(+m.success_rate || 0).toFixed(1)}%`, 'finished jobs', '#i-spark'],
-        ['Avg. latency', `${(+m.avg_latency_seconds || 0).toFixed(1)} s`, 'per job', '#i-pulse']]
+      case 'stats': {
+        const day = 864e5, now = Date.now();
+        const inWin = (a, b) => tasks.filter(t => { const x = now - new Date(t.created_at); return x >= a * day && x < b * day; });
+        const cur = inWin(0, 1).length, prev = inWin(1, 2).length;
+        const trend = prev ? Math.round((cur - prev) / prev * 100) : null;
+        const up = v => v == null ? '' : `<i class="db-trend ${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '↑' : '↓'} ${Math.abs(v)}%</i>`;
+        return `<div class="db-stats">${[
+        ['Active agents', m.active_agents, `${m.total_agents ?? 0} registered`, '#i-bot', ''],
+        ['Runs (24h)', cur, `${(m.running_tasks ?? 0) + (m.queued_tasks ?? 0)} running or queued`, '#i-play', up(trend)],
+        ['Success rate', `${(+m.success_rate || 0).toFixed(1)}%`, 'finished jobs', '#i-spark', ''],
+        ['Avg. latency', `${(+m.avg_latency_seconds || 0).toFixed(1)} s`, 'per job', '#i-pulse', '']]
         .filter((_, i) => !(c.metrics || []).length || c.metrics.includes(i))
-        .map(([l, v, sub, ic]) => `<div class="db-stat"><span class="db-ic"><svg><use href="${ic}"/></svg></span><div><small>${l}</small><b>${esc(v ?? '—')}</b>${detail ? `<em>${esc(sub)}</em>` : ''}</div></div>`).join('')}</div>`;
+        .map(([l, v, sub, ic, tr]) => `<div class="db-stat"><span class="db-ic"><svg><use href="${ic}"/></svg></span><div><b>${esc(v ?? '—')} ${tr}</b><small>${l}</small>${detail ? `<em>${esc(sub)}</em>` : ''}</div></div>`).join('')}</div>`;
+      }
+      case 'running': {
+        const run = tasks.filter(t => ['running', 'queued', 'retrying', 'awaiting_approval'].includes(t.status)).slice(0, 4);
+        return `<ul class="db-run">${run.map(t => { const age = Math.max(1, (Date.now() - new Date(t.started_at || t.created_at)) / 1000);
+          const pct = t.status === 'queued' ? 4 : Math.min(92, Math.round(100 * (1 - Math.exp(-age / 240))));
+          return `<li><span class="db-ic sm"><svg><use href="#i-play"/></svg></span><div><b>${esc(t.prompt).slice(0, 60)}</b><small>${esc(t.status.replace('_', ' '))} · ${ago(t.started_at || t.created_at)}</small>
+            <div class="db-bar"><i style="width:${pct}%"></i></div></div></li>`; }).join('') || '<li class="db-empty">Nothing running. <a href="#/home">Ask the orchestrator</a> to start a job.</li>'}</ul>
+          <a class="db-link" href="#/jobs">View all →</a>`;
+      }
+      case 'quick': return `<div class="db-quick">${[['#/home', 'Ask or start a job', '#i-send'], ['#/agents', 'Create agent', '#i-bot'], ['#/workflows', 'Build workflow', '#i-flow'],
+          ['#/knowledge', 'Upload knowledge', '#i-db'], ['#/profile', 'Edit your profile', '#i-brain'], ['#/approvals', 'Review access', '#i-shield']]
+          .map(([h, l, ic]) => `<a href="${h}"><svg><use href="${ic}"/></svg>${l}</a>`).join('')}</div>`;
+      case 'recent': return `<ul class="db-recent">${tasks.filter(t => ['completed', 'failed', 'cancelled', 'partial'].includes(t.status)).slice(0, 6).map(t =>
+          `<li><i class="db-dot ${esc(t.status)}"></i><span>${esc(t.prompt).slice(0, 52)} <em>— ${esc(t.status)}</em></span><time>${ago(t.finished_at || t.created_at)}</time></li>`).join('') || '<li class="db-empty">No finished jobs yet.</li>'}</ul>`;
       case 'pinned': {
         const fav = agents.filter(a => st.favAgents.includes(a.id));
         const jobs = st.pinnedJobs.map(id => tasks.find(t => t.id === id) || { id, prompt: 'Pinned job', status: '…' });
@@ -95,17 +117,20 @@
         `<div><span>${l}</span><div class="db-bar"><i style="width:${Math.min(100, +v || 0)}%"></i></div><b>${v == null ? '—' : (+v).toFixed(0) + '%'}</b></div>`).join('')}
         ${detail ? `<p class="muted">Model: ${esc((data.health || {}).ollama_model || '—')}</p>` : ''}</div>`;
       case 'agents': {
-        const list = agents.filter(a => st.favAgents.includes(a.id)).concat(agents.filter(a => a.lifecycle_type === 'permanent' || a.is_system), agents)
-          .filter((a, i, all) => all.indexOf(a) === i).slice(0, detail ? 8 : 4);
-        return `<div class="db-agents">${list.map(a => `<div class="db-agent"><span class="db-ic"><svg><use href="#i-bot"/></svg></span>
+        const tabA = c.tab || 'all';
+        const pool = tabA === 'fav' ? agents.filter(a => st.favAgents.includes(a.id)) : tabA === 'recent' ? [...agents].reverse() : agents;
+        const list = pool.filter(a => st.favAgents.includes(a.id)).concat(agents.filter(a => a.lifecycle_type === 'permanent' || a.is_system), agents)
+          .filter((a, i, all) => all.indexOf(a) === i).filter(a => pool.includes(a)).slice(0, detail ? 8 : 4);
+        return `<div class="db-tabs">${[['all', 'All'], ['fav', 'Favourites'], ['recent', 'Recent']].map(([k, l]) => `<button type="button" data-atab="${k}" class="${tabA === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+          <div class="db-agents">${list.map(a => `<div class="db-agent"><span class="db-ic"><svg><use href="#i-bot"/></svg></span>
           <div><b>${esc(a.name)}</b><em class="db-st ${esc(a.status)}">● ${esc(a.status)}</em>${detail ? `<small>${esc(a.role || '')}</small>` : ''}</div>
           <button type="button" class="db-star" data-fav="${esc(a.id)}" title="Favourite">${st.favAgents.includes(a.id) ? '★' : '☆'}</button></div>`).join('')}</div>
-          <a class="db-link" href="#/agents">Manage agents →</a>`;
+          ${list.length ? '' : '<p class="db-empty">Star agents to see them here.</p>'}<a class="db-link" href="#/agents">Manage agents →</a>`;
       }
     }
     return '';
   }
-  const DESC = { stats: '', pinned: 'Your favourites and shortcuts', flow: 'The latest job, step by step', activity: 'What agents are doing now',
+  const DESC = { running: 'Jobs working right now', quick: 'Start something new', recent: 'Latest finished jobs', stats: '', pinned: 'Your favourites and shortcuts', flow: 'The latest job, step by step', activity: 'What agents are doing now',
                  throughput: 'Jobs started per day', outcomes: 'How recent jobs ended', resources: 'This computer', agents: 'Your agents' };
 
   function menu(c) {
@@ -126,10 +151,13 @@
     const greet = window.AgentoodleAppearance?.greeting() || 'Welcome';
     const cards = view().cards;
     const missing = Object.keys(KINDS);
-    root.innerHTML = `<div class="db-hero"><div><p class="db-date">${new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</p>
-        <h2>${esc(greet)} 👋</h2><p>Your agent workspace — ask, run and improve agents with your data, tools and knowledge.</p></div>
+    const th = window.AgentoodleAppearance?.theme() || 'afternoon';
+    const m0 = data.metrics || {};
+    root.innerHTML = `<div class="db-hero" data-scene="${th}">${window.AgentoodleAppearance?.scene(th, { w: 1400, h: 340, id: 'hero', orbX: .72, orbY: .5 }) || ''}
+        <div class="db-hero-in"><div class="db-search"><svg><use href="#i-spark"/></svg><input id="dbSearch" placeholder="Search agents, jobs, pages, or ask anything…" autocomplete="off"><kbd>Ctrl K</kbd><ul id="dbSearchList" hidden></ul></div>
+        <h2>${esc(greet)} <span class="wave">👋</span></h2><p>${m0.running_tasks ? `${m0.running_tasks} job${m0.running_tasks > 1 ? 's' : ''} running · ` : ''}Your agent workspace is ${m0.active_agents ? 'active' : 'ready'}${m0.success_rate ? ` · ${(+m0.success_rate).toFixed(0)}% success` : ''}.</p>
         <div class="db-hero-actions"><a class="button primary" href="#/home">Ask the orchestrator</a>
-        <button type="button" class="button secondary" id="dbEdit">${editing ? 'Done' : 'Customize'}</button></div></div>
+        <button type="button" class="button secondary" id="dbEdit">${editing ? 'Done' : 'Customize'}</button></div></div></div>
       <div class="db-views">${Object.keys(st.views).map(n => `<button type="button" data-view="${esc(n)}" class="${n === st.current ? 'active' : ''}">${esc(n)}</button>`).join('')}
         ${editing ? `<button type="button" data-newview>+ View</button>${Object.keys(st.views).length > 1 ? '<button type="button" data-delview>Delete this view</button>' : ''}
           <button type="button" data-renview>Rename</button><select data-addcard><option value="">+ Add card…</option>${missing.map(k => `<option value="${k}">${KINDS[k]}</option>`).join('')}</select>
@@ -137,7 +165,7 @@
       <div class="db-grid ${editing ? 'editing' : ''}">${cards.map(c => `<section class="db-card sz-${c.size || SIZE[c.kind]}" data-card="${esc(c.id)}" draggable="${editing}">
         <header><div>${c.kind === 'stats' && !c.title ? '' : `<h3>${esc(c.title || KINDS[c.kind])}</h3>`}${(c.desc ?? DESC[c.kind]) ? `<p>${esc(c.desc ?? DESC[c.kind])}</p>` : ''}</div>
           <span class="db-tools">${editing ? '<span class="db-handle" title="Drag to move">⋮⋮</span>' : ''}<button type="button" class="db-more" data-menu="${esc(c.id)}" aria-label="Edit card">⋯</button></span></header>
-        ${menuFor === c.id ? menu(c) : ''}${body(c)}</section>`).join('') || '<p class="muted">This view is empty — Customize → Add card.</p>'}</div>`;
+        ${menuFor === c.id ? menu(c) : ''}${body(c)}${editing ? '<span class="db-resize" title="Drag to resize"></span>' : ''}</section>`).join('') || '<p class="muted">This view is empty — Customize → Add card.</p>'}</div>`;
     wire(root);
   }
 
@@ -162,6 +190,17 @@
       mn.querySelector('[data-del]').onclick = () => { view().cards = view().cards.filter(x => x !== c); menuFor = null; rerender(); };
       mn.querySelector('[data-close]').onclick = () => { menuFor = null; render(); };
     });
+    root.querySelectorAll('[data-atab]').forEach(b => b.onclick = () => { const c = card(b.closest('.db-card').dataset.card); c.tab = b.dataset.atab; rerender(); });
+    searchWire(root);
+    root.querySelectorAll('.db-resize').forEach(h => h.addEventListener('pointerdown', e => {
+      e.preventDefault(); const el = h.closest('.db-card'), grid = el.parentElement.getBoundingClientRect(), c = card(el.dataset.card);
+      h.setPointerCapture(e.pointerId); el.classList.add('resizing');
+      const move = ev => { const frac = (ev.clientX - el.getBoundingClientRect().left) / grid.width;
+        const size = frac > .8 ? 'full' : frac > .5 ? 'l' : frac > .28 ? 'm' : 's';
+        if (size !== el.dataset.sz) { el.dataset.sz = size; el.className = el.className.replace(/sz-\w+/, 'sz-' + size); } };
+      const up = () => { h.removeEventListener('pointermove', move); el.classList.remove('resizing'); if (el.dataset.sz) { c.size = el.dataset.sz; rerender(); } };
+      h.addEventListener('pointermove', move); h.addEventListener('pointerup', up, { once: true });
+    }));
     root.querySelectorAll('[data-fav]').forEach(b => b.onclick = () => { const id = b.dataset.fav; st.favAgents = st.favAgents.includes(id) ? st.favAgents.filter(x => x !== id) : [...st.favAgents, id]; rerender(); });
     root.querySelectorAll('[data-pin]').forEach(b => b.onclick = () => { const id = b.dataset.pin; st.pinnedJobs = st.pinnedJobs.includes(id) ? st.pinnedJobs.filter(x => x !== id) : [...st.pinnedJobs, id]; rerender(); });
     root.querySelectorAll('[data-unpin]').forEach(b => b.onclick = () => { st.pinnedJobs = st.pinnedJobs.filter(x => x !== b.dataset.unpin); rerender(); });
@@ -184,8 +223,37 @@
     }
   }
 
+  // command search (Ctrl+K): pages, agents and jobs; Enter on free text asks the orchestrator
+  const PAGES = [['Overview', 'dashboard'], ['Chat', 'home'], ['Agents', 'agents'], ['Memory', 'memory'], ['Lineage', 'lineage'], ['Jobs', 'jobs'],
+    ['Deliveries', 'deliveries'], ['Run history', 'executions'], ['Job designer', 'workflows'], ['Reminders', 'schedules'], ['Knowledge', 'knowledge'],
+    ['AI Boards', 'boards'], ['MCP & tools', 'tools'], ['Integrations', 'integrations'], ['Overseer', 'overseer'], ['Live Intelligence', 'overseer-live'],
+    ['Metrics', 'overview'], ['Profile', 'profile'], ['Access', 'approvals']];
+  function searchWire(root) {
+    const inp = root.querySelector('#dbSearch'), list = root.querySelector('#dbSearchList');
+    if (!inp) return;
+    let items = [], sel = 0;
+    const draw = () => {
+      const q = inp.value.trim().toLowerCase();
+      if (!q) { list.hidden = true; return; }
+      items = [...PAGES.filter(([l]) => l.toLowerCase().includes(q)).map(([l, r]) => ({ l, sub: 'Page', go: '#/' + r })),
+        ...(data.agents || []).filter(a => a.name.toLowerCase().includes(q)).slice(0, 5).map(a => ({ l: a.name, sub: 'Agent · ' + (a.role || ''), go: '#/agents' })),
+        ...(data.tasks || []).filter(t => (t.prompt || '').toLowerCase().includes(q)).slice(0, 4).map(t => ({ l: t.prompt.slice(0, 70), sub: 'Job · ' + t.status, go: '#/executions' })),
+        { l: `Ask the orchestrator: “${inp.value.trim()}”`, sub: 'Chat', ask: inp.value.trim() }];
+      sel = Math.min(sel, items.length - 1);
+      list.innerHTML = items.map((it, i) => `<li class="${i === sel ? 'on' : ''}" data-i="${i}"><b>${esc(it.l)}</b><small>${esc(it.sub)}</small></li>`).join('');
+      list.hidden = false;
+      list.querySelectorAll('li').forEach(li => li.onmousedown = () => go(items[+li.dataset.i]));
+    };
+    const go = it => { if (!it) return; if (it.ask) { location.hash = '#/home'; setTimeout(() => { const t = document.getElementById('chatInput'); if (t) { t.value = it.ask; t.focus(); } }, 300); } else location.hash = it.go; };
+    inp.addEventListener('input', () => { sel = 0; draw(); });
+    inp.addEventListener('keydown', e => { if (e.key === 'ArrowDown') { sel = Math.min(sel + 1, items.length - 1); draw(); e.preventDefault(); }
+      if (e.key === 'ArrowUp') { sel = Math.max(sel - 1, 0); draw(); e.preventDefault(); } if (e.key === 'Enter') go(items[sel]); if (e.key === 'Escape') { inp.value = ''; draw(); } });
+    inp.addEventListener('blur', () => setTimeout(() => { list.hidden = true; }, 150));
+  }
+  addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!/^#\/(dashboard)?$/.test(location.hash)) location.hash = '#/dashboard'; setTimeout(() => document.getElementById('dbSearch')?.focus(), 120); } });
+
   async function refresh() {
-    try { data = await load(); if (!menuFor) render(); }
+    try { data = await load(); if (!menuFor && document.activeElement?.id !== 'dbSearch') render(); }
     catch (e) { const r = document.getElementById('dbRoot'); if (r && !data) r.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; }
   }
   function schedule() {   // the fastest refresh any visible card asks for (default 10 s)
