@@ -311,3 +311,36 @@ svg.scene { width: 100% !important; height: 100% !important; display: block; }
 .jb-run > * { flex: none; }
 .jb-prompt { flex: 1 1 auto !important; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .db-run li > div { min-width: 0; } .db-card { overflow: hidden; } .db-card[data-card^="stats"], .db-hero { overflow: visible; } .db-hero { overflow: hidden; } .db-hero:has(#dbSearchList:not([hidden])) { overflow: visible; }
+
+/* ============================== clean neutral base (reference look) ==============================
+   White surfaces on a light neutral page; accent colour only for actions and active states.
+   The landscape lives in the Overview hero; the page backdrop is plain unless chosen in Appearance. */
+html[data-tone="light"] {
+  --bg: #f6f7f9;
+  --text: #111827; --text-2: #4b5563; --muted: #6b7280; --faint: #9ca3af;
+  --surface: #ffffff; --surface-2: #f9fafb; --surface-3: #ffffff; --glass-bg: #ffffff;
+  --border: #e8eaef; --border-2: #dde0e7; --hairline: transparent;
+  --shadow: 0 1px 2px rgba(16, 24, 40, calc(.04 * var(--shadow-k))), 0 1px 3px rgba(16, 24, 40, calc(.04 * var(--shadow-k)));
+  --shadow-lg: 0 12px 32px -12px rgba(16, 24, 40, calc(.16 * var(--shadow-k)));
+  --accent-soft: color-mix(in srgb, var(--accent) 8%, #fff);
+}
+html[data-tone="dark"] { --bg: #0d0f14; --surface: #151821; --surface-2: #1a1e29; --surface-3: #1d2130; --glass-bg: #12151c;
+  --border: #252a37; --border-2: #2e3443; --hairline: transparent; }
+html[data-bg="scene"]:not([data-ambient="immersive"]) #ambient { display: none; }   /* landscape only when 'Immersive' */
+.card, .panel, article.card, .db-card, #jbBody, #apRoot, .page > .panel, .widget, .db-stat, .chat-main, .chat-sidebar, .chat-sessions {
+  backdrop-filter: none !important; box-shadow: var(--shadow) !important; }
+.sidebar { background: var(--surface) !important; backdrop-filter: none; }
+.icon-button, .amb-btn, .subnav, .db-search { backdrop-filter: none; }
+.subnav { background: var(--surface) !important; }
+.subnav a.active, .nav a.active { background: var(--accent-soft) !important; color: var(--accent-ink) !important; box-shadow: none !important; }
+html[data-tone="dark"] .subnav a.active, html[data-tone="dark"] .nav a.active { color: #fff !important; }
+.nav a:hover { background: var(--surface-2) !important; }
+
+/* use the whole width; tighter rhythm */
+.content { max-width: none !important; padding: 6px 24px 32px !important; }
+.page { gap: 14px; }
+.msg, .chat-composer-box, .chat-composer-meta { max-width: 980px; }
+.card, .panel, article.card, .db-card, #jbBody, #apRoot { padding: 16px 18px !important; }
+.topbar { padding: 12px 24px 4px !important; }
+.db-hero { min-height: 200px; }
+.db-run li.db-empty, .db-recent li.db-empty { display: block; }
