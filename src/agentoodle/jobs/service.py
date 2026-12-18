@@ -98,19 +98,14 @@ def runner_for(db: Session, job: AgentSchedule) -> tuple[list[str], str]:
 
 
 def job_facts(db: Session, job: AgentSchedule) -> str:
-    """Live facts a job asks for (trigger_json.facts), added to each run so it works from evidence, not from memory."""
-    kinds = (job.trigger_json or {}).get("facts") or []
-    if "platform_review" not in kinds:
+    """Continuity for a repeating job: how its previous run ended, so this run builds on it instead of repeating it.
+    Same for every job; what is relevant beyond that (lessons, similar past work) is found by meaning at run time."""
+    last = _latest(db, str(job.id))
+    if last is None:
         return ""
-    from datetime import timedelta
-    since = _now() - timedelta(hours=24)
-    rows = list(db.scalars(select(Task).where(Task.created_at >= since, Task.status.in_(["failed", "partial", "cancelled"]))
-                           .order_by(Task.created_at.desc()).limit(40)))
-    done = db.scalar(select(func.count()).select_from(Task).where(Task.created_at >= since, Task.status == "completed")) or 0
-    lines = [f"- [{t.status}] {(t.prompt or '')[:90]!r} — {(t.error or '')[:160]}" for t in rows]
-    return ("\n\nFACTS FROM THE LAST 24 HOURS (use these; do not invent problems):\n"
-            f"completed jobs: {done}; failed/partial/cancelled: {len(rows)}\n" + ("\n".join(lines) or "- none") +
-            "\nGround every proposal in one of these facts (quote it), then use research only to find the fix.")
+    outcome = (last.error or (last.result or {}).get("final_output") or "")[:600]
+    return (f"\n\nPREVIOUS RUN OF THIS JOB ({last.status}, {last.finished_at or last.created_at}):\n{outcome}\n"
+            "Build on it: check what changed since then, and do not repeat what it already reported.")
 
 
 def enqueue(db: Session, job: AgentSchedule, *, reason: str, extra: dict | None = None, prompt_suffix: str = "") -> Task:
