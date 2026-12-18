@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux/macOS: start llama-server (shared model, parallel slots) + the priority-queue gateway on :8081.
+# Linux/macOS: start llama-server (shared model, parallel slots) + the priority-queue gateway on :18081.
 # Needs llama-server (brew install llama.cpp, or a release from github.com/ggml-org/llama.cpp) and a GGUF model.
 # .env: LLAMA_SERVER_EXE (default: llama-server on PATH), LLAMACPP_MODEL_PATH, LLAMACPP_MODEL_URL, LLAMACPP_HOME.
 set -euo pipefail
@@ -20,8 +20,8 @@ fi
 mkdir -p data/logs
 extra=(); "$server" --help 2>&1 | grep -q -- --no-kv-offload && extra+=(--no-kv-offload)
 nohup "$server" -m "$model" -ngl "$ngl" -np "$slots" -c $((slots * ctx_per_slot)) -b 512 -ub 128 \
-  --host 127.0.0.1 --port 8080 --jinja --metrics "${extra[@]}" > data/logs/llama-server.log 2>&1 &
-PYTHONPATH=src LLAMA_SERVER_URL=http://127.0.0.1:8080 INFER_MAX_ACTIVE="$slots" INFER_HOST=0.0.0.0 \
+  --host 127.0.0.1 --port 18080 --jinja --metrics "${extra[@]}" > data/logs/llama-server.log 2>&1 &
+PYTHONPATH=src LLAMA_SERVER_URL=http://127.0.0.1:18080 INFER_MAX_ACTIVE="$slots" INFER_HOST=0.0.0.0 \
   INFER_API_KEY="$(env_value INFER_API_KEY)" nohup python3 -m agentoodle.inference.gateway > data/logs/llm-gateway.log 2>&1 &
-for _ in $(seq 1 90); do curl -fsS -m 3 http://127.0.0.1:8081/status 2>/dev/null | grep -q '"upstream_ok":true' && break; sleep 2; done
-curl -fsS http://127.0.0.1:8081/status || true
+for _ in $(seq 1 90); do curl -fsS -m 3 http://127.0.0.1:18081/status 2>/dev/null | grep -q '"upstream_ok":true' && break; sleep 2; done
+curl -fsS http://127.0.0.1:18081/status || true

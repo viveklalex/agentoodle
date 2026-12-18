@@ -94,17 +94,59 @@ def test_event_driven_jobs_stay_out_of_cron_poll():
         assert isinstance(job, AgentSchedule)
 
 
-def test_subjob_depth_limit():
+def test_subjob_loop_is_refused_not_depth():
     with SessionLocal() as db:
         from agentoodle.models import Agent
         agent = Agent(name="Mgr", role="manager", system_prompt=".")
         db.add(agent)
         parent = None
-        for i in range(jobs.MAX_SUBJOB_DEPTH + 1):
-            t = Task(prompt=f"level {i}", status="running",
+        for i in range(10):                                   # deep nesting itself is fine
+            t = Task(prompt="go deeper please" if i == 0 else f"level {i}", status="running",
                      trigger_json={"parent_task_id": str(parent.id)} if parent else {})
             db.add(t)
             db.flush()
             parent = t
         out = asyncio.run(jobs.create_subjob(db, agent=agent, parent_task_id=str(parent.id), goal="go deeper please"))
-        assert not out["ok"] and "limited" in out["error"]
+        assert not out["ok"] and "loop" in out["error"]
+
+
+def test_map_runs_one_subagent_per_item_with_bounded_concurrency(monkeypatch):
+    live, peak, seen = [0], [0], []
+
+    class Mgr:
+        task = type("T", (), {"id": None, "prompt": "review all"})()
+        def _agent_id(self, k): return None
+        async def _run_with_deadline(self, node, trimmed, missing, model, t):
+            live[0] += 1; peak[0] = max(peak[0], live[0])
+            await asyncio.sleep(0.001)
+            live[0] -= 1
+            seen.append(node["map_item"])
+            if node["map_item"] == "item-7":
+                raise RuntimeError("boom")
+            return {"output": f"ok {node['map_item']}"}
+
+    monkeypatch.setattr(em, "add_execution_event", lambda *a, **k: None)
+    items = [f"item-{i}" for i in range(2000)]
+    pol = em.build_policies([{"key": "m", "name": "M", "map": {"from": "src", "max_items": 5000, "concurrency": 16}}])["m"]
+    out = asyncio.run(em.AgentExecutionManager._run_map(Mgr(), "m", {"key": "m", "name": "M"}, pol,
+                                                         {"src": {"output": __import__("json").dumps(items)}}, [], None))
+    assert len(seen) == 2000 and peak[0] <= 16
+    assert out["map"] == {"items": 2000, "done": 1999, "failed": 1} and out["unverified"]
+
+
+def test_capacity_gate_follows_machine(monkeypatch):
+    from agentoodle import capacity
+    monkeypatch.setattr(capacity, "parallel", lambda: 3)
+    live, peak = [0], [0]
+    gate = capacity.AdaptiveGate()
+
+    async def work():
+        async with gate:
+            live[0] += 1; peak[0] = max(peak[0], live[0]); await asyncio.sleep(0.01); live[0] -= 1
+
+    async def main():
+        await asyncio.gather(*(work() for _ in range(30)))
+    asyncio.run(main())
+    assert peak[0] == 3
+    s = capacity.snapshot(fresh=True)
+    assert s["parallel"] >= 1 and s["limited_by"] in {"memory", "cpu", "model"}

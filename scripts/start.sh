@@ -12,8 +12,8 @@ profiles="$(printf '%s' "$profiles" | tr ',' '\n' | sed '/^[[:space:]]*$/d;/^bun
 # Default backend: llama.cpp. Ollama only when .env says LLM_BACKEND=ollama.
 backend="$(env_value LLM_BACKEND)"; backend="${backend:-llamacpp}"; export LLM_BACKEND="$backend"
 if [[ "$backend" == "llamacpp" ]]; then
-  curl -fsS -m 3 http://127.0.0.1:8081/status 2>/dev/null | grep -q '"upstream_ok":true' || bash scripts/llm-server.sh
-  [[ -n "$(env_value LLAMACPP_URL)" ]] || export LLAMACPP_URL="http://host.docker.internal:8081"
+  curl -fsS -m 3 http://127.0.0.1:18081/status 2>/dev/null | grep -q '"upstream_ok":true' || bash scripts/llm-server.sh
+  [[ -n "$(env_value LLAMACPP_URL)" ]] || export LLAMACPP_URL="http://host.docker.internal:18081"
 fi
 
 # Use the Ollama already on this computer when one answers; start the bundled container only when none does.

@@ -43,7 +43,7 @@ from agentoodle.config import get_settings
 from agentoodle.db import SessionLocal
 from agentoodle.models import ExecutionCheckpoint
 from agentoodle.services.execution_events import add_execution_event
-from agentoodle.orchestration.patterns import choose_routes, judge, refine_spec
+from agentoodle.orchestration.patterns import choose_routes, judge, map_items, map_spec, refine_spec
 
 TERMINAL = {"succeeded", "failed", "timed_out", "blocked", "skipped", "cancelled"}
 NOT_OK = {"failed", "timed_out", "blocked", "cancelled"}
@@ -92,6 +92,7 @@ class NodePolicy:
     refine: dict[str, Any] | None = None          # patterns.refine_spec: judge + rerun until it passes
     route_to: list[str] = field(default_factory=list)   # router: branches chosen after this node
     routed_by: str | None = None                  # this node is a branch of that router
+    map: dict[str, Any] | None = None             # patterns.map_spec: run once per item, gather results
 
     @property
     def waits_for(self) -> list[str]:
@@ -129,6 +130,7 @@ def build_policies(nodes: list[dict[str, Any]]) -> dict[str, NodePolicy]:
             critical=bool(node.get("critical")) if node.get("critical") is not None else key in roots,
             children=children,
             refine=refine_spec(node),
+            map=map_spec(node),
             route_to=[k for k in (node.get("route_to") or []) if k in keys and k != key],
         )
     for key, policy in policies.items():          # router branches wait for the router and know who routes them
@@ -335,7 +337,9 @@ class AgentExecutionManager:
         self.by_key = {n["key"]: n for n in nodes}
         self.run_once = run_once
         self.check_workflow_cancel = check_workflow_cancel
-        self.semaphore = asyncio.Semaphore(max(1, max_parallel))
+        # Sized by the machine's live capacity (memory, CPU, model queue); MAX_PARALLEL_AGENTS=0 means no extra ceiling.
+        from agentoodle.capacity import AdaptiveGate
+        self.semaphore = AdaptiveGate(max_parallel if max_parallel and max_parallel > 0 else None)
         self.policies = build_policies(nodes)
         self.states: dict[str, str] = {k: "pending" for k in self.by_key}
         self.outputs: dict[str, dict[str, Any]] = {}
@@ -526,8 +530,11 @@ class AgentExecutionManager:
                     db.commit()
             self.set_state(key, "running", attempt=attempt, model=model)
             try:
-                async with self.semaphore:
-                    result = await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds)
+                if policy.map:
+                    result = await self._run_map(key, node, policy, trimmed, missing, model)
+                else:
+                    async with self.semaphore:
+                        result = await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds)
                 result = normalize_output(result)
                 if result.get("unverified") and attempt < len(attempts_plan):
                     # The independent check could not confirm the answer: re-plan and try again, keeping this one.
@@ -584,6 +591,52 @@ class AgentExecutionManager:
         self.errors[key] = {"error": last_error, "class": last_class}
         self.set_state(key, final_state, reason=last_error[:400], error=last_error, error_class=last_class,
                        attempt=len(attempts_plan), level="error")
+
+    async def _run_map(self, key, node, policy, trimmed, missing, model):
+        """Fan-out at scale: one sub-agent run per item, bounded concurrency, partial failures tolerated."""
+        spec = policy.map or {}
+        sources = {d: str(o.get("output") or "") for d, o in trimmed.items()}
+        items = await map_items(node, spec, sources, str(getattr(self.task, "prompt", "") or ""))
+        if not items:
+            raise RuntimeError(f"map: no items of '{spec.get('over')}' were found to work on")
+        with SessionLocal() as db:
+            add_execution_event(db, "node.map_started", f"{node.get('name', key)}: {len(items)} sub-agent runs "
+                                f"({spec.get('concurrency') or 'as many as the machine allows'} at a time)", task_id=self.task.id, agent_id=self._agent_id(key),
+                                details={"node": key, "items": len(items), "concurrency": spec["concurrency"]})
+            db.commit()
+        from agentoodle.capacity import AdaptiveGate
+        gate = AdaptiveGate(spec.get("concurrency"))
+        results: list[dict[str, Any] | None] = [None] * len(items)
+        errors: list[str] = []
+
+        async def one(i: int, item: str) -> None:
+            sub = {**node, "description": f"{node.get('description', '')}\n\nYour item ({i + 1} of {len(items)}): {item}",
+                   "map_item": item}
+            async with gate:
+                try:
+                    results[i] = normalize_output(await self._run_with_deadline(sub, trimmed, missing, model,
+                                                                                policy.timeout_seconds))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — one item failing never fails the whole map
+                    errors.append(f"item {i + 1}: {str(exc)[:200]}")
+        await asyncio.gather(*(one(i, it) for i, it in enumerate(items)))
+        done = [(items[i], r) for i, r in enumerate(results) if r]
+        if not done:
+            raise RuntimeError("map: every item failed — " + "; ".join(errors[:5]))
+        per = max(200, 60000 // len(done))
+        combined = "\n\n".join(f"### {it[:160]}\n{str(r.get('output') or '')[:per]}" for it, r in done)
+        tools = [t for _, r in done for t in (r.get("tools_used") or [])][:400]
+        with SessionLocal() as db:
+            add_execution_event(db, "node.map_finished", f"{node.get('name', key)}: {len(done)}/{len(items)} items done",
+                                task_id=self.task.id, agent_id=self._agent_id(key),
+                                level="info" if not errors else "warning",
+                                details={"node": key, "done": len(done), "failed": len(errors), "errors": errors[:20]})
+            db.commit()
+        out = {"output": combined, "tools_used": tools, "map": {"items": len(items), "done": len(done), "failed": len(errors)}}
+        if errors:
+            out["unverified"] = [f"{len(errors)} of {len(items)} items failed"]
+        return out
 
     async def _refine(self, key, node, policy, result, trimmed, missing, model):
         """Reflection / evaluator-optimizer / loop-until: judge, and rerun with the feedback until it passes."""

@@ -20,12 +20,12 @@ $Backend = (Get-EnvValue "LLM_BACKEND"); if (-not $Backend) { $Backend = "llamac
 $env:LLM_BACKEND = $Backend
 if ($Backend -eq "llamacpp") {
     $up = $false
-    try { $up = (Invoke-RestMethod -Uri "http://127.0.0.1:8081/status" -TimeoutSec 3).upstream_ok } catch {}
+    try { $up = (Invoke-RestMethod -Uri "http://127.0.0.1:18081/status" -TimeoutSec 3).upstream_ok } catch {}
     if (-not $up) {
         & (Join-Path $PSScriptRoot "install-llamacpp.ps1")
         & (Join-Path $PSScriptRoot "llm-server.ps1")
-    } else { Write-Host "llama.cpp inference gateway already running on :8081." -ForegroundColor Green }
-    if (-not (Get-EnvValue "LLAMACPP_URL")) { $env:LLAMACPP_URL = "http://host.docker.internal:8081" }
+    } else { Write-Host "llama.cpp inference gateway already running on :18081." -ForegroundColor Green }
+    if (-not (Get-EnvValue "LLAMACPP_URL")) { $env:LLAMACPP_URL = "http://host.docker.internal:18081" }
 }
 
 # Use the Ollama already on this computer when one answers; start the bundled container only when none does.

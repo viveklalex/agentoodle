@@ -10,7 +10,8 @@ when it runs:
 
 The trigger details live in agent_schedules.trigger_json. A job started by "after" receives the upstream results
 in its context. Agents can start sub-jobs (job_create): the sub-job's agents are the caller's children and can only
-receive the tools the caller holds; depth and count are limited.
+receive the tools the caller holds. There is no fixed limit on depth or count: loops are refused and
+new work waits while the machine is out of capacity (capacity.py).
 
 Agent groups are named, persistent teams (e.g. an exploring group, a research group, an action group) whose
 members jobs can reuse instead of creating new agents.
@@ -32,8 +33,6 @@ CONTINUOUS, AFTER, MANUAL = "@continuous", "@after", "@manual"
 EVENT_DRIVEN = {CONTINUOUS, AFTER, MANUAL}
 FAR_FUTURE = datetime(9999, 1, 1, tzinfo=timezone.utc)   # keeps event-driven definitions out of the cron poll
 ACTIVE = ("queued", "planning", "running", "retrying", "awaiting_approval", "cancel_requested")
-MAX_SUBJOB_DEPTH = 3
-MAX_SUBJOBS_PER_JOB = 5
 MIN_CONTINUOUS_GAP = 30
 
 
@@ -171,12 +170,21 @@ async def create_subjob(db: Session, *, agent: Agent, parent_task_id: str | None
     parent = db.get(Task, uuid.UUID(parent_task_id)) if parent_task_id else None
     if parent is None:
         return {"ok": False, "error": "Sub-jobs can only be started from inside a running job."}
-    if _depth(db, parent) + 1 > MAX_SUBJOB_DEPTH:
-        return {"ok": False, "error": f"Sub-job nesting is limited to {MAX_SUBJOB_DEPTH} levels. Do the work yourself."}
-    siblings = [t for t in db.scalars(select(Task).where(Task.created_at >= (parent.created_at or _now()) - timedelta(days=1)))
-                if (t.trigger_json or {}).get("parent_task_id") == str(parent.id)]
-    if len(siblings) >= MAX_SUBJOBS_PER_JOB:
-        return {"ok": False, "error": f"This job already started {MAX_SUBJOBS_PER_JOB} sub-jobs (the limit)."}
+    # Intelligence instead of caps: refuse only a loop (the same goal already being worked on up the chain).
+    norm = " ".join((goal or "").lower().split())
+    cur, seen = parent, set()
+    while cur is not None and str(cur.id) not in seen:
+        seen.add(str(cur.id))
+        if " ".join((cur.prompt or "").lower().split()) == norm:
+            return {"ok": False, "error": "This goal is already being worked on by a job above this one (a loop). "
+                                          "Do this part yourself or split it differently."}
+        pid = (cur.trigger_json or {}).get("parent_task_id")
+        cur = db.get(Task, uuid.UUID(pid)) if pid else None
+    from agentoodle import capacity
+    if not capacity.can_start_more():
+        snap = capacity.snapshot(fresh=True)
+        return {"ok": False, "error": f"The computer is out of capacity right now ({snap['free_mb']} MB free, CPU "
+                                      f"{snap['cpu_percent']}%). Continue yourself or try again shortly.", "retry": True}
     from agentoodle.planning.service import plan_submission_service as planning_service
 
     from agentoodle.overseer.ethics import EthicsRefusal

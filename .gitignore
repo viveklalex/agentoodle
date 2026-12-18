@@ -24,3 +24,5 @@ data/
 !.env.example
 !.env.windows.example
 *.log
+
+.venv-llm/

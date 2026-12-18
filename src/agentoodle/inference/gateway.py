@@ -1,6 +1,6 @@
 """Inference gateway: one OpenAI-compatible endpoint for every agent, in front of llama-server.
 
-    agents (api, worker, overseer…) ──> gateway :8081 /v1/chat/completions ──> llama-server :8080 (N slots)
+    agents (api, worker, overseer…) ──> gateway :18081 /v1/chat/completions ──> llama-server :18080 (N slots)
 
 It admits at most INFER_MAX_ACTIVE requests at once (match llama-server -np), queues up to INFER_MAX_WAITING by
 priority (header X-Priority: high | normal | low), answers 429 when full and 503 when a request waited too long.
@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from agentoodle.inference.scheduler import AdmissionScheduler, QueueFull, QueueTimeout
 
-UPSTREAM = os.getenv("LLAMA_SERVER_URL", "http://127.0.0.1:8080").rstrip("/")
+UPSTREAM = os.getenv("LLAMA_SERVER_URL", "http://127.0.0.1:18080").rstrip("/")
 API_KEY = os.getenv("INFER_API_KEY", "")
 MAX_TOKENS = int(os.getenv("INFER_MAX_TOKENS", "2048"))
 MAX_PROMPT_CHARS = int(os.getenv("INFER_MAX_PROMPT_CHARS", "60000"))
@@ -143,7 +143,7 @@ async def chat(request: Request):
 def main() -> None:
     import uvicorn
 
-    uvicorn.run(app, host=os.getenv("INFER_HOST", "127.0.0.1"), port=int(os.getenv("INFER_PORT", "8081")))
+    uvicorn.run(app, host=os.getenv("INFER_HOST", "127.0.0.1"), port=int(os.getenv("INFER_PORT", "18081")))
 
 
 if __name__ == "__main__":

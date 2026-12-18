@@ -133,7 +133,8 @@ class Orchestrator:
                         f"{key} ({execution['nodes'][key]['state']}: {execution['nodes'][key]['reason'][:200]})"
                         for key in execution.get("critical_failed", [])), retryable=bool(execution.get("retryable")))
             elif task.execution_mode == "parallel":
-                semaphore = asyncio.Semaphore(self.settings.max_parallel_agents)
+                from agentoodle.capacity import AdaptiveGate
+                semaphore = AdaptiveGate(self.settings.max_parallel_agents or None)
 
                 async def limited_run(agent: Agent) -> dict[str, Any]:
                     async with semaphore:

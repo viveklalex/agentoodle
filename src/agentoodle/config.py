@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     # inference gateway (scheduler in front of llama-server: shared slots, priorities, backpressure); image calls and
     # embeddings stay on Ollama. If the gateway is unreachable, calls fall back to Ollama (LLAMACPP_FALLBACK_OLLAMA).
     llm_backend: str = "llamacpp"
-    llamacpp_url: str = "http://localhost:8081"
+    llamacpp_url: str = "http://localhost:18081"
     llamacpp_fallback_ollama: bool = True
     infer_api_key: str = ""
     telegram_api_base: str = "https://api.telegram.org"
@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     scheduler_poll_seconds: float = 5.0
     task_lock_timeout_seconds: int = 300  # 5 missed 60 s heartbeats = the worker is gone
     max_tool_rounds: int = 4
-    max_parallel_agents: int = 4
+    max_parallel_agents: int = 0          # 0 = decided live from free memory, CPU and the model queue
     # Agent Execution Manager: per-agent retries, timeout and fallback model (a node may override each).
     agent_max_attempts: int = 2
     agent_retry_backoff_seconds: float = 3.0

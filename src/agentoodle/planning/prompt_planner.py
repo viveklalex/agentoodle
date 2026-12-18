@@ -42,6 +42,7 @@ class PlannedAgent(BaseModel):
     evaluation: dict[str, Any] | None = None  # Output Evaluation policy for this agent
     refine: dict[str, Any] | None = None      # {"until","reviewer","max_rounds"}: judge + improve (orchestration/patterns.py)
     route_to: list[str] = Field(default_factory=list)   # router: branches chosen after this agent
+    map: dict[str, Any] | None = None         # {"over","from","max_items","concurrency"}: one run per item
 
 
 class PromptPlan(BaseModel):
@@ -50,7 +51,7 @@ class PromptPlan(BaseModel):
     run_now: bool = True
     capabilities: dict[str, Any] = Field(default_factory=dict)  # what the decision model chose from the catalog
     schedule: dict[str, Any] | None = None
-    agents: list[PlannedAgent] = Field(min_length=1, max_length=12)
+    agents: list[PlannedAgent] = Field(min_length=1)
     final_output: str = "Synthesize the agent outputs into a useful response."
     unmet_requirements: list[str] = Field(default_factory=list)
 
@@ -66,7 +67,7 @@ _PLAN_SCHEMA: dict[str, Any] = {
             "cron_expression": {"type": "string"}, "run_at": {"type": "string"}, "timezone": {"type": "string"},
             "description": {"type": "string"}},
             "required": []}]},
-        "agents": {"type": "array", "minItems": 1, "maxItems": 12, "items": {
+        "agents": {"type": "array", "minItems": 1, "items": {
             "type": "object",
             "properties": {
                 "key": {"type": "string"}, "name": {"type": "string"}, "role": {"type": "string"},
@@ -78,6 +79,9 @@ _PLAN_SCHEMA: dict[str, Any] = {
                 "refine": {"anyOf": [{"type": "null"}, {"type": "object", "properties": {
                     "until": {"type": "string"}, "reviewer": {"type": "string"}, "max_rounds": {"type": "integer"}}}]},
                 "route_to": {"type": "array", "items": {"type": "string"}},
+                "map": {"anyOf": [{"type": "null"}, {"type": "object", "properties": {
+                    "over": {"type": "string"}, "from": {"type": "string"}, "max_items": {"type": "integer"},
+                    "concurrency": {"type": "integer"}}}]},
             },
             "required": ["key", "name", "role", "description", "system_prompt", "lifecycle_type",
                          "parent_key", "depends_on", "requested_tools"],
@@ -556,7 +560,8 @@ Rules:
   create ONE root coordinator (the Job Leader, parent_key null) with assistants beneath it (parent_key = the leader);
   assistants may have sub-assistants for narrower subtasks.
 - Build a valid DAG with depends_on. Independent research agents may run in parallel. A parent coordinator should depend on its children when it must synthesize their results.
-- Do not create a separate agent for trivial tasks. Usually 1-4 agents; maximum 12.
+- Do not create a separate agent for trivial tasks. Use as many agents as the work truly needs (often 1-4); for many
+  similar items use one agent with "map" instead of listing them. The platform sizes concurrency to the machine.
 - Patterns you can combine (only when the job needs them):
   sequential = depends_on chain; parallel = no edges; fan-out = several agents depend on one; fan-in = one agent
   depends on several; hierarchical = parent_key (manager -> sub-agents);
@@ -565,6 +570,9 @@ Rules:
   e.g. code until the tests pass, a report until every claim has a source);
   "route_to":["branch_key",...] on an agent = router: after it runs, only the fitting branches run (e.g. a SQL
   question goes to the SQL agent, a Python question to the Python agent).
+  "map":{"over":"<what list>","from":"<upstream key>","max_items":500,"concurrency":8} on an agent = it runs once
+  per item of that list, as many sub-agent runs as items (e.g. one per competitor, file, page, lead), and its
+  output gathers all results. Use it instead of planning many identical agents; up to thousands of items.
   Add "refine" when quality matters more than speed; it costs another model run per round.
 - Research requiring current web information should use the available Playwright/browser MCP tools. Saving a result should request the available filesystem write tool.
 - For computer/desktop interaction (screenshots, opening apps or a named browser, clicking, typing, shortcuts, windows) use the CUA Driver tools (mcp__cua__*: get_desktop_state for a screenshot, list_windows, list_apps, launch_app, bring_to_front, get_window_state, click, type_text, press_key, hotkey, scroll). Only if no mcp__cua__ tools exist, use mcp__computer__* if present. A screenshot result includes a workspace file path; to deliver it to Telegram use int__<namespace>__send_file with that path.

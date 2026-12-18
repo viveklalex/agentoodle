@@ -281,3 +281,17 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
 
 ### Phase F. CUA (desktop control) optimisation
 - Covers §11.4 item 6.5: verify each step as it happens, fewer screenshots (UIA tree first, vision only when needed), lessons per app as learned data, and one desktop lease shared fairly through the Phase A scheduler.
+
+### 12.x Status Dec 18 2026
+- llama.cpp is the default backend. Ports: llama-server :18080, gateway :18081 (8080/8081 are used by the owner's Spark containers).
+  The gateway runs in `.venv-llm` (created by `scripts/llm-server.ps1`). GPU layers are chosen from free VRAM.
+- Benchmark Qwen3-8B Q4_K_M, RTX 3050 4 GB, 4 slots:
+  ngl8:  1 client 4.4 tok/s, 4 → 7.7, 10 → 9.8 (VRAM 1.4 GB).
+  ngl20: 1 client 9.2 tok/s, 4 → 12.2, 10 → 12.9 (VRAM 2.7 GB), 0 failures, the queue absorbed the overflow.
+- No fixed caps: planner agent count, sub-jobs per job and nesting depth were removed. `capacity.py` sizes concurrency
+  live from free RAM, CPU and the model queue (AdaptiveGate). Sub-jobs refuse only loops (the same goal up the chain)
+  or a machine with no capacity left.
+- `map` pattern: one node runs once per item (thousands), gathers the results, and tolerates partial failure.
+- Overseer: no daily job limit; the same self-started job is not repeated within 24 h; web research runs read-only.
+- "Exploring Docker" cause: the Overseer's world-watch started web_research jobs about Docker news (reading only,
+  no Docker commands). They are now read-only and de-duplicated.

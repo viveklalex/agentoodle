@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "agentoodle-ui-preview",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-Command", "$env:PYTHONPATH='src'; $env:DATABASE_URL='sqlite:///data/ui-preview.db'; $env:MCP_SERVERS_JSON='{}'; $env:ETHICS_REVIEW='off'; $env:OVERSEER_ENABLED='false'; python -m uvicorn agentoodle.main:app --port 8002"],
+      "port": 8002
+    }
+  ]
+}

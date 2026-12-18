@@ -1,7 +1,7 @@
 """Concurrency benchmark for the local inference stack (gateway -> llama-server), or any OpenAI-compatible URL.
 
     python benchmarks/llm_concurrency.py --clients 1 2 4 8 --requests 16
-    python benchmarks/llm_concurrency.py --url http://127.0.0.1:8080 --clients 4    # llama-server directly
+    python benchmarks/llm_concurrency.py --url http://127.0.0.1:18080 --clients 4    # llama-server directly
 
 Each client sends realistic, mixed agent-style prompts (short decision, JSON plan, longer answer) with streaming,
 and records time to first token, total latency and tokens. Per concurrency level it prints:
@@ -128,7 +128,7 @@ async def level(url: str, clients: int, requests: int, timeout: float, watch_gpu
 
 async def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default="http://127.0.0.1:8081")
+    ap.add_argument("--url", default="http://127.0.0.1:18081")
     ap.add_argument("--clients", type=int, nargs="+", default=[1, 2, 4, 8])
     ap.add_argument("--requests", type=int, default=16)
     ap.add_argument("--timeout", type=float, default=600)
