@@ -333,6 +333,11 @@ class Decision:
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
+    def by_person(self) -> bool:
+        """A person decided (not a timeout, and not the system withdrawing it because the job was stopped)."""
+        return self.status in {"approved", "rejected", "modified"} and self.extra.get("decided_by") not in {"system", "timeout"}
+
+    @property
     def proceed(self) -> bool:
         return self.status in {"approved", "modified"} or (self.status == "timed_out" and self.on_timeout == "approve")
 
@@ -381,7 +386,8 @@ async def request_and_wait(*, task_id: UUID, agent: Agent, kind: str, resource: 
                 if row is not None and row.status != "pending":
                     decision = Decision(status=row.status, reason=row.decision_reason,
                                         modified=(row.payload or {}).get("modified"), request_id=str(row.id),
-                                        on_timeout=row.on_timeout or "reject")
+                                        on_timeout=row.on_timeout or "reject",
+                                        extra={"decided_by": row.decided_by or ""})
                     break
             await asyncio.sleep(poll_seconds)
     finally:

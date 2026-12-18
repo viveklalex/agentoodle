@@ -274,7 +274,7 @@ def _covers(parent: str, child: str) -> bool:
     return c == p or c.startswith(p + "/")
 
 
-def denied_for(db: Session, effs: list[Effect]) -> FsDecision | None:
+def denied_for(db: Session, effs: list[Effect], task_id: Any = None) -> FsDecision | None:
     since = _now() - timedelta(hours=DENY_HOURS)
     rows = list(db.scalars(select(FsDecision).where(FsDecision.approved.is_(False), FsDecision.created_at > since).limit(500)))
     for e in effs:
@@ -284,7 +284,9 @@ def denied_for(db: Session, effs: list[Effect]) -> FsDecision | None:
                 if _norm(d.target) == _norm(e.target) or (d.op not in {"execute", "install", "control"} and _norm(d.target) in _norm(e.target)):
                     return d
             elif d.op == "control" and e.op == "control":
-                return d
+                # "control the desktop" has no path to narrow it: a refusal holds for the job it was given in only.
+                if task_id is not None and d.task_id == str(task_id):
+                    return d
             elif _covers(d.target, e.target) or _covers(e.target, d.target):
                 return d
     return None
@@ -378,13 +380,14 @@ async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | Non
     if not effs:
         return None, args
     agent_name = getattr(agent, "name", "agent")
-    d = denied_for(db, effs)
-    if d is not None:
-        return _refusal(effs, f"The owner refused '{d.op} {d.target[:200]}' earlier."), args
     key = call_key(name, args)
     if f"{task_id}:{key}" in _APPROVED.get() or f"overseer:{key}" in _APPROVED.get():
+        # The owner just approved this exact call: that is newer than any earlier refusal.
         _record(db, key, effs, True, task_id, agent_name, "approved in the per-call review", used=True)
         return None, args
+    d = denied_for(db, effs, task_id)
+    if d is not None:
+        return _refusal(effs, f"The owner refused '{d.op} {d.target[:200]}' earlier."), args
     if all(e.op == "control" for e in effs) and task_id and db.scalar(select(FsDecision.id).where(
             FsDecision.op == "control", FsDecision.approved.is_(True), FsDecision.task_id == str(task_id)).limit(1)):
         return None, args                                       # desktop control: approved once for this job
@@ -419,7 +422,8 @@ async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | Non
         else:
             _record(db, key, effs, True, task_id, agent_name, decision.reason or "approved", used=True)
         return None, new_args
-    _record(db, key, effs, False, task_id, agent_name, decision.reason or decision.status)
+    if decision.by_person:   # a withdrawn or timed-out request is not the owner refusing
+        _record(db, key, effs, False, task_id, agent_name, decision.reason or decision.status)
     return _refusal(effs, f"The owner did not permit this ({decision.status}{': ' + decision.reason if decision.reason else ''})."), args
 
 

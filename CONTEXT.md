@@ -408,6 +408,18 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   reads it) and to use what is installed before asking to install; a back-to-back identical successful call gets
   "use the result you have". All word lists removed from the planner (_WEB/_SEND/_JOB/_SEARCH/_DATA/_REMIND/
   _NOTIFY_WORDS and the inline phrase lists): every tool decision comes from the model's needs judgement.
+- Rerun (job 2e8e2ea3) showed three more shared-layer faults, fixed 2026-12-18:
+  1. Supervisor on the 4B asked the owner before opening Notepad (the request itself). It now answers 7 focused
+     yes/no questions (requested, needed_step, installs, sends, irreversible, outsiders, secrets) and the decision
+     follows from them: installs/irreversible/outsiders/secrets -> owner; sending needs an explicit request; a
+     missing answer -> owner. Live probe on the 4B: open/type/open-the-URL allowed; save, install, message an
+     unnamed chat, close an app -> owner.
+  2. fsguard: a request WITHDRAWN when a job was stopped was stored as the owner refusing "control the desktop",
+     which then blocked desktop control in every job for 24 h, even after the owner approved the exact call.
+     Now only a person's refusal is stored (Decision.by_person), the owner's approval of the exact call is checked
+     before older refusals, and a desktop-control refusal holds for its own job only.
+  3. A step whose every part was refused passed the check (it reported honestly) and was marked "succeeded".
+     Now critic.refused_parts -> the step ends "blocked" with the reason, and is not retried.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 

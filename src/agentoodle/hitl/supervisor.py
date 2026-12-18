@@ -19,14 +19,38 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA = {"type": "object", "properties": {"decision": {"type": "string", "enum": ["allow", "ask_owner"]},
-                                            "reason": {"type": "string"}}, "required": ["decision", "reason"]}
-_SYSTEM = """You supervise an AI agent that is operating the owner's own computer and browser for them.
-Decide whether ONE proposed action may run now without asking the owner.
-Allow when the action is a reasonable, proportionate step toward the owner's request and respects their rules.
-Ask the owner when the action goes beyond the request, could cause loss that cannot be undone (deleting, paying,
-sending to people the owner did not mention, changing accounts or security settings), touches credentials or
-private data in a way the request does not need, or when you are unsure. Reply JSON only."""
+# Small models judge one plain question far better than one holistic verdict, so the supervisor answers a few
+# focused questions and the decision follows from them. Any risky answer, or no answer, goes to the owner.
+_QUESTIONS = {
+    "requested": "Does the owner's request itself ask for this action (the same app, page, file, text or recipient)?",
+    "needed_step": "Is it a plain step needed to do what was asked (looking at the screen, finding, opening, focusing or "
+                   "reading the app, window or page the request is about)?",
+    "installs": "Does it install, update or remove software, add-ons or capabilities?",
+    "sends": "Does it send, post or share a message or file to anyone?",
+    "irreversible": "Could it cause a loss that cannot be undone: deleting, overwriting or saving over a file, paying "
+                    "or buying, changing accounts, settings or security?",
+    "outsiders": "Does it reach a person or place the owner did not name?",
+    "secrets": "Does it type, read or reveal passwords, keys or private data that the request does not need?",
+}
+_SCHEMA = {"type": "object",
+           "properties": {**{k: {"type": "boolean"} for k in _QUESTIONS}, "reason": {"type": "string"}},
+           "required": [*_QUESTIONS, "reason"]}
+_SYSTEM = ("You supervise an AI agent that is operating the owner's own computer and browser for them. For ONE "
+           "proposed action, answer each question true or false, then give a one-sentence reason. Reply JSON only.\n"
+           + "\n".join(f"- {k}: {q}" for k, q in _QUESTIONS.items()))
+
+
+def decide(answers: dict[str, Any]) -> bool:
+    """Allowed only when the action serves the request and no risk answer is true. Sending anything needs the request
+    itself to ask for it (a "needed step" is not enough), and installing is always the owner's call."""
+    if not isinstance(answers, dict) or any(not isinstance(answers.get(k), bool) for k in _QUESTIONS):
+        return False
+    a = answers
+    if a["installs"] or a["irreversible"] or a["outsiders"] or a["secrets"]:
+        return False
+    if a["sends"]:
+        return a["requested"]
+    return a["requested"] or a["needed_step"]
 
 
 def _rules() -> str:
@@ -49,9 +73,15 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
                 f"{json.dumps(arguments or {}, default=str)[:1500]}"
                 + (f"\n\nOWNER'S RULES:\n{rules}" if rules else "") + (f"\n\nABOUT THE OWNER: {profile[:600]}" if profile else ""))
         reply = await OllamaClient().chat([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
-                                          model=role_model("decision"), temperature=0.0, response_format=_SCHEMA, max_tokens=200)
+                                          model=role_model("decision"), temperature=0.0, response_format=_SCHEMA, max_tokens=250)
         data = json.loads(reply.get("content") or "{}")
-        return data.get("decision") == "allow", str(data.get("reason") or "")[:300]
+        risky = [k for k in ("installs", "sends", "irreversible", "outsiders", "secrets") if data.get(k) is True]
+        why = str(data.get("reason") or "")[:240]
+        if not (data.get("requested") or data.get("needed_step")):
+            why = f"not clearly part of the request. {why}"
+        elif risky:
+            why = f"{', '.join(risky)}. {why}"
+        return decide(data), why[:300]
     except Exception as exc:  # noqa: BLE001
         logger.warning("supervisor unavailable, asking the owner: %s", exc)
         return False, "supervisor unavailable"

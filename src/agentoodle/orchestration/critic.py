@@ -136,6 +136,15 @@ def _claims_done(answer: str) -> bool:
     return bool(_DONE_CLAIM.search(answer or "")) and not re.search(r"\b(not|couldn't|could not|was not|wasn't|refused|declined|denied|blocked)\b", answer or "", re.I)
 
 
+def refused_parts(verdict: dict[str, Any] | None) -> list[str]:
+    """When EVERY part of the goal could not be done (the owner refused it), those parts; else []. Such a step reported
+    honestly (so it passes the check) but did none of its work: it is blocked, not succeeded."""
+    parts = [p for p in ((verdict or {}).get("parts") or []) if isinstance(p, dict)]
+    if not parts or any(str(p.get("status")) != "cannot_be_done" for p in parts):
+        return []
+    return [str(p.get("part") or "")[:200] for p in parts]
+
+
 def unverified_items(result: dict[str, Any]) -> list[str]:
     """The parts of an answer the check could not confirm (or why it could not check at all)."""
     items = [p.get("part") for p in result.get("parts") or [] if p.get("status") == "not_done"] or result.get("problems") or []

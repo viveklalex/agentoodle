@@ -717,6 +717,7 @@ class Orchestrator:
             "model": model,
             "usage": usage,
             **({"unverified": unverified} if unverified else {}),
+            **({"refused": critic.refused_parts(last_verdict)} if critic.refused_parts(last_verdict) else {}),
         }
 
     async def _review_output(self, db: Session, task: Task, agent: Agent, answer: str, hitl_cfg, cancel_check) -> str:

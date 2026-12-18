@@ -536,6 +536,13 @@ class AgentExecutionManager:
                     async with self.semaphore:
                         result = await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds)
                 result = normalize_output(result)
+                if result.get("refused"):
+                    # Everything this step had to do was refused by the owner: it reported that honestly, but it did
+                    # none of its work. Blocked (the owner's decision), never "succeeded"; not retried.
+                    self.outputs[key] = result
+                    self.set_state(key, "blocked", reason="the owner refused: " + "; ".join(result["refused"])[:280],
+                                   attempt=attempt, output=result, error_class="refused", level="warning")
+                    return
                 if result.get("unverified") and attempt < len(attempts_plan):
                     # The independent check could not confirm the answer: re-plan and try again, keeping this one.
                     best_unverified = result

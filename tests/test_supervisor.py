@@ -4,19 +4,32 @@ import json
 from agentoodle.hitl import controller, supervisor
 
 
-def _fake(decision):
+def _fake(**answers):
     class C:
         async def chat(self, *a, **k):
-            return {"content": json.dumps({"decision": decision, "reason": "r"})}
+            base = {"requested": True, "needed_step": True, "installs": False, "sends": False, "irreversible": False,
+                    "outsiders": False, "secrets": False, "reason": "r"}
+            return {"content": json.dumps({**base, **answers})}
     return C
 
 
 def test_supervisor_allows_and_escalates(monkeypatch):
     import agentoodle.llm.ollama as ol
-    monkeypatch.setattr(ol, "OllamaClient", _fake("allow"))
+    monkeypatch.setattr(ol, "OllamaClient", _fake())
     assert asyncio.run(supervisor.review("open notepad", "mcp__cua__launch_app", {"name": "notepad"}))[0] is True
-    monkeypatch.setattr(ol, "OllamaClient", _fake("ask_owner"))
-    assert asyncio.run(supervisor.review("open notepad", "mcp__cua__run_script", {}))[0] is False
+    for risk in ({"requested": False, "needed_step": False}, {"installs": True}, {"irreversible": True},
+                 {"outsiders": True}, {"secrets": True}, {"sends": True, "requested": False}):
+        monkeypatch.setattr(ol, "OllamaClient", _fake(**risk))
+        assert asyncio.run(supervisor.review("open notepad", "mcp__cua__run_script", {}))[0] is False
+
+
+def test_supervisor_missing_answer_asks_owner():
+    ok = {"requested": False, "needed_step": True, "installs": False, "sends": False, "irreversible": False,
+          "outsiders": False, "secrets": False}
+    assert supervisor.decide(ok) is True                                   # a plain needed step
+    assert supervisor.decide({**ok, "sends": True}) is False               # sending needs an explicit request
+    assert supervisor.decide({**ok, "sends": True, "requested": True}) is True
+    assert supervisor.decide({k: v for k, v in ok.items() if k != "secrets"}) is False   # missing answer
 
 
 def test_supervisor_failure_asks_owner(monkeypatch):
