@@ -88,7 +88,15 @@ def define(db: Session, *, name: str, prompt: str, kind: str = "manual", plan: d
 def enqueue(db: Session, job: AgentSchedule, *, reason: str, extra: dict | None = None, prompt_suffix: str = "") -> Task:
     """Start one run of a job definition."""
     trigger = dict(job.trigger_json or {})
-    task = Task(prompt=job.prompt + prompt_suffix, execution_mode=job.execution_mode, agent_ids=job.agent_ids,
+    agent_ids, mode = list(job.agent_ids or []), job.execution_mode
+    if not agent_ids and not (job.plan_json or {}).get("agents"):
+        # A job that is just a prompt runs as the Main Orchestrator (like chat), which plans and delegates itself.
+        from agentoodle.models import Agent
+        orch = db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active")
+                         .order_by((Agent.role == "orchestrator").desc()).limit(1))
+        if orch is not None:
+            agent_ids, mode = [str(orch.id)], "sequential"
+    task = Task(prompt=job.prompt + prompt_suffix, execution_mode=mode, agent_ids=agent_ids,
                 retain_memory=job.retain_memory, status="queued", schedule_id=job.id, plan_json=job.plan_json,
                 max_attempts=3, trigger_json={"type": trigger.get("kind") or "schedule", "by": reason,
                                               "schedule_id": str(job.id), "schedule_name": job.name,

@@ -40,21 +40,29 @@
       byId('decisionTestOut').innerHTML = `<div class="decision-badge open"><b>${esc(d.intent.replace(/_/g, ' + '))}</b> · ${Math.round(d.confidence * 100)}% · ${esc(d.model)} · ${Math.round(d.latency_ms)} ms<p>${esc(d.reason)}</p></div>`;
     } catch (error) { byId('decisionTestOut').innerHTML = `<p class="widget-error">${esc(error.message)}</p>`; }
   });
-  const LABELS = { name: 'Name', profession: 'Profession', skills: 'Skills', preferences: 'Preferences', working_style: 'Working style',
+  const LONG = new Set(['about', 'goals', 'preferences', 'working_style', 'people', 'skills']);
+  const HINT = { about: 'A few lines about you — what you do, what matters to you', organization: 'Your company, team or household',
+    goals: 'What you are working towards right now', people: 'People agents should know: family, team, clients (names and roles)',
+    preferences: 'How you like answers and work done', working_style: 'e.g. ask before big changes, short updates, daily summary' };
+  const LABELS = { about: 'About me', organization: 'Organization / team', goals: 'Current goals', people: 'Important people',
+    name: 'Name', profession: 'Profession', skills: 'Skills', preferences: 'Preferences', working_style: 'Working style',
     location: 'Location', timezone: 'Time zone', language: 'Language' };
   async function loadProfile() {
     const body = byId('profileBody');
     if (!body) return;
     try {
       const p = await api('/api/v1/profile');
-      body.innerHTML = p.fields.map(f => `<label class="small">${esc(LABELS[f] || f)}<input data-prof="${f}" value="${esc(p[f] || '')}" placeholder="${f === 'timezone' ? esc(Intl.DateTimeFormat().resolvedOptions().timeZone) : ''}"></label>`).join('') +
+      body.innerHTML = p.fields.map(f => LONG.has(f)
+        ? `<label class="small profile-wide">${esc(LABELS[f] || f)}<textarea data-prof="${f}" rows="3" placeholder="${esc(HINT[f] || '')}">${esc(p[f] || '')}</textarea></label>`
+        : `<label class="small">${esc(LABELS[f] || f)}<input data-prof="${f}" value="${esc(p[f] || '')}" placeholder="${f === 'timezone' ? esc(Intl.DateTimeFormat().resolvedOptions().timeZone) : esc(HINT[f] || '')}"></label>`).join('') +
         `<label class="small profile-wide">Things to remember (one per line)<textarea data-prof-facts rows="4">${esc((p.facts || []).join('\n'))}</textarea></label>
          <div class="profile-wide"><button class="small-button success" data-prof-save>Save profile</button> <span class="muted small" id="profileMsg"></span></div>`;
       body.querySelector('[data-prof-save]').addEventListener('click', async () => {
         const data = {};
         body.querySelectorAll('[data-prof]').forEach(i => { data[i.dataset.prof] = i.value.trim(); });
         data.facts = body.querySelector('[data-prof-facts]').value.split('\n').map(x => x.trim()).filter(Boolean);
-        try { await api('/api/v1/profile', { method: 'PUT', body: JSON.stringify(data) }); byId('profileMsg').textContent = 'Saved.'; }
+        try { await api('/api/v1/profile', { method: 'PUT', body: JSON.stringify(data) }); byId('profileMsg').textContent = 'Saved — every agent now knows this.';
+          if (data.name) window.AgentoodleAppearance?.set('owner', data.name.split(' ')[0]); }
         catch (e) { byId('profileMsg').textContent = e.message; }
       });
     } catch (e) { body.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; }

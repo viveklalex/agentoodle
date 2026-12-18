@@ -134,7 +134,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* ------------------------------ Primitives ------------------------------ */
 .card {
-  background: linear-gradient(180deg, var(--surface) 0%, rgba(18, 23, 34, .92) 100%);
+  background: linear-gradient(180deg, var(--surface) 0%, var(--surface-2) 100%);
   border: 1px solid var(--border); border-radius: var(--r-lg); padding: 20px; box-shadow: var(--shadow); min-width: 0;
 }
 .card.flush { padding: 0; overflow: hidden; }
@@ -227,7 +227,7 @@ select { cursor: pointer; }
 /* ------------------------------ Home ------------------------------ */
 .hero {
   position: relative; overflow: hidden; overflow: clip; border-radius: var(--r-xl); padding: 40px 40px 30px;
-  border: 1px solid var(--border); background: linear-gradient(160deg, #141a28 0%, #0f141f 100%);
+  border: 1px solid var(--border); background: linear-gradient(160deg, var(--surface) 0%, var(--surface-2) 100%);
 }
 .hero-glow {
   position: absolute; inset: -40% -10% auto auto; width: 620px; height: 420px; pointer-events: none;

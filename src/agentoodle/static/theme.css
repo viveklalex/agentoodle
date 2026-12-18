@@ -259,3 +259,5 @@ html[data-tone="light"] input::placeholder, html[data-tone="light"] textarea::pl
 .db-agent { position: relative; }
 .db-star { position: absolute; top: 8px; right: 8px; border: 0; background: none; color: var(--amber); font-size: 15px; cursor: pointer; }
 @media (max-width: 1100px) { .db-card.sz-l { grid-column: 1 / -1; } .db-pins { grid-template-columns: 1fr; } }
+html[data-theme] { --bg-2: var(--surface-2); --panel-2: var(--surface-2); }
+html[data-theme] .card-head, html[data-theme] .sidebar { color: var(--text); }

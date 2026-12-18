@@ -126,7 +126,7 @@ class OllamaClient:
                 if (exc.response.status_code >= 500 or exc.response.status_code == 429) and attempt < attempts:
                     await asyncio.sleep(2 * attempt)
                     continue
-                raise OllamaError(f"Ollama returned HTTP {exc.response.status_code}: {exc.response.text[:500]}") from exc
+                raise OllamaError(f"The model server ({'llama.cpp' if str(self.settings.llm_backend).lower() == 'llamacpp' else 'Ollama'}) returned HTTP {exc.response.status_code}: {exc.response.text[:500]}") from exc
             except httpx.TimeoutException as exc:
                 # httpx timeouts have an empty message: say what happened (bug #6c).
                 raise OllamaError(f"The model ({payload.get('model')}) did not answer within {self.settings.ollama_timeout_seconds} s "

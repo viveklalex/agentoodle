@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 PROFILE_KEY = "user_profile"
-PROFILE_FIELDS = ("name", "profession", "skills", "preferences", "working_style", "location", "timezone", "language")
+PROFILE_FIELDS = ("name", "about", "profession", "organization", "goals", "skills", "preferences", "working_style",
+                  "people", "location", "timezone", "language")
 
 
 def load_profile(db) -> dict[str, Any]:

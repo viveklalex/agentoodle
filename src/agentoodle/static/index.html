@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=53">
+  <link rel="stylesheet" href="/static/style.css?v=54">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/static/overseer.css?v=8">
-  <link rel="stylesheet" href="/static/theme.css?v=7">
+  <link rel="stylesheet" href="/static/theme.css?v=8">
   <script src="/static/ambient.js?v=2"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
 </head>
@@ -58,6 +58,7 @@
         <a href="#/knowledge" data-route="knowledge"><svg><use href="#i-db"/></svg>Knowledge<span class="nav-count" id="navBoardCount" hidden></span></a>
         <a href="#/tools" data-route="tools"><svg><use href="#i-plug"/></svg>Tools &amp; Integrations</a>
         <a href="#/overseer" data-route="overseer"><svg><use href="#i-pulse"/></svg>Observability<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
+        <a href="#/profile" data-route="profile"><svg><use href="#i-brain"/></svg>Profile</a>
         <a href="#/approvals" data-route="approvals"><svg><use href="#i-shield"/></svg>Access<span class="nav-badge" id="navHitlBadge" hidden>0</span></a>
       </nav>
 
@@ -169,6 +170,13 @@
         </section>
 
         <!-- ------------------------------ OVERVIEW ------------------------------ -->
+        <section class="page" data-page="profile" id="profileSection" data-title="Profile" data-subtitle="Who you are — shared with every agent so they work the way you want." hidden>
+          <article class="card" id="profileCard">
+            <header class="card-head"><div><h3>Who you are</h3><p>Every agent, job and the chat read this before they work for you. It also grows by itself when you say “remember that …” or tell the chat about yourself. Edit anything here.</p></div></header>
+            <div id="profileBody" class="profile-grid"><p class="empty-note">Loading…</p></div>
+          </article>
+        </section>
+
         <section class="page" data-page="dashboard" id="dashboardSection" data-title="Overview" data-subtitle="Your agent workspace at a glance." hidden>
           <div id="dbRoot"><p class="empty-note">Loading…</p></div>
         </section>
@@ -295,10 +303,7 @@
 
         <!-- ------------------------------ MEMORY ------------------------------ -->
         <section class="page page-memory" data-page="memory" id="memorySection" data-title="Memory" data-subtitle="What every agent remembers, who owns it, which job it came from and how it connects." hidden>
-          <article class="card" id="profileCard">
-            <header class="card-head"><div><h3>Your profile</h3><p>Every agent and the chat know this. It also learns when you say “remember that …” or “my name is …”.</p></div></header>
-            <div id="profileBody" class="profile-grid"><p class="empty-note">Loading…</p></div>
-          </article>
+
           <div id="memoryStats" class="mem-stats"></div>
           <article class="card mem-explain">
             <div class="mem-legend">
@@ -462,7 +467,7 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=14"></script>
   <script src="/static/chat.js?v=11"></script>
   <script src="/static/viz.js?v=4"></script>
   <script src="/static/knowledge.js?v=4"></script>
@@ -475,7 +480,7 @@
   <script src="/static/dashboard.js?v=2"></script>
   <script src="/static/jobs.js?v=2"></script>
   <script src="/static/approvals.js?v=5"></script>
-  <script src="/static/settings.js?v=2"></script>
+  <script src="/static/settings.js?v=92"></script>
   <script src="/static/executions.js?v=3"></script>
   <script src="/static/integrations.js?v=9"></script>
   <script src="/static/deliveries.js?v=3x"></script>
