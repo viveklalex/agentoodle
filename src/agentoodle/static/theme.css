@@ -234,3 +234,28 @@ html[data-motion="on"] #ambient .weather { animation: amb-fall 6s linear infinit
 html[data-theme] { --panel: var(--surface); --panel-2: var(--surface-2); --line: var(--border); --brand: var(--accent); }
 html[data-tone="light"] input, html[data-tone="light"] select, html[data-tone="light"] textarea { background-color: var(--surface-2); color: var(--text); border-color: var(--border-2); }
 html[data-tone="light"] input::placeholder, html[data-tone="light"] textarea::placeholder { color: var(--faint); }
+
+/* dashboard v2: views, sizes, card menu, pins */
+.db-views { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 14px; }
+.db-views button, .db-views select { border: 1px solid var(--border-2); background: var(--surface); color: var(--text-2); border-radius: 999px; padding: 5px 12px; font-size: 12.5px; cursor: pointer; }
+.db-views button.active { background: var(--surface-3); color: var(--text); box-shadow: var(--shadow); font-weight: 600; }
+.db-card.sz-s { grid-column: span 1; } .db-card.sz-m { grid-column: span 1; } .db-card.sz-l { grid-column: span 2; } .db-card.sz-full { grid-column: 1 / -1; }
+.db-tools { display: flex; gap: 6px; align-items: center; }
+.db-more { border: 0; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; border-radius: 6px; }
+.db-more:hover { background: var(--accent-soft); color: var(--text); }
+.db-menu { display: grid; gap: 8px; padding: 12px; margin: 0 0 12px; border-radius: var(--r); background: var(--surface-3); border: 1px solid var(--border-2); box-shadow: var(--shadow); font-size: 12.5px; }
+.db-menu > label { display: grid; grid-template-columns: 90px 1fr; align-items: center; gap: 8px; color: var(--text-2); }
+.db-menu input:not([type=checkbox]), .db-menu select { padding: 4px 8px; border-radius: 8px; font-size: 12.5px; }
+.db-inl { display: inline-flex !important; gap: 4px; align-items: center; margin-right: 8px; }
+.db-menu-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.db-menu-actions button, .db-mini { border: 1px solid var(--border-2); background: var(--surface-2); color: var(--text); border-radius: 8px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.db-sub { font-size: 12.5px; color: var(--text-2); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.db-pins { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.db-pins h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+.db-chip { display: inline-flex; align-items: center; gap: 6px; margin: 0 6px 6px 0; padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 12.5px; color: var(--text); }
+.db-chip.add { cursor: pointer; border-style: dashed; color: var(--accent); }
+.db-chip button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0; }
+.db-chip .db-dot { margin-top: 0; }
+.db-agent { position: relative; }
+.db-star { position: absolute; top: 8px; right: 8px; border: 0; background: none; color: var(--amber); font-size: 15px; cursor: pointer; }
+@media (max-width: 1100px) { .db-card.sz-l { grid-column: 1 / -1; } .db-pins { grid-template-columns: 1fr; } }
