@@ -7,6 +7,7 @@ from time import perf_counter
 import httpx
 
 from agentoodle.config import get_settings
+from agentoodle.llm import llamacpp
 
 
 class OllamaError(RuntimeError):
@@ -71,7 +72,10 @@ class OllamaClient:
             payload["format"] = response_format
         # Thinking models (qwen3, deepseek-r1…) reason step by step only when a step asks for it (think=True);
         # routine steps (tool calls, JSON, short answers) run without it, which is several times faster.
-        if await self.supports(payload["model"], "thinking"):
+        use_llamacpp = llamacpp.wants_llamacpp(self.settings, payload)
+        if use_llamacpp:
+            payload["think"] = bool(think)
+        elif await self.supports(payload["model"], "thinking"):
             payload["think"] = bool(think)
         timeout = httpx.Timeout(self.settings.ollama_timeout_seconds)
         started = perf_counter()
@@ -81,7 +85,21 @@ class OllamaClient:
         for attempt in range(1, attempts + 1):
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
-                    if on_text is not None and not tools:
+                    if use_llamacpp:
+                        try:
+                            data = await llamacpp.request(client, self.settings.llamacpp_url, payload, on_text)
+                        except httpx.ConnectError:
+                            if not self.settings.llamacpp_fallback_ollama:
+                                raise
+                            # Gateway/llama-server down: keep the platform working on Ollama for this call.
+                            use_llamacpp = False
+                            if await self.supports(payload["model"], "thinking"):
+                                payload["think"] = bool(think)
+                            else:
+                                payload.pop("think", None)
+                    if use_llamacpp:
+                        pass
+                    elif on_text is not None and not tools:
                         data = await self._stream(client, payload, on_text)
                     else:
                         response = await client.post(f"{self.settings.ollama_api_base}/chat", json=payload)
@@ -103,7 +121,7 @@ class OllamaClient:
                     options["repeat_penalty"] = 1.15 + 0.1 * attempt
                     options["seed"] = attempt * 7919
                     continue
-                if exc.response.status_code >= 500 and attempt < attempts:
+                if (exc.response.status_code >= 500 or exc.response.status_code == 429) and attempt < attempts:
                     await asyncio.sleep(2 * attempt)
                     continue
                 raise OllamaError(f"Ollama returned HTTP {exc.response.status_code}: {exc.response.text[:500]}") from exc
@@ -117,7 +135,7 @@ class OllamaClient:
         if not isinstance(message, dict):
             raise OllamaError("Ollama response did not contain a message object")
         if tools and not message.get("tool_calls"):
-            message = await self._recover_tool_calls(payload, message, tools, timeout)
+            message = await self._recover_tool_calls(payload, message, tools, timeout, use_llamacpp)
         message["_telemetry"] = {
             "prompt_tokens": int(data.get("prompt_eval_count") or 0),
             "completion_tokens": int(data.get("eval_count") or 0),
@@ -183,7 +201,7 @@ class OllamaClient:
         return calls
 
     async def _recover_tool_calls(self, payload: dict[str, Any], message: dict[str, Any],
-                                  tools: list[dict[str, Any]], timeout: httpx.Timeout) -> dict[str, Any]:
+                                  tools: list[dict[str, Any]], timeout: httpx.Timeout, use_llamacpp: bool = False) -> dict[str, Any]:
         tool_names = {str((tool.get("function") or {}).get("name")) for tool in tools}
         content = str(message.get("content") or "")
         calls = self.parse_text_tool_calls(content, tool_names)
@@ -214,9 +232,13 @@ class OllamaClient:
         retry["format"] = schema
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(f"{self.settings.ollama_api_base}/chat", json=retry)
-                response.raise_for_status()
-                decision = json.loads((response.json().get("message") or {}).get("content") or "{}")
+                if use_llamacpp:
+                    reply = await llamacpp.request(client, self.settings.llamacpp_url, retry)
+                else:
+                    response = await client.post(f"{self.settings.ollama_api_base}/chat", json=retry)
+                    response.raise_for_status()
+                    reply = response.json()
+                decision = json.loads((reply.get("message") or {}).get("content") or "{}")
         except (httpx.HTTPError, ValueError):
             return message
         if not isinstance(decision, dict):
@@ -271,6 +293,12 @@ class OllamaClient:
         return f"[{model}] " + str((response.get("message") or {}).get("content") or "").strip()
 
     async def list_models(self) -> list[dict[str, Any]]:
+        if str(self.settings.llm_backend).lower() == "llamacpp":
+            try:
+                return await llamacpp.list_models(self.settings.llamacpp_url)
+            except httpx.HTTPError:
+                if not self.settings.llamacpp_fallback_ollama:
+                    raise OllamaError(f"Cannot reach the llama.cpp gateway at {self.settings.llamacpp_url}")
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 response = await client.get(f"{self.settings.ollama_api_base}/tags")
@@ -283,6 +311,7 @@ class OllamaClient:
         models = await self.list_models()
         return {
             "connected": True,
+            "backend": self.settings.llm_backend,
             "configured_model": self.settings.ollama_model,
             "model_available": any(m.get("name") == self.settings.ollama_model for m in models),
             "models": [m.get("name") for m in models],

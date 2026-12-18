@@ -6,6 +6,7 @@ pass before high-impact proposals. Everything is written as decision records and
 Act: proposals go to the Guardian; ALLOW verdicts are executed by the Gateway. The Brain cannot do anything else.
 
 Run:  python -m agentoodle.overseer   (its own container)."""
+from agentoodle.llm.priority import set_priority as set_llm_priority
 from __future__ import annotations
 
 import asyncio
@@ -411,6 +412,7 @@ class Brain:
                 await cognition_tick()
 
     async def run(self) -> None:
+        set_llm_priority("low")  # background loop: never ahead of a person waiting
         logger.info("Overseer Brain started (observe every %ss, heartbeat every %s min)", self.s.observe_seconds, self.s.heartbeat_minutes)
         from agentoodle.overseer.telegram_channel import run_forever as owner_channel
 

@@ -1,0 +1,135 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from agentoodle.inference.scheduler import AdmissionScheduler, QueueFull, QueueTimeout
+from agentoodle.llm import llamacpp
+from agentoodle.llm.priority import current, llm_priority
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# ---------- scheduler ----------
+
+def test_admits_up_to_max_active_then_queues_and_rejects():
+    async def go():
+        s = AdmissionScheduler(max_active=2, max_waiting=1, wait_timeout=5)
+        await s.acquire()
+        await s.acquire()
+        waiting = asyncio.create_task(s.acquire())
+        await asyncio.sleep(0)
+        with pytest.raises(QueueFull):
+            await s.acquire()
+        s.release()
+        await asyncio.wait_for(waiting, 1)
+        assert s.active == 2 and s.stats["rejected_full"] == 1
+    run(go())
+
+
+def test_priority_order_and_fifo():
+    async def go():
+        s = AdmissionScheduler(max_active=1, max_waiting=10, wait_timeout=5, aging_seconds=1000)
+        await s.acquire()
+        order = []
+
+        async def req(name, prio):
+            await s.acquire(prio)
+            order.append(name)
+            s.release()
+        tasks = [asyncio.create_task(req("low", "low")), asyncio.create_task(req("n1", "normal")),
+                 asyncio.create_task(req("high", "high")), asyncio.create_task(req("n2", "normal"))]
+        await asyncio.sleep(0.01)
+        s.release()
+        await asyncio.gather(*tasks)
+        assert order == ["high", "n1", "n2", "low"]
+    run(go())
+
+
+def test_aging_prevents_starvation():
+    async def go():
+        s = AdmissionScheduler(max_active=1, max_waiting=10, wait_timeout=5, aging_seconds=0.01)
+        await s.acquire()
+        order = []
+
+        async def req(name, prio):
+            await s.acquire(prio)
+            order.append(name)
+            s.release()
+        low = asyncio.create_task(req("low", "low"))
+        await asyncio.sleep(0.1)                      # low has waited 10 aging periods
+        high = asyncio.create_task(req("high", "high"))
+        await asyncio.sleep(0.01)
+        s.release()
+        await asyncio.gather(low, high)
+        assert order[0] == "low"
+    run(go())
+
+
+def test_wait_timeout_frees_queue_place():
+    async def go():
+        s = AdmissionScheduler(max_active=1, max_waiting=1, wait_timeout=0.05)
+        await s.acquire()
+        with pytest.raises(QueueTimeout):
+            await s.acquire()
+        assert s.snapshot()["waiting"] == 0 and s.stats["timed_out"] == 1
+    run(go())
+
+
+# ---------- translation ----------
+
+class _Settings:
+    llm_backend = "llamacpp"
+
+
+def test_routes_text_to_llamacpp_and_images_to_ollama():
+    assert llamacpp.wants_llamacpp(_Settings(), {"messages": [{"role": "user", "content": "hi"}]})
+    assert not llamacpp.wants_llamacpp(_Settings(), {"messages": [{"role": "user", "content": "x", "images": ["b64"]}]})
+
+
+def test_to_openai_maps_options_format_tools_think():
+    body = llamacpp.to_openai({
+        "model": "qwen3:8b", "think": True, "format": {"type": "object"},
+        "options": {"temperature": 0.1, "num_predict": 100},
+        "tools": [{"type": "function", "function": {"name": "t"}}],
+        "messages": [{"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "t", "arguments": {"a": 1}}}]}],
+    })
+    assert body["max_tokens"] == 100 and body["temperature"] == 0.1
+    assert body["response_format"]["type"] == "json_schema"
+    assert body["chat_template_kwargs"] == {"enable_thinking": True}
+    assert json.loads(body["messages"][0]["tool_calls"][0]["function"]["arguments"]) == {"a": 1}
+
+
+def test_from_openai_gives_ollama_shape():
+    data = llamacpp.from_openai({"choices": [{"finish_reason": "length", "message": {
+        "content": "<think>hmm</think>Answer", "tool_calls": [{"function": {"name": "t", "arguments": '{"x": 2}'}}]}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 7}}, "m")
+    assert data["message"]["content"] == "Answer"
+    assert data["message"]["tool_calls"][0]["function"]["arguments"] == {"x": 2}
+    assert data["done_reason"] == "length" and data["prompt_eval_count"] == 5 and data["eval_count"] == 7
+
+
+def test_request_sends_priority_header_and_streams():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["prio"] = request.headers.get("x-priority")
+        body = json.loads(request.content)
+        if body["stream"]:
+            sse = ('data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n'
+                   'data: {"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n'
+                   "data: [DONE]\n\n")
+            return httpx.Response(200, text=sse)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    async def go():
+        parts = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            with llm_priority("high"):
+                data = await llamacpp.request(c, "http://gw", {"messages": [{"role": "user", "content": "hi"}]}, parts.append)
+        assert data["message"]["content"] == "Hello" and parts[-1] == "Hello" and data["eval_count"] == 2
+        assert seen["prio"] == "high" and current() == "normal"
+    run(go())

@@ -4,6 +4,7 @@ import asyncio
 
 import json
 import re
+from agentoodle.llm.priority import set_priority as set_llm_priority
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -137,6 +138,7 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
     from agentoodle.llm import progress
 
     progress.start(payload.request_id)
+    set_llm_priority("high")  # a person is waiting for this reply
     session = db.get(ChatSession, payload.session_id) if payload.session_id else None
     if session is None:
         session = ChatSession(title=_session_title(prompt))

@@ -1,0 +1,154 @@
+"""Talk to llama.cpp (through the inference gateway) with the OpenAI chat API, but return Ollama-shaped data,
+so OllamaClient and its 24 callers work unchanged whichever backend serves the text.
+
+Ollama payload  -> OpenAI request:  options.temperature/num_predict, format (json | schema), tools, think
+OpenAI response -> Ollama data:     message{content, tool_calls[{function{name, arguments: dict}}]},
+                                    prompt_eval_count, eval_count, done_reason ("length" | "stop"), model
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import httpx
+
+from agentoodle.llm.priority import current as current_priority
+
+_THINK = re.compile(r"<think>.*?(</think>|$)", re.S)
+
+
+def wants_llamacpp(settings, payload: dict[str, Any]) -> bool:
+    """Text calls go to llama.cpp when it is the backend; calls with images stay on the Ollama vision model."""
+    if str(getattr(settings, "llm_backend", "ollama")).lower() != "llamacpp":
+        return False
+    return not any(m.get("images") for m in payload.get("messages") or [])
+
+
+def to_openai(payload: dict[str, Any]) -> dict[str, Any]:
+    options = payload.get("options") or {}
+    messages = []
+    for m in payload.get("messages") or []:
+        item: dict[str, Any] = {"role": m.get("role", "user"), "content": m.get("content") or ""}
+        if m.get("tool_calls"):
+            item["tool_calls"] = [{
+                "id": c.get("id") or f"call_{i}", "type": "function",
+                "function": {"name": (c.get("function") or {}).get("name"),
+                             "arguments": json.dumps((c.get("function") or {}).get("arguments") or {})}}
+                for i, c in enumerate(m["tool_calls"])]
+        if m.get("role") == "tool" and m.get("tool_call_id"):
+            item["tool_call_id"] = m["tool_call_id"]
+        messages.append(item)
+    body: dict[str, Any] = {
+        "model": payload.get("model") or "default",
+        "messages": messages,
+        "temperature": options.get("temperature", 0.2),
+        "max_tokens": options.get("num_predict"),
+        "stream": bool(payload.get("stream")),
+    }
+    for key in ("repeat_penalty", "seed"):
+        if key in options:
+            body[key] = options[key]
+    if payload.get("tools"):
+        body["tools"] = payload["tools"]
+    fmt = payload.get("format")
+    if fmt == "json":
+        body["response_format"] = {"type": "json_object"}
+    elif isinstance(fmt, dict):
+        body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": fmt}}
+    # Qwen3: thinking only where a step asks for it (same rule as the Ollama path).
+    body["chat_template_kwargs"] = {"enable_thinking": bool(payload.get("think"))}
+    if body["stream"]:
+        body["stream_options"] = {"include_usage": True}
+    return body
+
+
+def _tool_calls(raw: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    calls = []
+    for c in raw or []:
+        fn = c.get("function") or {}
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args or "{}")
+            except ValueError:
+                args = {}
+        calls.append({"id": c.get("id"), "function": {"name": fn.get("name"), "arguments": args if isinstance(args, dict) else {}}})
+    return calls
+
+
+def from_openai(data: dict[str, Any], model: str | None) -> dict[str, Any]:
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    message: dict[str, Any] = {"role": "assistant", "content": _THINK.sub("", msg.get("content") or "").lstrip()}
+    calls = _tool_calls(msg.get("tool_calls"))
+    if calls:
+        message["tool_calls"] = calls
+    usage = data.get("usage") or {}
+    return {
+        "message": message,
+        "prompt_eval_count": usage.get("prompt_tokens") or 0,
+        "eval_count": usage.get("completion_tokens") or 0,
+        "done_reason": "length" if choice.get("finish_reason") == "length" else "stop",
+        "model": data.get("model") or model,
+    }
+
+
+def headers() -> dict[str, str]:
+    from agentoodle.config import get_settings
+
+    h = {"X-Priority": current_priority()}
+    key = getattr(get_settings(), "infer_api_key", "")
+    if key:
+        h["Authorization"] = f"Bearer {key}"
+    return h
+
+
+async def request(client: httpx.AsyncClient, base_url: str, payload: dict[str, Any], on_text=None) -> dict[str, Any]:
+    """One chat call. Raises httpx errors (ConnectError, HTTPStatusError, TimeoutException) like the Ollama path,
+    so the caller's retry rules apply unchanged. HTTP 429 means the gateway queue is full."""
+    url = base_url.rstrip("/") + "/v1/chat/completions"
+    streaming = on_text is not None and not payload.get("tools")
+    body = to_openai({**payload, "stream": streaming})
+    if not streaming:
+        response = await client.post(url, json=body, headers=headers())
+        response.raise_for_status()
+        return from_openai(response.json(), payload.get("model"))
+    content: list[str] = []
+    calls: list[dict[str, Any]] = []
+    finish, usage, model = None, {}, payload.get("model")
+    async with client.stream("POST", url, json=body, headers=headers()) as response:
+        if response.status_code >= 400:
+            await response.aread()
+            response.raise_for_status()
+        async for line in response.aiter_lines():
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            chunk_text = line[5:].strip()
+            if chunk_text == "[DONE]":
+                break
+            chunk = json.loads(chunk_text)
+            usage = chunk.get("usage") or usage
+            model = chunk.get("model") or model
+            for choice in chunk.get("choices") or []:
+                delta = choice.get("delta") or {}
+                finish = choice.get("finish_reason") or finish
+                if delta.get("tool_calls"):
+                    calls.extend(delta["tool_calls"])
+                piece = delta.get("content") or ""
+                if piece:
+                    content.append(piece)
+                    try:
+                        on_text(_THINK.sub("", "".join(content)).lstrip())
+                    except Exception:  # noqa: BLE001 — a progress view must never break the answer
+                        pass
+    return from_openai({"choices": [{"message": {"content": "".join(content), "tool_calls": calls or None},
+                                     "finish_reason": finish}], "usage": usage, "model": model}, model)
+
+
+async def list_models(base_url: str) -> list[dict[str, Any]]:
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.get(base_url.rstrip("/") + "/v1/models", headers=headers())
+        response.raise_for_status()
+        return [{"name": m.get("id")} for m in response.json().get("data") or []]

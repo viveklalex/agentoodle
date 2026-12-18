@@ -345,7 +345,9 @@ async def answer(db: Session, text: str, thread: str = "main", reply_to: str | N
         msgs.append({"role": "user" if m.role == "owner" else "assistant", "content": m.text[:1500]})
     msgs.append({"role": "user", "content": text})
     try:
-        reply = (await OllamaClient().chat(msgs, model=get_overseer_settings().model, max_tokens=700)).get("content") or ""
+        from agentoodle.llm.priority import llm_priority
+        with llm_priority("high"):  # the owner is waiting for this reply
+            reply = (await OllamaClient().chat(msgs, model=get_overseer_settings().model, max_tokens=700)).get("content") or ""
     except Exception as exc:  # noqa: BLE001
         reply = f"I couldn't reach the reasoning model ({exc}). Here are the raw records:\n\n{records[:3000]}"
     if ACTION_CLAIM.search(reply):
