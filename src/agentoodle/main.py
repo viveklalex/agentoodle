@@ -35,6 +35,8 @@ async def lifespan(_: FastAPI):
         try:
             from agentoodle.jobs.self_improve import ensure as ensure_self_improve
             ensure_self_improve(db)
+            from agentoodle.jobs.self_improve import upgrade as upgrade_self_improve
+            upgrade_self_improve(db)
         except Exception:  # noqa: BLE001 — never block startup on this
             db.rollback()
     try:  # make sure the computer-files server sees the saved scope (also after the helper restarted)

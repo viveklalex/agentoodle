@@ -38,6 +38,19 @@ def ensure(db: Session) -> None:
     from agentoodle.scheduler import _advance
     job = define(db, name=NAME, prompt=PROMPT, kind="schedule", cron=os.environ.get("SELF_IMPROVE_CRON", "30 3 * * *"),
                  timezone_name=os.environ.get("TZ", "UTC"))
+    job.trigger_json = {**(job.trigger_json or {}), "facts": ["platform_review"]}
     _advance(job)
     db.add(PlatformSetting(key="self_improve_job_created", value={"job_id": str(job.id)}))
     db.commit()
+
+
+def upgrade(db: Session) -> None:
+    """Existing installs: give the daily job its live facts (once; the owner's edits to the prompt are kept)."""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from agentoodle.models import AgentSchedule
+    job = db.scalar(select(AgentSchedule).where(AgentSchedule.name == NAME))
+    if job is not None and "platform_review" not in ((job.trigger_json or {}).get("facts") or []):
+        job.trigger_json = {**(job.trigger_json or {}), "facts": ["platform_review"]}
+        flag_modified(job, "trigger_json")
+        db.commit()

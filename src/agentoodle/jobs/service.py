@@ -22,7 +22,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, String, Text, Uuid, select
+from sqlalchemy import JSON, DateTime, String, Text, Uuid, func, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from agentoodle.db import Base
@@ -85,18 +85,39 @@ def define(db: Session, *, name: str, prompt: str, kind: str = "manual", plan: d
     return job
 
 
-def enqueue(db: Session, job: AgentSchedule, *, reason: str, extra: dict | None = None, prompt_suffix: str = "") -> Task:
-    """Start one run of a job definition."""
-    trigger = dict(job.trigger_json or {})
+def runner_for(db: Session, job: AgentSchedule) -> tuple[list[str], str]:
+    """Who runs a job: its own agents, or — for a job that is just a prompt — the Main Orchestrator (like chat)."""
     agent_ids, mode = list(job.agent_ids or []), job.execution_mode
     if not agent_ids and not (job.plan_json or {}).get("agents"):
-        # A job that is just a prompt runs as the Main Orchestrator (like chat), which plans and delegates itself.
         from agentoodle.models import Agent
         orch = db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active")
                          .order_by((Agent.role == "orchestrator").desc()).limit(1))
         if orch is not None:
             agent_ids, mode = [str(orch.id)], "sequential"
-    task = Task(prompt=job.prompt + prompt_suffix, execution_mode=mode, agent_ids=agent_ids,
+    return agent_ids, mode
+
+
+def job_facts(db: Session, job: AgentSchedule) -> str:
+    """Live facts a job asks for (trigger_json.facts), added to each run so it works from evidence, not from memory."""
+    kinds = (job.trigger_json or {}).get("facts") or []
+    if "platform_review" not in kinds:
+        return ""
+    from datetime import timedelta
+    since = _now() - timedelta(hours=24)
+    rows = list(db.scalars(select(Task).where(Task.created_at >= since, Task.status.in_(["failed", "partial", "cancelled"]))
+                           .order_by(Task.created_at.desc()).limit(40)))
+    done = db.scalar(select(func.count()).select_from(Task).where(Task.created_at >= since, Task.status == "completed")) or 0
+    lines = [f"- [{t.status}] {(t.prompt or '')[:90]!r} — {(t.error or '')[:160]}" for t in rows]
+    return ("\n\nFACTS FROM THE LAST 24 HOURS (use these; do not invent problems):\n"
+            f"completed jobs: {done}; failed/partial/cancelled: {len(rows)}\n" + ("\n".join(lines) or "- none") +
+            "\nGround every proposal in one of these facts (quote it), then use research only to find the fix.")
+
+
+def enqueue(db: Session, job: AgentSchedule, *, reason: str, extra: dict | None = None, prompt_suffix: str = "") -> Task:
+    """Start one run of a job definition."""
+    trigger = dict(job.trigger_json or {})
+    agent_ids, mode = runner_for(db, job)
+    task = Task(prompt=job.prompt + prompt_suffix + job_facts(db, job), execution_mode=mode, agent_ids=agent_ids,
                 retain_memory=job.retain_memory, status="queued", schedule_id=job.id, plan_json=job.plan_json,
                 max_attempts=3, trigger_json={"type": trigger.get("kind") or "schedule", "by": reason,
                                               "schedule_id": str(job.id), "schedule_name": job.name,

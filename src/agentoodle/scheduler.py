@@ -67,10 +67,12 @@ def poll_due_schedules() -> int:
                 continue
             plan = schedule.plan_json
             cog = plan.get("cognition") if isinstance(plan, dict) and set(plan) == {"cognition"} else None
+            from agentoodle.jobs.service import job_facts, runner_for
+            run_agents, run_mode = runner_for(db, schedule)
             scheduled_task = Task(
-                    prompt=schedule.prompt,
-                    execution_mode=schedule.execution_mode,
-                    agent_ids=schedule.agent_ids,
+                    prompt=schedule.prompt + job_facts(db, schedule),
+                    execution_mode=run_mode,
+                    agent_ids=run_agents,
                     retain_memory=schedule.retain_memory,
                     status="queued",
                     schedule_id=schedule.id,
