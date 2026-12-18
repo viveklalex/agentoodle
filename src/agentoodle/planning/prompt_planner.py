@@ -264,17 +264,12 @@ class PromptPlanner:
     def _apply_tool_policy(self, plan: "PromptPlan", prompt: str, catalog_names: set[str], needs: dict | None = None) -> None:
         """Least-privilege tool requests: small models over-request, and every tool needs human approval.
 
-        What the request needs comes from the model's judgement (`needs`); the word lists below run only when the
-        model could not answer (needs is None)."""
+        What the request needs comes from the model's judgement (`needs`); there are no word lists to fall back on."""
         text = prompt.lower()
-        if needs is not None:
-            interactive = bool(needs.get("web_forms"))
-            wants_screenshot = bool(needs.get("screenshot"))
-            save_intent = bool(needs.get("save_output"))
-        else:
-            interactive = any(w in text for w in ("fill", "form", "login", "log in", "sign in", "submit", "upload", "type into"))
-            wants_screenshot = "screenshot" in text
-            save_intent = any(w in text for w in ("save", "write", "file", "digest", "report", "note", "store", ".md", ".txt", ".csv"))
+        needs = needs or {}
+        interactive = bool(needs.get("web_forms"))
+        wants_screenshot = bool(needs.get("screenshot"))
+        save_intent = bool(needs.get("save_output"))
         children_of = {a.key: [c for c in plan.agents if c.parent_key == a.key] for a in plan.agents}
         has_browser_worker = any(a.role != "coordinator" and any(t.startswith("mcp__playwright__") for t in a.requested_tools)
                                  for a in plan.agents)
@@ -335,9 +330,6 @@ class PromptPlanner:
         text = prompt.lower()
         return any(len(w) > 3 and w in text for w in tool[len("custom__"):].split("_"))
 
-    _WEB_WORDS = ("browse", "browser", "website", "web site", "search the web", "search online", "google", "http", "www.", "news")
-    _SEND_WORDS = ("send", "reply", "respond", "post to", "notify", "message them", "message the", "tell them", "announce")
-
     def _apply_integration_policy(self, plan: "PromptPlan", text: str, catalog_names: set[str],
                                   children_of: dict[str, list], needs: dict | None = None) -> None:
         """A request about a connected app (e.g. "our Telegram messages") gets that app's memory tools, deterministically.
@@ -350,21 +342,17 @@ class PromptPlanner:
             if name.startswith("int__") and "__" in name[5:]:
                 namespace, action = name[5:].rsplit("__", 1)
                 integrations.setdefault(namespace, {})[action] = name
-        if needs is not None and "_apps" in needs:
-            # The model judged which connected apps the request is about ("message my bot" names no app).
-            wanted = [ns for ns in needs["_apps"] if ns in integrations]
-        else:
-            wanted = [ns for ns in integrations if ns in text or ns.split("_")[0] in text]
+        needs = needs or {}
+        # The model judged which connected apps the request is about ("message my bot" names no app).
+        wanted = [ns for ns in needs.get("_apps") or [] if ns in integrations]
         if not wanted:
             return
         workers = [a for a in plan.agents if not children_of.get(a.key)] or plan.agents
         target = next((a for a in workers if a.role in {"researcher", "analyst", "specialist"}), workers[0])
-        # Whether the person wants something SENT is the model's judgement (needs); the word list is only the fallback
-        # when the model could not answer. "give me message to our telegram bot" has no "send" in it.
-        send_intent = (bool(needs.get("send_chat_message") or needs.get("send_file_to_chat")) if needs is not None
-                       else any(w in text for w in self._SEND_WORDS))
-        web_intent = (bool(needs.get("web_pages") or needs.get("web_search")) if needs is not None
-                      else any(w in text for w in self._WEB_WORDS))
+        # Whether the person wants something SENT is the model's judgement ("give me message to our telegram bot" has no
+        # "send" in it).
+        send_intent = bool(needs.get("send_chat_message") or needs.get("send_file_to_chat"))
+        web_intent = bool(needs.get("web_pages") or needs.get("web_search"))
         for namespace in wanted:
             tools = integrations[namespace]
             needed = [tools[a] for a in ("search_messages", "list_chats") if a in tools]
@@ -378,19 +366,13 @@ class PromptPlanner:
                 agent.requested_tools = [t for t in agent.requested_tools if not t.endswith("__send_message")]
             agent.requested_tools = agent.requested_tools[: self._MAX_TOOLS_PER_AGENT]
 
-    _JOB_WORDS = ("job", "jobs", "hiring", "vacanc", "openings", "career", "recruit")
-    _SEARCH_WORDS = ("search", "find", "look up", "latest", "research", "news", "online", "web", "internet", "articles", "sources")
-
     def _apply_web_policy(self, plan: "PromptPlan", text: str, catalog_names: set[str], children_of: dict[str, list],
                           needs: dict | None = None) -> None:
         """Web research gets the built-in search tools (search engines, job boards, Wikipedia, page fetch, crawl)
         instead of driving a browser for every lookup; the browser stays available for interactive pages."""
         wanted = []
-        if needs is not None:
-            jobs, web = bool(needs.get("job_listings")), bool(needs.get("web_search") or needs.get("web_pages"))
-        else:
-            jobs = any(w in text for w in self._JOB_WORDS)
-            web = any(w in text for w in self._SEARCH_WORDS + self._WEB_WORDS)
+        needs = needs or {}
+        jobs, web = bool(needs.get("job_listings")), bool(needs.get("web_search") or needs.get("web_pages"))
         if jobs and "job_search" in catalog_names:
             wanted.append("job_search")
         if web:
@@ -409,13 +391,10 @@ class PromptPlanner:
         target.requested_tools = list(dict.fromkeys([*wanted, *target.requested_tools]))[: self._MAX_TOOLS_PER_AGENT]
 
 
-    _DATA_WORDS = ("analy", "revenue", "sales", "dataset", "csv", "excel", "xlsx", "spreadsheet", "table", "kpi", "metric",
-                   "average", "total", "trend", "chart", "dashboard", "report on", "our data", "my data", "files", "policy")
-
     def _apply_knowledge_policy(self, plan: "PromptPlan", text: str, catalog_names: set[str], children_of: dict[str, list],
                                 needs: dict | None = None) -> None:
         """Questions about local data/documents go to the query engine (one tool) instead of raw file reads."""
-        about_data = bool(needs.get("own_local_data")) if needs is not None else any(w in text for w in self._DATA_WORDS)
+        about_data = bool((needs or {}).get("own_local_data"))
         if "knowledge_query" not in catalog_names or not about_data:
             return
         workers = [a for a in plan.agents if not children_of.get(a.key)] or plan.agents
@@ -430,10 +409,9 @@ class PromptPlanner:
         boards = [r for r in (_PLAN_RESOURCES.get() or []) if r.get("kind") == "ai_board"]
         if not boards or "app_record_upsert" not in catalog_names:
             return False
-        file_intent = (bool(needs.get("save_output") or needs.get("local_files")) if needs is not None
-                       else any(w in text for w in (" file", ".md", ".txt", ".csv", "folder", "disk")))
-        interactive_web = (bool(needs.get("web_forms") or needs.get("screenshot")) if needs is not None
-                           else any(w in text for w in ("browse", "browser", "click", "login", "screenshot")))
+        needs = needs or {}
+        file_intent = bool(needs.get("save_output") or needs.get("local_files"))
+        interactive_web = bool(needs.get("web_forms") or needs.get("screenshot"))
         workers = [a for a in plan.agents if not children_of.get(a.key)] or plan.agents
         writer = (next((a for a in reversed(workers) if a.role in {"reporter", "aggregator", "writer"}), None)
                   or next((a for a in reversed(workers) if any(t in {"job_search", "web_search", "web"} for t in a.requested_tools)), None)
@@ -733,13 +711,10 @@ Rules:
         # omits them. Human approval is still required before the tools become usable.
         managed_sources = [item for item in (resource_context or []) if item.get("kind") == "workspace"]
 
-        def want(key: str, fallback: bool) -> bool:
-            return bool(needs[key]) if needs is not None else fallback
+        def want(key: str, fallback: bool = False) -> bool:
+            return bool(needs.get(key, fallback))
 
-        write_intent = want("tracker_records", False) if needs is not None else any(token in prompt.lower() for token in (
-            "track", "monitor", "update", "save", "store", "add records", "job application", "job applications",
-            "tracker", "keep a record", "maintain a list", "daily report", "every day", "everyday",
-        ))
+        write_intent = want("tracker_records")
         if managed_sources and write_intent:
             available_names = {item["name"] for item in catalog}
             required_tools = [name for name in ("workspace_records_list", "workspace_record_upsert") if name in available_names]
@@ -750,15 +725,8 @@ Rules:
         server_names = {str(item.get("server", "")).lower() for item in catalog}
         tool_names = {str(item.get("name", "")).lower() for item in catalog}
         prompt_lower = prompt.lower()
-        browser_intent = want("web_pages", False) if needs is not None else any(word in prompt_lower for word in (
-            "browse", "browser", "google news", "bloomberg", "search the web", "search online",
-            "website", "internet", "latest news", "news sources", "web research",
-        ))
-        desktop_intent = want("desktop_apps", False) if needs is not None else any(word in prompt_lower for word in (
-            "desktop", "computer", "windows app", "open application", "mouse", "keyboard",
-            "click the screen", "control my pc", "control the computer", "screenshot", "screen shot", "my screen",
-            "open chrome", "open edge", "open firefox", "open brave", "open notepad", "open the app",
-        ))
+        browser_intent = want("web_pages")
+        desktop_intent = want("desktop_apps")
         has_browser = any("playwright" in server for server in server_names) or any(
             name.startswith("mcp__playwright__") for name in tool_names
         )
@@ -787,16 +755,12 @@ Rules:
         planned_hands = any(t.split("__")[-1] in {"click", "double_click", "type_text", "press_key", "press_keys", "hotkey",
                                                    "scroll", "set_value", "drag"}
                             for a in plan.agents for t in a.requested_tools if t.startswith(("mcp__cua__", "mcp__computer__")))
-        desktop_intent = desktop_intent or planned_desktop or (needs is None and bool(re.search(r"\b(open|launch|start|close)\s+(my\s+|the\s+)?[\w.-]+\s+app\b", prompt_lower)))
+        desktop_intent = desktop_intent or planned_desktop
         if desktop_intent and has_desktop:
             prefix = f"mcp__{provider}__"
-            hands_on = planned_hands or want("desktop_input", False) if needs is not None else planned_hands or any(w in prompt_lower for w in ("click", "type", "press", "fill", "scroll", "drag", "mouse",
-                                                                         "keyboard", "control", "shortcut", "select", "write",
-                                                                         "enter ", "paste", "note"))
-            opens = planned_desktop or (want("open_or_close_apps", False) if needs is not None else any(
-                w in prompt_lower for w in ("open", "launch", "start ", "run the app", "browser", "close")))
-            wants_shot = want("screenshot", False) if needs is not None else any(
-                w in prompt_lower for w in ("screenshot", "screen shot", "capture", "my screen", "snapshot", "see"))
+            hands_on = planned_hands or want("desktop_input")
+            opens = planned_desktop or want("open_or_close_apps")
+            wants_shot = want("screenshot")
             wanted = kit[provider]["look"] + (kit[provider]["open"] if opens else []) + (kit[provider]["hands"] if hands_on else [])
             if wants_shot:
                 wanted += kit[provider]["shot"]
@@ -818,16 +782,13 @@ Rules:
             for doer in doers:
                 doer.requested_tools = list(dict.fromkeys([*doer.requested_tools, *[prefix + w for w in wanted if prefix + w in tool_names]]))
             self._order_shared_resources(plan)  # the steps that now drive the screen run one after another
-        terminal_intent = want("terminal", False) if needs is not None else any(w in prompt_lower for w in (
-            "terminal", "command line", "powershell", "cmd ", "shell", "run the command", "run command", "pip install",
-            "npm ", "git ", "install the package", "install package", "run the script", "execute"))
+        terminal_intent = want("terminal")
         has_terminal = any(n.startswith("mcp__terminal__") for n in tool_names)
         if terminal_intent and not has_terminal:
             required_gaps.append("Terminal Execution is off: switch it on in MCP & tools → Built-in tools.")
         if terminal_intent and has_terminal and not any(t.startswith("mcp__terminal__") for a in plan.agents for t in a.requested_tools):
             doer = next((a for a in plan.agents if a.role != "coordinator"), plan.agents[0])
-            long_running = want("long_running_process", False) if needs is not None else any(
-                w in prompt_lower for w in ("server", "watch", "keep running", "background", "dev "))
+            long_running = want("long_running_process")
             wanted = ["run_command", "shell_info"] + (["start_process", "read_process_output", "stop_process"] if long_running else [])
             doer.requested_tools = list(dict.fromkeys([*doer.requested_tools, *[f"mcp__terminal__{w}" for w in wanted if f"mcp__terminal__{w}" in tool_names]]))
         # Capabilities: the decision model picks what this request needs from the catalog (keyword shortlist first).
@@ -862,10 +823,7 @@ Rules:
         # Files and folders on the user's computer: give the computer-files tools (never web search or table analysis for a
         # path), and stop before running when the path is outside the scope the user allowed.
         local_paths = find_local_paths(prompt)
-        local_intent = bool(local_paths) or want("local_files", False) if needs is not None else bool(local_paths) or bool(re.search(
-            r"\b(my|the)\s+(downloads|documents|desktop|pictures|music|videos|home)\b|\b(downloads|documents|desktop)\s+(folder|directory)\b"
-            r"|\binside\s+(it|the)\b.*\bfolder\b|\b(folder|directory|drive)\b.*\bon my (pc|computer|laptop|machine)\b",
-            prompt_lower))
+        local_intent = bool(local_paths) or want("local_files")
         has_files = any(n.startswith("mcp__computer_files__") for n in tool_names)
         if local_intent and not has_files:
             required_gaps.append("Computer files is off: switch it on in MCP & tools → Built-in tools to let agents read files on this computer.")
@@ -876,8 +834,7 @@ Rules:
                 problem = outside_scope(path)
                 if problem:
                     required_gaps.append(problem)
-            web_words = want("web_search", False) if needs is not None else re.search(
-                r"\b(web|internet|online|google|search the web|website|news)\b", prompt_lower)
+            web_words = want("web_search")
             doer = next((a for a in plan.agents if a.role != "coordinator"), plan.agents[0])
             for agent in plan.agents:
                 agent.requested_tools = [t for t in agent.requested_tools if not (
@@ -885,8 +842,7 @@ Rules:
                     or (not web_words and t in {"web", "web_search", "web_fetch", "web_crawl", "wikipedia_search", "job_search"}))]
             doer.requested_tools = list(dict.fromkeys([*doer.requested_tools,
                                                        *(["mcp__computer_files__files"] if "mcp__computer_files__files" in tool_names else [])]))
-        if (want("send_file_to_chat", False) if needs is not None else "telegram" in prompt_lower and any(
-                w in prompt_lower for w in ("screenshot", "screen shot", "photo", "image", "file", "send"))):
+        if want("send_file_to_chat"):
             senders = sorted(n for n in tool_names if n.startswith("int__") and n.endswith("__send_file"))
             if senders and not any(t.endswith("__send_file") for a in plan.agents for t in a.requested_tools):
                 doer = next((a for a in plan.agents if any(t.startswith(("mcp__cua__", "mcp__computer__")) for t in a.requested_tools)),
@@ -967,9 +923,9 @@ Rules:
 
         # Reminders, alerts and scheduled work report back to the person: the last agent(s) can notify / set reminders.
         names = {item["name"] for item in catalog}
-        if plan.schedule or (want("notify", False) if needs is not None else _NOTIFY_WORDS.search(prompt)):
+        if plan.schedule or want("notify"):
             parents = {agent.parent_key for agent in plan.agents if agent.parent_key} | {d for agent in plan.agents for d in agent.depends_on}
-            remind = want("reminder", False) if needs is not None else _REMIND_WORDS.search(prompt)
+            remind = want("reminder")
             wanted = [t for t in (("reminder", "notify") if remind else ("notify",)) if t in names]
             for agent in plan.agents:
                 if agent.key not in parents:
@@ -1059,8 +1015,6 @@ def substitute_tool(name: str, catalog: list[dict[str, Any]], catalog_names: set
     return ""  # the provider is connected but nothing fits: drop the made-up name instead of blocking the job
 
 
-_REMIND_WORDS = re.compile(r"\b(remind|reminder|reminders|to-?do|todo|deadline)\b", re.I)
-_NOTIFY_WORDS = re.compile(r"\b(remind|reminder|notify|notification|alert|let me know|ping me|tell me when)\b", re.I)
 
 
 def _norm_key(value: str) -> str:

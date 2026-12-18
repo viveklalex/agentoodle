@@ -402,6 +402,7 @@ class Orchestrator:
 
         critic_limit = max(0, int(getattr(self.settings, 'critic_rounds', 2)))
         failures: dict[str, list[str]] = {}
+        last_ok_call: tuple[str, str] | None = None
         asked_tools: list[str] = []          # tools this agent asked for mid-run (request_tool)
         from agentoodle.orchestration import browser_loop, desktop_loop
         from agentoodle.orchestration.execution_manager import ToolsFailed
@@ -586,6 +587,13 @@ class Orchestrator:
                         tool_content = (f"[A human reviewer changed this call to {tool_name}({json.dumps(arguments, ensure_ascii=False)})"
                                         f"{' — ' + review.reason if review.reason else ''}. Describe the results for these arguments.]\n" + tool_content)
                     messages.append({"role": "tool", "tool_name": str(tool_name), "content": tool_content})
+                    call_key = (str(tool_name), json.dumps(arguments, sort_keys=True, default=str))
+                    if tool_ok and call_key == last_ok_call:
+                        # The same call twice in a row with nothing done in between: its result is already in front of
+                        # the agent (a re-check AFTER an action is fine; this is only the back-to-back repeat).
+                        messages.append({"role": "user", "content": f"You just called {tool_name} with these arguments "
+                                         "and have its result above. Use it and take the next step instead of repeating it."})
+                    last_ok_call = call_key if tool_ok else None
                     if not tool_ok:
                         from agentoodle.orchestration.grounding import error_text
 
@@ -764,6 +772,9 @@ def _desktop_procedure(agent) -> str:
             "delivery is unavailable for the window, retry that one action with delivery_mode:'foreground'.\n"
             "4. VERIFY: get_window_state again and confirm the change is there before you continue; never repeat typing "
             "blindly.\n5. CLOSE only what you opened: kill_app(pid) for an app you launched in this job.\n"
+            "A web page is a window like any other: launch_app with urls opens it in the person's own browser, and "
+            "get_window_state on that browser window reads the page. Use what is already installed before asking to "
+            "install anything.\n"
             "Say exactly what was verified and what was not.")
 
 

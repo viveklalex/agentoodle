@@ -186,12 +186,15 @@ def test_planner_gives_integration_tools_when_the_app_is_mentioned():
     plan = PromptPlan(summary="s", agents=[PlannedAgent(key="reader", name="Reader", role="researcher",
                                                         system_prompt="Read the team chat and summarise it.",
                                                         requested_tools=["mcp__playwright__browser_navigate"])])
-    PromptPlanner()._apply_integration_policy(plan, "summarize our telegram messages about falcon", names, {"reader": []})
+    # Which app and whether to send are the model's judgement (needs), not words in the request.
+    PromptPlanner()._apply_integration_policy(plan, "summarize our telegram messages about falcon", names, {"reader": []},
+                                              {"_apps": ["telegram_001"], "send_chat_message": False})
     tools = plan.agents[0].requested_tools
     assert "int__telegram_001__search_messages" in tools and "int__telegram_001__send_message" not in tools
     assert "mcp__playwright__browser_navigate" not in tools
 
-    PromptPlanner()._apply_integration_policy(plan, "reply on telegram to priya with the summary", names, {"reader": []})
+    PromptPlanner()._apply_integration_policy(plan, "reply on telegram to priya with the summary", names, {"reader": []},
+                                              {"_apps": ["telegram_001"], "send_chat_message": True})
     assert "int__telegram_001__send_message" in plan.agents[0].requested_tools
 
 

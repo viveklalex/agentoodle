@@ -73,12 +73,12 @@ def test_send_intent_comes_from_the_model_judgement_not_words():
 
     no_send_word = "give me message to our telegram bot that you are connected"         # no "send" in it
     p = plan()
-    PromptPlanner()._apply_integration_policy(p, no_send_word, names, {"worker": []}, {"send_chat_message": True})
+    PromptPlanner()._apply_integration_policy(p, no_send_word, names, {"worker": []}, {"send_chat_message": True, "_apps": ["telegram_001"]})
     assert "int__telegram_001__send_message" in p.agents[0].requested_tools
     p = plan()                                                                            # model says: only reading
     PromptPlanner()._apply_integration_policy(p, "send me a summary of our telegram chats", names, {"worker": []},
-                                              {"send_chat_message": False, "send_file_to_chat": False})
+                                              {"send_chat_message": False, "send_file_to_chat": False, "_apps": ["telegram_001"]})
     assert "int__telegram_001__send_message" not in p.agents[0].requested_tools
-    p = plan()                                                                            # model unavailable: word fallback
+    p = plan()                                                                            # model unavailable: nothing is guessed
     PromptPlanner()._apply_integration_policy(p, no_send_word, names, {"worker": []}, None)
     assert "int__telegram_001__send_message" not in p.agents[0].requested_tools

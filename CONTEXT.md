@@ -401,7 +401,13 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   result or the request, before the call, and says how to get the real one; failure reasons are read from
   `content` when `error` is empty. The planner no longer guesses needs from word lists: an unanswered needs
   judgement is asked once more, and if still unanswered nothing is added (the planning model's own tools stand).
-  The job then asked the owner to approve installing Chromium (capability_install) - left for the owner.
+  The job then asked the owner to approve installing Chromium (capability_install); the owner denied it.
+  Why it asked: the browser step never opened a browser (it listed apps 5 times in a row, then read Notepad++ with
+  an invented window id); the job leader then shopped for a new browser. Fixes: the desktop procedure says a web
+  page is a window like any other (launch_app with urls opens it in the person's own browser, get_window_state
+  reads it) and to use what is installed before asking to install; a back-to-back identical successful call gets
+  "use the result you have". All word lists removed from the planner (_WEB/_SEND/_JOB/_SEARCH/_DATA/_REMIND/
+  _NOTIFY_WORDS and the inline phrase lists): every tool decision comes from the model's needs judgement.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 

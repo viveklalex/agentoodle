@@ -48,11 +48,11 @@ def test_agents_notify_and_the_ui_feed_shows_it():
 
 
 def test_planner_turns_a_reminder_into_a_one_time_job_with_notify():
-    from agentoodle.planning.prompt_planner import _NOTIFY_WORDS
+    # Whether a request needs a reminder or a notification is the model's judgement (NEEDS), never a word list.
+    from agentoodle.planning import prompt_planner
 
-    assert _NOTIFY_WORDS.search("remind me at 5pm to call Priya")
-    assert _NOTIFY_WORDS.search("tell me when the price drops below 100")
-    assert not _NOTIFY_WORDS.search("summarise this pdf")
+    assert {"reminder", "notify"} <= set(prompt_planner.NEEDS)
+    assert not any(name.endswith("_WORDS") for name in vars(prompt_planner))
 
 
 def test_reminder_fires_without_an_llm_and_respects_the_linked_task():
