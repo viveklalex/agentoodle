@@ -391,8 +391,9 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   Qwen3-8B Q4_K_M (5.0 GB, only partly on the 4 GB GPU): 7/7, 8.5 tok/s, 34 s total.
   Qwen3-4B Q4_K_M (2.5 GB, fully on GPU, `C:\Users\conne\llm\models\Qwen3-4B-Q4_K_M.gguf`): 6/7, 25.9 tok/s, 11 s.
   The 4B is 3x faster but weaker at fine judgements: it marks "tell me the heading" as send_chat_message and a
-  daily reminder as long_running_process (even with the clarified needs definition). .env still points at the 8B;
-  start the 4B with `scripts/llm-server.ps1 -Model <path>`.
+  daily reminder as long_running_process (even with the clarified needs definition).
+  DECISION (owner, 2026-12-18): the 4B is the default. .env: LLAMACPP_MODEL_PATH -> Qwen3-4B-Q4_K_M.gguf,
+  OLLAMA_MODEL=qwen3:4b. The 8B file stays on disk; switch back by restoring those two lines.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 
