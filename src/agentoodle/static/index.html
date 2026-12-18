@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/static/theme.css?v=8">
   <script src="/static/ambient.js?v=3"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
-  <link rel="stylesheet" href="/static/premium.css?v=7">
+  <link rel="stylesheet" href="/static/premium.css?v=8">
 </head>
 <body>
   <!-- Icon sprite: referenced with <svg><use href="#i-name"/></svg> -->
@@ -59,6 +59,7 @@
         <a href="#/knowledge" data-route="knowledge"><svg><use href="#i-db"/></svg>Knowledge</a>
         <a href="#/boards" data-route="boards"><svg><use href="#i-board"/></svg>AI Boards<span class="nav-count" id="navBoardCount" hidden></span></a>
         <a href="#/tools" data-route="tools"><svg><use href="#i-plug"/></svg>Tools &amp; Integrations</a>
+        <a href="#/briefings" data-route="briefings"><svg><use href="#i-inbox"/></svg>Briefings<span class="nav-badge" id="navBriefBadge" hidden>0</span></a>
         <a href="#/overseer" data-route="overseer"><svg><use href="#i-pulse"/></svg>Observability<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
         <a href="#/profile" data-route="profile"><svg><use href="#i-brain"/></svg>Profile</a>
         <a href="#/approvals" data-route="approvals"><svg><use href="#i-shield"/></svg>Access<span class="nav-badge" id="navHitlBadge" hidden>0</span></a>
@@ -158,6 +159,10 @@
         </section>
 
         <!-- ------------------------------ OVERSEER LIVE INTELLIGENCE ------------------------------ -->
+        <section class="page" data-page="briefings" id="briefingsSection" data-title="Briefings" data-subtitle="What the Overseer tells you, your replies, its briefings, and when they arrive." hidden>
+          <nav class="ov-tabs" id="bfTabs"><button data-tab="messages" class="active">Messages</button><button data-tab="briefings">Briefings</button><button data-tab="settings">Settings</button></nav>
+          <div id="bfPanel" class="card"></div>
+        </section>
         <section class="page page-overseer-live" data-page="overseer-live" id="overseerLiveSection" data-title="Live Intelligence" data-subtitle="Observations, thinking, decisions, communications, actions and escalations — as they happen. Read-only." hidden>
           <div class="ov-live-toolbar">
             <div class="ov-seg" id="ovLiveMode"><button data-mode="timeline" class="active">Timeline</button><button data-mode="columns">Six streams</button></div>
@@ -489,6 +494,7 @@
   <script src="/static/workflows.js?v=1x"></script>
   <script src="/static/notifications.js?v=3"></script>
   <script src="/static/overseer.js?v=11"></script>
+  <script src="/static/briefings.js?v=1"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>
 </body>
 </html>

@@ -14,6 +14,9 @@ os.environ["CAPABILITIES_AUTO_BASE"] = "false"  # tests never install software
 os.environ["LLM_BACKEND"] = "ollama"  # tests mock the Ollama API; the llama.cpp path has its own tests
 os.environ.setdefault("ETHICS_REVIEW", "off")  # tests never call the ethics model (tested on its own)
 os.environ["EMBED_MODEL"] = "none"  # tests never call a real embedding model (skill choice falls back to trigger words)
+# Tests never reach a real model server: an unmocked call fails at once instead of waiting behind live jobs.
+os.environ["OLLAMA_BASE_URL"] = "http://127.0.0.1:9"
+os.environ["LLAMACPP_URL"] = "http://127.0.0.1:9"
 
 import pytest
 

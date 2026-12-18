@@ -96,10 +96,57 @@ async def generate(db: Session, kind: str = "adhoc", hours: int = 12, brain=None
     return b
 
 
-async def maybe_briefing(db: Session, brain) -> None:
+SETTINGS_KEY = "briefing_settings"
+
+
+def briefing_settings(db: Session) -> dict[str, Any]:
+    """The owner's briefing settings (Briefings page), falling back to the OVERSEER_* environment defaults."""
+    from agentoodle.models import PlatformSetting
+
     s = get_overseer_settings()
-    now_local = datetime.now(ZoneInfo(s.timezone))
-    if now_local.hour != s.briefing_hour_local:
+    out = {"enabled": True, "hour": s.briefing_hour_local, "timezone": s.timezone}
+    row = db.get(PlatformSetting, SETTINGS_KEY)
+    if row and isinstance(row.value, dict):
+        out.update({k: v for k, v in row.value.items() if k in out and v is not None})
+    return out
+
+
+def save_briefing_settings(db: Session, patch: dict[str, Any]) -> dict[str, Any]:
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from agentoodle.models import PlatformSetting
+
+    clean: dict[str, Any] = {}
+    if "enabled" in patch:
+        clean["enabled"] = bool(patch["enabled"])
+    if "hour" in patch:
+        hour = int(patch["hour"])
+        if not 0 <= hour <= 23:
+            raise ValueError("hour must be 0-23")
+        clean["hour"] = hour
+    if patch.get("timezone"):
+        ZoneInfo(str(patch["timezone"]))  # raises for an unknown zone
+        clean["timezone"] = str(patch["timezone"])
+    row = db.get(PlatformSetting, SETTINGS_KEY)
+    if row is None:
+        db.add(PlatformSetting(key=SETTINGS_KEY, value=clean))
+    else:
+        row.value = {**(row.value or {}), **clean}
+        flag_modified(row, "value")
+    db.commit()
+    return briefing_settings(db)
+
+
+def due(cfg: dict[str, Any], now_local: datetime) -> bool:
+    """Due from the chosen hour until the end of that day, so a briefing missed while the platform was down or busy
+    still arrives later the same day (once: the caller checks today's briefing)."""
+    return bool(cfg.get("enabled", True)) and now_local.hour >= int(cfg.get("hour", 8))
+
+
+async def maybe_briefing(db: Session, brain) -> None:
+    cfg = briefing_settings(db)
+    now_local = datetime.now(ZoneInfo(cfg["timezone"]))
+    if not due(cfg, now_local):
         return
     day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
     if db.scalar(select(OverseerBriefing.id).where(OverseerBriefing.kind == "morning", OverseerBriefing.created_at >= day_start).limit(1)):

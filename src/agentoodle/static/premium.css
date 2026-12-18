@@ -348,3 +348,21 @@ html[data-tone="dark"] .subnav a.active, html[data-tone="dark"] .nav a.active { 
 .risk-mode { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r); cursor: pointer; background: var(--surface); }
 .risk-mode.on { border-color: var(--accent); background: var(--accent-soft); }
 .risk-mode b { display: block; font-size: 13.5px; color: var(--text); } .risk-mode small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+
+/* Briefings page */
+.bf-split{display:grid;grid-template-columns:260px 1fr;gap:16px;min-height:420px}
+.bf-threads{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;border-right:1px solid var(--border);padding-right:12px}
+.bf-threads button{width:100%;display:grid;grid-template-columns:1fr auto;gap:2px 8px;text-align:left;padding:8px 10px;border-radius:8px;background:none;border:0;cursor:pointer;color:inherit}
+.bf-threads button small{grid-column:1/-1;color:var(--muted)}
+.bf-threads button.active,.bf-threads button:hover{background:var(--surface-2)}
+.bf-thread{display:flex;flex-direction:column;min-width:0}
+.bf-msgs{flex:1;overflow:auto;max-height:60vh;display:flex;flex-direction:column;gap:10px;padding-bottom:8px}
+.bf-msg{max-width:80%;padding:10px 12px;border-radius:12px;background:var(--surface-2)}
+.bf-msg.me{align-self:flex-end;background:var(--accent-soft,#eef2ff)}
+.bf-msg small,.bf-brief small{color:var(--muted);display:block;margin-bottom:4px}
+.bf-reply{display:flex;gap:8px;margin-top:8px}.bf-reply .input{flex:1}
+.bf-brief{padding:14px 0;border-bottom:1px solid var(--border)}
+.bf-actions{margin-bottom:8px}
+.bf-settings{display:flex;flex-direction:column;gap:12px;max-width:420px}
+.bf-settings label{display:flex;flex-direction:column;gap:4px}.bf-settings label.check{flex-direction:row;align-items:center;gap:8px}
+@media (max-width:760px){.bf-split{grid-template-columns:1fr}.bf-threads{border-right:0;padding-right:0}}

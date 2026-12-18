@@ -580,6 +580,21 @@ def briefings(limit: int = 20, db: Session = Depends(get_db)):
             for b in db.scalars(select(OverseerBriefing).order_by(OverseerBriefing.created_at.desc()).limit(limit))]
 
 
+@router.get("/briefings/settings", dependencies=api)
+def get_briefing_settings(db: Session = Depends(get_db)):
+    from agentoodle.overseer.briefing import briefing_settings
+    return briefing_settings(db)
+
+
+@router.put("/briefings/settings", dependencies=api)
+def put_briefing_settings(body: dict[str, Any], db: Session = Depends(get_db)):
+    from agentoodle.overseer.briefing import save_briefing_settings
+    try:
+        return save_briefing_settings(db, body)
+    except Exception as exc:  # noqa: BLE001 — bad hour or timezone
+        raise HTTPException(status_code=400, detail=str(exc)[:200]) from exc
+
+
 @router.post("/briefings", dependencies=api)
 async def make_briefing(hours: int = 12, db: Session = Depends(get_db)):
     from agentoodle.overseer.brain import Brain

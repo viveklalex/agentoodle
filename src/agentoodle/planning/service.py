@@ -31,17 +31,28 @@ class PlanSubmissionService:
 
         from agentoodle.overseer.ethics import EthicsRefusal, review_goal
 
-        verdict = {"allowed": True, "checked": False, "reason": "disabled"}
-        if _os.environ.get("ETHICS_REVIEW", "on").lower() != "off":
-            verdict = await review_goal(prompt)
-            if not verdict["allowed"]:
-                raise EthicsRefusal(verdict)
-        if definition is not None:
-            from agentoodle.planning.prompt_planner import definition_to_plan
+        import asyncio as _asyncio
 
-            plan = definition_to_plan(definition, timezone_name or prompt_planner.settings.default_timezone, run_now)
-        else:
-            plan = await prompt_planner.plan(prompt, timezone_name=timezone_name, run_now=run_now, resource_context=resource_context)
+        async def _no_review() -> dict[str, Any]:
+            return {"allowed": True, "checked": False, "reason": "disabled"}
+
+        async def _plan() -> dict[str, Any]:
+            if definition is not None:
+                from agentoodle.planning.prompt_planner import definition_to_plan
+
+                return definition_to_plan(definition, timezone_name or prompt_planner.settings.default_timezone, run_now)
+            return await prompt_planner.plan(prompt, timezone_name=timezone_name, run_now=run_now, resource_context=resource_context)
+
+        # The ethics review and the planner do not depend on each other, so they run at the same time (one model
+        # wait instead of two). Nothing is created until both finish, and a refusal always wins: the plan is dropped.
+        review = review_goal(prompt) if _os.environ.get("ETHICS_REVIEW", "on").lower() != "off" else _no_review()
+        verdict, plan = await _asyncio.gather(review, _plan(), return_exceptions=True)
+        if isinstance(verdict, BaseException):
+            raise verdict
+        if not verdict["allowed"]:
+            raise EthicsRefusal(verdict)
+        if isinstance(plan, BaseException):
+            raise plan
         if schedule_override:
             # A saved workflow's schedule wins over whatever the planner inferred from the text.
             plan["schedule"] = dict(schedule_override)

@@ -340,8 +340,27 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
 
 ### 13.4 Open
 - Push to GitHub: `git push origin main` needs the owner's sign-in.
-- Not ours, uncommitted: `orchestration/engine.py` agent-resolution change + `orchestration/agent_resolution.py` +
-  `tests/test_agent_resolution.py` (another session; tests pass).
+- The other session's agent-resolution change (`orchestration/agent_resolution.py`) is committed with 0bb4123.
 - llama-server does not start automatically at logon yet.
-- Desktop + browser end-to-end job test started 2026-12-18 (result pending).
+- Desktop + browser end-to-end job test: task 7b5d26b4 started 2026-12-18 10:56 (result pending; desktop steps
+  wait in Access unless the owner picks "Free use, supervised").
+
+### 13.5 Improvement run 2026-12-18: ethics review runs alongside planning
+- Evidence: one chat request that became a job took 438 s before replying. The path was: intent decision (89 s) →
+  ethics review → planner, all one after another. Measured on the live model, the ethics review alone takes
+  26–52 s per job.
+- Change (`planning/service.py`, shared by chat, the jobs API, workflows and the scheduler): the ethics review and
+  the planner now run together (`asyncio.gather`). Nothing is created until both finish; a refusal always wins
+  (the plan is dropped), also when the planner fails.
+- Effect: every new job starts 26–52 s sooner (one model wait removed from the critical path).
+- Tests: `tests/test_parallel_review.py` (overlap timing, refusal wins, refusal beats a planner error).
+- Also: tests never reach a real model server (`tests/conftest.py` points OLLAMA_BASE_URL/LLAMACPP_URL at a closed
+  port). The full suite went from >16 min (stuck behind live jobs) to 5 min 14 s; 278 passed.
+- Briefings is its own sidebar item (`static/briefings.js`): Messages (every Overseer thread, unread counts, reply
+  in place), Briefings (list + "Make a briefing now"), Settings (on/off, hour, timezone; stored in platform_settings
+  `briefing_settings`, API GET/PUT `/api/v1/overseer/briefings/settings`). The morning briefing is now due from the
+  chosen hour to the end of the day (it had not fired since Dec 11 because it only ran inside one exact hour).
+- Ollama stopped on the owner's request; llama.cpp is the only model server.
+- Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
+  understanding, measured on the same request.
 
