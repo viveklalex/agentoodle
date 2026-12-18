@@ -69,3 +69,47 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
         keep = max(800, len(c) - (sum(_size(x) for x in out) - budget))
         fu["content"] = c[:keep]
     return out
+
+
+def _words(text: str) -> set[str]:
+    import re
+    return {w for w in re.findall(r"[a-z0-9]{3,}", (text or "").lower())}
+
+
+def fit_tools(tools: list[dict[str, Any]] | None, messages: list[dict[str, Any]], max_tokens: int,
+              share: float = 0.35) -> list[dict[str, Any]] | None:
+    """Offer the tools most relevant to this conversation when all of them would not fit.
+
+    Agents can hold hundreds of tools (every MCP server's). Their JSON schemas alone can exceed the model's context,
+    and a small model chooses worse from a long list. Ranking is by word overlap between each tool's name/description
+    and the instruction + recent turns; tools already used in this conversation are always kept. Nothing is taken
+    from the agent's permissions — a tool not shown this turn is offered again when the conversation turns to it."""
+    import json as _json
+    if not tools:
+        return tools
+    budget = int(max_tokens * share * CHARS_PER_TOKEN)
+    sizes = [len(_json.dumps(t, ensure_ascii=False)) for t in tools]
+    if sum(sizes) <= budget:
+        return tools
+    first_user = next((str(m.get("content") or "") for m in messages if m.get("role") == "user"), "")
+    recent = " ".join(str(m.get("content") or "")[:2000] for m in messages[-6:])
+    want = _words(first_user) | _words(recent)
+    used = {str((c.get("function") or {}).get("name")) for m in messages for c in (m.get("tool_calls") or [])}
+    used |= {str(m.get("tool_name") or m.get("name") or "") for m in messages if m.get("role") == "tool"}
+
+    def score(t: dict[str, Any]) -> float:
+        f = t.get("function") or t
+        name = str(f.get("name") or "")
+        if name in used:
+            return 1e9
+        have = _words(name.replace("_", " ").replace("__", " ")) | _words(str(f.get("description") or "")[:600])
+        overlap = len(want & have)
+        return overlap / (1 + len(have) ** 0.5) + (0.5 if overlap and _words(name.replace("_", " ")) & want else 0)
+    ranked = sorted(range(len(tools)), key=lambda i: -score(tools[i]))
+    keep, total = [], 0
+    for i in ranked:
+        if total + sizes[i] > budget and keep:
+            continue
+        keep.append(i)
+        total += sizes[i]
+    return [tools[i] for i in sorted(keep)]

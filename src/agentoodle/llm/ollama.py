@@ -6,7 +6,7 @@ from time import perf_counter
 
 import httpx
 
-from agentoodle.llm.context import fit as fit_context
+from agentoodle.llm.context import fit as fit_context, fit_tools
 
 from agentoodle.config import get_settings
 from agentoodle.llm import llamacpp
@@ -64,12 +64,12 @@ class OllamaClient:
         options["num_predict"] = int(max_tokens or self.settings.ollama_max_output_tokens)
         payload: dict[str, Any] = {
             "model": model or self.settings.ollama_model,
-            "messages": fit_context(list(messages), int(self.settings.ollama_num_ctx), reserve_tokens=options["num_predict"]),
+            "messages": fit_context(list(messages), int(self.settings.ollama_num_ctx), reserve_tokens=options["num_predict"] + (int(self.settings.ollama_num_ctx * 0.35) if tools else 0)),
             "stream": False,
             "options": options,
         }
         if tools:
-            payload["tools"] = tools
+            payload["tools"] = fit_tools(tools, payload["messages"], int(self.settings.ollama_num_ctx))
         if response_format is not None:
             payload["format"] = response_format
         # Thinking models (qwen3, deepseek-r1…) reason step by step only when a step asks for it (think=True);

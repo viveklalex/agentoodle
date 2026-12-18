@@ -31,7 +31,7 @@ def to_openai(payload: dict[str, Any]) -> dict[str, Any]:
     from agentoodle.config import get_settings
     from agentoodle.llm.context import fit
     ctx = int(getattr(get_settings(), "llamacpp_ctx_tokens", 0) or 8192)
-    for m in fit(list(payload.get("messages") or []), ctx, reserve_tokens=int(options.get("num_predict") or 1024)):
+    for m in fit(list(payload.get("messages") or []), ctx, reserve_tokens=int(options.get("num_predict") or 1024) + (int(ctx * 0.35) if payload.get("tools") else 0)):
         item: dict[str, Any] = {"role": m.get("role", "user"), "content": m.get("content") or ""}
         if m.get("tool_calls"):
             item["tool_calls"] = [{
@@ -53,7 +53,8 @@ def to_openai(payload: dict[str, Any]) -> dict[str, Any]:
         if key in options:
             body[key] = options[key]
     if payload.get("tools"):
-        body["tools"] = payload["tools"]
+        from agentoodle.llm.context import fit_tools
+        body["tools"] = fit_tools(payload["tools"], messages, ctx)
     fmt = payload.get("format")
     if fmt == "json":
         body["response_format"] = {"type": "json_object"}

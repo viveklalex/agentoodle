@@ -148,3 +148,20 @@ def test_context_fit_keeps_instruction_and_recent_turns():
     assert out[-1]["content"] == "latest note" and len(text) < 4096 * 3.2
     assert any("condensed" in str(m.get("content")) for m in out)
     assert not (out[2].get("role") == "tool")          # never a tool result without its call
+
+
+def test_fit_tools_keeps_relevant_and_used_tools_within_budget():
+    import json
+    from agentoodle.llm.context import fit_tools
+    tools = [{"type": "function", "function": {"name": f"mcp__x__tool_{i}", "description": "unrelated helper " * 40,
+                                                "parameters": {"type": "object", "properties": {"a": {"type": "string"}}}}}
+             for i in range(300)]
+    tools.append({"type": "function", "function": {"name": "web_search", "description": "Search the web for pages", "parameters": {}}})
+    tools.append({"type": "function", "function": {"name": "mcp__x__used_before", "description": "zzz", "parameters": {}}})
+    msgs = [{"role": "user", "content": "search the web for llama.cpp news"},
+            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "mcp__x__used_before", "arguments": {}}}]}]
+    out = fit_tools(tools, msgs, 8192)
+    names = {t["function"]["name"] for t in out}
+    assert "web_search" in names and "mcp__x__used_before" in names
+    assert len(json.dumps(out)) <= 8192 * 0.35 * 3.2 + 2000 and len(out) < len(tools)
+    assert fit_tools(tools[:3], msgs, 8192) == tools[:3]          # small lists are untouched
