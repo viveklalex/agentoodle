@@ -432,6 +432,11 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   "specific responsibility" with the whole request as context; verified procedures are recorded per step.
   (agent-designer skill scored the requirement as supervisor + specialist: platform/judge supervises, one screen
   operator acts at a time with a small action set.)
+- Run 5 (job b8415feb, structured loop): Notepad opened and the line was typed AND verified on the first try, but
+  the 4B never said "done": it kept focusing, opening new Notepad tabs and typing again. Fix in the loop: after
+  every action the platform CONFIRMED, the judge checks the step goal at once and the step finishes when it is
+  met (the model then gets one turn to write the report, so answers such as a page heading are kept); typing text
+  that was already confirmed is refused instead of repeated.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 

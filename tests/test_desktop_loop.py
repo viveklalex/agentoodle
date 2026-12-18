@@ -132,6 +132,8 @@ def test_click_that_changes_nothing_is_reported_and_apps_are_recorded():
     seen = []
 
     async def chat(messages, json_mode=False):
+        if "check whether a computer task" in messages[0]["content"]:
+            return {"content": json.dumps({"done": False, "missing": "b3 not pressed"})}
         seen.append(messages[-1]["content"])
         return {"content": json.dumps(next(script))}
 
@@ -166,3 +168,29 @@ def test_vision_reading_is_reused_while_window_unchanged():
     asyncio.run(loop.observe())
     obs = asyncio.run(loop.observe())
     assert len(reads) == 1 and "window unchanged" in obs
+
+
+def test_loop_finishes_once_a_confirmed_action_meets_the_goal():
+    """The model never says done and keeps acting: the loop checks the goal after each confirmed action and stops."""
+    desk = FakeDesktop()
+    desk.minimized = False
+    actions = []
+
+    async def chat(messages, json_mode=False):
+        if "check whether a computer task" in messages[0]["content"]:
+            screen = messages[-1]["content"].split("Screen now:")[-1]          # judge the screen, not the request
+            seen = "Agentoodle desktop test OK" in screen
+            return {"content": json.dumps({"done": seen, "missing": "" if seen else "text not typed"})}
+        step = ({"action": "launch_app", "args": {"name": "Notes"}} if not actions
+                else {"action": "type", "args": {"text": "Agentoodle desktop test OK"}})
+        actions.append(step["action"])
+        return {"content": json.dumps(step)}
+
+    async def read(images):
+        return None
+
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    out = asyncio.run(loop.run("open Notes and type: Agentoodle desktop test OK", ""))
+    assert out["verified"] is True, out
+    assert [c[0] for c in desk.calls].count("type_text") == 1          # typed once, never repeated
+    assert desk.text == "Agentoodle desktop test OK"

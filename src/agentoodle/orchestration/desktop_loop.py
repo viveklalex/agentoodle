@@ -403,11 +403,34 @@ class DesktopLoop:
                 note = "\n(Screen read on request — see 'Screen reading' below.)"
                 messages.append({"role": "user", "content": obs[-3000:]})
                 continue
+            if action == "type" and str(args.get("text") or "").strip()[:120] in self.confirmed:
+                # A confirmed action is never repeated: that is how duplicates and endless loops start.
+                note = ("\nThat exact text was already typed and CONFIRMED. Do not type it again: say done if the "
+                        "task is complete, or do the next part.")
+                continue
             sig_before = self.last_sig
             outcome = await self.act(action, args)
             self.actions.append(f"{action} {json.dumps(args, ensure_ascii=False)[:160]} → {outcome[:200]}")
             note = f"\nResult of your last action ({action}): {outcome}"
             self.pending_check = (action, sig_before) if action in {"click", "key", "scroll"} else None
+            if "CONFIRMED" in outcome and "NOT CONFIRMED" not in outcome and judged < 3:
+                # The platform proved this action worked: check the goal now instead of waiting for the model to say
+                # done (small models keep acting after the work is finished). Finished means finished.
+                ok, missing = await self.judge(goal)
+                judged += 1
+                self.event(f"{self.KIND}.judge", ("Verified: " if ok else "Not done yet: ") + (missing or outcome)[:300],
+                           {"done": ok, "missing": missing, "after": action})
+                if ok:
+                    # One last turn for the report: what was done and anything the person asked to be told.
+                    proof = "; ".join(a.split(" → ")[-1] for a in self.actions if "CONFIRMED" in a and "NOT CONFIRMED" not in a)
+                    messages.append({"role": "user", "content": (
+                        f"The check confirms the task is complete.\n{note}\n\n{await self.observe()}\n\nReply with the done "
+                        "action and a summary: what you did and what you saw, including anything the person asked to be told.")})
+                    final = _parse((await self.chat(messages, json_mode=True)).get("content") or "", self.ACTION_SET) or {}
+                    summary = str((final.get("args") or {}).get("summary") or "").strip() or f"Done: {proof}"
+                    return {"verified": True, "tools_used": self.used,
+                            "output": summary[:2000] + " (Verified by the completion check.)"}
+                note += f"\nStill to do: {missing}"
             continue
         return {"verified": False, "output": f"Not completed within {MAX_STEPS} steps.", "tools_used": self.used}
 
