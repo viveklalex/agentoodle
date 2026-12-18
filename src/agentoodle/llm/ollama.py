@@ -313,6 +313,7 @@ class OllamaClient:
             "connected": True,
             "backend": self.settings.llm_backend,
             "configured_model": self.settings.ollama_model,
-            "model_available": any(m.get("name") == self.settings.ollama_model for m in models),
+            "model_available": bool(models) if str(self.settings.llm_backend).lower() == "llamacpp"
+            else any(m.get("name") == self.settings.ollama_model for m in models),
             "models": [m.get("name") for m in models],
         }

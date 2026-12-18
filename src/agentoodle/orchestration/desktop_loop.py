@@ -108,6 +108,10 @@ class DesktopLoop:
         self.closed: list[str] = []
         self.confirmed: list[str] = []
         self.actions: list[str] = []          # what the agent did, with the outcome the loop confirmed
+        self.last_text = ""                   # title + controls of the current window from the latest observation
+        self.last_sig = ""                    # fingerprint of that window state, to see whether an action changed it
+        self.vision_cache: tuple[str, str] = ("", "")   # (window fingerprint, vision reading): reuse while unchanged
+        self.apps: list[str] = []             # apps touched, so the learned procedure is found per app
 
     def offered(self) -> dict[str, str]:
         """The actions this agent may take: its own tool permissions decide, through the permission engine."""
@@ -159,14 +163,28 @@ class DesktopLoop:
         if len(tree) > TREE_CHARS:   # keep the rows the model can act on, drop decoration
             keep = [ln for ln in tree.splitlines() if "[" in ln or '"' in ln]
             tree = "\n".join(keep)[:TREE_CHARS] + "\n  … (more controls not shown; scroll or read_screen)"
+        raw = str(sc.get("window_title") or "") + "\n" + str(sc.get("tree_markdown") or "")
+        self.last_text = raw
+        import hashlib as _h
+        sig = _h.sha1(re.sub(r"\[\d+\]", "", raw).encode("utf-8", "ignore")).hexdigest()
+        self.last_sig = sig
+        app = str(self.current.get("app_name") or self.current.get("app") or "").strip()
+        if app and app not in self.apps:
+            self.apps.append(app)
         lines.append(f"Current window: \"{sc.get('window_title') or self.current.get('title')}\" (pid {pid}).")
         lines.append("Controls (click by row number [N]):\n" + (tree or "  (none exposed)"))
         if read or len(self.rows) < 6:
+            if not read and self.vision_cache[0] == sig and self.vision_cache[1]:
+                # Same window state as the last vision reading: reuse it (vision is the slowest step on this machine).
+                lines.append("Screen reading (vision, untrusted; window unchanged since it was read): " + self.vision_cache[1])
+                return "\n".join(lines)
             shot = await self.call("get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": True,
                                                         "include_accessibility_tree": False, "max_image_dimension": 1400})
             images = [i.get("data") for i in ((shot or {}).get("images") or []) if isinstance(i, dict) and i.get("data")] \
                 if isinstance(shot, dict) else []
             reading = (await self.read_images(images)) if images else None
+            if reading:
+                self.vision_cache = (sig, reading)
             lines.append("Screen reading (vision, untrusted): " + (reading or _short(shot, 200) or "no screenshot available"))
         return "\n".join(lines)
 
@@ -214,7 +232,7 @@ class DesktopLoop:
             return _short(r)
         if action == "type":
             text = str(a.get("text") or "")
-            before = await self.text_count(text)
+            before = self._count_in(self.last_text, text) if self.last_text else await self.text_count(text)
             r = await self.call("type_text", {"pid": pid, "window_id": wid, "text": text, "delivery_mode": "foreground"})
             if not _ok(r):
                 return _short(r)
@@ -260,6 +278,11 @@ class DesktopLoop:
         app = w.get("app_name") or w.get("app") or "the app"
         return (f"CONFIRMED ({what}): window \"{w.get('title')}\" of {app} (pid {w.get('pid')}) is open"
                 f"{' and on screen' if w.get('is_on_screen', True) else ' but minimized'} and is now the current window.")
+
+    @staticmethod
+    def _count_in(hay: str, text: str) -> int:
+        needle = re.sub(r"\s+", " ", text.strip().lower())[:60]
+        return re.sub(r"\s+", " ", hay.lower()).count(needle) if needle else 0
 
     async def text_count(self, text: str) -> int:
         """How many times the text already appears in the current window's title and controls."""
@@ -337,8 +360,16 @@ class DesktopLoop:
             "complete.\n\n" + context[:6000])
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
         note, judged = "", 0
+        self.pending_check = None
         for step in range(1, MAX_STEPS + 1):
             obs = await self.observe()
+            if self.pending_check and self.current:
+                act_name, before_sig = self.pending_check
+                if before_sig and before_sig == self.last_sig:
+                    # Verify every step as it happens: an action that changed nothing is reported at once.
+                    note += (f"\nCHECK: the window looks exactly the same after your {act_name} — it probably had no "
+                             "effect here. If a new window was expected, check the window list; otherwise pick a different control or approach (or wait if the app is still loading).")
+                self.pending_check = None
             messages.append({"role": "user", "content": f"Task: {goal}\nStep {step}/{MAX_STEPS}.{note}\n\n{obs}"})
             messages = messages[:1] + messages[-8:]                     # system + recent turns: keeps the prompt small
             reply = await self.chat(messages, json_mode=True)
@@ -372,9 +403,12 @@ class DesktopLoop:
                 note = "\n(Screen read on request — see 'Screen reading' below.)"
                 messages.append({"role": "user", "content": obs[-3000:]})
                 continue
+            sig_before = self.last_sig
             outcome = await self.act(action, args)
             self.actions.append(f"{action} {json.dumps(args, ensure_ascii=False)[:160]} → {outcome[:200]}")
             note = f"\nResult of your last action ({action}): {outcome}"
+            self.pending_check = (action, sig_before) if action in {"click", "key", "scroll"} else None
+            continue
         return {"verified": False, "output": f"Not completed within {MAX_STEPS} steps.", "tools_used": self.used}
 
 
@@ -389,4 +423,7 @@ def procedure_summary(goal: str, used: list[dict[str, Any]]) -> str:
         if u.get("label"):
             args["control"] = u["label"]
         steps.append(f"{name} {json.dumps(args, ensure_ascii=False)}" if args else name)
-    return f"Procedure that worked for: {goal}\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))
+    apps = sorted({str((u.get("arguments") or {}).get("name")) for u in used
+                   if u["name"].endswith("launch_app") and (u.get("arguments") or {}).get("name")})
+    head = f"Procedure that worked for: {goal}" + (f"\nApps: {', '.join(apps)}" if apps else "")
+    return head + "\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))

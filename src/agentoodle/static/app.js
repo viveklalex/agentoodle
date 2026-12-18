@@ -85,13 +85,16 @@ function renderOllama() {
   const badge = $('ollamaBadge');
   const dot = $('ollamaDot');
   const model = ollamaStatus?.configured_model || snapshot?.health?.ollama_model || 'local model';
+  const backend = ollamaStatus?.backend === 'llamacpp' ? 'llama.cpp' : 'Ollama';
   $('connectedModel').textContent = model;
+  const label = document.querySelector('#ollamaDot + span');
+  if (label) label.textContent = backend;
   if (ollamaStatus?.connected && ollamaStatus?.model_available) {
-    badge.textContent = `Ollama · ${model}`;
+    badge.textContent = `${backend} · ${model}`;
     badge.className = 'service-badge online';
     dot.className = 'dot online';
   } else if (ollamaStatus?.connected) {
-    badge.textContent = 'Ollama · model missing';
+    badge.textContent = `${backend} · model missing`;
     badge.className = 'service-badge pending';
     dot.className = 'dot';
   } else {
@@ -543,7 +546,7 @@ function navigate(route) {
 
 function showRoute() {
   let route = (location.hash.match(/^#\/([\w-]+)/) || [])[1] || DEFAULT_ROUTE;
-  if (route === 'permissions') route = 'approvals';  // the old Permissions page lives in Approvals now
+  if (route === 'permissions' || route === 'access') route = 'approvals';  // one Access page
   if (!pages.some(page => page.dataset.page === route)) route = DEFAULT_ROUTE;
   const changed = route !== currentRoute;
   currentRoute = route;
@@ -568,6 +571,7 @@ function showRoute() {
   if (route === 'integrations') window.AgentoodleIntegrations?.refresh().catch(console.warn);
   if (route === 'workflows') window.AgentoodleWorkflows?.refresh().catch(console.warn);
   if (route === 'approvals') window.AgentoodleApprovals?.refresh().catch(console.warn);
+  if (route === 'jobs') window.AgentoodleJobs?.refresh().catch(console.warn);
 }
 window.addEventListener('hashchange', showRoute);
 
@@ -924,7 +928,7 @@ function selectedChatSourceIds() {
 function renderChatResult(data) {
   const task = data.task;
   const app = data.app;
-  const taskHtml = task ? `<div class="chat-result-item"><div><strong>Workflow created</strong><small>${escapeHtml(task.status)} · ${task.approval_count || 0} permission approvals · ${task.agent_ids?.length || 0} specialist agents</small></div><button class="small-button" data-chat-execution="${escapeHtml(task.id)}">View execution</button></div>` : '';
+  const taskHtml = task ? `<div class="chat-result-item"><div><strong>Job created</strong><small>${escapeHtml(task.status)} · ${task.approval_count || 0} permission approvals · ${task.agent_ids?.length || 0} specialist agents</small></div><button class="small-button" data-chat-execution="${escapeHtml(task.id)}">View execution</button></div>` : '';
   const appHtml = app ? `<div class="chat-result-item"><div><strong>${data.kind === 'app_updated' ? 'AI Board updated:' : 'AI Board created:'} ${escapeHtml(app.name)}</strong><small>${(app.spec?.widgets || []).length} widgets · ${escapeHtml(app.status)} · refresh ${app.refresh_seconds}s</small></div><button class="small-button" data-chat-board="${escapeHtml(app.id)}">Open AI Board</button></div>` : '';
   const sourceHtml = data.source ? `<div class="chat-result-note">Created data source: ${escapeHtml(data.source.name)} (${escapeHtml(data.source.kind)}).</div>` : '';
   const planningHtml = data.planning_error ? `<div class="widget-error">Dashboard was created, but workflow planning needs attention: ${escapeHtml(data.planning_error)}</div>` : '';

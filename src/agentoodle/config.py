@@ -26,10 +26,10 @@ class Settings(BaseSettings):
     # Reads screenshots when the main model can't see images: OCR + a short description, given to the main model as text.
     # Empty = the first installed Ollama model that reports vision support. Small OCR-capable models work well.
     ollama_vision_model: str = ""
-    # Text inference backend: "ollama" (default) or "llamacpp". With llamacpp, text calls go to the OpenAI-compatible
+    # Text inference backend: "llamacpp" (default) or "ollama". With llamacpp, text calls go to the OpenAI-compatible
     # inference gateway (scheduler in front of llama-server: shared slots, priorities, backpressure); image calls and
     # embeddings stay on Ollama. If the gateway is unreachable, calls fall back to Ollama (LLAMACPP_FALLBACK_OLLAMA).
-    llm_backend: str = "ollama"
+    llm_backend: str = "llamacpp"
     llamacpp_url: str = "http://localhost:8081"
     llamacpp_fallback_ollama: bool = True
     infer_api_key: str = ""

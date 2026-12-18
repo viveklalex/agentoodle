@@ -1764,3 +1764,11 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 .acc-grants li { display: flex; gap: 8px; align-items: center; padding: 3px 0; flex-wrap: wrap; }
 .acc-checks li { margin: 6px 0; }
 .pill.danger { background: #fde8e8; color: #9b1c1c; }
+
+/* Jobs page */
+.jb-run { display: flex; gap: 10px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--line, #eee); }
+.jb-run .jb-prompt { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-form { display: grid; gap: 10px; max-width: 720px; }
+.jb-form label { display: grid; gap: 4px; font-size: 13px; }
+.pill.live { background: #e6f0ff; color: #1d4ed8; }
+.pill.ok { background: #e7f7ec; color: #166534; }

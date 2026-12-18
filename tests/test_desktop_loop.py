@@ -119,3 +119,50 @@ def test_text_already_present_is_not_proof():
     desk.execute = real
     out = asyncio.run(loop.act("type", {"text": "Second line here"}))
     assert "CONFIRMED" in out and "NOT" not in out
+
+
+def test_click_that_changes_nothing_is_reported_and_apps_are_recorded():
+    desk = FakeDesktop()
+    desk.minimized = False
+    script = iter([
+        {"action": "launch_app", "args": {"name": "Notes"}},
+        {"action": "click", "args": {"element": 3}},          # the fake window does not change on click
+        {"action": "give_up", "args": {"reason": "stop"}},
+    ])
+    seen = []
+
+    async def chat(messages, json_mode=False):
+        seen.append(messages[-1]["content"])
+        return {"content": json.dumps(next(script))}
+
+    async def read(images):
+        return None
+
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    out = asyncio.run(loop.run("press b3", ""))
+    assert "probably had no effect" in seen[-1]
+    assert "Apps: Notes" in dl.procedure_summary("press b3", out["tools_used"])
+
+
+def test_vision_reading_is_reused_while_window_unchanged():
+    class FewControls(FakeDesktop):
+        async def execute(self, db, agent, name, args, task_id=None):
+            r = await super().execute(db, agent, name, args, task_id)
+            if name.endswith("get_window_state") and not args.get("include_screenshot"):
+                r["structured_content"]["tree_markdown"] = '- [0] Button "OK"\n'
+            if args.get("include_screenshot"):
+                r["images"] = [{"data": "img"}]
+            return r
+    desk = FewControls()
+    desk.minimized = False
+    reads = []
+
+    async def read(images):
+        reads.append(1)
+        return "a canvas"
+
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), None, read, lambda *a: None, lambda *a: None)
+    loop.current = {"pid": 7, "window_id": 9, "title": "Notes"}
+    asyncio.run(loop.observe())
+    obs = asyncio.run(loop.observe())
+    assert len(reads) == 1 and "window unchanged" in obs

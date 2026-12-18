@@ -50,10 +50,22 @@ $OllamaModel = 'qwen2.5:3b'
 $ModelLine = Select-String -Path '.env' -Pattern '^\s*OLLAMA_MODEL\s*=\s*(\S+)' | Select-Object -First 1
 if ($ModelLine) { $OllamaModel = $ModelLine.Matches[0].Groups[1].Value }
 
+$Backend = 'llamacpp'
+$BackendLine = Select-String -Path '.env' -Pattern '^\s*LLM_BACKEND\s*=\s*(\S+)' | Select-Object -First 1
+if ($BackendLine) { $Backend = $BackendLine.Matches[0].Groups[1].Value }
+if ($Backend -eq 'llamacpp') {
+    Write-Host "`nInstalling the default inference backend (llama.cpp + model)..." -ForegroundColor Cyan
+    & (Join-Path $PSScriptRoot 'install-llamacpp.ps1')
+    Write-Host "Starting PostgreSQL and app MySQL containers..." -ForegroundColor Cyan
+    docker compose -f docker-compose.infra.yml up -d db app-mysql
+}
+
 $NativeOllama = $false
 try { Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 3 | Out-Null; $NativeOllama = $true } catch {}
 
-if ($NativeOllama) {
+if ($Backend -eq 'llamacpp') {
+    Write-Host "Ollama is not installed or pulled (LLM_BACKEND=llamacpp). Set LLM_BACKEND=ollama in .env to use it." -ForegroundColor Green
+} elseif ($NativeOllama) {
     Write-Host "`nOllama is already running on this PC (port 11434); using it instead of the Docker Ollama container." -ForegroundColor Green
     Write-Host "Starting PostgreSQL and app MySQL containers..." -ForegroundColor Cyan
     docker compose -f docker-compose.infra.yml up -d db app-mysql
@@ -80,5 +92,6 @@ if (Get-Command cua-driver -ErrorAction SilentlyContinue) {
 
 Write-Host "`nSetup complete." -ForegroundColor Green
 Write-Host "1) Review .env and confirm the MCP_SERVERS_JSON paths/workspace are correct."
-Write-Host "2) Start the native Agentoodle processes with: .\scripts\run-windows.ps1"
-Write-Host "3) Open http://localhost:8000"
+Write-Host "2) Start the model server (llama.cpp, the default): .\scripts\llm-server.ps1"
+Write-Host "3) Start the native Agentoodle processes with: .\scripts\run-windows.ps1"
+Write-Host "4) Open http://localhost:8000"

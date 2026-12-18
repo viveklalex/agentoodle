@@ -46,32 +46,31 @@
         <span><strong>Agentoodle</strong><small>Agent Operating System</small></span>
       </a>
 
-      <div class="new-actions"><button id="newWorkflowBtn" class="button primary block" type="button" title="Create a workflow from a request or a JSON definition (also: agentoodle run / agentoodle import in the CLI)"><svg><use href="#i-flow"/></svg>New workflow</button></div>
+      <div class="new-actions"><button id="newWorkflowBtn" class="button primary block" type="button" title="Create a job from a request or a JSON definition (also: agentoodle run / agentoodle import in the CLI)"><svg><use href="#i-flow"/></svg>New job</button></div>
 
       <nav class="nav" aria-label="Main navigation">
-        <p class="nav-group">Workspace</p>
+        <p class="nav-group">Work</p>
         <a href="#/home" data-route="home"><svg><use href="#i-home"/></svg>Chat</a>
-        <a href="#/workflows" data-route="workflows"><svg><use href="#i-flow"/></svg>Workflows</a>
-        <a href="#/boards" data-route="boards"><svg><use href="#i-board"/></svg>AI Boards<span class="nav-count" id="navBoardCount" hidden></span></a>
+        <a href="#/jobs" data-route="jobs"><svg><use href="#i-play"/></svg>Jobs</a>
         <a href="#/deliveries" data-route="deliveries"><svg><use href="#i-inbox"/></svg>Deliveries</a>
-        <a href="#/knowledge" data-route="knowledge"><svg><use href="#i-db"/></svg>Knowledge Layer</a>
-
-        <p class="nav-group">Operate</p>
-        <a href="#/overview" data-route="overview"><svg><use href="#i-grid"/></svg>Overview</a>
-        <a href="#/executions" data-route="executions"><svg><use href="#i-play"/></svg>Executions</a>
-        <a href="#/schedules" data-route="schedules"><svg><use href="#i-clock"/></svg>Schedules</a>
-        <a href="#/approvals" data-route="approvals"><svg><use href="#i-shield"/></svg>Access<span class="nav-badge" id="navHitlBadge" hidden>0</span></a>
+        <a href="#/boards" data-route="boards"><svg><use href="#i-board"/></svg>AI Boards<span class="nav-count" id="navBoardCount" hidden></span></a>
+        <a href="#/knowledge" data-route="knowledge"><svg><use href="#i-db"/></svg>Knowledge</a>
 
         <p class="nav-group">Agents</p>
         <a href="#/agents" data-route="agents"><svg><use href="#i-bot"/></svg>Agents</a>
         <a href="#/memory" data-route="memory"><svg><use href="#i-brain"/></svg>Memory</a>
         <a href="#/lineage" data-route="lineage"><svg><use href="#i-flow"/></svg>Lineage</a>
 
-        <p class="nav-group">Overseer</p>
-        <a href="#/overseer" data-route="overseer"><svg><use href="#i-shield"/></svg>Control Center<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
+        <p class="nav-group">Control</p>
+        <a href="#/approvals" data-route="approvals"><svg><use href="#i-shield"/></svg>Access<span class="nav-badge" id="navHitlBadge" hidden>0</span></a>
+        <a href="#/overseer" data-route="overseer"><svg><use href="#i-shield"/></svg>Overseer<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
         <a href="#/overseer-live" data-route="overseer-live"><svg><use href="#i-pulse"/></svg>Live Intelligence</a>
 
-        <p class="nav-group">System</p>
+        <p class="nav-group">Details</p>
+        <a href="#/overview" data-route="overview"><svg><use href="#i-grid"/></svg>Overview</a>
+        <a href="#/executions" data-route="executions"><svg><use href="#i-play"/></svg>Run history</a>
+        <a href="#/workflows" data-route="workflows"><svg><use href="#i-flow"/></svg>Job designer</a>
+        <a href="#/schedules" data-route="schedules"><svg><use href="#i-clock"/></svg>Reminders</a>
         <a href="#/tools" data-route="tools"><svg><use href="#i-plug"/></svg>MCP &amp; tools</a>
         <a href="#/integrations" data-route="integrations"><svg><use href="#i-link"/></svg>Integrations</a>
       </nav>
@@ -227,7 +226,7 @@
         </section>
 
         <!-- ------------------------------ EXECUTIONS ------------------------------ -->
-        <section class="page" data-page="executions" id="executionsSection" data-title="Executions" data-subtitle="Every job run: who triggered it, its Job Leader, agents, tools, and a step-by-step audit trail." hidden>
+        <section class="page" data-page="executions" id="executionsSection" data-title="Run history" data-subtitle="Every job run: who triggered it, its Job Leader, agents, tools, and a step-by-step audit trail." hidden>
           <div class="mem-toolbar card">
             <input id="exSearch" type="search" placeholder="Search requests…" aria-label="Search executions">
             <select id="exStatus" aria-label="Status"><option value="">All statuses</option><option>running</option><option>queued</option><option>awaiting_approval</option><option>scheduled</option><option>completed</option><option>failed</option><option>cancelled</option></select>
@@ -240,6 +239,13 @@
         </section>
 
         <!-- ------------------------------ APPROVALS (HITL inbox) ------------------------------ -->
+        <section class="page" data-page="jobs" id="jobsSection" data-title="Jobs" data-subtitle="Everything your agents work on: running jobs with their sub-jobs, jobs that run on a schedule, 24/7 or after other jobs, and agent groups." hidden>
+          <div id="jbRoot">
+            <div class="seg"><button type="button" data-jb-tab="runs" class="active">Running &amp; recent</button><button type="button" data-jb-tab="defs">Job definitions</button><button type="button" data-jb-tab="new">New job</button><button type="button" data-jb-tab="groups">Agent groups</button></div>
+            <div id="jbBody"><p class="empty-note">Loading…</p></div>
+          </div>
+        </section>
+
         <section class="page" data-page="approvals" id="approvalsInbox" data-title="Access" data-subtitle="One place for what agents may do: approvals waiting for you, every agent's grants and where they came from, folder rules, what agents are touching now, and the checks every action passes." hidden>
           <div id="apRoot">
             <div class="seg ap-tabs"><button type="button" data-ap-tab="pending" class="active">Waiting for you</button><button type="button" data-ap-tab="grants">Agents &amp; grants</button><button type="button" data-ap-tab="folders">Folders</button><button type="button" data-ap-tab="activity">Live activity</button><button type="button" data-ap-tab="checks">Checks</button><button type="button" data-ap-tab="history">Decision history</button><button type="button" data-ap-tab="evaluations">Output evaluations</button><button type="button" data-ap-tab="library">Rules &amp; schemas</button></div>
@@ -290,7 +296,7 @@
         
 
         <!-- ------------------------------ SCHEDULES ------------------------------ -->
-        <section class="page" data-page="schedules" id="schedulesSection" data-title="Schedules" data-subtitle="Recurring agent workflows. Pause or remove them any time." hidden>
+        <section class="page" data-page="schedules" id="schedulesSection" data-title="Reminders" data-subtitle="Reminders and timed notifications (no agents involved). Scheduled and 24/7 jobs live in Jobs." hidden>
           <article class="card">
             <header class="card-head"><div><h3>Schedules</h3><p>Ask on Home with phrases like “every weekday at 9 AM” to create one</p></div><span class="pill" id="scheduleListCount">0 schedules</span></header>
             <div id="scheduleList" class="ai-source-list"><p class="empty-note">No schedules configured.</p></div>
@@ -376,7 +382,7 @@
           <div id="plBody" class="pl-body"><p class="empty-note">Loading…</p></div>
         </section>
 
-        <section class="page page-workflows" data-page="workflows" id="workflowsSection" data-title="Workflows" data-subtitle="Design reusable workflows — connect agents yourself or let them decide — then run, schedule or hand them to the orchestrator." hidden>
+        <section class="page page-workflows" data-page="workflows" id="workflowsSection" data-title="Job designer" data-subtitle="Design reusable jobs — connect agents yourself or let them decide — then run, schedule or hand them to the orchestrator." hidden>
           <div id="wfRoot"><p class="empty-note">Loading…</p></div>
         </section>
         <section class="page page-integrations" data-page="integrations" id="integrationsSection" data-title="Integrations" data-subtitle="Connect an app, keep its data in PostgreSQL memory, and decide exactly which agents may read it or act through it." hidden>
@@ -476,6 +482,7 @@
   <script src="/static/capabilities.js?v=1"></script>
   <script src="/static/websearch.js?v=1"></script>
   <script src="/static/access.js?v=1"></script>
+  <script src="/static/jobs.js?v=1"></script>
   <script src="/static/approvals.js?v=5"></script>
   <script src="/static/settings.js?v=2"></script>
   <script src="/static/executions.js?v=3"></script>

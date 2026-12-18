@@ -295,8 +295,16 @@ def _create_task(db: Session, p: OverseerProposal) -> dict[str, Any]:
     if not agents:
         raise ValueError("no active agent to run the task")
     extra = prm.get("context") if isinstance(prm.get("context"), dict) else {}
-    if p.action == "spawn_investigation":
+    if p.action in {"spawn_investigation", "web_research"}:
         extra = {**extra, "read_only": True}            # enforced by the tool gateway, whatever the plan asks for
+    # No repeat of the same self-started job within a day (world-watch used to start the same research again and again).
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+    since = _dt.now(_tz.utc) - _td(hours=24)
+    prompt = (prm.get("prompt") or p.reason or "").strip()
+    if any((r.trigger_json or {}).get("type") == "overseer" and (r.prompt or "").strip().lower() == prompt.lower()
+           for r in db.scalars(select(Task).where(Task.created_at > since))):
+        return {"summary": "Skipped: the same job already ran in the last 24 hours.", "skipped": True}
     t = Task(prompt=prm.get("prompt") or p.reason, agent_ids=agents, status="queued",
              trigger_json={**extra, "type": "overseer", "by": p.proposer or "overseer", "proposal_id": str(p.id),
                            "correlation_id": p.correlation_id})

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Linux/macOS: start llama-server (shared model, parallel slots) + the priority-queue gateway on :8081.
+# Needs llama-server (brew install llama.cpp, or a release from github.com/ggml-org/llama.cpp) and a GGUF model.
+# .env: LLAMA_SERVER_EXE (default: llama-server on PATH), LLAMACPP_MODEL_PATH, LLAMACPP_MODEL_URL, LLAMACPP_HOME.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+env_value() { [[ -f .env ]] && sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" .env | head -n1 || true; }
+set_env() { if grep -q "^$1=" .env 2>/dev/null; then sed -i.bak "s#^$1=.*#$1=$2#" .env && rm -f .env.bak; else printf '\n%s=%s\n' "$1" "$2" >> .env; fi; }
+slots="${SLOTS:-4}"; ngl="${GPU_LAYERS:-8}"; ctx_per_slot="${CTX_PER_SLOT:-2048}"
+server="$(env_value LLAMA_SERVER_EXE)"; server="${server:-$(command -v llama-server || true)}"
+[[ -x "$server" ]] || { echo "llama-server not found: install llama.cpp (e.g. 'brew install llama.cpp') or set LLAMA_SERVER_EXE in .env"; exit 1; }
+model="$(env_value LLAMACPP_MODEL_PATH)"
+if [[ -z "$model" || ! -f "$model" ]]; then
+  home="$(env_value LLAMACPP_HOME)"; home="${home:-$HOME/llm}"; mkdir -p "$home/models"
+  url="$(env_value LLAMACPP_MODEL_URL)"; url="${url:-https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf}"
+  model="$home/models/$(basename "$url")"
+  [[ -f "$model" ]] || { echo "Downloading the model (several GB): $url"; curl -fL -o "$model.part" "$url" && mv "$model.part" "$model"; }
+  set_env LLAMACPP_MODEL_PATH "$model"
+fi
+mkdir -p data/logs
+extra=(); "$server" --help 2>&1 | grep -q -- --no-kv-offload && extra+=(--no-kv-offload)
+nohup "$server" -m "$model" -ngl "$ngl" -np "$slots" -c $((slots * ctx_per_slot)) -b 512 -ub 128 \
+  --host 127.0.0.1 --port 8080 --jinja --metrics "${extra[@]}" > data/logs/llama-server.log 2>&1 &
+PYTHONPATH=src LLAMA_SERVER_URL=http://127.0.0.1:8080 INFER_MAX_ACTIVE="$slots" INFER_HOST=0.0.0.0 \
+  INFER_API_KEY="$(env_value INFER_API_KEY)" nohup python3 -m agentoodle.inference.gateway > data/logs/llm-gateway.log 2>&1 &
+for _ in $(seq 1 90); do curl -fsS -m 3 http://127.0.0.1:8081/status 2>/dev/null | grep -q '"upstream_ok":true' && break; sleep 2; done
+curl -fsS http://127.0.0.1:8081/status || true
