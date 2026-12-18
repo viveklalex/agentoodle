@@ -62,13 +62,23 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
         out.insert(min(at, len(out)), {"role": "user", "content": f"[Work so far, condensed ({dropped} earlier messages) so "
                                                                       "this job can keep going without limit. The original "
                                                                       f"instruction above still applies.]\n{gist}"[:min(1500, budget // 6)]})
-    # 3) last resort: shorten the pinned instruction's tail, never its start
+    # 3) last resort: shorten the pinned instruction's MIDDLE. Its start (what it is) and its end (often the actual
+    #    request, after long reference material) both stay: cutting the end made a planner plan its own example.
     if sum(_size(x) for x in out) > budget and first_user is not None:
         fu = out[min(first_user, len(out) - 1)]
         c = str(fu.get("content") or "")
         keep = max(800, len(c) - (sum(_size(x) for x in out) - budget))
-        fu["content"] = c[:keep]
+        fu["content"] = shorten_middle(c, keep)
     return out
+
+
+def shorten_middle(text: str, keep: int) -> str:
+    """Keep the first and last parts of `text` (about `keep` characters in all) and mark what was removed."""
+    if len(text) <= keep:
+        return text
+    head = keep * 2 // 5
+    tail = keep - head
+    return text[:head] + f"\n… [{len(text) - keep} characters shortened to fit the context] …\n" + text[-tail:]
 
 
 def _words(text: str) -> set[str]:

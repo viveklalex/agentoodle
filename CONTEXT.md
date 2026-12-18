@@ -361,6 +361,14 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   `briefing_settings`, API GET/PUT `/api/v1/overseer/briefings/settings`). The morning briefing is now due from the
   chosen hour to the end of the day (it had not fired since Dec 11 because it only ran inside one exact hour).
 - Ollama stopped on the owner's request; llama.cpp is the only model server.
+- Measured after rebuild: the same chat request replied in 138 s (was 438 s).
+- ROOT-CAUSE BUG found by that test: the Notepad + example.com request was planned as "drink water every 5 minutes".
+  `llm/context.py` fit() cut the END of an over-long first message; the planner's USER_OBJECTIVE was at the end
+  (after ~14K chars of tools), so the model never saw the request and copied the prompt's own example. Fixes:
+  fit() now shortens the MIDDLE (`shorten_middle`, keeps both ends) for every model call; the planner puts the
+  objective first and last; a schedule is kept only when the independent needs judgement agrees
+  (new NEEDS key `later_or_recurring`, or `reminder` for reminders). Tests: `tests/test_schedule_agreement.py`.
+  Any job whose plan looked unrelated to its request before this date likely hit the same bug.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 

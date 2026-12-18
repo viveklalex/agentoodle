@@ -609,7 +609,10 @@ Rules:
         resource_text = json.dumps(resource_context or [], ensure_ascii=False)[:12000]
         from agentoodle.llm.facts import clock_line
 
-        user = f"DEFAULT_TIMEZONE={timezone_name}\nCURRENT_LOCAL_TIME={clock_line(timezone_name)}\nAVAILABLE_TOOLS={tool_text}\nRESOURCE_CONTEXT={resource_text}\n\nUSER_OBJECTIVE:\n{prompt}"
+        # The objective comes first and again last: models attend most to both ends, and the long tool list in the
+        # middle is what any context fitting shortens.
+        user = (f"USER_OBJECTIVE:\n{prompt}\n\nDEFAULT_TIMEZONE={timezone_name}\nCURRENT_LOCAL_TIME={clock_line(timezone_name)}\n"
+                f"AVAILABLE_TOOLS={tool_text}\nRESOURCE_CONTEXT={resource_text}\n\nUSER_OBJECTIVE (plan exactly this):\n{prompt}")
         plan = None
         response: dict[str, Any] = {}
         raw, last_exc = "", None
@@ -892,6 +895,16 @@ Rules:
                 plan.run_now = False
         if plan.schedule and not (plan.schedule.get("run_at") or plan.schedule.get("cron_expression")):
             plan.schedule = None
+        if plan.schedule and needs is not None:
+            # Two independent judgements must agree before anything is deferred: the planner wrote a schedule, and
+            # the needs judgement says the person asked for later/recurring (or a reminder). Otherwise the schedule is
+            # an artefact (e.g. the prompt's example copied by a small model) and the work runs now.
+            reminder = plan.schedule.get("kind") == "reminder"
+            agreed = bool(needs.get("reminder")) if reminder else bool(needs.get("later_or_recurring", True))
+            if not agreed:
+                plan.schedule = None
+                if run_now is None:
+                    plan.run_now = True
         if run_now is not None:
             plan.run_now = run_now
         elif not plan.schedule:
@@ -949,6 +962,8 @@ NEEDS = {
     "tracker_records": "create or update records in a tracker/workspace dataset",
     "notify": "report back to the person when done or alert them",
     "reminder": "remind the person at a time",
+    "later_or_recurring": "the person asks for this to happen LATER (at a time they name) or to REPEAT on a schedule; "
+                          "doing it now, once, is not this",
     "send_chat_message": "the person wants a NEW text message to go OUT through a connected chat app (Telegram, Slack, "
                          "Discord…): send, post, reply, or tell someone or a bot something there. Reading, searching, "
                          "listing or summarising messages that are already there is NOT this",
