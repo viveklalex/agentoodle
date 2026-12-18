@@ -1,0 +1,156 @@
+"""Observe → act loop for browser jobs: the desktop loop's method (one action per step, every effect confirmed,
+permitted actions only, per-part judge, learned procedures) driven through the Playwright browser tools.
+
+Nothing here knows any site: the model reads the page snapshot (roles, names and element refs like e12) and chooses.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Any
+
+from agentoodle.orchestration.desktop_loop import DesktopLoop, _ok, _short
+
+PW = "mcp__playwright__"
+ACTIONS = {
+    "navigate": "Open a web address in the browser: {\"url\": \"https://...\"}",
+    "click": "Click an element of the page: {\"element\": \"<ref like e12 from the page snapshot>\"}",
+    "type": "Type into a field: {\"element\": \"<ref>\", \"text\": \"...\", \"submit\": true|false (press Enter after)}",
+    "key": "Press a key on the page: {\"key\": \"Enter|Tab|Escape|ArrowDown|PageDown|...\"}",
+    "select": "Choose option(s) in a dropdown: {\"element\": \"<ref>\", \"values\": [\"...\"]}",
+    "back": "Go back to the previous page: {}",
+    "read_screen": "Read the whole page text (the normal observation is shortened): {}",
+    "wait": "Wait for the page to load: {\"seconds\": 1-10}",
+    "done": "Finish: {\"summary\": \"the complete result for the person — for an information request the actual "
+            "answer (facts, numbers, names) with the page addresses they came from\"}",
+    "give_up": "Stop because it cannot be done (or needs the person, e.g. a login): {\"reason\": \"...\"}",
+}
+NEEDS = {"navigate": "browser_navigate", "click": "browser_click", "type": "browser_type", "key": "browser_press_key",
+         "select": "browser_select_option", "back": "browser_navigate_back", "read_screen": "browser_snapshot"}
+PAGE_CHARS = 3500
+READ_CHARS = 9000
+
+
+def wants(agent) -> bool:
+    """A browser job: the planner gave this agent browser tools (no keyword or site matching)."""
+    requested = ({str(t) for t in ((getattr(agent, "metadata_json", None) or {}).get("requested_tools") or [])}
+                 | {str(t) for t in (getattr(agent, "allowed_tools", None) or [])})
+    return any(t.startswith(PW) for t in requested)
+
+
+def _text(r: Any) -> str:
+    return " ".join(str(c) for c in (r.get("content") or []) if isinstance(c, str)) if isinstance(r, dict) else str(r or "")
+
+
+def _page(r: Any) -> tuple[str, str]:
+    t = _text(r)
+    url = re.search(r"Page URL:\s*(\S+)", t)
+    title = re.search(r"Page Title:\s*(.*)", t)
+    return (url.group(1) if url else ""), (title.group(1).strip() if title else "")
+
+
+class BrowserLoop(DesktopLoop):
+    PREFIX = PW
+    ACTION_SET = ACTIONS
+    TOOL_NEEDS = NEEDS
+    KIND = "browser"
+    INTRO = "You operate a web browser for the person"
+    GUIDANCE = (
+        "Each observation shows the page address, title and a snapshot of its elements with refs (e12): act only on "
+        "refs in the latest snapshot. Prefer going straight to a known address over searching for it. Read what the "
+        "page actually says before answering; never answer an information request from memory. Never log in, accept "
+        "terms, buy, post or submit personal data — give_up and say what the person must do. ")
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.url, self.title, self.page = "", "", ""
+        self.refs: set[str] = set()
+
+    async def read_page(self) -> str:
+        r = await self.call("browser_snapshot", {})
+        if _ok(r):
+            self.page = _text(r)
+            self.url, self.title = _page(r)
+            self.refs = set(re.findall(r"\[ref=(e\d+)\]", self.page))
+        return self.page
+
+    async def observe(self, read: bool = False) -> str:
+        page = await self.read_page()
+        lines = []
+        if self.confirmed:
+            lines.append("Text confirmed in fields when it was typed: " + "; ".join(f'"{t}"' for t in self.confirmed))
+        if not self.url or self.url == "about:blank":
+            lines.append("No page is open yet — use navigate.")
+            return "\n".join(lines)
+        body = page.split("```yaml", 1)[-1].replace("```", "").strip()
+        limit = READ_CHARS if read else PAGE_CHARS
+        if len(body) > limit:
+            body = body[:limit] + "\n  … (page continues: read_screen for more, or scroll with key PageDown)"
+        lines.append(f"Page: {self.url} — \"{self.title}\"")
+        lines.append("Page elements (act on refs like e12):\n" + body)
+        return "\n".join(lines)
+
+    async def act(self, action: str, a: dict[str, Any]) -> str:
+        ref = str(a.get("element") or "").strip("[] ").replace("ref=", "")
+        if action in {"click", "type", "select"} and ref not in self.refs:
+            return f"'{ref}' is not in the latest page snapshot; pick a ref (like e12) that is listed."
+        if action == "navigate":
+            url = str(a.get("url") or "").strip()
+            if not re.match(r"https?://", url):
+                url = "https://" + url.lstrip("/")
+            r = await self.call("browser_navigate", {"url": url})
+            if not _ok(r):
+                return _short(r)
+            await self.read_page()
+            return f"CONFIRMED: the page is now {self.url} (\"{self.title}\")."
+        if action == "click":
+            before = (self.url, self.title, len(self.page))
+            r = await self.call("browser_click", {"target": ref, "element": ref})
+            if not _ok(r):
+                return _short(r)
+            await asyncio.sleep(1)
+            await self.read_page()
+            if (self.url, self.title) != before[:2]:
+                return f"CONFIRMED: the click opened {self.url} (\"{self.title}\")."
+            return ("Clicked; still on the same page" + (" and its content changed." if len(self.page) != before[2]
+                                                         else " and nothing visible changed — check the snapshot."))
+        if action == "type":
+            text = str(a.get("text") or "")
+            before = self.page.lower().count(text.lower()[:60]) if text else 0
+            args = {"target": ref, "element": ref, "text": text}
+            if a.get("submit"):
+                args["submit"] = True
+            r = await self.call("browser_type", args)
+            if not _ok(r):
+                return _short(r)
+            await asyncio.sleep(1)
+            old_url = self.url
+            await self.read_page()
+            if a.get("submit") and self.url != old_url:
+                self.confirmed.append(text[:120])
+                return f"CONFIRMED: typed and submitted; the page is now {self.url} (\"{self.title}\")."
+            if text and self.page.lower().count(text.lower()[:60]) > before:
+                self.confirmed.append(text[:120])
+                return "CONFIRMED: the text now appears in the field."
+            return "Typed, but the text is not visible in the page snapshot yet — check before typing again."
+        if action == "key":
+            r = await self.call("browser_press_key", {"key": str(a.get("key") or "")})
+            if not _ok(r):
+                return _short(r)
+            old = self.url
+            await self.read_page()
+            return f"Key pressed. " + (f"CONFIRMED: the page is now {self.url}." if self.url != old else "Same page.")
+        if action == "select":
+            r = await self.call("browser_select_option", {"target": ref, "element": ref,
+                                                          "values": [str(v) for v in (a.get("values") or [])]})
+            return "CONFIRMED: option selected." if _ok(r) else _short(r)
+        if action == "back":
+            r = await self.call("browser_navigate_back", {})
+            if not _ok(r):
+                return _short(r)
+            await self.read_page()
+            return f"CONFIRMED: back on {self.url} (\"{self.title}\")."
+        if action == "wait":
+            await asyncio.sleep(max(1, min(int(a.get("seconds") or 2), 10)))
+            return "waited"
+        return ""

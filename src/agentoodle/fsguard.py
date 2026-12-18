@@ -1,0 +1,381 @@
+"""Strict filesystem protection, enforced where tools execute (tools/gateway.py), not by instructions to a model.
+
+Default (FS_PROTECTION=strict): every agent — child agents, skills, workflows and Overseer-run tools included, since
+they all execute through the same gateway — may explore, read, search, index and analyse, but may NOT create, edit,
+overwrite, rename, move or delete any file or folder, run a command that is not provably read-only, control the
+desktop (typing into an app can change files) or install software, unless the owner explicitly permits that exact
+operation first. Each tool call is classified by its real effect:
+
+  read     nothing changes                              -> runs
+  create / modify / delete / move   on exact paths      -> owner approval of this exact call (paths + change shown)
+  execute  a command / script whose effect is unknown   -> owner approval of this exact command
+  control  keyboard/mouse on the desktop                -> owner approval once per job
+  install  software                                     -> owner approval of this exact install
+
+Approval comes only from the owner (the HITL request in the approvals inbox, or an exact-call approval the engine
+already obtained for this same call, or a standing grant the owner created through the API for a folder and
+operations). No agent can create grants. A refusal is remembered for the target (path or command): any later attempt
+on it — through another tool, the terminal, a script, a child agent or a workflow — is refused without asking again.
+"""
+from __future__ import annotations
+
+import contextvars
+import json
+import ntpath
+import os
+import re
+import shlex
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import Boolean, DateTime, JSON, String, Text, Uuid, select
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from agentoodle.db import Base
+
+DENY_HOURS = 24
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class FsGrant(Base):
+    """A standing permission the OWNER created: these operations are allowed under this folder (until it expires)."""
+    __tablename__ = "fs_grants"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    path: Mapped[str] = mapped_column(String(1000))
+    ops: Mapped[list[str]] = mapped_column(JSON, default=list)            # create, modify, delete, move
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(120), default="owner")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class FsDecision(Base):
+    """The owner's answer about one operation: approvals are single-use for the exact call; refusals bind the target."""
+    __tablename__ = "fs_decisions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    call_key: Mapped[str] = mapped_column(String(80), index=True)
+    op: Mapped[str] = mapped_column(String(20))
+    target: Mapped[str] = mapped_column(String(1000), index=True)
+    approved: Mapped[bool] = mapped_column(Boolean)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+    task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    agent: Mapped[str] = mapped_column(String(200), default="")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+@dataclass(frozen=True)
+class Effect:
+    op: str          # create | modify | delete | move | execute | control | install
+    target: str      # absolute path, command line, "desktop" or what is installed
+
+    def text(self) -> str:
+        return {"create": "create", "modify": "change", "delete": "DELETE", "move": "move/rename",
+                "execute": "run", "control": "control the desktop", "install": "install"}.get(self.op, self.op) + f": {self.target}"
+
+
+def mode() -> str:
+    return os.environ.get("FS_PROTECTION", "strict").lower()
+
+
+# ------------------------------------------------------------------------------------------------ classification
+READ_ONLY_CMDS = {
+    "ls", "dir", "cat", "type", "head", "tail", "more", "less", "pwd", "cd", "echo", "grep", "rg", "findstr", "where",
+    "which", "whoami", "hostname", "tree", "wc", "stat", "file", "du", "df", "date", "uname", "env", "printenv",
+    "systeminfo", "ver", "set", "get-childitem", "gci", "get-content", "gc", "select-string", "sls", "test-path",
+    "get-item", "gi", "resolve-path", "get-location", "gl", "get-process", "ps", "get-date", "get-command", "measure-object",
+    "select-object", "where-object", "sort-object", "format-table", "format-list", "get-filehash", "get-itemproperty",
+    "jq", "awk", "sed", "sort", "uniq", "cut", "diff", "fc", "comp", "cass", "nvidia-smi", "tasklist", "netstat", "ping",
+}
+READ_ONLY_SUB = {
+    "git": {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files", "blame", "describe", "tag",
+            "shortlog", "grep", "config", "reflog", "cat-file", "ls-tree", "worktree"},
+    "pip": {"list", "show", "freeze", "check", "--version", "-V", "index"}, "python": {"--version", "-V"},
+    "py": {"--version", "-V", "-0"}, "node": {"--version", "-v"}, "npm": {"ls", "list", "view", "outdated", "--version", "-v", "config"},
+    "docker": {"ps", "images", "inspect", "logs", "version", "info", "stats"}, "cargo": {"--version", "tree", "metadata"},
+    "go": {"version", "env", "list"}, "dotnet": {"--version", "--info", "--list-sdks"}, "ollama": {"list", "ps", "show"},
+    "kubectl": {"get", "describe", "logs", "version"}, "conda": {"list", "info", "env"}, "winget": {"list", "show", "search"},
+}
+MUTATING_FLAGS = {"sed": {"-i", "--in-place"}, "find": {"-delete", "-exec", "-execdir", "-ok", "-fprint"},
+                  "git": {"--set-upstream", "-d", "-D", "--delete", "-m", "-M", "--unset", "--add", "--replace-all"}}
+_REDIRECT = re.compile(r"(^|[^<>\d&])>{1,2}(?!&)|\b(out-file|set-content|add-content|tee|tee-object|new-item|remove-item|"
+                       r"copy-item|move-item|rename-item|clear-content|set-item|ni|rm|del|erase|rd|rmdir|cp|copy|mv|move|"
+                       r"ren|rename|mkdir|md|touch|chmod|chown|icacls|attrib)\b", re.I)
+
+
+def command_effects(cmd: str) -> list[Effect]:
+    """[] only when every part of the command line is a known read-only command; otherwise one execute effect."""
+    cmd = (cmd or "").strip()
+    if not cmd:
+        return []
+    if _REDIRECT.search(cmd):
+        return [Effect("execute", cmd[:900])]
+    for part in re.split(r"\|\||&&|;|\||\n", cmd):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            toks = shlex.split(part, posix=os.name != "nt")
+        except ValueError:
+            return [Effect("execute", cmd[:900])]
+        if not toks:
+            continue
+        exe = Path(toks[0].strip("\"'")).name.lower().removesuffix(".exe")
+        args = [t.lower() for t in toks[1:]]
+        if exe in READ_ONLY_SUB:
+            sub = next((a for a in args if not a.startswith("-") or a in READ_ONLY_SUB[exe]), "")
+            if sub not in READ_ONLY_SUB[exe] or set(args) & MUTATING_FLAGS.get(exe, set()):
+                return [Effect("execute", cmd[:900])]
+            if exe == "git" and sub in {"branch", "tag", "remote", "config", "worktree"} and len([a for a in args if not a.startswith("-")]) > 1:
+                return [Effect("execute", cmd[:900])]          # `git branch x`, `git tag v1`: these create things
+            continue
+        if exe in READ_ONLY_CMDS and not set(args) & MUTATING_FLAGS.get(exe, set()):
+            if exe == "cass" and (not args or args[0] in {"index", "tui"}):
+                return [Effect("execute", cmd[:900])]
+            continue
+        return [Effect("execute", cmd[:900])]
+    return []
+
+
+def host_abs(raw: str) -> str | None:
+    """A Windows path stays a Windows path even when Agentoodle runs in a Linux container (the computer tools act
+    on the person's computer, through the desktop host helper): never resolve it against the container's folders."""
+    text = str(raw or "").strip().strip("\"'`")
+    if re.match(r"^[A-Za-z]:[\\/]", text) or text.startswith("\\\\"):
+        return ntpath.normpath(text)
+    return None
+
+
+def _resolve_local(raw: str) -> str | None:
+    win = host_abs(raw)
+    if win and os.name != "nt":
+        return win
+    try:
+        from agentoodle.mcp_servers.local_files import resolve
+
+        return str(resolve(raw, write=False))
+    except Exception:  # noqa: BLE001
+        p = os.path.expandvars(os.path.expanduser(raw or ""))
+        return os.path.abspath(p) if p else None
+
+
+def _workspace_target(raw: str) -> str:
+    """Where a workspace path really lands: the person's computer path, or the file under the workspace folder."""
+    from agentoodle.config import get_settings
+    from agentoodle.tools.gateway import ComputerPath, _map_computer_path
+
+    try:
+        rel = _map_computer_path(raw)
+    except ComputerPath as cp:
+        return _resolve_local(str(cp)) or str(cp)
+    return str((Path(get_settings().workspace_dir) / rel.lstrip("/\\")).resolve())
+
+
+FILE_ACTIONS = {"write": "write", "write_file": "write", "save": "write", "append": "append", "mkdir": "mkdir",
+                "create_directory": "mkdir", "make_dir": "mkdir", "copy": "copy", "cp": "copy", "move": "move", "mv": "move",
+                "rename": "move", "delete": "delete", "rm": "delete", "remove": "delete", "open": "open", "open_file": "open"}
+EXEC_EXT = {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".lnk", ".com", ".scr", ".py", ".sh", ".jar", ".reg"}
+
+
+def effects(name: str, args: dict[str, Any] | None) -> list[Effect]:
+    args = dict(args or {})
+    if name.endswith("computer_files__files"):
+        action = FILE_ACTIONS.get(str(args.get("action") or "").strip().lower())
+        if action is None:
+            return []
+        src = _resolve_local(str(args.get("path") or ""))
+        dst = _resolve_local(str(args.get("destination") or "")) if args.get("destination") else None
+        if action == "open":
+            return [Effect("execute", f"open {src}")] if src and Path(src).suffix.lower() in EXEC_EXT else []
+        if action in {"write", "append"}:
+            return [Effect("modify" if src and os.path.exists(src) else "create", src or "?")]
+        if action == "mkdir":
+            return [] if src and os.path.isdir(src) else [Effect("create", src or "?")]
+        if action == "delete":
+            return [Effect("delete", src or "?")]
+        if action == "copy":
+            return [Effect("modify" if dst and os.path.exists(dst) else "create", dst or "?")]
+        if action == "move":
+            out = [Effect("move", src or "?")]
+            if dst:
+                out.append(Effect("modify" if os.path.exists(dst) else "create", dst))
+            return out
+    if name in {"workspace_write", "document_write"}:
+        raw = str(args.get("path") or "").strip()
+        if name == "document_write":
+            title = str(args.get("title") or "Document").strip()[:160]
+            stem = re.sub(r"[^A-Za-z0-9 _-]+", "", title).strip().replace(" ", "_")[:80] or "document"
+            if not raw:
+                raw = f"outputs/{stem}.md"
+            elif not re.search(r"\.[A-Za-z0-9]{1,5}$", raw):
+                raw = raw.rstrip("/\\") + f"/{stem}.md"
+        target = _workspace_target(raw)
+        return [Effect("modify" if os.path.exists(target) else "create", target)]
+    if name in {"mcp__terminal__run_command", "mcp__terminal__start_process"}:
+        return command_effects(str(args.get("command") or args.get("cmd") or ""))
+    if name == "mcp__terminal__send_process_input":
+        return [Effect("execute", f"input to process {args.get('pid') or args.get('process_id') or ''}: {str(args.get('input') or '')[:200]}")]
+    if name in {"capability_install"}:
+        return [Effect("install", json.dumps({k: v for k, v in args.items() if not str(k).startswith("_")}, default=str)[:300])]
+    if name.startswith("custom__"):
+        return [Effect("execute", f"custom tool {name}")]
+    if name.startswith(("mcp__computer__", "mcp__cua__")):
+        from agentoodle.hitl.controller import is_high_risk
+
+        return [Effect("control", "desktop")] if is_high_risk(name, args) else []
+    if name.startswith("mcp__") and not name.startswith(("mcp__computer_files__", "mcp__terminal__")):
+        from agentoodle.hitl.controller import is_high_risk
+
+        short = name.split("__")[-1].lower()
+        if is_high_risk(name, args) or re.search(r"(write|edit|create|delete|remove|move|rename|save|upload|exec|run|install|patch|put|update)", short):
+            return [Effect("execute", f"{name} {json.dumps(args, default=str)[:300]}")]
+    return []
+
+
+# ------------------------------------------------------------------------------------------------ decisions
+_APPROVED: contextvars.ContextVar[frozenset] = contextvars.ContextVar("fs_approved_calls", default=frozenset())
+
+
+def call_key(name: str, args: dict[str, Any] | None) -> str:
+    from agentoodle.overseer.guardian import tool_call_key
+
+    return tool_call_key(name, {k: v for k, v in (args or {}).items() if not str(k).startswith("_")})[:80]
+
+
+def note_approved(task_id: Any, name: str, args: dict[str, Any] | None) -> None:
+    """The engine's per-call human review approved this exact call: that is the owner's permission for it."""
+    _APPROVED.set(_APPROVED.get() | {f"{task_id}:{call_key(name, args)}"})
+
+
+def note_owner_approved_overseer(name: str, args: dict[str, Any] | None) -> contextvars.Token:
+    """The owner approved this exact Overseer action (class C: owner approval every time)."""
+    return _APPROVED.set(_APPROVED.get() | {f"overseer:{call_key(name, args)}"})
+
+
+def _norm(t: str) -> str:
+    return t.replace("\\", "/").rstrip("/").lower()
+
+
+def _covers(parent: str, child: str) -> bool:
+    p, c = _norm(parent), _norm(child)
+    return c == p or c.startswith(p + "/")
+
+
+def denied_for(db: Session, effs: list[Effect]) -> FsDecision | None:
+    since = _now() - timedelta(hours=DENY_HOURS)
+    rows = list(db.scalars(select(FsDecision).where(FsDecision.approved.is_(False), FsDecision.created_at > since).limit(500)))
+    for e in effs:
+        for d in rows:
+            if d.op in {"execute", "install"} or e.op in {"execute", "install"}:
+                # the same command, or a command that names a refused path
+                if _norm(d.target) == _norm(e.target) or (d.op not in {"execute", "install", "control"} and _norm(d.target) in _norm(e.target)):
+                    return d
+            elif d.op == "control" and e.op == "control":
+                return d
+            elif _covers(d.target, e.target) or _covers(e.target, d.target):
+                return d
+    return None
+
+
+def granted(db: Session, effs: list[Effect]) -> bool:
+    now = _now()
+    grants = [g for g in db.scalars(select(FsGrant).where(FsGrant.revoked.is_(False)))
+              if g.expires_at is None or (g.expires_at if g.expires_at.tzinfo else g.expires_at.replace(tzinfo=timezone.utc)) > now]
+    return bool(effs) and all(any(e.op in (g.ops or []) and _covers(g.path, e.target) for g in grants) for e in effs)
+
+
+def _record(db: Session, key: str, effs: list[Effect], approved: bool, task_id: Any, agent: str, reason: str = "",
+            used: bool = False) -> None:
+    for e in effs:
+        db.add(FsDecision(call_key=key, op=e.op, target=e.target[:1000], approved=approved, used=used,
+                          task_id=str(task_id) if task_id else None, agent=agent[:200], reason=reason[:2000]))
+    db.commit()
+
+
+def _refusal(effs: list[Effect], why: str) -> dict[str, Any]:
+    return {"ok": False, "blocked_by": "owner", "final": True, "fs_protection": True,
+            "error": f"{why} Operation: {'; '.join(e.text() for e in effs)[:600]}. This is the owner's decision. Do NOT "
+                     "retry it and do NOT try to reach the same result another way (another tool, the terminal, a "
+                     "script, a child agent or a workflow). Continue with read-only work and report what you would "
+                     "change and why."}
+
+
+async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | None, task_id: Any = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """(refusal or None, arguments to use). Asks the owner and waits when the call changes something."""
+    args = dict(args or {})
+    if mode() == "off":
+        return None, args
+    effs = effects(name, args)
+    if not effs:
+        return None, args
+    agent_name = getattr(agent, "name", "agent")
+    d = denied_for(db, effs)
+    if d is not None:
+        return _refusal(effs, f"The owner refused '{d.op} {d.target[:200]}' earlier."), args
+    key = call_key(name, args)
+    if f"{task_id}:{key}" in _APPROVED.get() or f"overseer:{key}" in _APPROVED.get():
+        _record(db, key, effs, True, task_id, agent_name, "approved in the per-call review", used=True)
+        return None, args
+    if all(e.op == "control" for e in effs) and task_id and db.scalar(select(FsDecision.id).where(
+            FsDecision.op == "control", FsDecision.approved.is_(True), FsDecision.task_id == str(task_id)).limit(1)):
+        return None, args                                       # desktop control: approved once for this job
+    single = db.scalar(select(FsDecision).where(FsDecision.call_key == key, FsDecision.approved.is_(True),
+                                                FsDecision.used.is_(False)).limit(1))
+    if single is not None:
+        single.used = True
+        db.commit()
+        return None, args
+    if granted(db, [e for e in effs if e.op in {"create", "modify", "delete", "move"}]) and \
+            all(e.op in {"create", "modify", "delete", "move"} for e in effs):
+        return None, args
+    if not task_id or agent is None or not getattr(agent, "id", None):
+        return _refusal(effs, "This changes files or the computer and needs the owner's permission, which can only be "
+                              "requested from inside a job."), args
+    from agentoodle.hitl import controller as hitl
+
+    lines = "\n".join(f"- {e.text()}" for e in effs)
+    decision = await hitl.request_and_wait(
+        task_id=uuid.UUID(str(task_id)), agent=agent, kind="hitl_tool",
+        resource=f"Permission: {effs[0].text()}"[:200],
+        description=(f"{agent_name} asks permission to change your computer (filesystem protection):\n{lines}\n"
+                     f"Tool: {name}. Approve only if you want exactly this."),
+        payload={"tool": name, "arguments": {k: v for k, v in args.items() if not str(k).startswith("_")},
+                 "fs_effects": [{"op": e.op, "target": e.target} for e in effs], "fs_protection": True},
+        cfg=None)
+    if decision.proceed:
+        new_args = decision.modified if decision.status == "modified" and isinstance(decision.modified, dict) else args
+        if new_args is not args and effects(name, new_args) != effs:
+            new_effs = effects(name, new_args)
+            _record(db, call_key(name, new_args), new_effs, True, task_id, agent_name, "approved as modified by the owner", used=True)
+        else:
+            _record(db, key, effs, True, task_id, agent_name, decision.reason or "approved", used=True)
+        return None, new_args
+    _record(db, key, effs, False, task_id, agent_name, decision.reason or decision.status)
+    return _refusal(effs, f"The owner did not permit this ({decision.status}{': ' + decision.reason if decision.reason else ''})."), args
+
+
+# ------------------------------------------------------------------------------------------------ owner API helpers
+def add_grant(db: Session, path: str, ops: list[str], note: str = "", hours: float | None = None, by: str = "owner") -> FsGrant:
+    ops = [o for o in ops if o in {"create", "modify", "delete", "move"}]
+    g = FsGrant(path=(host_abs(path) if os.name != "nt" else None) or os.path.abspath(os.path.expanduser(path)), ops=ops, note=note, created_by=by,
+                expires_at=_now() + timedelta(hours=hours) if hours else None)
+    db.add(g)
+    db.commit()
+    return g
+
+
+def status(db: Session) -> dict[str, Any]:
+    return {"mode": mode(),
+            "grants": [{"id": str(g.id), "path": g.path, "ops": g.ops, "note": g.note, "expires_at": g.expires_at.isoformat() if g.expires_at else None}
+                       for g in db.scalars(select(FsGrant).where(FsGrant.revoked.is_(False)))],
+            "recent": [{"op": d.op, "target": d.target, "approved": d.approved, "agent": d.agent, "at": d.created_at.isoformat()}
+                       for d in db.scalars(select(FsDecision).order_by(FsDecision.created_at.desc()).limit(50))]}

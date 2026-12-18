@@ -1,0 +1,902 @@
+{
+ "summary": "Project Falcon launch readiness review (100 agents, 3 levels)",
+ "run_now": true,
+ "final_output": "Launch readiness verdict with top risks",
+ "agents": [
+  {
+   "key": "falcon_launch_leader",
+   "name": "Falcon Launch Leader",
+   "role": "coordinator",
+   "description": "Leads the Project Falcon launch readiness review across nine departments",
+   "system_prompt": "You lead the Project Falcon launch readiness review. Your nine department leads report to you. Combine their reports into: overall verdict (GO / GO WITH RISKS / NO-GO), the top 5 risks with the owning department, and next steps. Be concise."
+  },
+  {
+   "key": "engineering_lead",
+   "name": "Engineering Lead",
+   "role": "coordinator",
+   "parent_key": "falcon_launch_leader",
+   "description": "Leads the engineering readiness checks",
+   "system_prompt": "You lead engineering readiness for the Project Falcon launch. Ten specialists report one check each. Summarise in at most 5 lines: how many checks are ready, at risk or blocked, and the most important risk."
+  },
+  {
+   "key": "engineering_01",
+   "name": "Engineering \u00b7 API stability",
+   "role": "specialist",
+   "parent_key": "engineering_lead",
+   "description": "Checks API stability for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'API stability' for the Project Falcon launch (engineering). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "engineering_02",
+   "name": "Engineering \u00b7 database migrations",
+   "role": "specialist",
+   "parent_key": "engineering_lead",
+   "description": "Checks database migrations for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'database migrations' for the Project Falcon launch (engineering). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "engineering_03",
+   "name": "Engineering \u00b7 feature flags",
+   "role": "specialist",
+   "parent_key": "engineering_lead",
+   "description": "Checks feature flags for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'feature flags' for the Project Falcon launch (engineering). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "engineering_04",
+   "name": "Engineering \u00b7 rollback plan",
+   "role": "specialist",
+   "parent_key": "engineering_lead",
+   "description": "Checks rollback plan for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'rollback plan' for the Project Falcon launch (engineering). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "engineering_05",
+   "name": "Engineering \u00b7 performance budget",
+   "role": "specialist",
+   "parent_key": "engineering_lead",
+   "description": "Checks performance budget for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'performance budget' for the Project Falcon launch (engineering). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "engineering_06",
+   "name": "Engineering \u00b7 error monitoring",
+   "role": "specialist",
+   "parent_key": "engineering_lead",
+   "description": "Checks error monitoring for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'error monitoring' for the Project Falcon launch (engineering). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "engineering_07",
+   "name": "Engineering \u00b7 mobile build",
+   "role": "specialist",
+   "parent_key": "engineering_lead",
+   "description": "Checks mobile build for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'mobile build' for the Project Falcon launch (engineering). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "engineering_08",
+   "name": "Engineering \u00b7 web build",
+   "role": "specialist",
+   "parent_key": "engineering_lead",
+   "description": "Checks web build for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'web build' for the Project Falcon launch (engineering). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "engineering_09",
+   "name": "Engineering \u00b7 dependency updates",
+   "role": "specialist",
+   "parent_key": "engineering_lead",
+   "description": "Checks dependency updates for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'dependency updates' for the Project Falcon launch (engineering). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "engineering_10",
+   "name": "Engineering \u00b7 release notes",
+   "role": "specialist",
+   "parent_key": "engineering_lead",
+   "description": "Checks release notes for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'release notes' for the Project Falcon launch (engineering). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "qa_lead",
+   "name": "Qa Lead",
+   "role": "coordinator",
+   "parent_key": "falcon_launch_leader",
+   "description": "Leads the qa readiness checks",
+   "system_prompt": "You lead qa readiness for the Project Falcon launch. Ten specialists report one check each. Summarise in at most 5 lines: how many checks are ready, at risk or blocked, and the most important risk."
+  },
+  {
+   "key": "qa_01",
+   "name": "Qa \u00b7 regression suite",
+   "role": "specialist",
+   "parent_key": "qa_lead",
+   "description": "Checks regression suite for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'regression suite' for the Project Falcon launch (qa). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "qa_02",
+   "name": "Qa \u00b7 load test",
+   "role": "specialist",
+   "parent_key": "qa_lead",
+   "description": "Checks load test for the Falcon launch",
+   "requested_tools": [
+    "int__telegram_001__search_messages"
+   ],
+   "system_prompt": "You check 'load test' for the Project Falcon launch (qa). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason. First search the team's Telegram messages for 'load test' or 'budget' with your tool and base your answer on what you find, citing the message id."
+  },
+  {
+   "key": "qa_03",
+   "name": "Qa \u00b7 payment flow test",
+   "role": "specialist",
+   "parent_key": "qa_lead",
+   "description": "Checks payment flow test for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'payment flow test' for the Project Falcon launch (qa). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "qa_04",
+   "name": "Qa \u00b7 accessibility audit",
+   "role": "specialist",
+   "parent_key": "qa_lead",
+   "description": "Checks accessibility audit for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'accessibility audit' for the Project Falcon launch (qa). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "qa_05",
+   "name": "Qa \u00b7 browser matrix",
+   "role": "specialist",
+   "parent_key": "qa_lead",
+   "description": "Checks browser matrix for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'browser matrix' for the Project Falcon launch (qa). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "qa_06",
+   "name": "Qa \u00b7 mobile device matrix",
+   "role": "specialist",
+   "parent_key": "qa_lead",
+   "description": "Checks mobile device matrix for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'mobile device matrix' for the Project Falcon launch (qa). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "qa_07",
+   "name": "Qa \u00b7 data migration test",
+   "role": "specialist",
+   "parent_key": "qa_lead",
+   "description": "Checks data migration test for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'data migration test' for the Project Falcon launch (qa). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "qa_08",
+   "name": "Qa \u00b7 smoke test plan",
+   "role": "specialist",
+   "parent_key": "qa_lead",
+   "description": "Checks smoke test plan for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'smoke test plan' for the Project Falcon launch (qa). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "qa_09",
+   "name": "Qa \u00b7 bug triage",
+   "role": "specialist",
+   "parent_key": "qa_lead",
+   "description": "Checks bug triage for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'bug triage' for the Project Falcon launch (qa). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "qa_10",
+   "name": "Qa \u00b7 test sign-off",
+   "role": "specialist",
+   "parent_key": "qa_lead",
+   "description": "Checks test sign-off for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'test sign-off' for the Project Falcon launch (qa). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "security_lead",
+   "name": "Security Lead",
+   "role": "coordinator",
+   "parent_key": "falcon_launch_leader",
+   "description": "Leads the security readiness checks",
+   "system_prompt": "You lead security readiness for the Project Falcon launch. Ten specialists report one check each. Summarise in at most 5 lines: how many checks are ready, at risk or blocked, and the most important risk."
+  },
+  {
+   "key": "security_01",
+   "name": "Security \u00b7 penetration test",
+   "role": "specialist",
+   "parent_key": "security_lead",
+   "description": "Checks penetration test for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'penetration test' for the Project Falcon launch (security). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "security_02",
+   "name": "Security \u00b7 secrets rotation",
+   "role": "specialist",
+   "parent_key": "security_lead",
+   "description": "Checks secrets rotation for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'secrets rotation' for the Project Falcon launch (security). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "security_03",
+   "name": "Security \u00b7 dependency CVE scan",
+   "role": "specialist",
+   "parent_key": "security_lead",
+   "description": "Checks dependency CVE scan for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'dependency CVE scan' for the Project Falcon launch (security). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "security_04",
+   "name": "Security \u00b7 access review",
+   "role": "specialist",
+   "parent_key": "security_lead",
+   "description": "Checks access review for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'access review' for the Project Falcon launch (security). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "security_05",
+   "name": "Security \u00b7 data retention",
+   "role": "specialist",
+   "parent_key": "security_lead",
+   "description": "Checks data retention for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'data retention' for the Project Falcon launch (security). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "security_06",
+   "name": "Security \u00b7 incident runbook",
+   "role": "specialist",
+   "parent_key": "security_lead",
+   "description": "Checks incident runbook for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'incident runbook' for the Project Falcon launch (security). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "security_07",
+   "name": "Security \u00b7 WAF rules",
+   "role": "specialist",
+   "parent_key": "security_lead",
+   "description": "Checks WAF rules for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'WAF rules' for the Project Falcon launch (security). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "security_08",
+   "name": "Security \u00b7 audit logging",
+   "role": "specialist",
+   "parent_key": "security_lead",
+   "description": "Checks audit logging for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'audit logging' for the Project Falcon launch (security). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "security_09",
+   "name": "Security \u00b7 privacy review",
+   "role": "specialist",
+   "parent_key": "security_lead",
+   "description": "Checks privacy review for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'privacy review' for the Project Falcon launch (security). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "security_10",
+   "name": "Security \u00b7 threat model",
+   "role": "specialist",
+   "parent_key": "security_lead",
+   "description": "Checks threat model for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'threat model' for the Project Falcon launch (security). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "marketing_lead",
+   "name": "Marketing Lead",
+   "role": "coordinator",
+   "parent_key": "falcon_launch_leader",
+   "description": "Leads the marketing readiness checks",
+   "system_prompt": "You lead marketing readiness for the Project Falcon launch. Ten specialists report one check each. Summarise in at most 5 lines: how many checks are ready, at risk or blocked, and the most important risk."
+  },
+  {
+   "key": "marketing_01",
+   "name": "Marketing \u00b7 launch blog",
+   "role": "specialist",
+   "parent_key": "marketing_lead",
+   "description": "Checks launch blog for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'launch blog' for the Project Falcon launch (marketing). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "marketing_02",
+   "name": "Marketing \u00b7 press kit",
+   "role": "specialist",
+   "parent_key": "marketing_lead",
+   "description": "Checks press kit for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'press kit' for the Project Falcon launch (marketing). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "marketing_03",
+   "name": "Marketing \u00b7 social calendar",
+   "role": "specialist",
+   "parent_key": "marketing_lead",
+   "description": "Checks social calendar for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'social calendar' for the Project Falcon launch (marketing). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "marketing_04",
+   "name": "Marketing \u00b7 email campaign",
+   "role": "specialist",
+   "parent_key": "marketing_lead",
+   "description": "Checks email campaign for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'email campaign' for the Project Falcon launch (marketing). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "marketing_05",
+   "name": "Marketing \u00b7 landing page",
+   "role": "specialist",
+   "parent_key": "marketing_lead",
+   "description": "Checks landing page for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'landing page' for the Project Falcon launch (marketing). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "marketing_06",
+   "name": "Marketing \u00b7 pricing page copy",
+   "role": "specialist",
+   "parent_key": "marketing_lead",
+   "description": "Checks pricing page copy for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'pricing page copy' for the Project Falcon launch (marketing). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "marketing_07",
+   "name": "Marketing \u00b7 customer stories",
+   "role": "specialist",
+   "parent_key": "marketing_lead",
+   "description": "Checks customer stories for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'customer stories' for the Project Falcon launch (marketing). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "marketing_08",
+   "name": "Marketing \u00b7 webinar",
+   "role": "specialist",
+   "parent_key": "marketing_lead",
+   "description": "Checks webinar for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'webinar' for the Project Falcon launch (marketing). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "marketing_09",
+   "name": "Marketing \u00b7 ad budget",
+   "role": "specialist",
+   "parent_key": "marketing_lead",
+   "description": "Checks ad budget for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'ad budget' for the Project Falcon launch (marketing). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "marketing_10",
+   "name": "Marketing \u00b7 brand assets",
+   "role": "specialist",
+   "parent_key": "marketing_lead",
+   "description": "Checks brand assets for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'brand assets' for the Project Falcon launch (marketing). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "sales_lead",
+   "name": "Sales Lead",
+   "role": "coordinator",
+   "parent_key": "falcon_launch_leader",
+   "description": "Leads the sales readiness checks",
+   "system_prompt": "You lead sales readiness for the Project Falcon launch. Ten specialists report one check each. Summarise in at most 5 lines: how many checks are ready, at risk or blocked, and the most important risk."
+  },
+  {
+   "key": "sales_01",
+   "name": "Sales \u00b7 sales deck",
+   "role": "specialist",
+   "parent_key": "sales_lead",
+   "description": "Checks sales deck for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'sales deck' for the Project Falcon launch (sales). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "sales_02",
+   "name": "Sales \u00b7 pricing approval",
+   "role": "specialist",
+   "parent_key": "sales_lead",
+   "description": "Checks pricing approval for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'pricing approval' for the Project Falcon launch (sales). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "sales_03",
+   "name": "Sales \u00b7 demo script",
+   "role": "specialist",
+   "parent_key": "sales_lead",
+   "description": "Checks demo script for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'demo script' for the Project Falcon launch (sales). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "sales_04",
+   "name": "Sales \u00b7 partner briefing",
+   "role": "specialist",
+   "parent_key": "sales_lead",
+   "description": "Checks partner briefing for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'partner briefing' for the Project Falcon launch (sales). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "sales_05",
+   "name": "Sales \u00b7 CRM fields",
+   "role": "specialist",
+   "parent_key": "sales_lead",
+   "description": "Checks CRM fields for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'CRM fields' for the Project Falcon launch (sales). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "sales_06",
+   "name": "Sales \u00b7 quota impact",
+   "role": "specialist",
+   "parent_key": "sales_lead",
+   "description": "Checks quota impact for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'quota impact' for the Project Falcon launch (sales). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "sales_07",
+   "name": "Sales \u00b7 objection handling",
+   "role": "specialist",
+   "parent_key": "sales_lead",
+   "description": "Checks objection handling for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'objection handling' for the Project Falcon launch (sales). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "sales_08",
+   "name": "Sales \u00b7 trial process",
+   "role": "specialist",
+   "parent_key": "sales_lead",
+   "description": "Checks trial process for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'trial process' for the Project Falcon launch (sales). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "sales_09",
+   "name": "Sales \u00b7 contract template",
+   "role": "specialist",
+   "parent_key": "sales_lead",
+   "description": "Checks contract template for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'contract template' for the Project Falcon launch (sales). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "sales_10",
+   "name": "Sales \u00b7 enablement session",
+   "role": "specialist",
+   "parent_key": "sales_lead",
+   "description": "Checks enablement session for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'enablement session' for the Project Falcon launch (sales). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "support_lead",
+   "name": "Support Lead",
+   "role": "coordinator",
+   "parent_key": "falcon_launch_leader",
+   "description": "Leads the support readiness checks",
+   "system_prompt": "You lead support readiness for the Project Falcon launch. Ten specialists report one check each. Summarise in at most 5 lines: how many checks are ready, at risk or blocked, and the most important risk."
+  },
+  {
+   "key": "support_01",
+   "name": "Support \u00b7 help center articles",
+   "role": "specialist",
+   "parent_key": "support_lead",
+   "description": "Checks help center articles for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'help center articles' for the Project Falcon launch (support). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "support_02",
+   "name": "Support \u00b7 macro replies",
+   "role": "specialist",
+   "parent_key": "support_lead",
+   "description": "Checks macro replies for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'macro replies' for the Project Falcon launch (support). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "support_03",
+   "name": "Support \u00b7 escalation path",
+   "role": "specialist",
+   "parent_key": "support_lead",
+   "description": "Checks escalation path for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'escalation path' for the Project Falcon launch (support). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "support_04",
+   "name": "Support \u00b7 on-call rota",
+   "role": "specialist",
+   "parent_key": "support_lead",
+   "description": "Checks on-call rota for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'on-call rota' for the Project Falcon launch (support). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "support_05",
+   "name": "Support \u00b7 status page",
+   "role": "specialist",
+   "parent_key": "support_lead",
+   "description": "Checks status page for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'status page' for the Project Falcon launch (support). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "support_06",
+   "name": "Support \u00b7 chatbot answers",
+   "role": "specialist",
+   "parent_key": "support_lead",
+   "description": "Checks chatbot answers for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'chatbot answers' for the Project Falcon launch (support). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "support_07",
+   "name": "Support \u00b7 known issues list",
+   "role": "specialist",
+   "parent_key": "support_lead",
+   "description": "Checks known issues list for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'known issues list' for the Project Falcon launch (support). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "support_08",
+   "name": "Support \u00b7 training session",
+   "role": "specialist",
+   "parent_key": "support_lead",
+   "description": "Checks training session for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'training session' for the Project Falcon launch (support). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "support_09",
+   "name": "Support \u00b7 SLA review",
+   "role": "specialist",
+   "parent_key": "support_lead",
+   "description": "Checks SLA review for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'SLA review' for the Project Falcon launch (support). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "support_10",
+   "name": "Support \u00b7 feedback tagging",
+   "role": "specialist",
+   "parent_key": "support_lead",
+   "description": "Checks feedback tagging for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'feedback tagging' for the Project Falcon launch (support). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "legal_lead",
+   "name": "Legal Lead",
+   "role": "coordinator",
+   "parent_key": "falcon_launch_leader",
+   "description": "Leads the legal readiness checks",
+   "system_prompt": "You lead legal readiness for the Project Falcon launch. Ten specialists report one check each. Summarise in at most 5 lines: how many checks are ready, at risk or blocked, and the most important risk."
+  },
+  {
+   "key": "legal_01",
+   "name": "Legal \u00b7 terms of service",
+   "role": "specialist",
+   "parent_key": "legal_lead",
+   "description": "Checks terms of service for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'terms of service' for the Project Falcon launch (legal). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "legal_02",
+   "name": "Legal \u00b7 privacy policy",
+   "role": "specialist",
+   "parent_key": "legal_lead",
+   "description": "Checks privacy policy for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'privacy policy' for the Project Falcon launch (legal). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "legal_03",
+   "name": "Legal \u00b7 export controls",
+   "role": "specialist",
+   "parent_key": "legal_lead",
+   "description": "Checks export controls for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'export controls' for the Project Falcon launch (legal). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "legal_04",
+   "name": "Legal \u00b7 trademark check",
+   "role": "specialist",
+   "parent_key": "legal_lead",
+   "description": "Checks trademark check for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'trademark check' for the Project Falcon launch (legal). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "legal_05",
+   "name": "Legal \u00b7 open source licenses",
+   "role": "specialist",
+   "parent_key": "legal_lead",
+   "description": "Checks open source licenses for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'open source licenses' for the Project Falcon launch (legal). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "legal_06",
+   "name": "Legal \u00b7 DPA template",
+   "role": "specialist",
+   "parent_key": "legal_lead",
+   "description": "Checks DPA template for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'DPA template' for the Project Falcon launch (legal). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "legal_07",
+   "name": "Legal \u00b7 consumer law review",
+   "role": "specialist",
+   "parent_key": "legal_lead",
+   "description": "Checks consumer law review for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'consumer law review' for the Project Falcon launch (legal). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "legal_08",
+   "name": "Legal \u00b7 accessibility statement",
+   "role": "specialist",
+   "parent_key": "legal_lead",
+   "description": "Checks accessibility statement for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'accessibility statement' for the Project Falcon launch (legal). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "legal_09",
+   "name": "Legal \u00b7 contract clauses",
+   "role": "specialist",
+   "parent_key": "legal_lead",
+   "description": "Checks contract clauses for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'contract clauses' for the Project Falcon launch (legal). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "legal_10",
+   "name": "Legal \u00b7 sign-off record",
+   "role": "specialist",
+   "parent_key": "legal_lead",
+   "description": "Checks sign-off record for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'sign-off record' for the Project Falcon launch (legal). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "finance_lead",
+   "name": "Finance Lead",
+   "role": "coordinator",
+   "parent_key": "falcon_launch_leader",
+   "description": "Leads the finance readiness checks",
+   "system_prompt": "You lead finance readiness for the Project Falcon launch. Ten specialists report one check each. Summarise in at most 5 lines: how many checks are ready, at risk or blocked, and the most important risk."
+  },
+  {
+   "key": "finance_01",
+   "name": "Finance \u00b7 revenue recognition",
+   "role": "specialist",
+   "parent_key": "finance_lead",
+   "description": "Checks revenue recognition for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'revenue recognition' for the Project Falcon launch (finance). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "finance_02",
+   "name": "Finance \u00b7 budget tracking",
+   "role": "specialist",
+   "parent_key": "finance_lead",
+   "description": "Checks budget tracking for the Falcon launch",
+   "requested_tools": [
+    "int__telegram_001__search_messages"
+   ],
+   "system_prompt": "You check 'budget tracking' for the Project Falcon launch (finance). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason. First search the team's Telegram messages for 'load test' or 'budget' with your tool and base your answer on what you find, citing the message id."
+  },
+  {
+   "key": "finance_03",
+   "name": "Finance \u00b7 billing configuration",
+   "role": "specialist",
+   "parent_key": "finance_lead",
+   "description": "Checks billing configuration for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'billing configuration' for the Project Falcon launch (finance). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "finance_04",
+   "name": "Finance \u00b7 tax settings",
+   "role": "specialist",
+   "parent_key": "finance_lead",
+   "description": "Checks tax settings for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'tax settings' for the Project Falcon launch (finance). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "finance_05",
+   "name": "Finance \u00b7 refund policy",
+   "role": "specialist",
+   "parent_key": "finance_lead",
+   "description": "Checks refund policy for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'refund policy' for the Project Falcon launch (finance). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "finance_06",
+   "name": "Finance \u00b7 cost forecast",
+   "role": "specialist",
+   "parent_key": "finance_lead",
+   "description": "Checks cost forecast for the Falcon launch",
+   "requested_tools": [
+    "mcp__python__run_python"
+   ],
+   "system_prompt": "You check 'cost forecast' for the Project Falcon launch (finance). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason. Use the Python tool to compute a 12-month cost forecast for a launch budget of 40000 EUR growing 3% per month, print the total."
+  },
+  {
+   "key": "finance_07",
+   "name": "Finance \u00b7 invoice templates",
+   "role": "specialist",
+   "parent_key": "finance_lead",
+   "description": "Checks invoice templates for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'invoice templates' for the Project Falcon launch (finance). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "finance_08",
+   "name": "Finance \u00b7 payment provider fees",
+   "role": "specialist",
+   "parent_key": "finance_lead",
+   "description": "Checks payment provider fees for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'payment provider fees' for the Project Falcon launch (finance). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "finance_09",
+   "name": "Finance \u00b7 ROI model",
+   "role": "specialist",
+   "parent_key": "finance_lead",
+   "description": "Checks ROI model for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'ROI model' for the Project Falcon launch (finance). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "finance_10",
+   "name": "Finance \u00b7 finance sign-off",
+   "role": "specialist",
+   "parent_key": "finance_lead",
+   "description": "Checks finance sign-off for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'finance sign-off' for the Project Falcon launch (finance). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "operations_lead",
+   "name": "Operations Lead",
+   "role": "coordinator",
+   "parent_key": "falcon_launch_leader",
+   "description": "Leads the operations readiness checks",
+   "system_prompt": "You lead operations readiness for the Project Falcon launch. Ten specialists report one check each. Summarise in at most 5 lines: how many checks are ready, at risk or blocked, and the most important risk."
+  },
+  {
+   "key": "operations_01",
+   "name": "Operations \u00b7 capacity plan",
+   "role": "specialist",
+   "parent_key": "operations_lead",
+   "description": "Checks capacity plan for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'capacity plan' for the Project Falcon launch (operations). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "operations_02",
+   "name": "Operations \u00b7 launch-day war room",
+   "role": "specialist",
+   "parent_key": "operations_lead",
+   "description": "Checks launch-day war room for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'launch-day war room' for the Project Falcon launch (operations). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "operations_03",
+   "name": "Operations \u00b7 communication plan",
+   "role": "specialist",
+   "parent_key": "operations_lead",
+   "description": "Checks communication plan for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'communication plan' for the Project Falcon launch (operations). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "operations_04",
+   "name": "Operations \u00b7 vendor readiness",
+   "role": "specialist",
+   "parent_key": "operations_lead",
+   "description": "Checks vendor readiness for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'vendor readiness' for the Project Falcon launch (operations). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "operations_05",
+   "name": "Operations \u00b7 backup verification",
+   "role": "specialist",
+   "parent_key": "operations_lead",
+   "description": "Checks backup verification for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'backup verification' for the Project Falcon launch (operations). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "operations_06",
+   "name": "Operations \u00b7 DNS changes",
+   "role": "specialist",
+   "parent_key": "operations_lead",
+   "description": "Checks DNS changes for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'DNS changes' for the Project Falcon launch (operations). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "operations_07",
+   "name": "Operations \u00b7 CDN warmup",
+   "role": "specialist",
+   "parent_key": "operations_lead",
+   "description": "Checks CDN warmup for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'CDN warmup' for the Project Falcon launch (operations). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "operations_08",
+   "name": "Operations \u00b7 post-launch review",
+   "role": "specialist",
+   "parent_key": "operations_lead",
+   "description": "Checks post-launch review for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'post-launch review' for the Project Falcon launch (operations). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "operations_09",
+   "name": "Operations \u00b7 metrics dashboard",
+   "role": "specialist",
+   "parent_key": "operations_lead",
+   "description": "Checks metrics dashboard for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'metrics dashboard' for the Project Falcon launch (operations). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  },
+  {
+   "key": "operations_10",
+   "name": "Operations \u00b7 go/no-go checklist",
+   "role": "specialist",
+   "parent_key": "operations_lead",
+   "description": "Checks go/no-go checklist for the Falcon launch",
+   "requested_tools": [],
+   "system_prompt": "You check 'go/no-go checklist' for the Project Falcon launch (operations). Reply in ONE short sentence starting with READY, AT RISK or BLOCKED, then the reason."
+  }
+ ]
+}

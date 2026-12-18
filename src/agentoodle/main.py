@@ -1,0 +1,123 @@
+import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from agentoodle import __version__
+from agentoodle.api.routes import agents, approvals, activity, memory, ops, plans, schedules, system, tasks, tools, apps, data_sources, chat, lineage, events, plugins, executions, settings as settings_routes, integrations as integrations_routes, workflows as workflows_routes, web_search as web_search_routes, hitl as hitl_routes, knowledge as knowledge_routes, deliveries as deliveries_routes, desktop as desktop_routes, capabilities as capabilities_routes, profile as profile_routes, notifications as notifications_routes
+from agentoodle.api.routes import overseer as overseer_routes
+from agentoodle.api.routes import cognition as cognition_routes
+from agentoodle.config import get_settings
+from agentoodle.db import SessionLocal, init_db
+from agentoodle.services.agents import seed_default_agents
+from agentoodle.plugins.service import seed_skills
+from agentoodle.tools.gateway import tool_gateway
+from agentoodle.integrations.mcp_bridge import mcp_bridge
+from agentoodle.observability import configure_logging, configure_tracing
+
+configure_logging("api")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    from agentoodle.llm.ollama_resolve import resolve_ollama
+
+    resolve_ollama()
+    init_db()
+    with SessionLocal() as db:
+        seed_default_agents(db)
+        seed_skills(db)
+    try:  # make sure the computer-files server sees the saved scope (also after the helper restarted)
+        from agentoodle.api.routes.desktop import files_scope, sync_files_scope
+
+        with SessionLocal() as db:
+            sync_files_scope(files_scope(db))
+    except Exception:  # noqa: BLE001 — never block startup on this
+        pass
+    import threading
+
+    from agentoodle.api.routes.capabilities import auto_install_base
+
+    threading.Thread(target=auto_install_base, name="base-capabilities", daemon=True).start()
+    from agentoodle.cognition.cass_install import ensure_background as ensure_cass
+
+    ensure_cass()                         # CASS install + first index in the background (host only)
+    await tool_gateway.refresh_external_tools()
+
+    async def keep_servers_connected() -> None:
+        # The UI's server status comes from THIS process: reconnect servers that were unreachable (e.g. the desktop
+        # host helper started after the API) and pick up switch changes, like the worker does.
+        while True:
+            await asyncio.sleep(30)
+            try:
+                await mcp_bridge.sync_toggles()
+            except Exception:  # noqa: BLE001 — retried on the next round
+                pass
+
+    reconnect = asyncio.create_task(keep_servers_connected())
+    try:
+        yield
+    finally:
+        reconnect.cancel()
+        await mcp_bridge.close()
+
+
+app = FastAPI(
+    title="Agentoodle API",
+    description="A lightweight, PostgreSQL-first agent operating system powered by local Ollama models.",
+    version=__version__,
+    lifespan=lifespan,
+)
+
+static_dir = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=static_dir), name="static")
+app.include_router(system.router)
+app.include_router(agents.router)
+app.include_router(tasks.router)
+app.include_router(plans.router)
+app.include_router(approvals.router)
+app.include_router(activity.router)
+app.include_router(memory.router)
+app.include_router(schedules.router)
+app.include_router(tools.router)
+app.include_router(data_sources.router)
+app.include_router(chat.router)
+app.include_router(lineage.router)
+app.include_router(apps.router)
+app.include_router(ops.router)
+app.include_router(events.router)
+app.include_router(plugins.router)
+app.include_router(executions.router)
+app.include_router(settings_routes.router)
+app.include_router(integrations_routes.router)
+app.include_router(workflows_routes.router)
+app.include_router(web_search_routes.router)
+app.include_router(hitl_routes.router)
+app.include_router(knowledge_routes.router)
+app.include_router(deliveries_routes.router)
+app.include_router(desktop_routes.router)
+app.include_router(capabilities_routes.router)
+app.include_router(profile_routes.router)
+app.include_router(notifications_routes.router)
+app.include_router(overseer_routes.router)
+app.include_router(cognition_routes.router)
+configure_tracing(app)
+
+
+@app.get("/", include_in_schema=False)
+def dashboard():
+    return FileResponse(static_dir / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+def run() -> None:
+    import uvicorn
+
+    settings = get_settings()
+    uvicorn.run("agentoodle.main:app", host="0.0.0.0", port=8000, reload=settings.environment == "development")
+
+
+if __name__ == "__main__":
+    run()

@@ -1,0 +1,265 @@
+name: agentoodle
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: agentoodle-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agentoodle}
+      POSTGRES_USER: ${POSTGRES_USER:-agentoodle}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agentoodle} -d ${POSTGRES_DB:-agentoodle}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  app-mysql:
+    image: mysql:8.4
+    container_name: agentoodle-app-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${APP_MYSQL_ADMIN_PASSWORD:-agentoodle_app_mysql_dev_only}
+      MYSQL_ROOT_HOST: "%"
+    ports:
+      - "127.0.0.1:${APP_MYSQL_PUBLISHED_PORT:-3307}:3306"
+    volumes:
+      - app_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # Bundled Ollama: only for machines with no Ollama of their own. scripts/start.ps1 and start.sh turn it on when
+  # nothing answers on localhost:11434; otherwise the containers use the Ollama on the host (host.docker.internal).
+  # To force it: COMPOSE_PROFILES=bundled-ollama docker compose up -d
+  ollama:
+    profiles: ["bundled-ollama"]
+    image: ollama/ollama:latest
+    container_name: agentoodle-ollama
+    environment:
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build: .
+    image: agentoodle-app:latest  # built once; worker and scheduler run this same image
+    container_name: agentoodle-api
+    command: ["uvicorn", "agentoodle.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file: .env
+    environment:
+      OVERSEER_GUARDIAN_URL: http://guardian:8010
+      OVERSEER_GATEWAY_URL: http://gateway:8020
+      OVERSEER_OPA_URL: http://opa:8181
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+      OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
+      WORKSPACE_DIR: /app/workspace
+      APP_MYSQL_HOST: app-mysql
+      APP_MYSQL_PORT: 3306
+      APP_MYSQL_ADMIN_USER: root
+      APP_MYSQL_ADMIN_PASSWORD: ${APP_MYSQL_ADMIN_PASSWORD:-agentoodle_app_mysql_dev_only}
+    volumes:
+      - ./workspace:/app/workspace
+      - python-sandbox:/app/.python-sandbox
+      # What agents make (reports, slides, spreadsheets, images) lands in a normal folder on your computer.
+      - ${AGENTOODLE_OUTPUT_DIR:-./workspace/outputs}:/app/workspace/outputs
+      - ./data:/app/data
+      - ./OWNER_CONSTITUTION.md:/app/OWNER_CONSTITUTION.md:ro
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+        required: false   # waited for only when the bundled-ollama profile is on
+      app-mysql:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  worker:
+    image: agentoodle-app:latest
+    pull_policy: never
+    container_name: agentoodle-worker
+    command: ["python", "-m", "agentoodle.worker"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+      OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
+      WORKSPACE_DIR: /app/workspace
+      APP_MYSQL_HOST: app-mysql
+      APP_MYSQL_PORT: 3306
+      APP_MYSQL_ADMIN_USER: root
+      APP_MYSQL_ADMIN_PASSWORD: ${APP_MYSQL_ADMIN_PASSWORD:-agentoodle_app_mysql_dev_only}
+    volumes:
+      - ./workspace:/app/workspace
+      - python-sandbox:/app/.python-sandbox
+      # What agents make (reports, slides, spreadsheets, images) lands in a normal folder on your computer.
+      - ${AGENTOODLE_OUTPUT_DIR:-./workspace/outputs}:/app/workspace/outputs
+      - ./data:/app/data
+      - ./OWNER_CONSTITUTION.md:/app/OWNER_CONSTITUTION.md:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+        required: false   # waited for only when the bundled-ollama profile is on
+      app-mysql:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  scheduler:
+    image: agentoodle-app:latest
+    pull_policy: never
+    container_name: agentoodle-scheduler
+    command: ["python", "-m", "agentoodle.scheduler"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ Overseer (docs/overseer-plan.md)
+  # Three systems that check each other: guardian (policy + signatures), gateway (executes signed verdicts only),
+  # overseer (the Brain: observes, thinks, proposes). The Brain cannot see data/overseer/secrets (empty tmpfs).
+  guardian:
+    image: agentoodle-app:latest
+    pull_policy: never
+    container_name: agentoodle-guardian
+    command: ["python", "-m", "agentoodle.overseer.guardian"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+      OVERSEER_ROLE: guardian
+      OVERSEER_OPA_URL: ${OVERSEER_OPA_URL:-http://opa:8181}
+      OVERSEER_OPA_DATA_DIR: /app/deploy/opa
+    volumes:
+      - ./deploy/opa:/app/deploy/opa
+      - ./data:/app/data
+      - ./OWNER_CONSTITUTION.md:/app/OWNER_CONSTITUTION.md:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8010/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  gateway:
+    image: agentoodle-app:latest
+    pull_policy: never
+    container_name: agentoodle-gateway
+    command: ["python", "-m", "agentoodle.overseer.gateway"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+      OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
+      WORKSPACE_DIR: /app/workspace
+      OVERSEER_ROLE: gateway
+    volumes:
+      - ./workspace:/app/workspace
+      - ${AGENTOODLE_OUTPUT_DIR:-./workspace/outputs}:/app/workspace/outputs
+      - ./data:/app/data
+      - ./OWNER_CONSTITUTION.md:/app/OWNER_CONSTITUTION.md:ro
+    depends_on:
+      guardian:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8020/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  overseer:
+    image: agentoodle-app:latest
+    pull_policy: never
+    container_name: agentoodle-overseer
+    command: ["python", "-m", "agentoodle.overseer"]
+    env_file: .env
+    environment:
+      # Optional: a restricted DB role (deploy/overseer/roles.sql) so the Brain cannot write policy tables at all.
+      DATABASE_URL: ${OVERSEER_BRAIN_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}}
+      OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
+      OVERSEER_ROLE: brain
+      OVERSEER_GUARDIAN_URL: http://guardian:8010
+      OVERSEER_GATEWAY_URL: http://gateway:8020
+    volumes:
+      - ./data:/app/data:ro
+      - ./OWNER_CONSTITUTION.md:/app/OWNER_CONSTITUTION.md:ro
+    tmpfs:
+      - /app/data/overseer/secrets
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
+  opa:
+    image: openpolicyagent/opa:latest
+    container_name: agentoodle-opa
+    command: ["run", "--server", "--addr", "0.0.0.0:8181", "--watch", "/policies"]
+    volumes:
+      - ./deploy/opa:/policies:ro
+    restart: unless-stopped
+
+  # Optional egress filter for agent containers (profile "egress"): set HTTP(S)_PROXY=http://egress:3128 on the
+  # worker to force agent web traffic through the allow-list in deploy/egress/allowlist.txt.
+  egress:
+    image: ubuntu/squid:latest
+    container_name: agentoodle-egress
+    profiles: ["egress"]
+    volumes:
+      - ./deploy/egress/squid.conf:/etc/squid/squid.conf:ro
+      - ./deploy/egress/allowlist.txt:/etc/squid/allowlist.txt:ro
+    restart: unless-stopped
+
+  # Optional Wazuh single-node manager (profile "security", needs ~4-8 GB RAM). Install the Wazuh agent on Windows
+  # and point it at this manager; alerts.json is shared read-only with the Overseer.
+  wazuh-manager:
+    image: wazuh/wazuh-manager:4.9.2
+    container_name: agentoodle-wazuh-manager
+    profiles: ["security"]
+    hostname: wazuh-manager
+    ports:
+      - "127.0.0.1:1514:1514"
+      - "127.0.0.1:1515:1515"
+    volumes:
+      - wazuh_logs:/var/ossec/logs
+    restart: unless-stopped
+
+volumes:
+  python-sandbox:
+  postgres_data:
+    name: agentoodle_postgres_data
+  ollama_data:
+    name: agentoodle_ollama_data
+  app_mysql_data:
+    name: agentoodle_app_mysql_data
+  wazuh_logs:
+    name: agentoodle_wazuh_logs

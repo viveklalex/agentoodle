@@ -1,0 +1,471 @@
+"""Computer Files MCP server: agents read, write, move, delete and open files on the user's computer.
+
+Scope comes from a small JSON file that Agentoodle writes when you change it under MCP & tools → Built-in tools →
+Computer files, re-read on every call so a change applies at once:
+
+* ``"mode": "computer"`` (default): every drive (Windows) or ``/`` (macOS/Linux).
+* ``"mode": "folders"``: only the listed folders, each read-only unless its "write" switch is on.
+* ``"write": false`` makes the whole computer read-only.
+
+Switching the server off in MCP & tools removes it entirely. Writing, moving, deleting and opening files are high-risk
+tools, so with risk-based approval each one waits for the person. Paths may be absolute (Windows or POSIX, "~" allowed)
+or relative to the user's home folder; anything outside the scope (also via ``..`` or a symlink) is refused clearly.
+
+Run: ``python -m agentoodle.mcp_servers.local_files --config data/allowed_folders.json``
+Needs only ``mcp`` (no database): the desktop host helper runs it on the host for Docker installs.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import html
+import json
+import os
+import re
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+MAX_READ_CHARS = 40_000
+TEXT_SUFFIXES = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".xml", ".log", ".ini", ".cfg", ".toml",
+                 ".py", ".js", ".ts", ".java", ".sql", ".sh", ".ps1", ".bat", ".css", ".tex", ".rtf", ".eml", ".env.example"}
+CONFIG = Path(os.environ.get("AGENTOODLE_ALLOWED_FOLDERS", "data/allowed_folders.json"))
+
+
+class Denied(Exception):
+    """A path outside the allowed folders, or a write to a read-only folder."""
+
+
+# ----------------------------------------------------------------------------- allowed folders
+def load_config(config: Path | None = None) -> dict[str, Any]:
+    try:
+        return json.loads((config or CONFIG).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"mode": "computer", "write": True}
+
+
+def computer_roots() -> list[str]:
+    if os.name == "nt":
+        import string
+
+        return [f"{d}:\\" for d in string.ascii_uppercase if os.path.isdir(f"{d}:\\")]
+    return ["/"]
+
+
+def load_folders(config: Path | None = None) -> list[dict[str, Any]]:
+    data = load_config(config)
+    if data.get("mode", "computer") == "computer":
+        return [{"path": root, "write": bool(data.get("write", True))} for root in computer_roots()]
+    out = []
+    for item in data.get("folders", []):
+        if item.get("enabled", True) and item.get("path"):
+            out.append({"path": str(item["path"]), "write": bool(item.get("write", False))})
+    return out
+
+
+def clean(raw: str) -> str:
+    """Undo what models do to paths: quotes, doubled backslashes from JSON escaping, file:// prefixes."""
+    text = str(raw or "").strip().strip("\"'`").strip()
+    text = re.sub(r"^file:/+", "", text)
+    if os.name == "nt" or re.match(r"^[A-Za-z]:[\\/]", text):
+        text = re.sub(r"\\{2,}", r"\\", text)
+    return os.path.expandvars(os.path.expanduser(text))
+
+
+def _real(path: Path) -> Path:
+    return Path(os.path.realpath(path))
+
+
+def _inside(child: Path, root: Path) -> bool:
+    c, r = os.path.normcase(str(child)), os.path.normcase(str(root))
+    return c == r or c.startswith(r.rstrip("\\/") + os.sep)
+
+
+def resolve(raw: str, *, write: bool = False, config: Path | None = None) -> Path:
+    folders = load_folders(config)
+    if not folders:
+        raise Denied("No folders are shared with agents. Ask the user to add one under MCP & tools → Built-in tools → "
+                     "Computer files.")
+    text = clean(raw)
+    roots = [(_real(Path(f["path"])), f["write"]) for f in folders]
+    home = Path.home()
+    candidates = [Path(text)] if Path(text).is_absolute() else [home / text, *[root / text for root, _ in roots]]
+    if not Path(text).is_absolute() and text in {"", "."}:
+        candidates = [home] + [roots[0][0]]
+    for candidate in candidates:
+        real = _real(candidate)
+        for root, writable in roots:
+            if _inside(real, root):
+                if write and not writable:
+                    raise Denied(f"'{root}' is read-only for agents. Ask the user to switch on Write in MCP & tools → Computer files.")
+                return real
+    allowed = "; ".join(str(r) for r, _ in roots)
+    raise Denied(f"'{text}' is outside the folders agents may use ({allowed}). Ask the user to add it, or a parent "
+                 "folder, under MCP & tools → Built-in tools → Computer files.")
+
+
+# ----------------------------------------------------------------------------- reading
+def _entry(path: Path, root: Path | None = None) -> dict[str, Any]:
+    try:
+        st = path.stat()
+        size, modified = st.st_size, datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(timespec="seconds")
+    except OSError:
+        size, modified = None, None
+    return {"name": str(path.relative_to(root)) if root else path.name, "type": "folder" if path.is_dir() else "file",
+            "size": None if path.is_dir() else size, "modified": modified}
+
+
+def _docx_text(path: Path) -> str:
+    with zipfile.ZipFile(path) as z:
+        xml = z.read("word/document.xml").decode("utf-8", "replace")
+    xml = re.sub(r"</w:p>", "\n", xml)
+    xml = re.sub(r"<w:tab/>", "\t", xml)
+    return html.unescape(re.sub(r"<[^>]+>", "", xml)).strip()
+
+
+def _pdf_text(path: Path) -> str | None:
+    try:
+        from pypdf import PdfReader  # optional
+    except ImportError:
+        return None
+    return "\n".join((page.extract_text() or "") for page in PdfReader(str(path)).pages).strip()
+
+
+def _html_text(text: str) -> str:
+    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", "", text)
+    text = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h\d|tr)>", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", html.unescape(re.sub(r"<[^>]+>", "", text))).strip()
+
+
+def read_text(path: Path) -> tuple[str | None, str]:
+    """(text, how) — text is None for files that have no readable text."""
+    suffix = path.suffix.lower()
+    if suffix == ".docx":
+        return _docx_text(path), "docx"
+    if suffix == ".pdf":
+        text = _pdf_text(path)
+        return (text, "pdf") if text is not None else (None, "pdf (text extraction not installed here)")
+    if suffix in {".html", ".htm"}:
+        return _html_text(path.read_text(encoding="utf-8", errors="replace")), "html"
+    raw = path.read_bytes()   # the whole file: callers page through it with offset, nothing is dropped
+    if suffix in TEXT_SUFFIXES or b"\x00" not in raw[:4096]:
+        return raw.decode("utf-8", errors="replace"), "text"
+    return None, "binary"
+
+
+# ----------------------------------------------------------------------------- tools
+def tool_list_allowed_folders(config: Path | None = None) -> dict[str, Any]:
+    folders = load_folders(config)
+    data = load_config(config)
+    return {"ok": True, "mode": data.get("mode", "computer"), "home": str(Path.home()),
+            "folders": [{**f, "exists": Path(f["path"]).is_dir()} for f in folders],
+            "note": "Only these folders (and what is inside them) can be read." if folders else
+                    "No folders are shared yet. The user adds them under MCP & tools → Built-in tools."}
+
+
+def tool_list_directory(path: str = "", depth: int = 1, include_hidden: bool = False, config: Path | None = None) -> dict[str, Any]:
+    folder = resolve(path or ".", config=config)
+    if not folder.exists():
+        return {"ok": False, "error": f"No such folder: {folder}"}
+    if not folder.is_dir():
+        return {"ok": False, "error": f"{folder} is a file, not a folder; use read_file."}
+    depth = max(1, min(int(depth or 1), 4))
+    entries: list[dict[str, Any]] = []
+    for current, dirs, files in os.walk(folder):
+        here = Path(current)
+        level = len(here.relative_to(folder).parts)
+        if not include_hidden:
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            files = [f for f in files if not f.startswith(".")]
+        for name in sorted(dirs) + sorted(files):
+            entries.append(_entry(here / name, folder))
+            if len(entries) >= 1000:
+                break
+        if level + 1 >= depth:
+            dirs[:] = []
+        if len(entries) >= 1000:
+            break
+    # True totals of what is directly inside the folder (cheap, never truncated) so counts never come from a partial list.
+    folders = files_here = 0
+    with os.scandir(folder) as it:
+        for item in it:
+            if not include_hidden and item.name.startswith("."):
+                continue
+            try:
+                if item.is_dir():
+                    folders += 1
+                else:
+                    files_here += 1
+            except OSError:
+                continue
+    truncated = len(entries) >= 1000
+    return {"ok": True, "path": str(folder), "folders_directly_inside": folders, "files_directly_inside": files_here,
+            "entries_listed": len(entries), "entries": entries, "truncated": truncated,
+            **({"note": "The entry list stops at 1000 (subfolders included when depth > 1); use folders_directly_inside "
+                        "and files_directly_inside for counts, or list a subfolder / search with a pattern."} if truncated else {})}
+
+
+def tool_read_file(path: str, max_chars: int = 20_000, config: Path | None = None, offset: int = 0) -> dict[str, Any]:
+    file = resolve(path, config=config)
+    if not file.exists():
+        return {"ok": False, "error": f"No such file: {file}"}
+    if file.is_dir():
+        return {"ok": False, "error": f"{file} is a folder; use list_directory."}
+    try:
+        text, how = read_text(file)
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError) as exc:
+        return {"ok": False, "error": f"Could not read {file}: {exc}"}
+    info = _entry(file)
+    if text is None:
+        return {"ok": True, "path": str(file), "kind": how, "size": info["size"], "text": None,
+                "note": "This file has no readable text here."}
+    limit = max(500, min(int(max_chars or 20_000), MAX_READ_CHARS))
+    start = max(0, int(offset or 0))
+    page = text[start:start + limit]
+    end = start + len(page)
+    out = {"ok": True, "path": str(file), "kind": how, "size": info["size"], "modified": info["modified"],
+           "text": page, "offset": start, "total_chars": len(text), "truncated": end < len(text)}
+    if end < len(text):
+        out["next_offset"] = end
+        out["note"] = (f"Showing characters {start:,}-{end:,} of {len(text):,}. Read the rest with action=read, "
+                       f"offset={end} (repeat until there is no next_offset).")
+    return out
+
+
+def tool_search_files(path: str = "", pattern: str = "*", contains: str = "", max_results: int = 100,
+                      config: Path | None = None) -> dict[str, Any]:
+    folder = resolve(path or ".", config=config)
+    if not folder.is_dir():
+        return {"ok": False, "error": f"No such folder: {folder}"}
+    needle = contains.lower().strip()
+    hits: list[dict[str, Any]] = []
+    for current, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            if not fnmatch.fnmatch(name.lower(), (pattern or "*").lower()):
+                continue
+            file = Path(current) / name
+            if needle:
+                try:
+                    text, _ = read_text(file)
+                except (OSError, zipfile.BadZipFile, KeyError, ValueError):
+                    continue
+                if not text or needle not in text.lower():
+                    continue
+            hits.append(_entry(file, folder))
+            if len(hits) >= max(1, min(int(max_results or 100), 500)):
+                return {"ok": True, "path": str(folder), "matches": hits, "truncated": True}
+    return {"ok": True, "path": str(folder), "matches": hits, "truncated": False}
+
+
+def tool_write_text_file(path: str, content: str, overwrite: bool = False, config: Path | None = None) -> dict[str, Any]:
+    file = resolve(path, write=True, config=config)
+    if file.exists() and not overwrite:
+        return {"ok": False, "error": f"{file} already exists; pass overwrite=true to replace it."}
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(content, encoding="utf-8")
+    return {"ok": True, "path": str(file), "bytes": len(content.encode("utf-8"))}
+
+
+def tool_create_directory(path: str, config: Path | None = None) -> dict[str, Any]:
+    folder = resolve(path, write=True, config=config)
+    folder.mkdir(parents=True, exist_ok=True)
+    return {"ok": True, "path": str(folder)}
+
+
+def tool_move_path(source: str, destination: str, config: Path | None = None) -> dict[str, Any]:
+    import shutil
+
+    src, dst = resolve(source, write=True, config=config), resolve(destination, write=True, config=config)
+    if not src.exists():
+        return {"ok": False, "error": f"No such file or folder: {src}"}
+    if dst.exists() and dst.is_dir():
+        dst = dst / src.name
+    if dst.exists():
+        return {"ok": False, "error": f"{dst} already exists."}
+    shutil.move(str(src), str(dst))
+    return {"ok": True, "from": str(src), "to": str(dst)}
+
+
+def tool_delete_path(path: str, recursive: bool = False, config: Path | None = None) -> dict[str, Any]:
+    import shutil
+
+    target = resolve(path, write=True, config=config)
+    if not target.exists():
+        return {"ok": False, "error": f"No such file or folder: {target}"}
+    if any(target == Path(r) for r in computer_roots()) or target == Path.home():
+        return {"ok": False, "error": f"Refusing to delete {target}: a drive root or the home folder."}
+    if target.is_dir():
+        if not recursive and any(target.iterdir()):
+            return {"ok": False, "error": f"{target} is a folder that is not empty; pass recursive=true to delete it."}
+        shutil.rmtree(target)
+    else:
+        target.unlink()
+    return {"ok": True, "deleted": str(target)}
+
+
+def tool_open_path(path: str, config: Path | None = None) -> dict[str, Any]:
+    """Open a file or folder in its default app on the user's desktop."""
+    import subprocess
+    import sys
+
+    target = resolve(path, config=config)
+    if not target.exists():
+        return {"ok": False, "error": f"No such file or folder: {target}"}
+    if os.name == "nt":
+        os.startfile(str(target))  # noqa: S606 — the user's own desktop, behind approval
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(target)])
+    return {"ok": True, "opened": str(target)}
+
+
+def guarded(fn, **kwargs) -> dict[str, Any]:
+    try:
+        return fn(**kwargs)
+    except Denied as exc:
+        return {"ok": False, "error": str(exc), "denied": True}
+    except OSError as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def tool_copy_path(source: str, destination: str, config: Path | None = None) -> dict[str, Any]:
+    import shutil
+
+    src, dst = resolve(source, config=config), resolve(destination, write=True, config=config)
+    if not src.exists():
+        return {"ok": False, "error": f"No such file or folder: {src}"}
+    if dst.exists() and dst.is_dir():
+        dst = dst / src.name
+    if dst.exists():
+        return {"ok": False, "error": f"{dst} already exists."}
+    if src.is_dir():
+        shutil.copytree(src, dst)
+    else:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return {"ok": True, "from": str(src), "to": str(dst)}
+
+
+def tool_append_text(path: str, content: str, config: Path | None = None) -> dict[str, Any]:
+    target = resolve(path, write=True, config=config)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("a", encoding="utf-8") as handle:
+        handle.write(content)
+    return {"ok": True, "path": str(target), "appended_chars": len(content)}
+
+
+# One tool, many actions: agents get a single "files" tool, and approval is decided per action (reading never asks;
+# changing or opening files asks under the risk policy). See hitl.controller.ACTION_RISK.
+READ_ACTIONS = ("info", "list", "read", "search", "view")
+IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp", ".gif": "gif", ".bmp": "bmp"}
+
+
+def tool_view_image(path: str, config: Path | None = None) -> dict[str, Any]:
+    """Load an image for the vision model (scaled to at most 1600 px so it stays small)."""
+    file = resolve(path, config=config)
+    if not file.is_file():
+        return {"ok": False, "error": f"No such file: {file}"}
+    if file.suffix.lower() not in IMAGE_TYPES:
+        return {"ok": False, "error": f"{file.name} is not an image ({', '.join(IMAGE_TYPES)}); use read for documents."}
+    data, fmt = file.read_bytes(), IMAGE_TYPES[file.suffix.lower()]
+    size = None
+    try:
+        import io
+
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as img:
+            size = img.size
+            if max(img.size) > 1600 or fmt not in {"png", "jpeg"}:
+                img.thumbnail((1600, 1600))
+                out = io.BytesIO()
+                img.convert("RGB").save(out, "PNG")
+                data, fmt = out.getvalue(), "png"
+    except Exception:  # noqa: BLE001 — without Pillow the original bytes are sent
+        if len(data) > 8_000_000:
+            return {"ok": False, "error": "Image is larger than 8 MB; install Pillow to scale it down."}
+    return {"ok": True, "path": str(file), "format": fmt, "size": list(size) if size else None, "_image": data}
+CHANGE_ACTIONS = ("write", "append", "mkdir", "copy", "move", "delete", "open")
+ACTIONS = READ_ACTIONS + CHANGE_ACTIONS
+
+
+def files_action(action: str, path: str = "", destination: str = "", content: str = "", pattern: str = "*",
+                 contains: str = "", depth: int = 1, max_chars: int = 20000, max_results: int = 100,
+                 overwrite: bool = False, recursive: bool = False, include_hidden: bool = False,
+                 config: Path | None = None, offset: int = 0) -> dict[str, Any]:
+    action = (action or "").strip().lower()
+    aliases = {"ls": "list", "dir": "list", "list_directory": "list", "read_file": "read", "cat": "read", "open_file": "open",
+               "find": "search", "grep": "search", "search_files": "search", "rm": "delete", "remove": "delete",
+               "mv": "move", "rename": "move", "cp": "copy", "create_directory": "mkdir", "make_dir": "mkdir",
+               "write_file": "write", "save": "write", "look": "view", "see": "view", "image": "view", "describe": "view", "scope": "info", "where": "info", "list_allowed_folders": "info"}
+    action = aliases.get(action, action)
+    calls = {
+        "info": lambda: tool_list_allowed_folders(config=config),
+        "list": lambda: tool_list_directory(path, depth=depth, include_hidden=include_hidden, config=config),
+        "read": lambda: tool_read_file(path, max_chars=max_chars, config=config, offset=offset),
+        "view": lambda: tool_view_image(path, config=config),
+        "search": lambda: tool_search_files(path, pattern=pattern, contains=contains, max_results=max_results, config=config),
+        "write": lambda: tool_write_text_file(path, content, overwrite=overwrite, config=config),
+        "append": lambda: tool_append_text(path, content, config=config),
+        "mkdir": lambda: tool_create_directory(path, config=config),
+        "copy": lambda: tool_copy_path(path, destination, config=config),
+        "move": lambda: tool_move_path(path, destination, config=config),
+        "delete": lambda: tool_delete_path(path, recursive=recursive, config=config),
+        "open": lambda: tool_open_path(path, config=config),
+    }
+    if action not in calls:
+        return {"ok": False, "error": f"Unknown action '{action}'. Use one of: {', '.join(ACTIONS)}."}
+    try:
+        return calls[action]()
+    except Denied as exc:
+        return {"ok": False, "error": str(exc)}
+    except PermissionError as exc:
+        return {"ok": False, "error": f"The operating system refused access: {exc}"}
+    except OSError as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def build_server():
+    from mcp.server.fastmcp import FastMCP
+
+    mcp = FastMCP("computer_files")
+
+    @mcp.tool()
+    def files(action: str, path: str = "", destination: str = "", content: str = "", pattern: str = "*",
+              contains: str = "", depth: int = 1, max_chars: int = 20000, max_results: int = 100,
+              overwrite: bool = False, recursive: bool = False, include_hidden: bool = False, offset: int = 0):
+        """Everything with files and folders on the user's computer, in one tool. Pick an action:
+        - info: where agents may work (whole computer or chosen folders), the home folder, whether writing is allowed.
+        - list: the contents of folder `path` (depth 1-4). - read: the text of file `path` (txt, md, csv, json, html,
+          docx, pdf...); a long file comes in parts: read again with `offset` = next_offset for the rest. - search: files under `path` whose name matches `pattern` (glob such as *.pdf) and/or whose text
+          contains `contains`. - view: look at image `path` (png, jpg, webp…); you receive the picture itself.
+        - write: create file `path` with `content` (overwrite=true to replace). - append: add `content` to file `path`.
+        - mkdir: create folder `path`. - copy / move: `path` to `destination` (move also renames).
+        - delete: file or folder `path` (recursive=true for a non-empty folder). - open: open `path` in its default app.
+        Paths: absolute (C:\\Users\\me\\Downloads, /home/me, ~/Documents) or relative to the home folder
+        ("Downloads/report.pdf"). Reading never needs approval; changing or opening files waits for the person."""
+        result = files_action(action, path=path, destination=destination, content=content, pattern=pattern,
+                              contains=contains, depth=depth, max_chars=max_chars, max_results=max_results,
+                              overwrite=overwrite, recursive=recursive, include_hidden=include_hidden, offset=offset)
+        if isinstance(result, dict) and result.get("_image") is not None:
+            from mcp.server.fastmcp import Image
+
+            pixels = result.pop("_image")
+            return [result, Image(data=pixels, format=result["format"])]
+        return result
+
+    return mcp
+
+
+def main() -> None:
+    global CONFIG
+    parser = argparse.ArgumentParser(description="Agentoodle Local Files MCP server (allowed folders only)")
+    parser.add_argument("--config", default=str(CONFIG))
+    args = parser.parse_args()
+    CONFIG = Path(args.config)
+    build_server().run()
+
+
+if __name__ == "__main__":
+    main()

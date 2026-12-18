@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from apscheduler.schedulers.blocking import BlockingScheduler
+from apscheduler.triggers.interval import IntervalTrigger
+from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy import select
+
+from agentoodle.config import get_settings
+from agentoodle.db import SessionLocal, init_db
+from agentoodle.models import AgentSchedule, Task
+from agentoodle.scheduling.natural_language import ONCE
+from agentoodle.services.execution_events import add_execution_event
+from agentoodle.services.audit import record_audit
+from agentoodle.services.agents import seed_default_agents
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logger = logging.getLogger("agentoodle.scheduler")
+
+
+def _advance(schedule: AgentSchedule) -> None:
+    if schedule.cron_expression == ONCE:
+        schedule.enabled = False
+        return
+    try:
+        tz = ZoneInfo(schedule.timezone)
+        trigger = CronTrigger.from_crontab(schedule.cron_expression, timezone=tz)
+        next_fire = trigger.get_next_fire_time(None, datetime.now(tz))
+        schedule.next_run_at = next_fire.astimezone(timezone.utc) if next_fire else schedule.next_run_at
+    except (ValueError, ZoneInfoNotFoundError):
+        schedule.enabled = False
+
+
+def poll_due_schedules() -> int:
+    now = datetime.now(timezone.utc)
+    created = 0
+    with SessionLocal.begin() as db:
+        stmt = (
+            select(AgentSchedule)
+            .where(AgentSchedule.enabled.is_(True), AgentSchedule.next_run_at <= now)
+            .order_by(AgentSchedule.next_run_at.asc())
+            .limit(50)
+            .with_for_update(skip_locked=True)
+        )
+        schedules = list(db.scalars(stmt))
+        for schedule in schedules:
+            if schedule.execution_mode == "notify":
+                # A reminder: check its task, notify, record the outcome. No agent or LLM is involved.
+                from agentoodle.scheduling.reminders import fire
+
+                fire(db, schedule, now)
+                created += 1
+                continue
+            # Frequent schedules (e.g. every 5 minutes) must not pile up runs: skip a firing while the
+            # previous run of the same schedule is still queued or running, and move to the next slot.
+            in_flight = db.scalar(select(Task.id).where(Task.schedule_id == schedule.id,
+                                                         Task.status.in_(("queued", "running", "retrying"))).limit(1))
+            if in_flight is not None:
+                _advance(schedule)
+                add_execution_event(db, "schedule.skipped", f"Skipped {schedule.name}: previous run still in progress",
+                                    task_id=in_flight, level="warning", details={"schedule_id": str(schedule.id)})
+                continue
+            plan = schedule.plan_json
+            cog = plan.get("cognition") if isinstance(plan, dict) and set(plan) == {"cognition"} else None
+            scheduled_task = Task(
+                    prompt=schedule.prompt,
+                    execution_mode=schedule.execution_mode,
+                    agent_ids=schedule.agent_ids,
+                    retain_memory=schedule.retain_memory,
+                    status="queued",
+                    schedule_id=schedule.id,
+                    plan_json=None if cog else plan,      # a monitor workflow carries context, not a plan
+                    max_attempts=3,
+                    trigger_json={**(cog or {}), "type": "schedule", "by": "scheduler", "schedule_id": str(schedule.id),
+                                  "schedule_name": schedule.name, "cron": schedule.cron_expression,
+                                  "fired_for": schedule.next_run_at.isoformat() if schedule.next_run_at else None},
+                )
+            db.add(scheduled_task)
+            db.flush()
+            add_execution_event(db, "task.scheduled", f"Scheduled workflow triggered: {schedule.name}", task_id=scheduled_task.id, details={"schedule_id": str(schedule.id)})
+            previous_fire = schedule.next_run_at
+            if schedule.cron_expression == ONCE:
+                schedule.enabled = False  # one-time job: done after this run
+                schedule.last_run_at = now
+                record_audit(db, "schedule.triggered", "schedule", str(schedule.id))
+                created += 1
+                continue
+            try:
+                tz = ZoneInfo(schedule.timezone)
+                trigger = CronTrigger.from_crontab(schedule.cron_expression, timezone=tz)
+                previous_local = previous_fire.replace(tzinfo=timezone.utc).astimezone(tz)
+                next_fire = trigger.get_next_fire_time(previous_local, datetime.now(tz))
+                if next_fire is None:
+                    schedule.enabled = False
+                else:
+                    schedule.next_run_at = next_fire.astimezone(timezone.utc)
+            except (ValueError, ZoneInfoNotFoundError):
+                schedule.enabled = False
+                logger.exception("Disabling invalid schedule %s", schedule.id)
+            schedule.last_run_at = now
+            record_audit(db, "schedule.triggered", "schedule", str(schedule.id))
+            created += 1
+    if created:
+        logger.info("Enqueued %s scheduled task(s)", created)
+    return created
+
+
+def _purge_memory() -> None:
+    """Expired short-term / working memories are deleted, so memory lookups stay fast as the platform is used."""
+    from agentoodle.memory.manager import purge_expired
+
+    try:
+        with SessionLocal() as db:
+            removed = purge_expired(db)
+        if removed:
+            logger.info("Removed %s expired memories", removed)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Memory purge failed: %s", exc)
+
+
+def run() -> None:
+    init_db()
+    with SessionLocal() as db:
+        seed_default_agents(db)
+    settings = get_settings()
+    scheduler = BlockingScheduler(timezone="UTC")
+    scheduler.add_job(
+        poll_due_schedules,
+        trigger=IntervalTrigger(seconds=settings.scheduler_poll_seconds),
+        id="poll-postgres-schedules",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(_purge_memory, trigger=IntervalTrigger(minutes=30), id="purge-expired-memory",
+                      replace_existing=True, max_instances=1, coalesce=True)
+    logger.info("Scheduler started; PostgreSQL is the persistent schedule store")
+    try:
+        scheduler.start()
+    except (KeyboardInterrupt, SystemExit):
+        scheduler.shutdown(wait=False)
+
+
+if __name__ == "__main__":
+    run()

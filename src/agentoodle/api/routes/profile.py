@@ -1,0 +1,28 @@
+"""The user's profile: who they are and how they like to work. Every agent and the chat read it."""
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from agentoodle.agents.fundamentals import PROFILE_FIELDS, load_profile, save_profile
+from agentoodle.db import get_db
+from agentoodle.security import require_api_key
+
+router = APIRouter(prefix="/api/v1/profile", tags=["profile"], dependencies=[Depends(require_api_key)])
+
+
+@router.get("")
+def get_profile(db: Session = Depends(get_db)):
+    return {"fields": PROFILE_FIELDS, **load_profile(db)}
+
+
+@router.put("")
+def put_profile(payload: dict[str, Any], db: Session = Depends(get_db)):
+    patch = {k: str(v)[:500] for k, v in payload.items() if k in PROFILE_FIELDS}
+    if isinstance(payload.get("facts"), list):
+        patch["facts_replace"] = [str(f)[:300] for f in payload["facts"] if str(f).strip()][:60]
+    profile = save_profile(db, patch)
+    db.commit()
+    return {"fields": PROFILE_FIELDS, **profile}

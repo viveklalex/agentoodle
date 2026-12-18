@@ -1,0 +1,71 @@
+"""F. Memory and learning. Agents use work memory; the Overseer's vault is Overseer-only."""
+from agentoodle.skills_library.specs import MEMORY
+
+DEFAULTS = {
+    "domain": "memory", "folder": "memory", "tools": MEMORY,
+    "never": ["query or write the Overseer's private vault — only the Overseer may",
+              "store passwords, keys, health or financial identifiers in memory"],
+    "not_": ["The information is sensitive (passwords, IDs, health/financial numbers) — do not store it."],
+}
+
+
+def _m(name, title, d, trig, use, steps, verify, **kw):
+    return {"name": name, "title": title, "d": d, "trig": trig, "use": [use], "steps": steps, "verify": [verify], **kw}
+
+
+SKILLS = [
+    _m("episodic-memory", "Episodic memory (what happened)", "Record and recall experiences: what was done, when, and how it went.",
+       ["last time", "previously", "remember when", "history"], "A task resembles earlier work, or the person asks what happened before.",
+       ["work_memory_search for similar past jobs (keywords + entity names).", "Use what worked; avoid what failed.",
+        "At the end record: goal, approach, result, lessons (2–4 lines)."], "A record exists for this job with its outcome."),
+    _m("semantic-memory", "Semantic memory (facts)", "Store and use durable facts about the person's work, tools and preferences.",
+       ["remember that", "fact", "note this"], "A durable fact was learned or is needed.",
+       ["Search before adding to avoid duplicates.", "Record one fact per entry with source and date.",
+        "Prefer the newest confirmed fact when facts conflict; flag the conflict."], "The fact is retrievable by a search for its key words.",
+       adapted_from="agentic-awesome-skills/agent-memory-systems (ideas; no tenants in Agentoodle)"),
+    _m("procedural-memory", "Procedural memory (how to)", "Remember how tasks were done successfully so they can be repeated.",
+       ["how did we", "same as before", "procedure", "steps to"], "Repeating a task done before.",
+       ["Search for a recorded procedure.", "Follow it, adapting to differences; note changes.", "Record the improved procedure when it worked."],
+       "The procedure entry lists the steps and the date it last worked."),
+    _m("working-memory", "Working memory (current task context)", "Keep the active task's goal, constraints, progress and open questions in view.",
+       ["context", "keep track", "long task"], "Multi-step tasks where details could be lost.",
+       ["Write a short task state: goal, constraints, done, next, open questions.", "Update it after each major step.",
+        "Summarise old tool output instead of keeping it all."], "The final answer satisfies every constraint in the task state.",
+       tools=["work_memory_record"], adapted_from="agentic-awesome-skills/context-window-management (ideas)"),
+    _m("memory-consolidation", "Memory consolidation", "Merge duplicates and summarise many small memories into clear ones.",
+       ["consolidate", "clean memory", "merge notes"], "Memory has many overlapping entries.",
+       ["Search a topic; group overlapping entries.", "Write one consolidated entry with sources; mark the old ones superseded (don't delete)."],
+       "The consolidated entry contains every distinct fact from the group."),
+    _m("memory-retrieval", "Memory retrieval", "Find the most relevant memories for the current task.",
+       ["recall", "do you remember", "what do we know"], "Before starting any task that may have history.",
+       ["Search with entities, synonyms and the goal.", "Prefer recent, confirmed entries; say how old they are.", "Use only relevant ones."],
+       "Cited memories are relevant to the task and dated."),
+    _m("knowledge-graph", "Knowledge graph", "Connect people, organisations, projects and facts as entities and relationships.",
+       ["relationship", "connected", "graph", "entities"], "Questions about how things relate.",
+       ["Extract entities and typed relations from sources.", "Record relations with source; query the graph to answer.",
+        "Don't infer relations without evidence."], "Each relation has a source."),
+    _m("user-preference-model", "Person's preferences", "Learn and apply how the person likes things done (format, tone, tools, timing).",
+       ["prefer", "i like", "always", "never do"], "The person states or shows a preference.",
+       ["Record explicit preferences immediately.", "Treat inferred ones as tentative; confirm before relying on them.",
+        "Apply preferences to outputs (format, language, length)."], "Output follows recorded preferences."),
+    _m("behavioral-pattern-analysis", "Behavioural patterns", "Notice recurring patterns in requests and work to anticipate needs.",
+       ["pattern", "every week", "usually"], "Spotting routines worth automating or reminding.",
+       ["Look for repeated requests (same task, similar time).", "Suggest an automation or reminder — never create one without approval."],
+       "Suggestions cite the repeated occurrences.", approve=["creating schedules or automations from patterns"]),
+    _m("decision-history", "Decision history", "Track decisions with their reasons so they can be revisited.",
+       ["decided", "why did we", "decision"], "A decision is made or questioned.",
+       ["Record: decision, options considered, reason, who decided, date.", "When asked 'why', retrieve the record instead of guessing."],
+       "The record names who decided and why."),
+    _m("self-reflection", "Self-reflection", "Review your own actions: what worked, what failed, what to do differently.",
+       ["reflect", "what went wrong", "retrospective"], "After a task, especially a failed or slow one.",
+       ["Compare the result to the goal.", "Find the first wrong step and why.", "Record one concrete lesson."], "The lesson is specific and actionable.",
+       tools=["work_memory_record"]),
+    _m("continuous-learning", "Learning from feedback", "Turn corrections and repeated fixes into reusable procedures.",
+       ["feedback", "correction", "learn", "next time"], "The person corrects you or the same fix repeats.",
+       ["Capture the correction precisely.", "Record it as a rule or procedure with the evidence.", "Apply it from now on."],
+       "The rule is recorded and applied in the next answer.", adapted_from="agentic-awesome-skills/cc-skill-continuous-learning"),
+    _m("knowledge-validation", "Validating knowledge", "Find outdated or conflicting memories and fix or flag them.",
+       ["outdated", "still true", "conflict", "stale"], "Before relying on old facts.",
+       ["Check age and source; re-verify time-sensitive facts.", "Mark conflicting entries and ask the person when it matters."],
+       "Every used fact is either recent or re-verified."),
+]

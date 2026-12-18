@@ -1,0 +1,11 @@
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.env
+workspace/*
+!workspace/.gitkeep
+.venv-desktop-host
+data/

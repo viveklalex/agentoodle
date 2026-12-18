@@ -1,0 +1,195 @@
+"""Python analysis MCP server (official MCP Python SDK, stdio transport).
+
+Agents use it to analyse files and data with pandas/numpy. User code never runs
+inside Agentoodle's own interpreter: it runs in a separate, dedicated virtual
+environment (created on first start) as a subprocess with
+
+* the working directory set to the allowed workspace folder,
+* an environment scrubbed of secrets (database URLs, API keys, tokens),
+* a wall-clock timeout and capped stdout/stderr.
+
+This is process isolation, not a security boundary: code can still read files
+the user account can read. Every call requires an approved permission grant in
+Agentoodle before an agent can reach this server.
+
+Run: python -m agentoodle.mcp_servers.python_sandbox --workspace ./workspace
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import venv
+from pathlib import Path
+
+DEFAULT_PACKAGES = "pandas numpy openpyxl"
+OUTPUT_LIMIT = 12_000
+SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "DATABASE_URL", "CREDENTIAL", "MYSQL", "POSTGRES")
+
+
+def _venv_python(root: Path) -> Path:
+    return root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def ensure_sandbox(root: Path, packages: str) -> Path:
+    """Create the isolated interpreter once and install the analysis packages into it."""
+    python = _venv_python(root)
+    marker = root / ".agentoodle-packages"
+    if not python.exists():
+        venv.EnvBuilder(with_pip=True, clear=False, system_site_packages=False).create(root)
+    wanted = " ".join(sorted(packages.split()))
+    if packages.strip() and (not marker.exists() or marker.read_text(encoding="utf-8").strip() != wanted):
+        subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--quiet", *packages.split()],
+                       check=True, stdout=sys.stderr, stderr=sys.stderr, timeout=900)
+        marker.write_text(wanted, encoding="utf-8")
+    return python
+
+
+def output_dir_on_computer() -> str:
+    """The folder on the person's computer that the workspace's outputs/ folder is (AGENTOODLE_OUTPUT_DIR)."""
+    value = os.environ.get("AGENTOODLE_OUTPUT_DIR", "").strip()
+    if value.startswith("~"):
+        value = str(Path(value).expanduser())
+    return value
+
+
+def scrubbed_env(root: Path) -> dict[str, str]:
+    keep = {}
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if any(marker in upper for marker in SECRET_MARKERS):
+            continue
+        keep[name] = value
+    keep["VIRTUAL_ENV"] = str(root)
+    keep["PYTHONIOENCODING"] = "utf-8"
+    keep["PYTHONNOUSERSITE"] = "1"
+    keep["MPLBACKEND"] = "Agg"
+    return keep
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= OUTPUT_LIMIT else text[:OUTPUT_LIMIT] + f"\n…[truncated {len(text) - OUTPUT_LIMIT} characters]"
+
+
+def build_server(workspace: Path, sandbox_root: Path, packages: str):
+    from mcp.server.fastmcp import FastMCP
+
+    workspace = workspace.resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    python = ensure_sandbox(sandbox_root.resolve(), packages)
+    env = scrubbed_env(sandbox_root.resolve())
+    server = FastMCP("python")
+
+    def run(code: str, timeout_seconds: int) -> dict:
+        timeout_seconds = max(1, min(int(timeout_seconds or 60), 600))
+        before = {p: p.stat().st_mtime for p in workspace.rglob("*") if p.is_file()}
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as handle:
+            handle.write(code)
+            script = handle.name
+        started = time.perf_counter()
+        try:
+            proc = subprocess.run([str(python), "-I", script], cwd=str(workspace), env=env, capture_output=True, stdin=subprocess.DEVNULL,
+                                  text=True, encoding="utf-8", errors="replace", timeout=timeout_seconds)
+            exit_code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
+        except subprocess.TimeoutExpired as exc:
+            exit_code, stdout, stderr = -1, exc.stdout or "", f"Timed out after {timeout_seconds}s"
+        finally:
+            Path(script).unlink(missing_ok=True)
+        changed = sorted(str(p.relative_to(workspace)) for p in workspace.rglob("*")
+                         if p.is_file() and before.get(p) != p.stat().st_mtime)
+        result = {"ok": exit_code == 0, "exit_code": exit_code, "stdout": _clip(str(stdout)), "stderr": _clip(str(stderr)),
+                  "files_changed": changed[:100], "seconds": round(time.perf_counter() - started, 2),
+                  "working_directory": str(workspace)}
+        missing = re.search(r"No module named '([\w.]+)'", str(stderr))
+        if missing:
+            # Tell the agent how to get the module instead of letting it give up or guess.
+            result["missing_module"] = missing.group(1).split(".")[0]
+            result["how_to_fix"] = (f"'{result['missing_module']}' is not installed here. Call capability_search for it, then "
+                                    "capability_install (the person approves the install), then run the code again; or use an "
+                                    "installed package (installed_packages lists them).")
+        host = output_dir_on_computer()
+        saved = [c.replace("\\", "/") for c in changed if c.replace("\\", "/").startswith("outputs/")]
+        if host and saved:
+            # Tell the person where the files really are on their computer, not the path inside the container.
+            result["saved_on_your_computer"] = [host.rstrip("/\\") + "/" + c[len("outputs/"):] for c in saved[:100]]
+        return result
+
+    @server.tool()
+    def run_python(code: str, timeout_seconds: int = 60) -> str:
+        """Run Python 3 code in the isolated analysis environment (pandas, numpy, openpyxl installed).
+        The working directory is the Agentoodle workspace, so relative paths like 'data/sales.csv' work.
+        It runs in Agentoodle's own environment and CANNOT see files on the person's computer (C:\\…, ~/…, /Users/…):
+        read those with the computer files tool (it extracts text from PDF, Word, CSV, JSON…), or put data in the code.
+        Save files for the person under outputs/. print() every value you will report (e.g. print the whole grouped table, not just the top name) —
+        only printed values come back. Return value is stdout, stderr and files created or changed."""
+        return json.dumps(run(code, timeout_seconds), ensure_ascii=False)
+
+    @server.tool()
+    def analyze_table(path: str, max_rows: int = 10) -> str:
+        """Profile a CSV, JSON (also nested objects), Excel or Parquet file in the workspace: structure, shape, columns,
+        types, missing values, numeric summary and the first rows. Workspace files only, not the person's computer."""
+        code = f'''
+import json, pandas as pd
+from pathlib import Path
+p = Path({path!r})
+suffix = p.suffix.lower()
+structure = None
+if suffix in (".xlsx", ".xls"): df = pd.read_excel(p)
+elif suffix in (".json", ".jsonl"):
+    text = p.read_text(encoding="utf-8")
+    data = [json.loads(l) for l in text.splitlines() if l.strip()] if suffix == ".jsonl" else json.loads(text)
+    def shape(v, depth=0):
+        if isinstance(v, dict): return {{k: shape(x, depth + 1) for k, x in list(v.items())[:40]}} if depth < 2 else f"object({{len(v)}} keys)"
+        if isinstance(v, list): return f"list({{len(v)}})" + (" of " + json.dumps(shape(v[0], depth + 1)) if v and depth < 2 else "")
+        return type(v).__name__
+    structure = shape(data)
+    df = pd.json_normalize(data if isinstance(data, list) else [data], max_level=1)
+elif suffix == ".parquet": df = pd.read_parquet(p)
+else: df = pd.read_csv(p)
+out = {{"structure": structure,
+  "file": str(p), "rows": int(df.shape[0]), "columns": int(df.shape[1]),
+  "dtypes": {{c: str(t) for c, t in df.dtypes.items()}},
+  "missing": {{c: int(v) for c, v in df.isna().sum().items() if v}},
+  "numeric_summary": json.loads(df.describe().to_json()) if not df.select_dtypes("number").empty else {{}},
+  "head": json.loads(df.head({int(max_rows)}).to_json(orient="records", date_format="iso")),
+}}
+print(json.dumps(out, default=str))
+'''
+        return json.dumps(run(code, 120), ensure_ascii=False)
+
+    @server.tool()
+    def list_files(subdirectory: str = ".") -> str:
+        """List data files in the workspace (path, size in bytes)."""
+        base = (workspace / subdirectory).resolve()
+        if base != workspace and workspace not in base.parents:
+            return json.dumps({"ok": False, "error": "Path escapes the workspace"})
+        items = [{"path": str(p.relative_to(workspace)), "bytes": p.stat().st_size}
+                 for p in sorted(base.rglob("*")) if p.is_file() and ".playwright-mcp" not in p.parts][:500]
+        return json.dumps({"ok": True, "files": items})
+
+    @server.tool()
+    def installed_packages() -> str:
+        """List the packages available inside the isolated analysis environment."""
+        proc = subprocess.run([str(python), "-m", "pip", "list", "--format=json", "--disable-pip-version-check"],
+                              capture_output=True, text=True, env=env, timeout=60, stdin=subprocess.DEVNULL)
+        return proc.stdout or proc.stderr
+
+    return server
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Agentoodle Python analysis MCP server")
+    parser.add_argument("--workspace", default=os.environ.get("WORKSPACE_DIR", "./workspace"))
+    parser.add_argument("--sandbox", default=os.environ.get("PYTHON_SANDBOX_DIR", "./.python-sandbox"))
+    parser.add_argument("--packages", default=os.environ.get("PYTHON_SANDBOX_PACKAGES", DEFAULT_PACKAGES))
+    args = parser.parse_args()
+    build_server(Path(args.workspace), Path(args.sandbox), args.packages).run("stdio")
+
+
+if __name__ == "__main__":
+    main()

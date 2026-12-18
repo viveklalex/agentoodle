@@ -1,0 +1,5 @@
+pipeline:
+  name: nightly-sales-refresh
+  schedule: '0 2 * * *'
+  owner: data-platform
+  steps: [extract, validate, load]

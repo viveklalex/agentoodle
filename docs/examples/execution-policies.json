@@ -1,0 +1,71 @@
+{
+  "summary": "Launch go/no-go with execution policies",
+  "agents": [
+    {
+      "key": "lead",
+      "name": "Launch Go/No-Go Leader",
+      "role": "coordinator",
+      "description": "Merge the team's findings into a one-paragraph go/no-go decision. Say plainly which inputs were missing.",
+      "system_prompt": "You are the Job Leader for a product launch go/no-go review. Combine the hand-offs you receive into a short decision. Never invent results for inputs that are reported missing."
+    },
+    {
+      "key": "intake",
+      "name": "Readiness Gate",
+      "parent_key": "lead",
+      "description": "Launch data: QA pass rate 98%, 0 open blockers, payment load test passed. Reply with exactly one word: GO if the pass rate is above 95% and there are no blockers, otherwise HOLD.",
+      "system_prompt": "You are a strict readiness gate. Answer with a single word, GO or HOLD, and nothing else."
+    },
+    {
+      "key": "metrics",
+      "name": "Metrics Analyst",
+      "parent_key": "lead",
+      "description": "Summarise these launch metrics in three bullet points: QA pass rate 98%, 0 open blockers, p95 latency 180 ms, error rate 0.2%.",
+      "system_prompt": "You are a metrics analyst. Report only the numbers you were given."
+    },
+    {
+      "key": "deep_audit",
+      "name": "Exhaustive Audit",
+      "parent_key": "lead",
+      "description": "Write an exhaustive 2,000-word audit of every launch risk category, with sub-sections and examples.",
+      "system_prompt": "You are a meticulous auditor who writes very long, complete reports.",
+      "timeout_seconds": 10,
+      "max_attempts": 1
+    },
+    {
+      "key": "ship_plan",
+      "name": "Ship Plan",
+      "parent_key": "lead",
+      "description": "Write a five-step rollout plan for the launch.",
+      "system_prompt": "You write short, concrete rollout plans.",
+      "condition": {"node": "intake", "op": "contains", "value": "GO"},
+      "optional_dependencies": ["deep_audit"]
+    },
+    {
+      "key": "hold_plan",
+      "name": "Hold Plan",
+      "parent_key": "lead",
+      "description": "Write a plan for postponing the launch.",
+      "system_prompt": "You write short postponement plans.",
+      "condition": {"node": "intake", "op": "contains", "value": "HOLD"}
+    },
+    {
+      "key": "risk_review",
+      "name": "Risk Review",
+      "parent_key": "lead",
+      "description": "Cross-check the metrics against the full audit and list any contradictions.",
+      "system_prompt": "You cross-check analyses for contradictions.",
+      "depends_on": ["metrics", "deep_audit"],
+      "dependency_mode": "all_success"
+    },
+    {
+      "key": "report",
+      "name": "Launch Report Writer",
+      "parent_key": "lead",
+      "description": "Write the launch report from the metrics, the gate decision, the rollout plan and the risk review (whichever are available).",
+      "system_prompt": "You write concise launch reports. State explicitly which inputs were missing.",
+      "depends_on": ["intake", "metrics", "ship_plan", "risk_review"],
+      "dependency_mode": "all_complete",
+      "required_outputs": ["metrics"]
+    }
+  ]
+}

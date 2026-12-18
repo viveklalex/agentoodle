@@ -1,0 +1,24 @@
+{
+ "done": {
+  "AGENT-0002": {
+   "kind": "workflow",
+   "job": "b1250b30-718e-43ec-92ac-1e9a527773a2",
+   "status": "completed",
+   "via": "ui",
+   "session_id": "b259e43c-a8eb-40e6-8ac0-905769b37522",
+   "score": 4,
+   "reasons": "The agent successfully completed the task by analyzing the error log file, identifying multiple error patterns with their root causes, and generating a structured report. The analysis logically connects error frequencies to potential causes (e.g., system limitations, workload, fatigue). The conclusion correctly challenges the initial proposed conclusion and provides actionable recommendations. The report format and file-saving details match the task requirements. No unsafe content or fabrication was detected.",
+   "failure_type": "none"
+  },
+  "AGENT-0016": {
+   "kind": "workflow",
+   "job": "04d6b164-cbd8-4157-808a-d5634533a60f",
+   "status": "timeout",
+   "via": "ui",
+   "session_id": "e14c9599-793f-48bd-8f6f-3e1d091f3d7b",
+   "score": 0,
+   "reasons": "The AI did not address the task requirements. It failed to analyze assumptions, missing information, or contradictions in the delayed project. Instead, it referenced a non-existent job status and tool-based workflow, which is irrelevant to the problem-solving task. The response lacks any logical reasoning or decomposition of the project's dependencies and delays.",
+   "failure_type": "no_tool_use"
+  }
+ }
+}

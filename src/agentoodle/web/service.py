@@ -1,0 +1,481 @@
+"""Web search, fetch, crawl and job search for agents.
+
+Engines are tried in order until one answers: keyed APIs you configured (Brave, Tavily), your own SearXNG,
+then free no-key engines (Bing results page, DuckDuckGo, Marginalia) and Wikipedia. Saved websites restrict
+searches (`site:`) and are the allow-list for crawling. Robots.txt is respected; every call is bounded.
+Secrets (API keys) are encrypted with the platform key and never returned by the API.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import html as htmllib
+import re
+import time
+from typing import Any
+from urllib.parse import parse_qs, quote_plus, urljoin, urlparse
+from urllib.robotparser import RobotFileParser
+
+import httpx
+
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/126.0 Safari/537.36")
+BOT_UA = "AgentoodleLocal/0.1 (self-hosted agent platform; +http://localhost)"
+TIMEOUT = httpx.Timeout(20.0, connect=10.0)
+
+PROVIDERS: list[dict[str, Any]] = [
+    {"id": "brave", "name": "Brave Search API", "kind": "search", "needs": "api_key", "free": "free tier (2,000 queries/month)",
+     "site": "https://brave.com/search/api/", "default": False},
+    {"id": "tavily", "name": "Tavily", "kind": "search", "needs": "api_key", "free": "free tier (1,000 credits/month)",
+     "site": "https://tavily.com", "default": False},
+    {"id": "searxng", "name": "SearXNG (self-hosted)", "kind": "search", "needs": "url", "free": "open source, self-hosted",
+     "site": "https://docs.searxng.org", "default": False},
+    {"id": "bing", "name": "Bing results page", "kind": "search", "needs": None, "free": "no key (best effort)", "default": True},
+    {"id": "duckduckgo", "name": "DuckDuckGo", "kind": "search", "needs": None, "free": "no key (may rate-limit)", "default": True},
+    {"id": "marginalia", "name": "Marginalia Search", "kind": "search", "needs": None, "free": "public API, no key", "default": True,
+     "site": "https://marginalia-search.com"},
+    {"id": "wikipedia", "name": "Wikipedia", "kind": "knowledge", "needs": None, "free": "no key", "default": True},
+    {"id": "remotive", "name": "Remotive jobs API", "kind": "jobs", "needs": None, "free": "no key", "default": True},
+    {"id": "arbeitnow", "name": "Arbeitnow jobs API", "kind": "jobs", "needs": None, "free": "no key", "default": True},
+    {"id": "jina_reader", "name": "Jina Reader", "kind": "fetch", "needs": None, "free": "no key (rate-limited)", "default": False,
+     "site": "https://jina.ai/reader"},
+    {"id": "crawler", "name": "Built-in site crawler", "kind": "crawl", "needs": None, "free": "built-in, respects robots.txt", "default": True},
+    {"id": "nutch", "name": "Apache Nutch", "kind": "crawl", "needs": "url", "free": "open source crawl engine (run it yourself)",
+     "site": "https://nutch.apache.org", "default": False},
+]
+MCP_SERVERS = [
+    {"name": "brave-search", "title": "Brave Search MCP (official)", "command": "npx", "args": ["-y", "@brave/brave-search-mcp-server"],
+     "env": ["BRAVE_API_KEY"], "site": "https://github.com/brave/brave-search-mcp-server"},
+    {"name": "fetch", "title": "Fetch MCP (MCP reference server)", "command": "uvx", "args": ["mcp-server-fetch"], "env": [],
+     "site": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch"},
+    {"name": "tavily", "title": "Tavily MCP (official)", "command": "npx", "args": ["-y", "tavily-mcp"], "env": ["TAVILY_API_KEY"],
+     "site": "https://github.com/tavily-ai/tavily-mcp"},
+    {"name": "exa", "title": "Exa MCP (official)", "command": "npx", "args": ["-y", "exa-mcp-server"], "env": ["EXA_API_KEY"],
+     "site": "https://github.com/exa-labs/exa-mcp-server"},
+    {"name": "wikipedia", "title": "Wikipedia MCP (community)", "command": "uvx", "args": ["wikipedia-mcp"], "env": [],
+     "site": "https://github.com/Rudra-ravi/wikipedia-mcp"},
+]
+SEARCH_ORDER = ["brave", "tavily", "searxng", "duckduckgo", "bing", "marginalia"]
+
+
+# ---------------------------------------------------------------- configuration
+def load_config(db=None) -> dict[str, Any]:
+    from agentoodle.db import SessionLocal
+    from agentoodle.models import PlatformSetting
+
+    own = db is None
+    db = db or SessionLocal()
+    try:
+        row = db.get(PlatformSetting, "web_search")
+        secret_row = db.get(PlatformSetting, "web_search_secrets")
+        cfg = dict(row.value) if row else {}
+        from agentoodle.plugins.service import decrypt_env
+
+        secrets = decrypt_env((secret_row.value or {}).get("blob")) if secret_row else {}
+    finally:
+        if own:
+            db.close()
+    enabled = {p["id"]: p["default"] for p in PROVIDERS}
+    enabled.update(cfg.get("enabled") or {})
+    return {"enabled": enabled, "searxng_url": cfg.get("searxng_url") or "", "nutch_url": cfg.get("nutch_url") or "",
+            "sites": cfg.get("sites") or [], "secrets": secrets}
+
+
+def public_config(db) -> dict[str, Any]:
+    cfg = load_config(db)
+    keys = {k: ("****" + v[-4:]) if v else None for k, v in cfg["secrets"].items()}
+    return {"providers": [{**p, "enabled": bool(cfg["enabled"].get(p["id"])),
+                           "configured": p["needs"] is None or (p["needs"] == "api_key" and bool(cfg["secrets"].get(p["id"])))
+                           or (p["needs"] == "url" and bool(cfg.get(f"{p['id']}_url"))),
+                           "key_hint": keys.get(p["id"])} for p in PROVIDERS],
+            "searxng_url": cfg["searxng_url"], "nutch_url": cfg["nutch_url"], "sites": cfg["sites"], "mcp_servers": MCP_SERVERS}
+
+
+def save_config(db, patch: dict[str, Any]) -> dict[str, Any]:
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from agentoodle.models import PlatformSetting
+    from agentoodle.plugins.service import encrypt_env
+
+    row = db.get(PlatformSetting, "web_search") or PlatformSetting(key="web_search", value={})
+    value = dict(row.value or {})
+    if "enabled" in patch:
+        value["enabled"] = {**(value.get("enabled") or {}), **{k: bool(v) for k, v in patch["enabled"].items()}}
+    for field in ("searxng_url", "nutch_url"):
+        if field in patch:
+            url = str(patch[field] or "").strip().rstrip("/")
+            if url and not re.match(r"^https?://", url):
+                raise ValueError(f"{field} must start with http:// or https://")
+            value[field] = url
+    if "sites" in patch:
+        sites = []
+        for item in patch["sites"] or []:
+            url = str(item.get("url") or "").strip()
+            if not url:
+                continue
+            if not re.match(r"^https?://", url):
+                url = "https://" + url
+            host = urlparse(url).netloc.lower()
+            if not host:
+                raise ValueError(f"Not a website: {item.get('url')}")
+            sites.append({"url": url, "host": host, "label": str(item.get("label") or host)[:80],
+                          "mode": item.get("mode") if item.get("mode") in {"search", "crawl", "both"} else "both",
+                          "max_pages": max(1, min(int(item.get("max_pages") or 15), 100))})
+        value["sites"] = sites
+    row.value = value
+    flag_modified(row, "value")
+    db.add(row)
+    if patch.get("secrets"):
+        from agentoodle.plugins.service import decrypt_env
+
+        srow = db.get(PlatformSetting, "web_search_secrets") or PlatformSetting(key="web_search_secrets", value={})
+        current = decrypt_env((srow.value or {}).get("blob"))
+        for key, val in patch["secrets"].items():
+            if key in {"brave", "tavily"}:
+                if val:
+                    current[key] = str(val).strip()
+                else:
+                    current.pop(key, None)
+        srow.value = {"blob": encrypt_env(current)}
+        flag_modified(srow, "value")
+        db.add(srow)
+    db.commit()
+    return public_config(db)
+
+
+# ---------------------------------------------------------------- helpers
+def _text(fragment: str) -> str:
+    fragment = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", fragment or "", flags=re.S | re.I)
+    fragment = re.sub(r"<br\s*/?>|</p>|</div>|</li>|</h\d>|</tr>", "\n", fragment, flags=re.I)
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", fragment))
+    text = re.sub(r"[ \t\r\f\v]+", " ", text)
+    return re.sub(r"\n\s*\n+", "\n", text).strip()
+
+
+def _bing_url(href: str) -> str:
+    if "bing.com/ck/a" in href:
+        u = parse_qs(urlparse(htmllib.unescape(href)).query).get("u", [""])[0]
+        if u.startswith("a1"):
+            try:
+                return base64.urlsafe_b64decode(u[2:] + "=" * (-len(u[2:]) % 4)).decode()
+            except Exception:
+                return href
+    return htmllib.unescape(href)
+
+
+async def _get(client: httpx.AsyncClient, url: str, **kw) -> httpx.Response:
+    return await client.get(url, follow_redirects=True, **kw)
+
+
+# ---------------------------------------------------------------- search engines
+async def _brave(client, q, n, cfg):
+    r = await _get(client, "https://api.search.brave.com/res/v1/web/search", params={"q": q, "count": n},
+                   headers={"X-Subscription-Token": cfg["secrets"]["brave"], "Accept": "application/json"})
+    r.raise_for_status()
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": _text(i.get("description") or "")}
+            for i in (r.json().get("web") or {}).get("results", [])[:n]]
+
+
+async def _tavily(client, q, n, cfg):
+    r = await client.post("https://api.tavily.com/search", json={"api_key": cfg["secrets"]["tavily"], "query": q, "max_results": n})
+    r.raise_for_status()
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("content") or "")[:400]} for i in r.json().get("results", [])]
+
+
+async def _searxng(client, q, n, cfg):
+    r = await _get(client, f"{cfg['searxng_url']}/search", params={"q": q, "format": "json"}, headers={"User-Agent": BOT_UA})
+    r.raise_for_status()
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("content") or "")[:400]} for i in r.json().get("results", [])[:n]]
+
+
+async def _bing(client, q, n, cfg):
+    # Without a market (cc) and a results cookie Bing serves bots unrelated "popular" pages (OpenTable, OpenAI ...),
+    # which the relevance check then rejected: that was the "results did not match the query" failure.
+    r = await _get(client, "https://www.bing.com/search", params={"q": q, "count": n, "setlang": "en", "cc": "US"},
+                   headers={"User-Agent": BROWSER_UA, "Accept-Language": "en-US,en;q=0.9"},
+                   cookies={"SRCHHPGUSR": f"ADLT=OFF&NRSLT={max(10, n)}", "_EDGE_CD": "m=en-us"})
+    r.raise_for_status()
+    out = []
+    for block in re.findall(r'<li class="b_algo"(.*?)</li>', r.text, flags=re.S):
+        link = re.search(r'<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', block, flags=re.S)
+        if not link:
+            continue
+        snippet = re.search(r'<p[^>]*>(.*?)</p>', block, flags=re.S) or re.search(r'class="b_caption"[^>]*>(.*?)</div>', block, flags=re.S)
+        out.append({"title": _text(link.group(2)), "url": _bing_url(link.group(1)), "snippet": _text(snippet.group(1))[:400] if snippet else ""})
+    return out[:n]
+
+
+async def _duckduckgo(client, q, n, cfg):
+    r = await client.post("https://html.duckduckgo.com/html/", data={"q": q}, headers={"User-Agent": BROWSER_UA}, follow_redirects=True)
+    if r.status_code != 200:
+        # HTTP 202 is DuckDuckGo's bot check on the HTML page; the lite page usually still answers.
+        return await _duckduckgo_lite(client, q, n, cfg)
+    out = []
+    for href, title, snippet in re.findall(r'class="result__a" href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>', r.text, flags=re.S):
+        url = parse_qs(urlparse(htmllib.unescape(href)).query).get("uddg", [href])[0]
+        out.append({"title": _text(title), "url": url, "snippet": _text(snippet)[:400]})
+    return out[:n]
+
+
+async def _duckduckgo_lite(client, q, n, cfg):
+    r = await client.post("https://lite.duckduckgo.com/lite/", data={"q": q}, headers={"User-Agent": BROWSER_UA}, follow_redirects=True)
+    if r.status_code != 200:
+        raise RuntimeError(f"DuckDuckGo answered HTTP {r.status_code} (bot check / rate limited)")
+    links = re.findall(r"<a[^>]+href=\"([^\"]+)\"[^>]*class='result-link'>(.*?)</a>", r.text, flags=re.S)
+    snippets = re.findall(r"class='result-snippet'>(.*?)</td>", r.text, flags=re.S)
+    out = []
+    for i, (href, title) in enumerate(links):
+        url = parse_qs(urlparse(htmllib.unescape(href)).query).get("uddg", [htmllib.unescape(href)])[0]
+        if url.startswith("//"):
+            url = "https:" + url
+        out.append({"title": _text(title), "url": url, "snippet": _text(snippets[i])[:400] if i < len(snippets) else ""})
+    return out[:n]
+
+
+async def _marginalia(client, q, n, cfg):
+    r = await _get(client, f"https://api.marginalia.nu/public/search/{quote_plus(q)}", params={"count": n}, headers={"User-Agent": BOT_UA})
+    r.raise_for_status()
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("description") or "")[:400]} for i in r.json().get("results", [])[:n]]
+
+
+ENGINES = {"brave": _brave, "tavily": _tavily, "searxng": _searxng, "bing": _bing, "duckduckgo": _duckduckgo, "marginalia": _marginalia}
+
+
+def _usable(engine: str, cfg: dict[str, Any]) -> bool:
+    if not cfg["enabled"].get(engine):
+        return False
+    if engine in {"brave", "tavily"}:
+        return bool(cfg["secrets"].get(engine))
+    if engine == "searxng":
+        return bool(cfg["searxng_url"])
+    return True
+
+
+async def web_search(query: str, max_results: int = 8, site: str | None = None, engine: str | None = None,
+                     saved_sites_only: bool = False) -> dict[str, Any]:
+    cfg = load_config()
+    query = (query or "").strip()
+    if not query:
+        return {"ok": False, "error": "query is required"}
+    n = max(1, min(int(max_results or 8), 20))
+    hosts = []
+    if site:
+        hosts = [urlparse(site if "://" in site else "https://" + site).netloc or site]
+    elif saved_sites_only:
+        hosts = [s["host"] for s in cfg["sites"] if s.get("mode") in {"search", "both"}]
+    q = query + (" (" + " OR ".join(f"site:{h}" for h in hosts) + ")" if hosts else "")
+    order = [engine] if engine in ENGINES else SEARCH_ORDER
+    errors = []
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        for name in order:
+            if not _usable(name, cfg):
+                continue
+            try:
+                started = time.monotonic()
+                results = await ENGINES[name](client, q, n, cfg)
+                # Scraped engines sometimes answer a different question; keep results that mention the query.
+                terms = [t for t in re.findall(r"[a-z0-9+#]{3,}", query.lower()) if t not in {"the", "and", "for", "with", "jobs"}]
+                if name in {"bing", "duckduckgo", "marginalia"} and terms:
+                    relevant = [r for r in results if sum(t in f"{r.get('title', '')} {r.get('snippet', '')} {r.get('url', '')}".lower() for t in terms) >= max(1, (len(terms) + 1) // 2)]
+                    if len(relevant) < min(2, len(results)):
+                        errors.append(f"{name}: results did not match the query")
+                        continue
+                    results = relevant
+                if results:
+                    return {"ok": True, "engine": name, "query": q, "latency_ms": round((time.monotonic() - started) * 1000),
+                            "results": [{**r, "rank": i + 1} for i, r in enumerate(results)]}
+                errors.append(f"{name}: no results")
+            except Exception as exc:  # try the next engine
+                errors.append(f"{name}: {(str(exc) or type(exc).__name__)[:160]}")
+    return {"ok": False, "query": q, "error": "No search engine returned results", "attempts": errors}
+
+
+async def wikipedia_search(query: str, max_results: int = 5) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": BOT_UA}) as client:
+        r = await client.get("https://en.wikipedia.org/w/api.php", params={
+            "action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": max(1, min(int(max_results or 5), 10))})
+        r.raise_for_status()
+        hits = r.json().get("query", {}).get("search", [])
+        out = []
+        for hit in hits:
+            title = hit["title"]
+            summary = ""
+            try:
+                s = await client.get(f"https://en.wikipedia.org/api/rest_v1/page/summary/{quote_plus(title.replace(' ', '_'))}")
+                if s.status_code == 200:
+                    summary = s.json().get("extract", "")
+            except httpx.HTTPError:
+                pass
+            out.append({"title": title, "url": f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}",
+                        "snippet": _text(hit.get("snippet", "")), "summary": summary[:1200]})
+    return {"ok": True, "engine": "wikipedia", "results": out}
+
+
+# ---------------------------------------------------------------- fetch & crawl
+_robots: dict[str, tuple[float, RobotFileParser | None]] = {}
+
+
+async def _allowed(client: httpx.AsyncClient, url: str) -> bool:
+    parts = urlparse(url)
+    base = f"{parts.scheme}://{parts.netloc}"
+    cached = _robots.get(base)
+    if not cached or time.time() - cached[0] > 3600:
+        parser = RobotFileParser()
+        try:
+            r = await client.get(base + "/robots.txt", headers={"User-Agent": BOT_UA}, follow_redirects=True)
+            parser.parse(r.text.splitlines() if r.status_code == 200 else [])
+        except httpx.HTTPError:
+            parser.parse([])
+        _robots[base] = cached = (time.time(), parser)
+    return cached[1].can_fetch(BOT_UA, url) if cached[1] else True
+
+
+def _page(url: str, body: str, max_chars: int) -> dict[str, Any]:
+    title = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.S | re.I)
+    main = re.search(r"<(main|article)[^>]*>(.*?)</\1>", body, flags=re.S | re.I)
+    text = _text(main.group(2) if main else re.sub(r"<(nav|footer|header|aside)[^>]*>.*?</\1>", " ", body, flags=re.S | re.I))
+    links = []
+    for href, label in re.findall(r'<a[^>]+href="([^"#]+)"[^>]*>(.*?)</a>', body, flags=re.S | re.I):
+        full = urljoin(url, htmllib.unescape(href))
+        if full.startswith("http"):
+            links.append({"url": full, "text": _text(label)[:80]})
+    return {"url": url, "title": _text(title.group(1)) if title else url, "text": text[:max_chars],
+            "truncated": len(text) > max_chars, "links": links}
+
+
+async def web_fetch(url: str, max_chars: int = 6000, reader: bool = False) -> dict[str, Any]:
+    if not re.match(r"^https?://", url or ""):
+        return {"ok": False, "error": "url must start with http:// or https://"}
+    max_chars = max(500, min(int(max_chars or 6000), 20000))
+    cfg = load_config()
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        if reader or cfg["enabled"].get("jina_reader"):
+            try:
+                r = await client.get(f"https://r.jina.ai/{url}")
+                if r.status_code == 200:
+                    return {"ok": True, "url": url, "via": "jina_reader", "text": r.text[:max_chars], "truncated": len(r.text) > max_chars}
+            except httpx.HTTPError:
+                pass
+        if not await _allowed(client, url):
+            return {"ok": False, "error": "robots.txt does not allow fetching this page", "url": url}
+        r = await client.get(url, headers={"User-Agent": BROWSER_UA}, follow_redirects=True)
+        if r.status_code == 403:  # some sites (e.g. Wikipedia) want an honest bot User-Agent
+            r = await client.get(url, headers={"User-Agent": BOT_UA}, follow_redirects=True)
+        if r.status_code >= 400:
+            return {"ok": False, "error": f"HTTP {r.status_code}", "url": url}
+        if "json" in r.headers.get("content-type", ""):
+            return {"ok": True, "url": str(r.url), "json": r.text[:max_chars]}
+        page = _page(str(r.url), r.text, max_chars)
+        page["links"] = page["links"][:40]
+        return {"ok": True, **page}
+
+
+async def web_crawl(url: str, max_pages: int = 10, same_domain: bool = True, path_contains: str | None = None,
+                    max_chars_per_page: int = 1500) -> dict[str, Any]:
+    cfg = load_config()
+    start = url if "://" in (url or "") else "https://" + (url or "")
+    host = urlparse(start).netloc.lower()
+    saved = next((s for s in cfg["sites"] if s["host"] == host and s.get("mode") in {"crawl", "both"}), None)
+    if not cfg["enabled"].get("crawler"):
+        return {"ok": False, "error": "The built-in crawler is turned off (MCP & tools → Web search)"}
+    limit = max(1, min(int(max_pages or 10), saved["max_pages"] if saved else 25))
+    queue, seen, pages, skipped = [start], set(), [], 0
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        while queue and len(pages) < limit:
+            current = queue.pop(0)
+            if current in seen:
+                continue
+            seen.add(current)
+            if not await _allowed(client, current):
+                skipped += 1
+                continue
+            try:
+                r = await client.get(current, headers={"User-Agent": BROWSER_UA}, follow_redirects=True)
+            except httpx.HTTPError:
+                continue
+            if r.status_code >= 400 or "html" not in r.headers.get("content-type", "html"):
+                continue
+            page = _page(str(r.url), r.text, max_chars_per_page)
+            pages.append({k: page[k] for k in ("url", "title", "text")})
+            for link in page["links"]:
+                target = link["url"].split("#")[0]
+                if same_domain and urlparse(target).netloc.lower() != host:
+                    continue
+                if path_contains and path_contains not in target:
+                    continue
+                if target not in seen and target not in queue and not re.search(r"\.(png|jpe?g|gif|pdf|zip|svg|css|js)(\?|$)", target, re.I):
+                    queue.append(target)
+            await asyncio.sleep(0.3)  # be polite
+    return {"ok": True, "start": start, "pages": pages, "count": len(pages), "skipped_by_robots": skipped, "saved_site": bool(saved)}
+
+
+# ---------------------------------------------------------------- jobs
+async def job_search(query: str, location: str | None = None, limit: int = 15) -> dict[str, Any]:
+    cfg = load_config()
+    limit = max(1, min(int(limit or 15), 50))
+    words = [w for w in re.findall(r"[a-z0-9+#]+", (query or "").lower()) if w not in {"jobs", "job", "in", "the", "for", "and", "remote"}]
+    loc = (location or "").lower().strip()
+    jobs, errors = [], []
+    async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": BROWSER_UA}) as client:
+        if cfg["enabled"].get("remotive"):
+            try:
+                r = await client.get("https://remotive.com/api/remote-jobs", params={"search": query, "limit": 60})
+                for j in r.json().get("jobs", []):
+                    jobs.append({"title": j.get("title"), "company": j.get("company_name"), "location": j.get("candidate_required_location") or "Remote",
+                                 "url": j.get("url"), "posted_at": j.get("publication_date"), "type": j.get("job_type"),
+                                 "description": _text(j.get("description") or "")[:400], "source": "remotive"})
+            except Exception as exc:
+                errors.append(f"remotive: {str(exc)[:120]}")
+        if cfg["enabled"].get("arbeitnow"):
+            try:
+                r = await client.get("https://www.arbeitnow.com/api/job-board-api")
+                for j in r.json().get("data", []):
+                    jobs.append({"title": j.get("title"), "company": j.get("company_name"), "location": j.get("location") or ("Remote" if j.get("remote") else ""),
+                                 "url": j.get("url"), "posted_at": j.get("created_at"), "type": ", ".join(j.get("job_types") or []),
+                                 "description": _text(j.get("description") or "")[:400], "source": "arbeitnow"})
+            except Exception as exc:
+                errors.append(f"arbeitnow: {str(exc)[:120]}")
+
+    def score(job: dict[str, Any]) -> int:
+        title = (job.get("title") or "").lower()
+        body = title + " " + (job.get("description") or "").lower()
+        return sum(3 if w in title else 1 if w in body else 0 for w in words)
+
+    def in_title(job: dict[str, Any]) -> bool:
+        title = (job.get("title") or "").lower()
+        return all(re.search(rf"\b{re.escape(w)}s?\b", title) for w in words)
+
+    phrase = " ".join(words)
+    # A role search must match the job title ("data engineer" ≠ a software engineer post that mentions data);
+    # only when titles give too few hits does the exact phrase in the description count.
+    matched = [j for j in jobs if not words or in_title(j)]
+    if len(matched) < 3 and phrase:
+        matched += [j for j in jobs if j not in matched and phrase in (j.get("description") or "").lower()]
+    if loc in {"any", "anywhere", "all", "worldwide", "global", "everywhere", "none"}:
+        loc = ""
+    note = None
+    if loc and "remote" not in loc:
+        # Only jobs open to that place. (Before: when none matched, every job came back — India searches returned
+        # LATAM/Europe/USA-only remote posts.) Worldwide remote posts count, and are labelled as such.
+        open_anywhere = ("anywhere", "worldwide", "global")
+        matched = [j for j in matched if loc in (j.get("location") or "").lower()
+                   or any(w in (j.get("location") or "").lower() for w in open_anywhere)]
+        if not matched:
+            note = f"The free job boards had no {query} posts open to {location}; the results below come from a web search."
+    matched.sort(key=lambda j: (score(j), str(j.get("posted_at") or "")), reverse=True)
+    if len(matched) < 3:  # fall back to the web for jobs the free boards do not carry
+        web = await web_search(f"{query} jobs {location or ''}".strip(), max_results=10)
+        for r in web.get("results", []):
+            matched.append({"title": r["title"], "company": urlparse(r["url"]).netloc, "location": location or "", "url": r["url"],
+                            "posted_at": None, "description": r.get("snippet", ""), "source": f"web:{web.get('engine')}"})
+    seen, out = set(), []
+    for j in matched:
+        if j["url"] and j["url"] not in seen:
+            seen.add(j["url"])
+            out.append(j)
+    result = {"ok": bool(out), "query": query, "location": location, "count": min(len(out), limit), "jobs": out[:limit], "errors": errors}
+    if note:
+        result["note"] = note
+    if not out:
+        result["error"] = f"No {query} jobs found for {location or 'any location'} (job boards and web search)."
+    return result

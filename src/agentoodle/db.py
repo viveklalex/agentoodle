@@ -1,0 +1,90 @@
+from collections.abc import Generator
+
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from agentoodle.config import get_settings
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+_settings = get_settings()
+_engine_kwargs: dict = {"pool_pre_ping": True, "future": True}
+if _settings.database_url.startswith("sqlite"):
+    _engine_kwargs["connect_args"] = {"check_same_thread": False}
+    if ":memory:" in _settings.database_url:
+        _engine_kwargs["poolclass"] = StaticPool
+
+engine = create_engine(_settings.database_url, **_engine_kwargs)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session)
+
+
+def get_db() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def init_db() -> None:
+    # Import models so all tables are registered with SQLAlchemy metadata.
+    from agentoodle import models  # noqa: F401
+    from agentoodle.overseer import models as _overseer_models  # noqa: F401  (Overseer tables)
+    from agentoodle.cognition import models as _cognition_models  # noqa: F401  (cognitive core tables)
+    from agentoodle import fsguard as _fsguard  # noqa: F401  (filesystem permission grants and decisions)
+
+    if engine.dialect.name == "postgresql":
+        # The API, worker and scheduler start together; without a lock, concurrent
+        # CREATE TABLE on a fresh database fails with a duplicate pg_type error.
+        with engine.connect() as connection:
+            connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _SCHEMA_LOCK_KEY})
+            try:
+                Base.metadata.create_all(bind=connection)
+                connection.commit()
+                _ensure_compat_columns()
+            finally:
+                connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _SCHEMA_LOCK_KEY})
+                connection.commit()
+        return
+    Base.metadata.create_all(bind=engine)
+    _ensure_compat_columns()
+
+
+_SCHEMA_LOCK_KEY = 7_406_211_001
+
+
+def _ensure_compat_columns() -> None:
+    """Add columns introduced after an earlier MVP database was initialized.
+
+    This keeps upgrades simple for the single-instance MVP. Production deployments
+    should adopt Alembic migrations before making schema changes concurrently.
+    """
+    additions = {
+        "agents": {
+            "is_system": "BOOLEAN NOT NULL DEFAULT FALSE",
+            "delegation_depth_limit": "INTEGER NOT NULL DEFAULT 2",
+        },
+        "tasks": {"plan_json": "JSON", "trigger_json": "JSON"},
+        "agent_schedules": {"plan_json": "JSON"},
+        "memory_nodes": {"namespace": "VARCHAR(80)"},
+        "approval_requests": {"node_key": "VARCHAR(120)", "payload": "JSON", "expires_at": "TIMESTAMP WITH TIME ZONE",
+                              "on_timeout": "VARCHAR(16)"},
+        "kg_datasets": {"meta": "JSON"},
+        # Learning loop: a procedure's standing, and how jobs went when it was offered as a hint.
+        "overseer_procedures": {"status": "VARCHAR(16) NOT NULL DEFAULT 'candidate'", "hinted": "JSON",
+                                "helped": "INTEGER NOT NULL DEFAULT 0", "hurt": "INTEGER NOT NULL DEFAULT 0"},
+    }
+    with engine.begin() as connection:
+        inspector = inspect(connection)
+        tables = set(inspector.get_table_names())
+        for table_name, columns in additions.items():
+            if table_name not in tables:
+                continue
+            existing = {column["name"] for column in inspector.get_columns(table_name)}
+            for column_name, definition in columns.items():
+                if column_name not in existing:
+                    connection.execute(text(f'ALTER TABLE "{table_name}" ADD COLUMN "{column_name}" {definition}'))

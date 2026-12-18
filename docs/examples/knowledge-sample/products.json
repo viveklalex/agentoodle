@@ -1,0 +1,105 @@
+{
+  "generated": "sample",
+  "products": [
+    {
+      "product_id": "P001",
+      "product_name": "Laptop Pro 14",
+      "category": "Computers",
+      "unit_price": 1250.0,
+      "supplier": {
+        "name": "Nimbus Tech",
+        "country": "Taiwan"
+      }
+    },
+    {
+      "product_id": "P002",
+      "product_name": "Laptop Air 13",
+      "category": "Computers",
+      "unit_price": 980.0,
+      "supplier": {
+        "name": "Nimbus Tech",
+        "country": "Taiwan"
+      }
+    },
+    {
+      "product_id": "P003",
+      "product_name": "4K Monitor 27",
+      "category": "Displays",
+      "unit_price": 420.0,
+      "supplier": {
+        "name": "Vista Panels",
+        "country": "Korea"
+      }
+    },
+    {
+      "product_id": "P004",
+      "product_name": "Office Monitor 24",
+      "category": "Displays",
+      "unit_price": 180.0,
+      "supplier": {
+        "name": "Vista Panels",
+        "country": "Korea"
+      }
+    },
+    {
+      "product_id": "P005",
+      "product_name": "Wireless Mouse",
+      "category": "Accessories",
+      "unit_price": 25.0,
+      "supplier": {
+        "name": "Clickworks",
+        "country": "China"
+      }
+    },
+    {
+      "product_id": "P006",
+      "product_name": "Mech Keyboard",
+      "category": "Accessories",
+      "unit_price": 95.0,
+      "supplier": {
+        "name": "Clickworks",
+        "country": "China"
+      }
+    },
+    {
+      "product_id": "P007",
+      "product_name": "USB-C Dock",
+      "category": "Accessories",
+      "unit_price": 160.0,
+      "supplier": {
+        "name": "PortHub",
+        "country": "Germany"
+      }
+    },
+    {
+      "product_id": "P008",
+      "product_name": "Noise-Cancel Headset",
+      "category": "Audio",
+      "unit_price": 210.0,
+      "supplier": {
+        "name": "SoundForge",
+        "country": "Japan"
+      }
+    },
+    {
+      "product_id": "P009",
+      "product_name": "Conference Speaker",
+      "category": "Audio",
+      "unit_price": 330.0,
+      "supplier": {
+        "name": "SoundForge",
+        "country": "Japan"
+      }
+    },
+    {
+      "product_id": "P010",
+      "product_name": "Tablet 11",
+      "category": "Computers",
+      "unit_price": 640.0,
+      "supplier": {
+        "name": "Nimbus Tech",
+        "country": "Taiwan"
+      }
+    }
+  ]
+}

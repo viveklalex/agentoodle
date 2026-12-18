@@ -1,0 +1,277 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import socket
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+from sqlalchemy import delete, select
+
+from agentoodle.config import get_settings
+from agentoodle.db import SessionLocal, init_db
+from agentoodle.models import MemoryNode, Task
+from agentoodle.services.execution_events import add_execution_event
+from agentoodle.orchestration.engine import orchestrator
+from agentoodle.services.agents import seed_default_agents
+from agentoodle.tools.gateway import tool_gateway
+from agentoodle.integrations.mcp_bridge import mcp_bridge
+from agentoodle.plugins.service import seed_skills
+from agentoodle.lifecycle.manager import lifecycle_manager
+
+from agentoodle.observability import configure_logging, configure_tracing  # noqa: E402
+
+configure_logging("worker")
+configure_tracing(service="agentoodle-worker")
+logger = logging.getLogger("agentoodle.worker")
+
+
+class TaskWorker:
+    def __init__(self) -> None:
+        self.settings = get_settings()
+        self.worker_id = f"{socket.gethostname()}-{os.getpid()}"
+
+    def claim_one(self) -> UUID | None:
+        now = datetime.now(timezone.utc)
+        from agentoodle.overseer.killswitch import is_engaged as _overseer_killed
+        if _overseer_killed():
+            return None  # Overseer kill switch: claim nothing until the owner clears it
+        with SessionLocal.begin() as db:
+            stale_before = now - timedelta(seconds=self.settings.task_lock_timeout_seconds)
+            stale_tasks = list(db.scalars(
+                select(Task)
+                .where(Task.status == "running", Task.locked_at.is_not(None), Task.locked_at < stale_before)
+                .limit(50)
+                .with_for_update(skip_locked=True)
+            ))
+            for stale in stale_tasks:
+                stale.locked_by = None
+                stale.locked_at = None
+                if stale.attempts < stale.max_attempts:
+                    stale.status = "queued"
+                    stale.available_at = now
+                    logger.warning("Requeued abandoned task %s after worker lease expiry", stale.id)
+                else:
+                    stale.status = "failed"
+                    stale.finished_at = now
+                    stale.error = stale.error or "Worker lease expired; retry limit exhausted"
+            stmt = (
+                select(Task)
+                .where(Task.status == "queued", Task.available_at <= now)
+                .order_by(Task.created_at.asc())
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )
+            task = db.scalar(stmt)
+            if not task:
+                return None
+            task.status = "running"
+            task.attempts += 1
+            task.locked_by = self.worker_id
+            task.locked_at = now
+            task.started_at = task.started_at or now
+            task.error = None
+            add_execution_event(db, "task.claimed", "Worker claimed task from PostgreSQL queue", task_id=task.id, details={"worker_id": self.worker_id, "attempt": task.attempts})
+            return task.id
+
+    async def _keep_task_lease(self, task_id: UUID) -> None:
+        """Refresh the PostgreSQL worker lease while a long Ollama run is active."""
+        interval = max(5, min(60, self.settings.task_lock_timeout_seconds // 3))
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                with SessionLocal.begin() as db:
+                    task = db.get(Task, task_id)
+                    if not task or task.status != "running" or task.locked_by != self.worker_id:
+                        return
+                    task.locked_at = datetime.now(timezone.utc)
+            except Exception:
+                # A transient heartbeat failure should be logged; a later tick can recover it.
+                logger.exception("Could not refresh worker lease for task %s", task_id)
+
+    async def run_integrations(self) -> None:
+        """Continuous-sync connections that are due, then extract knowledge from new items (bounded per tick)."""
+        from sqlalchemy import select as _select
+
+        from agentoodle.integrations.platform import service as integrations
+        from agentoodle.models import IntegrationConnection, IntegrationItem
+
+        with SessionLocal() as db:
+            for conn in integrations.due_for_sync(db):
+                result = await integrations.sync(db, conn, actor_type="worker", actor=self.worker_id)
+                logger.info("Integration %s sync: %s", conn.namespace, result)
+            for conn in db.scalars(_select(IntegrationConnection).where(IntegrationConnection.extract_knowledge.is_(True),
+                                                                       IntegrationConnection.status != "disconnected")):
+                pending = db.scalar(_select(IntegrationItem.id).where(IntegrationItem.connection_id == conn.id,
+                                                                     IntegrationItem.extracted_at.is_(None)).limit(1))
+                if pending:
+                    result = await integrations.extract(db, conn, limit=20, actor_type="worker", actor=self.worker_id)
+                    logger.info("Integration %s extraction: %s", conn.namespace, result)
+
+    async def _integrations_safe(self) -> None:
+        try:
+            await self.run_integrations()
+        except Exception:
+            logger.exception("Integration sync failed")
+
+    async def _sync_plugins_safe(self) -> None:
+        try:
+            changed = await mcp_bridge.sync_installed()
+            if any(changed.get(k) for k in ("added", "removed", "started", "stopped")):
+                logger.info("Plugin changes applied: %s", changed)
+        except Exception:
+            logger.exception("Plugin sync failed")
+        try:
+            from agentoodle.tools.gateway import tool_gateway as _gw
+            _gw.refresh_custom_tools()
+        except Exception:
+            logger.exception("Custom tool refresh failed")
+        if getattr(self, "_integration_task", None) is None or self._integration_task.done():
+            # Runs beside job processing so a slow extraction never delays queued jobs.
+            self._integration_task = asyncio.create_task(self._integrations_safe())
+
+    async def process_one(self) -> bool:
+        task_id = self.claim_one()
+        if not task_id:
+            return False
+        await self.run_claimed(task_id)
+        return True
+
+    async def run_claimed(self, task_id: UUID) -> bool:
+        logger.info("Claimed task %s", task_id)
+        heartbeat = asyncio.create_task(self._keep_task_lease(task_id))
+        try:
+            try:
+                with SessionLocal() as db:
+                    task = db.get(Task, task_id)
+                    if not task:
+                        return True
+                    from agentoodle.observability import span
+
+                    with span("job.run", **{"agentoodle.task_id": str(task_id), "agentoodle.trigger": (task.trigger_json or {}).get("type")}):
+                        await orchestrator.execute_task(db, task)
+                logger.info("Completed task %s", task_id)
+            except Exception as exc:  # Worker must survive individual failed task runs.
+                logger.exception("Task %s failed: %s", task_id, exc)
+                with SessionLocal.begin() as db:
+                    task = db.get(Task, task_id)
+                    if not task:
+                        return True
+                    task.error = str(exc)[:4000]
+                    # A managed DAG job that failed for a non-recoverable reason is not re-queued; a recoverable
+                    # one is, and the retry resumes from checkpoints (agents that already succeeded are not re-run).
+                    retry = task.attempts < task.max_attempts and getattr(exc, "retryable", True)
+                    add_execution_event(db, "task.retrying" if retry else "task.failed", str(exc)[:900], task_id=task.id,
+                                        level="warning" if retry else "error",
+                                        details={"attempt": task.attempts, "resumes_from_checkpoint": retry and hasattr(exc, "retryable")})
+                    task.locked_by = None
+                    task.locked_at = None
+                    if retry:
+                        delay = min(300, 5 * (2 ** max(task.attempts - 1, 0)))
+                        task.status = "queued"
+                        task.available_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
+                    else:
+                        task.status = "failed"
+                        task.finished_at = datetime.now(timezone.utc)
+            else:
+                with SessionLocal.begin() as db:
+                    task = db.get(Task, task_id)
+                    if task:
+                        task.locked_by = None
+                        task.locked_at = None
+            return True
+        finally:
+            from agentoodle.orchestration import desktop_lease
+
+            desktop_lease.release(task_id)
+            heartbeat.cancel()
+            try:
+                await heartbeat
+            except asyncio.CancelledError:
+                pass
+
+    async def run_forever(self) -> None:
+        init_db()
+        with SessionLocal() as db:
+            seed_default_agents(db)
+            seed_skills(db)
+        try:
+            loaded = await tool_gateway.refresh_external_tools()
+            logger.info("Loaded %s external MCP tool(s)", loaded)
+        except Exception:
+            logger.exception("Could not initialize external MCP tools")
+        from agentoodle.llm.ollama_resolve import resolve_ollama
+
+        resolve_ollama(pull=False)  # the API pulls a missing model; the worker only picks the Ollama to use
+        logger.info("Worker %s started", self.worker_id)
+        last_cleanup = 0.0
+        last_plugin_sync = 0.0
+        loop = asyncio.get_running_loop()
+        _start_loop_watchdog(loop)
+        # Several jobs at once: a job waiting for the owner (an approval, a reply) must not stall the whole queue.
+        # Desktop control stays one job at a time (orchestration/desktop_lease.py).
+        concurrency = max(1, int(os.environ.get("WORKER_CONCURRENCY", "3")))
+        running: set[asyncio.Task] = set()
+        try:
+            while True:
+                running = {t for t in running if not t.done()}
+                found = False
+                if len(running) < concurrency:
+                    claimed = self.claim_one()
+                    if claimed:
+                        running.add(asyncio.create_task(self.run_claimed(claimed)))
+                        found = True
+                if (getattr(self, "_sync_task", None) is None or self._sync_task.done()) and loop.time() - last_plugin_sync > 15:
+                    # Plugin sync reconnects MCP servers and can take minutes; it runs beside job claiming so a
+                    # queued job is picked up within seconds instead of waiting for the sync to finish.
+                    self._sync_task = asyncio.create_task(self._sync_plugins_safe())
+                    last_plugin_sync = loop.time()
+                if loop.time() - last_cleanup > 60:
+                    with SessionLocal.begin() as db:
+                        db.execute(delete(MemoryNode).where(MemoryNode.expires_at.is_not(None), MemoryNode.expires_at <= datetime.now(timezone.utc)))
+                        lifecycle_manager.cleanup_expired(db)
+                    last_cleanup = loop.time()
+                if not found:
+                    await asyncio.sleep(self.settings.worker_poll_seconds)
+        finally:
+            await mcp_bridge.close()
+
+
+def _start_loop_watchdog(loop: asyncio.AbstractEventLoop, stall_seconds: float = 5.0) -> None:
+    """Log what blocks the worker's event loop. A blocked loop stops the worker from claiming queued jobs (jobs waited
+    2-7 minutes in the queue): the stack of the blocking code is logged so the cause is visible, not guessed."""
+    import sys
+    import threading
+    import time
+    import traceback
+
+    beat = {"t": time.monotonic()}
+
+    def tick():
+        beat["t"] = time.monotonic()
+        loop.call_later(1.0, tick)
+
+    loop.call_soon_threadsafe(tick)
+    main_id = threading.get_ident()
+
+    def watch():
+        reported = 0.0
+        while True:
+            time.sleep(1.0)
+            lag = time.monotonic() - beat["t"]
+            if lag > stall_seconds and time.monotonic() - reported > 30:
+                reported = time.monotonic()
+                frame = sys._current_frames().get(main_id)
+                stack = "".join(traceback.format_stack(frame)[-12:]) if frame else "(no frame)"
+                logger.warning("Worker event loop blocked for %.0fs; blocking code:\n%s", lag, stack)
+
+    threading.Thread(target=watch, name="loop-watchdog", daemon=True).start()
+
+
+def run() -> None:
+    asyncio.run(TaskWorker().run_forever())
+
+
+if __name__ == "__main__":
+    run()

@@ -1,0 +1,29 @@
+import os
+from pathlib import Path
+
+# Never inherit DATABASE_URL: every test drops and recreates all tables, which would wipe a real database
+# exported in the shell. Point TEST_DATABASE_URL at a throwaway database to test against PostgreSQL.
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "sqlite+pysqlite:///:memory:")
+os.environ.setdefault("WORKSPACE_DIR", str(Path("/tmp/agentoodle-test-workspace")))
+os.environ.setdefault("ENVIRONMENT", "test")
+os.environ.setdefault("API_KEY", "")
+# Tests must not depend on the developer's .env (e.g. launching real MCP servers).
+os.environ.setdefault("MCP_SERVERS_JSON", "")
+os.environ["DESKTOP_HOST_URL"] = ""  # tests never talk to a real desktop host helper
+os.environ["CAPABILITIES_AUTO_BASE"] = "false"  # tests never install software
+os.environ["EMBED_MODEL"] = "none"  # tests never call a real embedding model (skill choice falls back to trigger words)
+
+import pytest
+
+from agentoodle.db import Base, engine
+from agentoodle import models  # noqa: F401
+from agentoodle import fsguard as _fsguard  # noqa: F401
+from agentoodle.cognition import models as _cog_models  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def clean_database():
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    yield
+    Base.metadata.drop_all(bind=engine)

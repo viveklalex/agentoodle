@@ -1,0 +1,1420 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+from agentoodle.config import get_settings
+from agentoodle.models import Agent, AppLineage, AppVersion, DataSource, GeneratedApp
+from agentoodle.permissions import permission_engine
+import agentoodle.integrations.mcp_bridge as mcp_bridge_module
+from agentoodle.integrations.mcp_bridge import mcp_bridge
+from agentoodle.db import SessionLocal
+
+ToolHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+# ------------------------------------------------------------------ desktop input safety (shared by every agent)
+# Keyboard/mouse input must go to a named app window, never to "whatever is in front" (that may be the person's chat,
+# a password box, or another app). And text whose delivery could not be verified is not typed again blindly.
+_DESKTOP_INPUT = {"type_text", "press_key", "hotkey", "click", "double_click", "right_click", "scroll", "set_value",
+                  "drag", "type_text_chars", "press_keys"}
+_DESKTOP_LOOK = {"get_window_state", "get_desktop_state", "screenshot", "list_windows"}
+_unverified_typing: dict[tuple[str, str, str], float] = {}
+_looked: dict[str, set[str]] = {}       # agent id -> window pids it has read with get_window_state ("*" = whole desktop)
+
+
+def _desktop_normalize(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The CUA driver refuses `target` mixed with the legacy scope/pid/window_id fields: keep the explicit target."""
+    if name == "mcp__cua__launch_app" and "app" in args and "name" not in args:   # common slip: app= instead of name=
+        args["name"] = args.pop("app")
+    if _desktop_tool(name) and isinstance(args.get("target"), dict):
+        t = args["target"]
+        for k in ("pid", "window_id"):
+            if k in args and k not in t:
+                t[k] = args[k]
+        for k in ("scope", "pid", "window_id"):
+            args.pop(k, None)
+    return args
+
+
+def _target_pid(args: dict[str, Any]) -> str:
+    t = args.get("target") if isinstance(args.get("target"), dict) else {}
+    return str(args.get("pid") or t.get("pid") or "")
+
+
+def _desktop_tool(name: str) -> tuple[str, str] | None:
+    for server in ("cua", "computer"):
+        prefix = f"mcp__{server}__"
+        if name.startswith(prefix):
+            return server, name[len(prefix):]
+    return None
+
+
+def _desktop_input_guard(agent: Agent, name: str, args: dict[str, Any], task_id=None) -> dict[str, Any] | None:
+    which = _desktop_tool(name)
+    if not which or which[1] not in _DESKTOP_INPUT:
+        return None
+    server, action = which
+    t = args.get("target") if isinstance(args.get("target"), dict) else {}
+    target = (args.get("pid") or args.get("window_id") or args.get("element_token") or args.get("window") or args.get("app")
+              or t.get("pid") or t.get("window_id"))
+    if server == "cua" and (str(args.get("scope") or "").lower() == "desktop" or not target or str(target) == "0"):
+        return {"ok": False, "tool": name, "blocked_by": "desktop_safety",
+                "error": ("Refused: keyboard/mouse input must name the target app window. Typing or clicking into "
+                          "'whatever window is in front' can land in the wrong app (for example the person's chat). "
+                          "First open or find the app — launch_app(name=...) or list_windows — then call "
+                          f"{action} with that app's pid (and window_id). Do not use scope:'desktop'.")}
+    if server == "cua":                  # LOOK before ACT: element tokens and window contents come from get_window_state
+        seen = _looked.get(str(agent.id), set())
+        pid = _target_pid(args)
+        if not ("*" in seen or (pid and pid in seen) or (not pid and seen)):
+            where = f"get_window_state(pid={pid}, window_id=...)" if pid else "get_window_state(pid, window_id) on the app's window"
+            return {"ok": False, "tool": name, "blocked_by": "desktop_safety",
+                    "error": (f"Refused: look before you act. Call {where} first, read which page/field is showing, and use "
+                              "the element_token values it returns (tokens cannot be guessed). Then retry this "
+                              f"{action} on that window.")}
+    if action in {"type_text", "set_value"}:
+        key = (str(agent.id), str(target), str(args.get("text") or args.get("value") or ""))
+        if key in _unverified_typing:
+            return {"ok": False, "tool": name, "blocked_by": "desktop_safety",
+                    "error": ("Refused: this exact text was already typed into this window and could not be verified. "
+                              "Look first (get_window_state on that pid/window) — it is probably there already. "
+                              "Typing it again would duplicate it.")}
+    return None
+
+
+def _desktop_input_seen(agent: Agent, name: str, args: dict[str, Any], result: Any, task_id=None) -> None:
+    which = _desktop_tool(name)
+    if not which:
+        return
+    action = which[1]
+    if action in _DESKTOP_LOOK:          # the agent looked: it may decide again with fresh evidence
+        ok = not (isinstance(result, dict) and result.get("ok") is False)
+        if ok and action in {"get_window_state", "get_desktop_state", "screenshot"}:
+            pid = _target_pid(args)
+            looked = _looked.setdefault(str(agent.id), set())
+            looked.add(pid if (action == "get_window_state" and pid) else "*")
+            if len(_looked) > 500:
+                for k in list(_looked)[:250]:
+                    _looked.pop(k, None)
+        for k in [k for k in _unverified_typing if k[0] == str(agent.id)]:
+            _unverified_typing.pop(k, None)
+        return
+    if action in {"type_text", "set_value"} and isinstance(result, dict) and result.get("ok", True):
+        if "unverifiable" in str(result)[:4000]:
+            target = args.get("pid") or args.get("window_id") or args.get("element_token")
+            import time as _t
+            _unverified_typing[(str(agent.id), str(target), str(args.get("text") or args.get("value") or ""))] = _t.time()
+            if len(_unverified_typing) > 500:
+                for k in list(_unverified_typing)[:250]:
+                    _unverified_typing.pop(k, None)
+
+
+def _read_only_task(db: Session, task_id) -> bool:
+    from uuid import UUID
+
+    from agentoodle.models import Task
+
+    try:
+        t = db.get(Task, task_id if isinstance(task_id, UUID) else UUID(str(task_id)))
+    except (ValueError, TypeError):
+        return False
+    return bool(t is not None and isinstance(t.trigger_json, dict) and t.trigger_json.get("read_only"))
+
+
+def _changes_things(name: str, arguments: dict[str, Any] | None) -> bool:
+    from agentoodle.hitl.controller import is_high_risk
+
+    if name in {"workspace_write", "tool_create", "skill_run", "reminder", "capability_install"}:
+        return True
+    return is_high_risk(name, arguments or {})
+
+
+class ToolGateway:
+    """Small deny-by-default tool gateway. Only tools explicitly allowed by an agent can run."""
+
+    def __init__(self) -> None:
+        self.settings = get_settings()
+        self.workspace = self.settings.workspace_dir.resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self._handlers: dict[str, ToolHandler] = {
+            "time_now": self._time_now,
+            "workspace_list": self._workspace_list,
+            "workspace_read": self._workspace_read,
+            "workspace_write": self._workspace_write,
+            "document_write": self._document_write,
+            "ai_board_list_sources": self._ai_board_list_sources,
+            "ai_board_create": self._ai_board_create,
+            "ai_board_update": self._ai_board_update,
+            "workspace_datasets_list": self._workspace_datasets_list,
+            "workspace_records_list": self._workspace_records_list,
+            "workspace_record_upsert": self._workspace_record_upsert,
+            "workspace_record_delete": self._workspace_record_delete,
+            "app_record_list": self._app_record_list,
+            "app_record_upsert": self._app_record_upsert,
+            "app_record_delete": self._app_record_delete,
+            "notify": self._notify,
+            "reminder": self._reminder,
+            "work_memory_search": self._work_memory_search,
+            "work_memory_record": self._work_memory_record,
+            "tool_create": self._tool_create,
+            "request_tool": self._request_tool,
+            "skill_search": self._skill_search,
+            "skill_run": self._skill_run,
+            "world_recall": self._world_recall,
+            "history_search": self._history_search,
+            "web_search": self._web_search,
+            "web_fetch": self._web_fetch,
+            "web": self._web,
+            "capability_search": self._capability_search,
+            "capability_install": self._capability_install,
+            "web_crawl": self._web_crawl,
+            "job_search": self._job_search,
+            "wikipedia_search": self._wikipedia_search,
+            "knowledge_query": self._knowledge_query,
+            "knowledge_catalog": self._knowledge_catalog,
+        }
+        # Approved custom tools (custom__<name>): {"schema", "code", "timeout", "id"}; refreshed from the database.
+        self.custom_tools: dict[str, dict[str, Any]] = {}
+        # Integration tools (int__<namespace>__<action>) for connected applications, e.g. Telegram.
+        self.integration_tools: dict[str, dict[str, Any]] = {}
+        if self.settings.external_database_url:
+            self._handlers["database_query"] = self._database_query
+
+        self._schemas: dict[str, dict[str, Any]] = {
+            "work_memory_search": {
+                "type": "function", "function": {
+                    "name": "work_memory_search",
+                    "description": "Search the shared work-memory graph: findings, results, decisions and artifacts that any agent recorded in earlier or current jobs. Use it before starting research to reuse prior work.",
+                    "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]},
+                },
+            },
+            "tool_create": {
+                "type": "function", "function": {
+                    "name": "tool_create",
+                    "description": "Propose a NEW reusable tool when no existing tool can do the job. Write Python code that defines run(**arguments) and returns JSON-serialisable data. A human reviews the code; after approval it becomes the tool custom__<name> for you and future jobs. Nothing runs before approval.",
+                    "parameters": {"type": "object", "properties": {
+                        "name": {"type": "string", "description": "lowercase_with_underscores, e.g. word_count"},
+                        "description": {"type": "string", "description": "what the tool does and returns"},
+                        "parameters": {"type": "object", "description": 'JSON schema of the arguments, e.g. {"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}'},
+                        "code": {"type": "string", "description": "Python source defining def run(**arguments): ..."}},
+                        "required": ["name", "description", "code"]},
+                },
+            },
+            "work_memory_record": {
+                "type": "function", "function": {
+                    "name": "work_memory_record",
+                    "description": "Save a finding, result, decision or artifact to the shared work-memory graph so other agents and future jobs can use it.",
+                    "parameters": {"type": "object", "properties": {
+                        "title": {"type": "string"}, "summary": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["finding", "decision", "artifact", "result", "dataset", "note"]},
+                        "related_to": {"type": "array", "items": {"type": "string"}, "description": "ids of related work-memory nodes"}},
+                        "required": ["title", "summary"]},
+                },
+            },
+            "web_search": {"type": "function", "function": {
+                "name": "web_search",
+                "description": "Search the web (configured engines: Brave/Tavily/SearXNG if set up, otherwise free engines). Returns title, url and snippet per result. Use web_fetch to read a result.",
+                "parameters": {"type": "object", "properties": {
+                    "query": {"type": "string"}, "max_results": {"type": "integer"},
+                    "site": {"type": "string", "description": "optional domain to restrict to, e.g. wikipedia.org"},
+                    "saved_sites_only": {"type": "boolean", "description": "search only the websites saved in Web search settings"}},
+                    "required": ["query"]}}},
+            "web": {"type": "function", "function": {
+                "name": "web",
+                "description": ("The web, in one tool. action 'research' (default): search the web, read every result page "
+                                "in parallel (a real browser for pages that block plain fetching) and return numbered sources "
+                                "with excerpts to cite. 'news': choose this for anything current — news, latest or recent "
+                                "events, what happened today/this week, live scores, today's prices — it adds news feeds and "
+                                "sorts newest first. 'search': result links only. 'fetch': read one URL. 'crawl': read up to max_pages pages of "
+                                "one site. Answer only from what it returns and cite [n] sources."),
+                "parameters": {"type": "object", "properties": {
+                    "action": {"type": "string", "enum": ["research", "news", "search", "fetch", "crawl"]},
+                    "query": {"type": "string"}, "url": {"type": "string"},
+                    "max_items": {"type": "integer", "description": "how many sources (default 10, up to 25)"},
+                    "site": {"type": "string", "description": "optional domain to restrict to"},
+                    "max_pages": {"type": "integer"}}, "required": []}}},
+            "notify": {"type": "function", "function": {
+                "name": "notify",
+                "description": "Notify the person now (desktop pop-up and the bell in Agentoodle). Use for reminders, alerts when a watched condition is met, or when something needs their attention.",
+                "parameters": {"type": "object", "properties": {
+                    "title": {"type": "string", "description": "short title, e.g. 'Reminder'"},
+                    "message": {"type": "string", "description": "what to tell the person"},
+                    "urgency": {"type": "string", "enum": ["normal", "high"]}}, "required": ["message"]}}},
+            "reminder": {"type": "function", "function": {
+                "name": "reminder",
+                "description": "Reminders that fire at a time without any agent running: action=create (message, when as local date-time YYYY-MM-DDTHH:MM computed from the current time you were given, or repeat_cron for recurring; optional record_id/app_id/task_title to link it to a task so it is skipped if the task is already done), list, or cancel (reminder_id). The person gets a desktop pop-up and a bell notification.",
+                "parameters": {"type": "object", "properties": {
+                    "action": {"type": "string", "enum": ["create", "list", "cancel"]},
+                    "message": {"type": "string"}, "when": {"type": "string", "description": "local date-time, e.g. 2026-12-09T17:00"},
+                    "repeat_cron": {"type": "string", "description": "five-field cron for recurring reminders, e.g. 0 9 * * 1-5"},
+                    "timezone": {"type": "string"}, "title": {"type": "string"},
+                    "record_id": {"type": "string", "description": "id of the linked task record (from app_record_upsert / workspace_record_upsert)"},
+                    "app_id": {"type": "string", "description": "AI Board app id when the task lives in an app's storage"},
+                    "task_title": {"type": "string"}, "reminder_id": {"type": "string"}}, "required": ["action"]}}},
+            "skill_search": {"type": "function", "function": {
+                "name": "skill_search",
+                "description": "Find compiled skills: workflows that solved this kind of task several times before and now "
+                               "run without guesswork. Returns each skill's id, parameters and tools. Try it first for "
+                               "routine work, then call skill_run.",
+                "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "the task in words"}},
+                               "required": ["query"]}}},
+            "skill_run": {"type": "function", "function": {
+                "name": "skill_run",
+                "description": "Run a compiled skill (id from skill_search) with its parameters. Each step uses your own "
+                               "tool permissions; it stops at the first failed step so you can continue yourself.",
+                "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "params": {"type": "object"}},
+                               "required": ["id", "params"]}}},
+            "world_recall": {"type": "function", "function": {
+                "name": "world_recall",
+                "description": "Recall what the platform knows about something from its world graph: projects, files, code "
+                               "symbols, people, jobs and facts connected to it (current facts, with history kept).",
+                "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+            "history_search": {"type": "function", "function": {
+                "name": "history_search",
+                "description": "Search the person's past coding-agent conversations (Claude Code, Cursor, Codex, Gemini, "
+                               "Antigravity, Cline…) for earlier solutions, decisions and discussions of a topic, file or error.",
+                "parameters": {"type": "object", "properties": {"query": {"type": "string"},
+                                                                "limit": {"type": "integer", "minimum": 1, "maximum": 25}},
+                               "required": ["query"]}}},
+            "request_tool": {"type": "function", "function": {
+                "name": "request_tool",
+                "description": "Ask for a tool you were not given, in the middle of your work. Describe the capability you "
+                               "need in words (need), or give an exact tool name from an earlier request_tool answer "
+                               "(tool) together with why. Without 'tool' you get the closest matching tools; with it the "
+                               "person is asked to approve, and once approved you can call it right away.",
+                "parameters": {"type": "object", "properties": {
+                    "need": {"type": "string", "description": "what you need to do, e.g. 'read the text of a PDF file'"},
+                    "tool": {"type": "string", "description": "exact tool name to request (from a previous answer)"},
+                    "reason": {"type": "string", "description": "why this job needs it"}},
+                    "required": ["need"]}}},
+            "capability_search": {"type": "function", "function": {
+                "name": "capability_search",
+                "description": "Find what can do a job (apps, libraries, models, integrations) in Agentoodle's capability catalog and whether each is installed here, can be installed, needs an account, a paid plan, a GPU, or is not available on this OS. Use it before saying something is impossible, and before installing.",
+                "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "what the user wants to do, e.g. 'remove image background'"}},
+                               "required": ["query"]}}},
+            "capability_install": {"type": "function", "function": {
+                "name": "capability_install",
+                "description": "Install a capability from the catalog (id from capability_search) and wait until it is verified. The person approves every install. Python libraries go into the Python sandbox; apps go onto the computer.",
+                "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}},
+            "web_fetch": {"type": "function", "function": {
+                "name": "web_fetch", "description": "Download one web page and return its readable text, title and links (respects robots.txt).",
+                "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "max_chars": {"type": "integer"}}, "required": ["url"]}}},
+            "web_crawl": {"type": "function", "function": {
+                "name": "web_crawl", "description": "Crawl a website from a start URL (same domain, polite, robots.txt) and return the text of up to max_pages pages.",
+                "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "max_pages": {"type": "integer"},
+                               "path_contains": {"type": "string", "description": "only follow links containing this text"}}, "required": ["url"]}}},
+            "job_search": {"type": "function", "function": {
+                "name": "job_search", "description": "Search current job openings on free job boards (Remotive, Arbeitnow, then the web). Returns title, company, location, url, posted_at and a short description for each job.",
+                "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "role, e.g. data engineer"},
+                               "location": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}}},
+            "knowledge_query": {"type": "function", "function": {
+                "name": "knowledge_query",
+                "description": "Answer a data or document question from local files (CSV, Excel, JSON, Parquet, text, Markdown, Word) using the ontology-guided query engine. Returns the answer, the SQL it ran, result rows and evidence (tables, files, passages).",
+                "parameters": {"type": "object", "properties": {"question": {"type": "string", "description": "A natural-language question, e.g. 'total revenue by region in 2024'"}}, "required": ["question"]}}},
+            "knowledge_catalog": {"type": "function", "function": {
+                "name": "knowledge_catalog",
+                "description": "List the datasets and documents the knowledge engine knows (tables with columns and semantic types, documents) and the concepts in its ontology.",
+                "parameters": {"type": "object", "properties": {}}}},
+            "wikipedia_search": {"type": "function", "function": {
+                "name": "wikipedia_search", "description": "Search Wikipedia and return page titles, links and summaries.",
+                "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer"}}, "required": ["query"]}}},
+            "time_now": {
+                "type": "function", "function": {
+                    "name": "time_now", "description": "Return the current UTC time.",
+                    "parameters": {"type": "object", "properties": {}, "required": []},
+                },
+            },
+            "workspace_list": {
+                "type": "function", "function": {
+                    "name": "workspace_list", "description": "List files in the Agentoodle workspace.",
+                    "parameters": {"type": "object", "properties": {"subdirectory": {"type": "string"}}, "required": []},
+                },
+            },
+            "workspace_read": {
+                "type": "function", "function": {
+                    "name": "workspace_read", "description": "Read a UTF-8 text file inside the Agentoodle workspace.",
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+                },
+            },
+            "workspace_write": {
+                "type": "function", "function": {
+                    "name": "workspace_write", "description": "Write a UTF-8 text file. A full computer path (e.g. C:/Users/.../report.md) saves it at that place on the person's computer; a relative path saves in the workspace (outputs/... is the outputs folder on the computer). Existing files are not overwritten.",
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]},
+                },
+            },
+            "document_write": {
+                "type": "function", "function": {
+                    "name": "document_write",
+                    "description": ("Create a well-formatted Markdown document (report, brief, notes, plan) and save it. Give a title "
+                                    "and the body in Markdown: ## headings, - lists, | tables |, ``` code ```, [links](url). Saved in "
+                                    "the outputs folder on the person's computer unless 'path' names another place (a full "
+                                    "computer path or folder). The person sees it as a file card they can open."),
+                    "parameters": {"type": "object", "properties": {
+                        "title": {"type": "string"}, "markdown": {"type": "string", "description": "the document body in Markdown"},
+                        "path": {"type": "string", "description": "optional file or folder; default outputs/<title>.md"},
+                        "overwrite": {"type": "boolean"}}, "required": ["title", "markdown"]},
+                },
+            },
+            "ai_board_list_sources": {
+                "type": "function", "function": {
+                    "name": "ai_board_list_sources", "description": "List connected Agentoodle AI Board data sources with discovered schemas. Use this before creating a data-backed dashboard.",
+                    "parameters": {"type": "object", "properties": {}, "required": []},
+                },
+            },
+            "ai_board_create": {
+                "type": "function", "function": {
+                    "name": "ai_board_create", "description": "Create a persistent AI Board dashboard from a natural-language request and one or more already-connected data source IDs. Requires explicit permission approval.",
+                    "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}, "source_ids": {"type": "array", "items": {"type": "string"}}}, "required": ["prompt"]},
+                },
+            },
+            "ai_board_update": {
+                "type": "function", "function": {
+                    "name": "ai_board_update", "description": "Modify an existing Agentoodle AI Board from a natural-language change request. Requires explicit permission approval.",
+                    "parameters": {"type": "object", "properties": {"app_id": {"type": "string"}, "prompt": {"type": "string"}}, "required": ["app_id", "prompt"]},
+                },
+            },
+            "workspace_datasets_list": {
+                "type": "function", "function": {
+                    "name": "workspace_datasets_list", "description": "List managed PostgreSQL workspace datasets and schemas available to the task. Use before updating a generated tracker.",
+                    "parameters": {"type": "object", "properties": {}, "required": []},
+                },
+            },
+            "workspace_records_list": {
+                "type": "function", "function": {
+                    "name": "workspace_records_list", "description": "Read records from a specific approved Agentoodle managed workspace dataset.",
+                    "parameters": {"type": "object", "properties": {"source_id": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["source_id"]},
+                },
+            },
+            "workspace_record_upsert": {
+                "type": "function", "function": {
+                    "name": "workspace_record_upsert", "description": "Insert or update one record in an approved managed PostgreSQL workspace dataset. Uses match_field/match_value to avoid duplicates; requires permission approval scoped to that source.",
+                    "parameters": {"type": "object", "properties": {"source_id": {"type": "string"}, "data": {"type": "object"}, "match_field": {"type": "string"}, "match_value": {}, "merge": {"type": "boolean"}}, "required": ["source_id", "data"]},
+                },
+            },
+            "workspace_record_delete": {
+                "type": "function", "function": {
+                    "name": "workspace_record_delete", "description": "Delete a record from an approved managed PostgreSQL workspace dataset. Destructive; requires separate explicit permission approval.",
+                    "parameters": {"type": "object", "properties": {"source_id": {"type": "string"}, "record_id": {"type": "string"}}, "required": ["source_id", "record_id"]},
+                },
+            },
+            "app_record_list": {
+                "type": "function", "function": {
+                    "name": "app_record_list", "description": "Read records from an AI Board's own managed application data store. Requires app-scoped permission.",
+                    "parameters": {"type": "object", "properties": {"app_id": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["app_id"]},
+                },
+            },
+            "app_record_upsert": {
+                "type": "function", "function": {
+                    "name": "app_record_upsert", "description": "Create or update records in an AI Board's own data store. Pass one record as data, or many at once as records (a list of objects); with match_field (e.g. link) an existing row with the same value is updated instead of duplicated.",
+                    "parameters": {"type": "object", "properties": {"app_id": {"type": "string"}, "data": {"type": "object"}, "records": {"type": "array", "items": {"type": "object"}}, "match_field": {"type": "string"}, "match_value": {}}, "required": ["app_id"]},
+                },
+            },
+            "app_record_delete": {
+                "type": "function", "function": {
+                    "name": "app_record_delete", "description": "Delete a record from an AI Board's managed application data store. Destructive and requires separate app-scoped permission approval.",
+                    "parameters": {"type": "object", "properties": {"app_id": {"type": "string"}, "record_id": {"type": "string"}}, "required": ["app_id", "record_id"]},
+                },
+            },
+            "database_query": {
+                "type": "function", "function": {
+                    "name": "database_query", "description": "Run a read-only SELECT query against the configured external PostgreSQL database.",
+                    "parameters": {"type": "object", "properties": {"sql": {"type": "string"}}, "required": ["sql"]},
+                },
+            },
+        }
+
+    async def refresh_external_tools(self) -> int:
+        self.refresh_custom_tools()
+        return await mcp_bridge.refresh()
+
+    def refresh_custom_tools(self, db: Session | None = None) -> int:
+        """Load approved (active) custom tools from the database."""
+        from sqlalchemy import select as _select
+
+        from agentoodle.models import CustomTool
+        from agentoodle.tools.custom import PREFIX, schema_for
+
+        def load(session: Session) -> dict[str, dict[str, Any]]:
+            rows = session.scalars(_select(CustomTool).where(CustomTool.status == "active"))
+            return {PREFIX + row.name: {"schema": schema_for(row), "code": row.code, "timeout": row.timeout_seconds,
+                                        "id": str(row.id), "version": row.version} for row in rows}
+        def load_integrations(session: Session) -> dict[str, dict[str, Any]]:
+            from agentoodle.integrations.platform.service import tool_schemas
+            from agentoodle.models import IntegrationConnection
+
+            tools: dict[str, dict[str, Any]] = {}
+            for conn in session.scalars(_select(IntegrationConnection).where(IntegrationConnection.status != "disconnected")):
+                for name, schema in tool_schemas(conn).items():
+                    tools[name] = {"schema": schema, "namespace": conn.namespace, "provider": conn.provider}
+            return tools
+        try:
+            if db is not None:
+                self.custom_tools = load(db)
+                self.integration_tools = load_integrations(db)
+            else:
+                with SessionLocal() as session:
+                    self.custom_tools = load(session)
+                    self.integration_tools = load_integrations(session)
+        except Exception:  # tables may not exist yet on first boot
+            pass
+        return len(self.custom_tools)
+
+    def catalog(self) -> list[dict[str, str]]:
+        """Tool descriptions available to the planner; catalog entries are not grants."""
+        import time as _time
+
+        if _time.monotonic() - getattr(self, "_db_tools_loaded", 0.0) > 10:
+            self._db_tools_loaded = _time.monotonic()
+            self.refresh_custom_tools()
+        items: list[dict[str, str]] = []
+        for name, schema in self._schemas.items():
+            if name not in self._handlers:
+                continue
+            items.append({"name": name, "description": schema["function"]["description"], "provider": "built-in", "server": "builtin"})
+        for name, item in mcp_bridge.external_tools.items():
+            if name.startswith("__error__"):
+                continue
+            items.append({"name": name, "description": item["schema"]["function"]["description"],
+                          "provider": "mcp", "server": str(item.get("server", "unknown"))})
+        for name, item in self.custom_tools.items():
+            items.append({"name": name, "description": item["schema"]["function"]["description"],
+                          "provider": "custom", "server": "custom"})
+        for name, item in self.integration_tools.items():
+            items.append({"name": name, "description": item["schema"]["function"]["description"],
+                          "provider": "integration", "server": item["namespace"]})
+        return items
+
+    def available_for(self, agent: Agent) -> list[dict[str, Any]]:
+        from agentoodle.permission_manager import BASELINE_TOOLS
+
+        allowed = {item["name"] for item in self.catalog()} if agent.is_system else set(agent.allowed_tools or []) | set(BASELINE_TOOLS)
+        local = [self._schemas[name] for name in allowed if name in self._schemas and name in self._handlers]
+        external = [
+            item["schema"] for name, item in mcp_bridge.external_tools.items()
+            if name in allowed and not name.startswith("__error__")
+        ]
+        custom = [item["schema"] for name, item in self.custom_tools.items() if name in allowed]
+        integration = [item["schema"] for name, item in self.integration_tools.items() if name in allowed]
+        return local + external + custom + integration
+
+    async def execute(self, db: Session, agent: Agent, name: str, arguments: dict[str, Any], task_id=None) -> dict[str, Any]:
+        from agentoodle.observability import span
+
+        with span("tool.execute", **{"agentoodle.tool": name, "agentoodle.agent": agent.name,
+                                     "agentoodle.task_id": str(task_id) if task_id else None}) as current:
+            result = await self._execute(db, agent, name, _fix_escaped_text(arguments), task_id)
+            if current is not None and isinstance(result, dict):
+                current.set_attribute("agentoodle.tool.ok", bool(result.get("ok", True)))
+            return result
+
+    async def _execute(self, db: Session, agent: Agent, name: str, arguments: dict[str, Any], task_id=None) -> dict[str, Any]:
+        # Overseer ceiling (no indirect bypass): kill switch, suspended agents, class-D and per-action class-C approvals.
+        from agentoodle.overseer.guardian import check_agent_tool
+        ok, why = check_agent_tool(db, agent, name, arguments)
+        if not ok:
+            # Tell the agent plainly that this is the owner's decision: it used to go looking for another tool or
+            # install a capability to do the same thing (an indirect bypass), which it must never do.
+            return {"ok": False, "blocked_by": "overseer", "final": True,
+                    "error": f"{why} This is the owner's decision. Do NOT retry, and do NOT look for, install or use "
+                             "another tool, capability or route to do the same thing. Stop this part and report to the "
+                             "person that it is blocked and why."}
+        if not permission_engine.can_use_tool(agent, name, db=db, arguments=arguments):
+            raise HTTPException(status_code=403, detail=f"Agent is not allowed to use tool '{name}'")
+        if task_id and _read_only_task(db, task_id) and _changes_things(name, arguments):
+            return {"ok": False, "error": "This job is a read-only investigation: it may analyse and report, not change "
+                                          "anything. Put the change you recommend in your findings instead."}
+        # Strict filesystem protection (fsguard.py): anything that would create, change, move or delete a file or
+        # folder, run a command that is not provably read-only, control the desktop or install software needs the
+        # owner's permission for that exact operation first; refusals bind the target for every route.
+        from agentoodle import fsguard
+
+        refused, arguments = await fsguard.enforce(db, agent, name, dict(arguments or {}), task_id)
+        if refused:
+            return refused
+        from agentoodle.orchestration import desktop_lease
+
+        if task_id and desktop_lease.is_desktop(name) and not await desktop_lease.acquire(task_id):
+            return {"ok": False, "error": "The desktop is in use by another job and did not become free in time. "
+                                          "Finish without desktop control or report that the desktop was busy."}
+        if name.endswith("computer_files__files") or name == "workspace_write":
+            # Undo: keep a copy of what this call is about to change (cognition/undo.py); never blocks the call.
+            from agentoodle.cognition.undo import before_tool
+
+            before_tool(db, name, dict(arguments or {}), task_id)
+        if name in mcp_bridge.external_tools and not name.startswith("__error__"):
+            arguments = _desktop_normalize(name, dict(arguments or {}))
+            if name.startswith("mcp__cua__"):   # drop arguments the driver does not accept (a stray field fails the whole call)
+                sch = (mcp_bridge.external_tools.get(name) or {}).get("schema") or {}
+                props = ((sch.get("function") or {}).get("parameters") or sch.get("parameters") or sch).get("properties")
+                if isinstance(props, dict) and props:
+                    arguments = {k: v for k, v in arguments.items() if k in props}
+            refused = _desktop_input_guard(agent, name, dict(arguments or {}), task_id)
+            if refused:
+                return refused
+            try:
+                result = await self._call_mcp(agent, name, dict(arguments or {}), db)
+                if name == "mcp__cua__launch_app":
+                    result = await self._launch_and_wait(agent, dict(arguments or {}), result, db)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)[:1000], "tool": name}
+            _desktop_input_seen(agent, name, dict(arguments or {}), result, task_id)
+            return result
+        if name.startswith("int__"):
+            from agentoodle.integrations.platform.service import run_tool
+
+            args = {k: v for k, v in dict(arguments or {}).items() if not str(k).startswith("_")}
+            try:
+                return await run_tool(db, agent, name, args, task_id)
+            except Exception as exc:
+                db.rollback()
+                return {"ok": False, "error": str(exc)[:1000], "tool": name}
+        if name.startswith("custom__"):
+            item = self.custom_tools.get(name)
+            if not item:
+                self.refresh_custom_tools()
+                item = self.custom_tools.get(name)
+            if not item:
+                return {"ok": False, "error": f"Custom tool '{name}' is not active (pending review, rejected or disabled)", "tool": name}
+            from agentoodle.tools.custom import execute as run_custom
+
+            args = {k: v for k, v in dict(arguments or {}).items() if not str(k).startswith("_")}
+            try:
+                return await asyncio.to_thread(run_custom, item["code"], args, int(item.get("timeout") or 60))
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)[:1000], "tool": name}
+        handler = self._handlers.get(name)
+        if not handler:
+            raise HTTPException(status_code=404, detail=f"Tool '{name}' is not registered")
+        try:
+            internal_args = dict(arguments)
+            if name.startswith(("ai_board_", "work_memory_")) or name in {"tool_create", "notify", "reminder", "skill_run"}:
+                internal_args["_caller_agent_id"] = str(agent.id)
+                internal_args["_caller_task_id"] = str(task_id) if task_id else None
+            return await handler(internal_args)
+        except HTTPException:
+            raise
+        except Exception as exc:  # Keep tool failures isolated from the worker process.
+            return {"ok": False, "error": str(exc)[:1000], "tool": name}
+
+    # ------------------------------------------------------------------
+    # Desktop: open an app reliably, then wait until its window can take input
+    # ------------------------------------------------------------------
+    async def _launch_and_wait(self, agent: Agent, args: dict[str, Any], result: dict[str, Any], db) -> dict[str, Any]:
+        """launch_app by name can fail when Windows is slow to answer the app lookup. Then find the app in list_apps
+        and launch it by its exact path / AUMID. After a launch, wait (CUA_APP_READY_SECONDS, default 60) until the
+        app has a window, and report its pid and window_id so the next input names the right window."""
+        import json as _json
+        import time as _time
+        wanted = str(args.get("name") or args.get("bundle_id") or "").strip()
+        text = _json.dumps(result, ensure_ascii=False)[:6000] if isinstance(result, dict) else str(result)
+        failed = isinstance(result, dict) and result.get("ok") is False
+        if failed and wanted and not args.get("path"):
+            apps = await self._call_mcp(agent, "mcp__cua__list_apps", {}, db)
+            found = None
+            for a in (((apps or {}).get("structured_content") or {}).get("apps") or []) if isinstance(apps, dict) else []:
+                nm = str(a.get("name") or "")
+                if nm.lower() == wanted.lower() or (found is None and wanted.lower() in nm.lower()):
+                    found = a
+                    if nm.lower() == wanted.lower():
+                        break
+            if found is None:                     # the structured list is not there: search the text form
+                m = re.search(r'"bundle_id": "([^"]+)", "kind": "(desktop|uwp)"[^{}]*?"launch_path": "([^"]+)", "name": "' + re.escape(wanted),
+                              _json.dumps(apps, ensure_ascii=False), re.I)
+                if m:
+                    found = {"bundle_id": m.group(1), "kind": m.group(2), "launch_path": m.group(3), "name": wanted}
+            if found:
+                retry = {"aumid": found["bundle_id"]} if found.get("kind") == "uwp" and "!" in str(found.get("bundle_id")) else (
+                    {"path": str(found.get("launch_path") or found.get("bundle_id")).strip('"')})
+                result = await self._call_mcp(agent, "mcp__cua__launch_app", retry, db)
+                text = _json.dumps(result, ensure_ascii=False)[:6000]
+                failed = isinstance(result, dict) and result.get("ok") is False
+                if not failed:
+                    result.setdefault("content", []).append(f"(The name lookup was slow, so I launched {found.get('name')} by its path.)")
+        if failed:
+            return result
+        pid = None
+        sc = result.get("structured_content") if isinstance(result, dict) else None
+        if isinstance(sc, dict) and str(sc.get("pid") or "").isdigit():
+            pid = int(sc["pid"])
+        if pid is None:
+            m = re.search(r'pid\W{0,4}(\d{2,7})', text)
+            pid = int(m.group(1)) if m else None
+        app_filter = wanted or (sc or {}).get("name") if isinstance(sc, dict) else wanted
+        deadline = _time.time() + float(os.environ.get("CUA_APP_READY_SECONDS", "60") or 60)
+        windows = []
+        while _time.time() < deadline:
+            q = {"pid": pid} if pid else ({"app": app_filter} if app_filter else {})
+            got = await self._call_mcp(agent, "mcp__cua__list_windows", q, db)
+            windows = [w for w in (((got or {}).get("structured_content") or {}).get("windows") or []) if w.get("title")]
+            if not windows and pid and app_filter:     # Electron apps (Notion, Slack…) draw the window in a child process
+                got = await self._call_mcp(agent, "mcp__cua__list_windows", {"app": app_filter}, db)
+                windows = [w for w in (((got or {}).get("structured_content") or {}).get("windows") or []) if w.get("title")]
+            if windows:
+                break
+            await asyncio.sleep(2)
+        if windows:
+            w = windows[0]
+            result.setdefault("content", []).append(
+                f"Window ready: pid {w.get('pid')} window_id {w.get('window_id')} \"{w.get('title')}\". Use this pid and "
+                f"window_id for every click/type in this app; read it with get_window_state(pid, window_id) first.")
+            result["ready_window"] = {"pid": w.get("pid"), "window_id": w.get("window_id"), "title": w.get("title")}
+        else:
+            result.setdefault("content", []).append(
+                "The app started but no window appeared within the wait; call list_windows(app=...) before typing.")
+        return result
+
+    # ------------------------------------------------------------------
+    # MCP calls: argument hygiene and result shaping for small local models
+    # ------------------------------------------------------------------
+    _MCP_TEXT_LIMIT = 6000
+    _FS_PATH_KEYS = ("path", "source", "destination")
+
+    @staticmethod
+    def _mcp_server_root(server: str) -> Path | None:
+        """First allowed directory of a filesystem-style MCP server (its last existing-path arg)."""
+        config = mcp_bridge.servers.get(server) or {}
+        for arg in reversed([str(a) for a in config.get("args", [])]):
+            if arg.startswith("-"):
+                continue
+            candidate = Path(arg).expanduser()
+            if candidate.is_dir():
+                return candidate.resolve()
+        return None
+
+    def _clip(self, result: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(result, dict) and isinstance(result.get("content"), list):
+            clipped = []
+            for part in result["content"]:
+                text = str(part)
+                if len(text) > self._MCP_TEXT_LIMIT:
+                    text = text[: self._MCP_TEXT_LIMIT] + f"\n…[truncated {len(text) - self._MCP_TEXT_LIMIT} characters]"
+                clipped.append(text)
+            result["content"] = clipped
+        return result
+
+    async def _call_mcp(self, agent: Agent, name: str, arguments: dict[str, Any], db: Session | None = None) -> dict[str, Any]:
+        server = str(mcp_bridge.external_tools[name].get("server", ""))
+        remote = str(mcp_bridge.external_tools[name].get("remote_name", ""))
+        if server == "playwright" and remote == "browser_snapshot":
+            # Small models invent CSS targets that do not resolve; the full page snapshot is what they need.
+            arguments.pop("target", None)
+            arguments.pop("filename", None)
+        if server == "filesystem":
+            root = self._mcp_server_root(server)
+            if root is not None:
+                for key in self._FS_PATH_KEYS:
+                    value = arguments.get(key)
+                    # A Windows path (C:/…) is not "absolute" to Python on Linux: never fold a computer path into the
+                    # workspace — the bridge refuses it and points the agent at the computer files tool.
+                    if isinstance(value, str) and value and not Path(value).is_absolute() \
+                            and not mcp_bridge_module.HOST_PATH.match(value.strip().strip("\"'")):
+                        arguments[key] = str((root / value.lstrip("/\\")).resolve())
+                if remote in {"write_file", "edit_file"} and isinstance(arguments.get("path"), str):
+                    parent = Path(arguments["path"]).parent
+                    if parent != root and (root in parent.parents) and not parent.exists():
+                        # Writing a file implies its folder; the server itself still enforces allowed directories.
+                        create = f"mcp__{server}__create_directory"
+                        if create in mcp_bridge.external_tools:
+                            await mcp_bridge.call(create, {"path": str(parent)})
+        result = await mcp_bridge.call(name, arguments)
+        if server == "playwright" and remote == "browser_navigate" and result.get("ok"):
+            snapshot_tool = "mcp__playwright__browser_snapshot"
+            if snapshot_tool in mcp_bridge.external_tools and permission_engine.can_use_tool(agent, snapshot_tool, db=db, arguments={}):
+                page = await mcp_bridge.call(snapshot_tool, {})
+                if page.get("ok"):
+                    result["content"] = [*result.get("content", []), *page.get("content", [])]
+        return self._clip(result)
+
+    async def _reminder(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+
+        from agentoodle.agents.fundamentals import load_profile
+        from agentoodle.config import get_settings
+        from agentoodle.models import Task
+        from agentoodle.scheduling import reminders
+
+        with SessionLocal() as db:
+            task = db.get(Task, UUID(str(args["_caller_task_id"]))) if args.get("_caller_task_id") else None
+            tz = ((task.trigger_json or {}).get("timezone") if task is not None else None) or load_profile(db).get("timezone") \
+                or get_settings().default_timezone
+            result = reminders.tool(db, args, tz)
+            db.commit()
+            return result
+
+    async def _notify(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+
+        from agentoodle.services.execution_events import add_execution_event
+
+        message = str(args.get("message") or "").strip()[:900]
+        if not message:
+            return {"ok": False, "error": "message is required"}
+        title = str(args.get("title") or "Agentoodle").strip()[:80]
+        with SessionLocal() as db:
+            task_id = UUID(str(args["_caller_task_id"])) if args.get("_caller_task_id") else None
+            agent_id = UUID(str(args["_caller_agent_id"])) if args.get("_caller_agent_id") else None
+            add_execution_event(db, "notify", f"{title}: {message}", task_id=task_id, agent_id=agent_id,
+                                level="warning" if args.get("urgency") == "high" else "info",
+                                details={"title": title, "message": message, "urgency": args.get("urgency") or "normal"})
+            db.commit()
+        return {"ok": True, "delivered": "desktop notification and the Agentoodle bell"}
+
+    async def _work_memory_search(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.memory.work_graph import search_work
+
+        with SessionLocal() as db:
+            return {"ok": True, "results": search_work(db, str(args.get("query") or ""), int(args.get("limit") or 8))}
+
+    async def _work_memory_record(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+
+        from agentoodle.memory.work_graph import record_work
+        from agentoodle.models import Task
+
+        with SessionLocal() as db:
+            agent = db.get(Agent, UUID(str(args["_caller_agent_id"])))
+            task = db.get(Task, UUID(str(args["_caller_task_id"]))) if args.get("_caller_task_id") else None
+            node = record_work(db, agent, task, str(args.get("title") or ""), str(args.get("summary") or ""),
+                               str(args.get("kind") or "finding"), related_to=list(args.get("related_to") or []))
+            db.commit()
+            return {"ok": True, "id": str(node.id), "title": node.label}
+
+    async def _tool_create(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+
+        from sqlalchemy import select as _select
+
+        from agentoodle.models import ApprovalRequest, CustomTool, Task
+        from agentoodle.services.audit import record_audit
+        from agentoodle.services.execution_events import add_execution_event
+        from agentoodle.tools.custom import PREFIX, normalize_parameters, risk_notes, validate
+
+        name = str(args.get("name") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        description = str(args.get("description") or "").strip()
+        code = str(args.get("code") or "")
+        if "def run" not in code and "def " in code:
+            # Small models name the function after the tool; expose it as run().
+            import re as _re
+            match = _re.search(r"def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", code)
+            if match:
+                code = code + f"\n\nrun = {match.group(1)}\n"
+        parameters = normalize_parameters(args.get("parameters"), code)
+        problems = validate(name, description, parameters, code)
+        if problems:
+            return {"ok": False, "error": "Tool proposal rejected before review: " + "; ".join(problems)}
+        with SessionLocal() as db:
+            agent = db.get(Agent, UUID(str(args["_caller_agent_id"])))
+            task = db.get(Task, UUID(str(args["_caller_task_id"]))) if args.get("_caller_task_id") else None
+            existing = db.scalar(_select(CustomTool).where(CustomTool.name == name))
+            if existing and existing.status == "active":
+                return {"ok": False, "error": f"A tool named {PREFIX + name} already exists; use it or choose another name."}
+            tool = existing or CustomTool(name=name)
+            if existing:
+                tool.version = (existing.version or 1) + 1
+            tool.description, tool.parameters, tool.code = description, parameters, code
+            tool.status = "pending_review"
+            tool.created_by = agent.name if agent else "agent"
+            tool.created_by_agent_id = agent.id if agent else None
+            tool.task_id = task.id if task else None
+            if not existing:
+                db.add(tool)
+            db.flush()
+            notes = risk_notes(code)
+            if task is not None and agent is not None:
+                db.add(ApprovalRequest(
+                    task_id=task.id, agent_id=agent.id, request_type="tool_creation", resource_name=PREFIX + name,
+                    permission="create", requested_by=agent.name,
+                    description=f"{agent.name} wants to add a new tool '{PREFIX + name}': {description}",
+                    scope_json={"custom_tool_id": str(tool.id), "code": code, "parameters": parameters,
+                                "risk_notes": notes, "version": tool.version},
+                ))
+            record_audit(db, "custom_tool.proposed", "custom_tool", str(tool.id),
+                         {"name": PREFIX + name, "risk_notes": notes, "version": tool.version},
+                         actor_type="agent", actor_id=str(agent.id) if agent else None)
+            add_execution_event(db, "tool.proposed", f"{tool.created_by} proposed new tool {PREFIX + name} (awaiting review)",
+                                task_id=task.id if task else None, agent_id=agent.id if agent else None,
+                                details={"tool": PREFIX + name, "risk_notes": notes})
+            db.commit()
+            return {"ok": True, "status": "pending_review", "tool": PREFIX + name,
+                    "message": "Proposal sent to a human for review. It is not usable yet; continue the task with existing tools "
+                               "and tell the user the tool is awaiting approval on the Permissions page."}
+
+    async def _web_search(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.web import service as web
+
+        return await web.web_search(str(args.get("query") or ""), int(args.get("max_results") or 8), args.get("site"),
+                                    saved_sites_only=bool(args.get("saved_sites_only")))
+
+    async def _web(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.web import research as rs
+        from agentoodle.web import service as web
+
+        action = str(args.get("action") or "").lower() or ("fetch" if args.get("url") and not args.get("query") else "research")
+        query, url = str(args.get("query") or ""), str(args.get("url") or "")
+        n = int(args.get("max_items") or 10)
+        if action in {"research", "news"}:
+            if not query and url:
+                action = "fetch"
+            else:
+                return await rs.research(query, n, news=action == "news", site=args.get("site"))   # the model's choice
+        if action == "search":
+            return await web.web_search(query, max_results=min(max(n, 5), 20), site=args.get("site"))
+        if action == "fetch":
+            page = await web.web_fetch(url, int(args.get("max_chars") or 8000))
+            if (not page.get("ok") or len(str(page.get("text") or "")) < 400) and url:
+                text = await rs.browser_text(url)
+                if text:
+                    return {"ok": True, "url": url, "via": "browser", "text": text[:8000]}
+            return page
+        if action == "crawl":
+            return await web.web_crawl(url, int(args.get("max_pages") or 10))
+        return {"ok": False, "error": f"Unknown action '{action}'. Use research, news, search, fetch or crawl."}
+
+    async def _skill_search(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.cognition import skills
+
+        with SessionLocal() as db:
+            return {"ok": True, "skills": skills.search(db, str(args.get("query") or ""))}
+
+    async def _skill_run(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+
+        from agentoodle.cognition import skills
+        from agentoodle.models import Agent as AgentRow
+
+        with SessionLocal() as db:
+            agent = db.get(AgentRow, UUID(str(args.get("_caller_agent_id")))) if args.get("_caller_agent_id") else None
+            if agent is None:
+                return {"ok": False, "error": "skill_run needs a calling agent"}
+            params = args.get("params") if isinstance(args.get("params"), dict) else {}
+            result = await skills.run(db, agent, str(args.get("id") or ""), params, task_id=args.get("_caller_task_id"))
+            db.commit()
+            return result
+
+    async def _world_recall(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.cognition import memory as cog_memory
+
+        with SessionLocal() as db:
+            return {"ok": True, "items": cog_memory.recall(db, str(args.get("query") or ""), limit=10)}
+
+    async def _history_search(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.cognition import cass
+
+        def run() -> dict[str, Any]:
+            with SessionLocal() as db:
+                out = cass.history_search(db, str(args.get("query") or ""), limit=int(args.get("limit") or 8))
+                db.commit()
+                return {"ok": True, **out}
+
+        return await asyncio.to_thread(run)
+
+    async def _request_tool(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Outside an agent run there is nobody to approve: just list the closest tools (the engine handles grants)."""
+        from agentoodle.tools.semantic import closest
+
+        return {"ok": True, "matches": closest(str(args.get("need") or args.get("tool") or ""), self.catalog(), limit=8),
+                "note": "Approval of a requested tool is only possible inside a running job."}
+
+    async def _capability_search(self, args: dict[str, Any]) -> dict[str, Any]:
+        import asyncio
+
+        from agentoodle.api.routes.capabilities import statuses
+        from agentoodle.capabilities.registry import search
+
+        query = str(args.get("query") or "")
+        status = await asyncio.to_thread(statuses)
+        found = []
+        for e in search(query, limit=8):
+            st = status.get(e["id"], {})
+            found.append({"id": e["id"], "title": e["title"], "summary": e["summary"], "level": e["level"],
+                          "status": st.get("status"), "access": e["access"], "os": e["os"], "requirements": e["requirements"],
+                          "how": ("ready to use" if st.get("status") in {"installed", "builtin"} else
+                                  "connect the account in Integrations" if e["kind"] == "integration" else
+                                  "not possible on this operating system" if st.get("status") == "unsupported" else
+                                  "install with capability_install (the person approves)")})
+        out = {"ok": True, "query": query, "results": found,
+               "note": "Python libraries are used through the Python tool once installed." if found else
+                       "Nothing in the catalog matches; you may still do it with the Python tool or the terminal."}
+        if not found or args.get("include_online"):
+            # Nothing built in: suggest public MCP servers. The person chooses and approves an install (MCP & tools → Discover).
+            from agentoodle.plugins import discovery
+            try:
+                online = await discovery.search_mcp(query, limit=5)
+                out["online_mcp_servers"] = [{k: r.get(k) for k in ("name", "description", "url", "source")} | {"runs": r["install"]["runs"],
+                                             "needs": [n.get("name") for n in r["install"]["needs"]]} for r in online.get("results", [])]
+                if out["online_mcp_servers"]:
+                    out["note"] += (" Public MCP servers that could do it are listed in online_mcp_servers: suggest the best "
+                                    "ones to the person (what it does, how it runs, what it needs). They install it from "
+                                    "MCP & tools → Discover; never claim it is installed.")
+            except Exception as exc:  # noqa: BLE001
+                out["online_error"] = str(exc)[:160]
+        return out
+
+    async def _capability_install(self, args: dict[str, Any]) -> dict[str, Any]:
+        import asyncio
+
+        from agentoodle.api.routes import capabilities as caps
+        from agentoodle.capabilities.registry import BY_ID
+
+        cap_id = str(args.get("id") or "")
+        entry = BY_ID.get(cap_id)
+        if entry is None:
+            return {"ok": False, "error": f"Unknown capability '{cap_id}'. Use capability_search first."}
+        status = (await asyncio.to_thread(caps.statuses, True)).get(cap_id, {})
+        if status.get("status") in {"installed", "builtin"}:
+            return {"ok": True, "id": cap_id, "status": "already installed", "path": status.get("path")}
+        if caps._on_host(entry):
+            from agentoodle.api.routes.desktop import host_call
+
+            started = await asyncio.to_thread(host_call, "POST", f"/capabilities/install/{cap_id}")
+            poll = lambda: host_call("GET", f"/capabilities/install/{cap_id}")  # noqa: E731
+        else:
+            started = await asyncio.to_thread(caps.installs().start, cap_id)
+            poll = lambda: caps.installs().status(cap_id) or {}  # noqa: E731
+        if started.get("state") == "manual" or "unreachable" in started:
+            return {"ok": False, "id": cap_id, "error": started.get("message") or started.get("unreachable")}
+        for _ in range(240):  # up to 20 minutes
+            job = await asyncio.to_thread(poll)
+            if job.get("state") in {"succeeded", "failed"}:
+                caps._cache["at"] = 0.0
+                return {"ok": job["state"] == "succeeded", "id": cap_id, "state": job["state"],
+                        "log_tail": str(job.get("log") or "")[-1500:]}
+            await asyncio.sleep(5)
+        return {"ok": False, "id": cap_id, "error": "The install is still running after 20 minutes; check MCP & tools → Capabilities."}
+
+    async def _web_fetch(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.web import service as web
+
+        return await web.web_fetch(str(args.get("url") or ""), int(args.get("max_chars") or 6000))
+
+    async def _web_crawl(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.web import service as web
+
+        return await web.web_crawl(str(args.get("url") or ""), int(args.get("max_pages") or 10), path_contains=args.get("path_contains"))
+
+    async def _job_search(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.web import service as web
+
+        return await web.job_search(str(args.get("query") or ""), args.get("location"), int(args.get("limit") or 15))
+
+    async def _knowledge_query(self, args: dict[str, Any]) -> dict[str, Any]:
+        import asyncio as _asyncio
+
+        from agentoodle.api.routes.knowledge import _prepare_in_thread
+        from agentoodle.knowledge.planner import engine, serialize
+
+        question = str(args.get("question") or "").strip()
+        if not question:
+            return {"ok": False, "error": "question is required"}
+        await _asyncio.to_thread(_prepare_in_thread)
+        with SessionLocal() as db:
+            out = serialize(await engine.ask(db, question, asked_by="agent"))
+        result = out["result"] or {}
+        return {"ok": out["status"] in {"answered", "empty"}, "status": out["status"], "answer": out["answer"], "sql": out["sql"],
+                "columns": result.get("columns"), "rows": (result.get("rows") or [])[:50], "row_count": result.get("row_count"),
+                "chart": result.get("chart"), "evidence": out["evidence"], "query_id": out["id"]}
+
+    async def _knowledge_catalog(self, _: dict[str, Any]) -> dict[str, Any]:
+        from sqlalchemy import select as _select
+
+        from agentoodle.models import KnowledgeDataset, OntologyConcept
+
+        with SessionLocal() as db:
+            datasets = [{"name": d.name, "kind": d.kind, "file": d.path, "rows": d.row_count, "entity": d.entity,
+                         "columns": [f"{c['name']} ({c.get('semantic') or c.get('type')})" for c in (d.columns or [])][:40]}
+                        for d in db.scalars(_select(KnowledgeDataset).where(KnowledgeDataset.status == "ready"))]
+            concepts = [c.name for c in db.scalars(_select(OntologyConcept))][:200]
+        return {"ok": True, "datasets": datasets, "concepts": concepts}
+
+    async def _wikipedia_search(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.web import service as web
+
+        return await web.wikipedia_search(str(args.get("query") or ""), int(args.get("max_results") or 5))
+
+    async def _time_now(self, _: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True, "utc": datetime.now(timezone.utc).isoformat()}
+
+    def _safe_path(self, raw_path: str) -> Path:
+        raw_path = _map_computer_path(raw_path)
+        candidate = (self.workspace / raw_path).resolve()
+        if candidate != self.workspace and self.workspace not in candidate.parents:
+            raise ValueError("Path escapes the configured workspace")
+        return candidate
+
+    async def _workspace_list(self, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            _map_computer_path(str(args.get("subdirectory", ".")))
+        except ComputerPath as cp:
+            return await _on_computer("list", str(cp), **{})
+        directory = self._safe_path(str(args.get("subdirectory", ".")))
+        if not directory.exists() or not directory.is_dir():
+            raise ValueError("Workspace directory does not exist")
+        items = [{"name": p.name, "type": "directory" if p.is_dir() else "file"} for p in sorted(directory.iterdir())]
+        return {"ok": True, "items": items[:200]}
+
+    async def _workspace_read(self, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            _map_computer_path(str(args.get("path", "")))
+        except ComputerPath as cp:
+            return await _on_computer("read", str(cp), **{})
+        path = self._safe_path(str(args.get("path", "")))
+        if not path.is_file():
+            raise ValueError("File not found")
+        if path.stat().st_size > 1_000_000:
+            raise ValueError("File exceeds the 1 MB read limit")
+        return {"ok": True, "path": str(path.relative_to(self.workspace)), "content": path.read_text(encoding="utf-8")}
+
+    async def _workspace_write(self, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            _map_computer_path(str(args.get("path", "")))
+        except ComputerPath as cp:
+            return await _on_computer("write", str(cp), **{"content": str(args.get("content", ""))})
+        path = self._safe_path(str(args.get("path", "")))
+        content = str(args.get("content", ""))
+        if not path.name:
+            raise ValueError("A file name is required")
+        if len(content.encode("utf-8")) > 1_000_000:
+            raise ValueError("File content exceeds the 1 MB write limit")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(content)
+        rel = path.relative_to(self.workspace).as_posix()
+        out = {"ok": True, "path": rel, "bytes_written": len(content.encode("utf-8"))}
+        host = _output_dir_on_computer()
+        if host and (rel == "outputs" or rel.startswith("outputs/")):
+            # Tell the agent where the file really is on the person's computer, not a container path.
+            out["path_on_computer"] = host.rstrip("/\\") + "/" + rel[len("outputs/"):]
+        return out
+
+    async def _document_write(self, args: dict[str, Any]) -> dict[str, Any]:
+        title = str(args.get("title") or "Document").strip()[:160]
+        body = str(args.get("markdown") or args.get("content") or "").strip()
+        if not body:
+            raise ValueError("markdown (the document body) is required")
+        body = _tidy_markdown(body)
+        text = body if body.lstrip().startswith("# ") else f"# {title}\n\n{body}"
+        stem = re.sub(r"[^A-Za-z0-9 _-]+", "", title).strip().replace(" ", "_")[:80] or "document"
+        raw = str(args.get("path") or "").strip()
+        if not raw:
+            raw = f"outputs/{stem}.md"
+        elif not re.search(r"\.[A-Za-z0-9]{1,5}$", raw):
+            raw = raw.rstrip("/\\") + f"/{stem}.md"
+        if args.get("overwrite"):
+            try:
+                existing = self._safe_path(raw)
+                if existing.is_file():
+                    existing.unlink()
+            except (ComputerPath, ValueError):
+                pass
+        result = await self._workspace_write({"path": raw, "content": text + "\n"})
+        if isinstance(result, dict) and result.get("ok") is not False:
+            result["document"] = {"title": title, "format": "markdown"}
+        return result
+
+    async def _ai_board_list_sources(self, args: dict[str, Any]) -> dict[str, Any]:
+        from sqlalchemy import select
+        with SessionLocal() as db:
+            rows = db.scalars(select(DataSource).where(DataSource.status == "active").order_by(DataSource.created_at.desc()).limit(100))
+            return {"ok": True, "sources": [{"id": str(item.id), "name": item.name, "kind": item.kind,
+                    "schema": item.schema_json or {}} for item in rows]}
+
+    async def _ai_board_create(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+        from agentoodle.apps.service import app_creation_service
+        prompt = str(args.get("prompt", "")).strip()
+        source_ids = [UUID(str(value)) for value in args.get("source_ids", [])]
+        if not prompt:
+            raise ValueError("prompt is required")
+        caller_agent_id = UUID(args["_caller_agent_id"]) if args.get("_caller_agent_id") else None
+        caller_task_id = UUID(args["_caller_task_id"]) if args.get("_caller_task_id") else None
+        with SessionLocal() as db:
+            app = await app_creation_service.create(
+                db, prompt=prompt, source_ids=source_ids,
+                created_by_agent_id=caller_agent_id, created_by_task_id=caller_task_id,
+            )
+            db.commit()
+            return {"ok": True, "app_id": str(app.id), "name": app.name,
+                    "widget_count": len((app.app_spec or {}).get("widgets", [])),
+                    "status": app.status, "storage": (app.app_spec or {}).get("storage", {}),
+                    "dashboard_url": f"/"}
+
+    async def _ai_board_update(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+        from sqlalchemy import select
+        from agentoodle.apps.generator import app_generator
+        app_id = UUID(str(args.get("app_id", "")))
+        prompt = str(args.get("prompt", "")).strip()
+        if not prompt:
+            raise ValueError("prompt is required")
+        with SessionLocal() as db:
+            app = db.get(GeneratedApp, app_id)
+            if not app:
+                raise ValueError("AI Board not found")
+            source_ids = [UUID(value) for value in (app.source_ids or [])]
+            sources = list(db.scalars(select(DataSource).where(DataSource.id.in_(source_ids), DataSource.status == "active"))) if source_ids else []
+            new_spec = await app_generator.update(prompt, app, sources)
+            new_spec["storage"] = (app.app_spec or {}).get("storage", {})
+            db.add(AppVersion(app_id=app.id, version=app.spec_version, prompt=app.prompt, app_spec=app.app_spec))
+            app.spec_version += 1
+            app.app_spec = new_spec
+            app.name = new_spec["title"]
+            app.description = new_spec["description"]
+            app.prompt = prompt
+            app.refresh_seconds = new_spec["refresh_seconds"]
+            app.status = "active"
+            db.commit()
+            return {"ok": True, "app_id": str(app.id), "name": app.name, "spec_version": app.spec_version}
+
+    async def _workspace_datasets_list(self, args: dict[str, Any]) -> dict[str, Any]:
+        from sqlalchemy import select
+        from agentoodle.models import DataSource
+        with SessionLocal() as db:
+            rows = list(db.scalars(select(DataSource).where(DataSource.kind == "workspace", DataSource.status == "active").order_by(DataSource.created_at.desc()).limit(100)))
+            return {"ok": True, "sources": [{"id": str(row.id), "name": row.name, "schema": row.schema_json or {}} for row in rows]}
+
+    async def _workspace_records_list(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+        from agentoodle.apps.workspace import workspace_manager
+        from agentoodle.models import DataSource
+        with SessionLocal() as db:
+            source = db.get(DataSource, UUID(str(args.get("source_id"))))
+            if not source or source.kind != "workspace" or source.status != "active":
+                raise ValueError("Approved active workspace dataset not found")
+            dataset = workspace_manager.get_dataset_for_source(db, source)
+            rows = workspace_manager.list_records(db, dataset, int(args.get("limit") or 200))
+            return {"ok": True, "source_id": str(source.id), "records": [{"id": str(row.id), **(row.data_json or {})} for row in rows]}
+
+    async def _workspace_record_upsert(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+        from sqlalchemy import func, select
+        from agentoodle.apps.workspace import workspace_manager
+        from agentoodle.models import DataSource, WorkspaceRecord
+        source_id = UUID(str(args.get("source_id")))
+        data = args.get("data")
+        if not isinstance(data, dict) or not data:
+            raise ValueError("data must be a non-empty JSON object")
+        with SessionLocal() as db:
+            source = db.get(DataSource, source_id)
+            if not source or source.kind != "workspace" or source.status != "active":
+                raise ValueError("Approved active workspace dataset not found")
+            dataset = workspace_manager.get_dataset_for_source(db, source)
+            cleaned = workspace_manager.validate_record(dataset, data)
+            match_field = str(args.get("match_field") or next((key for key in ("job_url", "external_id", "url", "email", "item") if key in cleaned), ""))
+            match_value = args.get("match_value")
+            if match_value is None and match_field:
+                match_value = cleaned.get(match_field)
+            record = None
+            if match_field and match_value is not None:
+                allowed_fields = {item["name"] for item in (dataset.schema_json or {}).get("columns", [])}
+                if match_field not in allowed_fields:
+                    raise ValueError(f"Unknown match field '{match_field}' for this workspace dataset")
+                # JSON path lookup is evaluated by PostgreSQL/SQLite, rather than scanning
+                # an arbitrary 5,000-row window in Python. This keeps deduplication correct
+                # for larger job trackers and imported workspaces.
+                record = db.scalar(select(WorkspaceRecord).where(
+                    WorkspaceRecord.dataset_id == dataset.id,
+                    WorkspaceRecord.status == "active",
+                    func.lower(WorkspaceRecord.data_json[match_field].as_string()) == str(match_value).casefold(),
+                ).order_by(WorkspaceRecord.updated_at.desc()).limit(1))
+            if record:
+                record.data_json = ({**(record.data_json or {}), **cleaned} if args.get("merge", True) else cleaned)
+                status = "updated"
+            else:
+                record = workspace_manager.add_record(db, dataset, cleaned)
+                status = "created"
+            db.flush()
+            from agentoodle.services.audit import record_audit
+            record_audit(db, f"workspace_record.agent_{status}", "workspace_record", str(record.id), {"dataset_id": str(dataset.id), "agent_tool": True})
+            db.commit()
+            return {"ok": True, "status": status, "record_id": str(record.id), "data": record.data_json}
+
+    async def _workspace_record_delete(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+        from agentoodle.models import DataSource, WorkspaceRecord
+        with SessionLocal() as db:
+            source = db.get(DataSource, UUID(str(args.get("source_id"))))
+            record = db.get(WorkspaceRecord, UUID(str(args.get("record_id"))))
+            if not source or source.kind != "workspace" or source.status != "active" or not record:
+                raise ValueError("Approved workspace dataset or record not found")
+            dataset_id = UUID(str((source.config_json or {}).get("dataset_id")))
+            if record.dataset_id != dataset_id:
+                raise ValueError("Record does not belong to the requested dataset")
+            db.delete(record)
+            from agentoodle.services.audit import record_audit
+            record_audit(db, "workspace_record.agent_deleted", "workspace_record", str(record.id), {"dataset_id": str(dataset_id), "agent_tool": True})
+            db.commit()
+            return {"ok": True, "record_id": str(args.get("record_id")), "status": "deleted"}
+
+    async def _app_record_list(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+        from agentoodle.apps.storage import app_storage_manager
+        with SessionLocal() as db:
+            app = db.get(GeneratedApp, UUID(str(args.get("app_id", ""))))
+            if not app:
+                raise ValueError("AI Board not found")
+            rows = app_storage_manager.list_records(db, app, int(args.get("limit") or 200))
+            return {"ok": True, "app_id": str(app.id), "records": rows, "count": len(rows)}
+
+    async def _app_record_upsert(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+        from sqlalchemy import select
+        from agentoodle.apps.storage import app_storage_manager
+        app_id = UUID(str(args.get("app_id", "")))
+        batch = args.get("records")
+        if isinstance(batch, list) and batch:
+            results = []
+            for item in batch[:100]:
+                if not isinstance(item, dict) or not item:
+                    continue
+                field = str(args.get("match_field") or "")
+                one = {"app_id": str(app_id), "data": item}
+                if field and item.get(field) not in (None, ""):
+                    one.update(match_field=field, match_value=item.get(field))
+                try:
+                    out = await self._app_record_upsert(one)
+                    results.append(out["status"])
+                except Exception as exc:  # one bad row must not lose the rest
+                    results.append(f"error: {str(exc)[:120]}")
+            return {"ok": any(r in {"created", "updated"} for r in results), "app_id": str(app_id),
+                    "created": results.count("created"), "updated": results.count("updated"),
+                    "errors": [r for r in results if r.startswith("error")][:5]}
+        data = args.get("data")
+        if not isinstance(data, dict) or not data:
+            raise ValueError("data must be a non-empty object (or pass records: [...])")
+        with SessionLocal() as db:
+            app = db.get(GeneratedApp, app_id)
+            if not app:
+                raise ValueError("AI Board not found")
+            match_field = str(args.get("match_field") or "")
+            match_value = args.get("match_value")
+            if match_field and match_value is not None:
+                rows = app_storage_manager.list_records(db, app, 500)
+                existing = next((row for row in rows if str(row.get(match_field, "")).casefold() == str(match_value).casefold()), None)
+                if existing:
+                    record = app_storage_manager.update_record(db, app, str(existing["id"]), data)
+                    status = "updated"
+                else:
+                    record = app_storage_manager.create_record(db, app, data)
+                    status = "created"
+            else:
+                record = app_storage_manager.create_record(db, app, data)
+                status = "created"
+            from agentoodle.services.audit import record_audit
+            record_audit(db, f"app.record_agent_{status}", "generated_app_record", str(record.get("id")), {"app_id": str(app.id), "agent_tool": True})
+            db.commit()
+            return {"ok": True, "status": status, "app_id": str(app.id), "record": record}
+
+    async def _app_record_delete(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+        from agentoodle.apps.storage import app_storage_manager
+        app_id = UUID(str(args.get("app_id", "")))
+        record_id = str(args.get("record_id", ""))
+        with SessionLocal() as db:
+            app = db.get(GeneratedApp, app_id)
+            if not app:
+                raise ValueError("AI Board not found")
+            app_storage_manager.delete_record(db, app, record_id)
+            from agentoodle.services.audit import record_audit
+            record_audit(db, "app.record_agent_deleted", "generated_app_record", record_id, {"app_id": str(app.id), "agent_tool": True})
+            db.commit()
+            return {"ok": True, "app_id": str(app.id), "record_id": record_id, "status": "deleted"}
+
+    async def _database_query(self, args: dict[str, Any]) -> dict[str, Any]:
+        sql = str(args.get("sql", "")).strip()
+        if not sql.lower().startswith("select ") or ";" in sql.rstrip(";"):
+            raise ValueError("Only a single SELECT statement is accepted")
+        if not self.settings.external_database_url:
+            raise ValueError("No external database is configured")
+        engine = create_engine(self.settings.external_database_url, pool_pre_ping=True)
+        try:
+            with engine.connect() as connection:
+                if connection.dialect.name == "postgresql":
+                    connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                rows = connection.execute(text(sql)).mappings().fetchmany(100)
+                return {"ok": True, "row_count": len(rows), "rows": [dict(row) for row in rows]}
+        finally:
+            engine.dispose()
+
+
+tool_gateway = ToolGateway()
+
+
+_HOST_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|/(?:Users|home|mnt/[a-z])/)")
+
+
+def _output_dir_on_computer() -> str:
+    import os
+    value = os.environ.get("AGENTOODLE_OUTPUT_DIR", "").strip()
+    return value.replace("\\", "/")
+
+
+def _map_computer_path(raw_path: str) -> str:
+    """A path on the person's computer must never be folded into the container workspace (bug #10a: 'C:/Users/...'
+    became /app/workspace/C:/Users/... and was reported as saved). Paths inside the outputs folder map to the mounted
+    outputs/ folder; any other computer path is refused with the tool to use instead."""
+    text = str(raw_path or "").strip().strip('"')
+    if not _HOST_PATH.match(text):
+        return text
+    norm = text.replace("\\", "/")
+    host = _output_dir_on_computer().rstrip("/")
+    if host and norm.lower().startswith(host.lower() + "/"):
+        return "outputs/" + norm[len(host) + 1:]
+    if host and norm.lower() == host.lower():
+        return "outputs"
+    raise ComputerPath(text)
+
+
+class ComputerPath(Exception):
+    """A path on the person's computer (outside the outputs folder): handled on the computer, never in Docker."""
+
+
+async def _on_computer(action: str, path: str, **extra: Any) -> dict[str, Any]:
+    """Run a file action at a path on the person's computer through the computer-files tool (desktop helper on the host)."""
+    name = "mcp__computer_files__files"
+    if name not in mcp_bridge.external_tools:
+        return {"ok": False, "error": f"{path} is on the person's computer, but the computer files tool is not connected "
+                "(start the desktop helper: scripts/desktop-host.ps1). Nothing was saved inside Docker."}
+    result = await mcp_bridge.call(name, {"action": action, "path": path, **extra})
+    if isinstance(result, dict):
+        result.setdefault("path_on_computer", path)
+    return result
+
+
+def _tidy_markdown(text: str) -> str:
+    """Small, safe clean-ups so a model's Markdown renders well: blank line before headings, lists and tables."""
+    lines, out = text.replace("\r\n", "\n").split("\n"), []
+    for i, line in enumerate(lines):
+        starts_block = bool(re.match(r"\s*(#{1,6} |[-*] |\d+\. |\|)", line))
+        prev = out[-1] if out else ""
+        prev_same = bool(re.match(r"\s*([-*] |\d+\. |\|)", prev)) and bool(re.match(r"\s*([-*] |\d+\. |\|)", line))
+        if starts_block and prev.strip() and not prev_same:
+            out.append("")
+        out.append(line.rstrip())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+_TEXT_ARGS = ("content", "markdown", "text", "body", "code", "message")
+
+
+def _fix_escaped_text(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Models often double-escape long text in tool arguments, so files were written as one line full of literal \\n.
+    When a text argument has no real line breaks but several escaped ones, unescape it (for every tool)."""
+    if not isinstance(arguments, dict):
+        return arguments
+    fixed = dict(arguments)
+    for key in _TEXT_ARGS:
+        value = fixed.get(key)
+        if isinstance(value, str) and "\n" not in value and value.count("\\n") >= 2:
+            fixed[key] = value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+    return fixed
+

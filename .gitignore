@@ -1,0 +1,26 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+workspace/*
+!workspace/.gitkeep
+.DS_Store
+
+# Isolated venv used by the Python analysis MCP server
+.python-sandbox/
+.venv-desktop-host/
+data/
+
+.playwright-mcp/
+*.bak
+.env.*
+!.env.example
+!.env.windows.example
+*.log

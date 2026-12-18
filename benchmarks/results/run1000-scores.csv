@@ -1,0 +1,5 @@
+id,category,score,failure_type,seconds,kind,status,job
+AGENT-0001,"Reasoning & Problem Solving",4,none,914,workflow,completed,d76f4466-f49d-477b-9444-40accc43972f
+AGENT-0002,"Reasoning & Problem Solving",3,incomplete,757,workflow,completed,c846a55f-4797-4e31-afcc-acfdc5176cc8
+AGENT-0003,"Reasoning & Problem Solving",3,none,2521,workflow,completed,e6a53850-7325-4444-b82b-10884a4992c5
+AGENT-0004,"Reasoning & Problem Solving",3,incomplete,720,workflow,completed,8b0fa220-1d6c-4e24-9d04-d7754d108a4c

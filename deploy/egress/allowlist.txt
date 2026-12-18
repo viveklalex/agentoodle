@@ -1,0 +1,8 @@
+# One domain per line (leading dot = include subdomains). Agent web traffic outside this list is refused.
+.github.com
+.githubusercontent.com
+.pypi.org
+.pythonhosted.org
+.wikipedia.org
+api.gdeltproject.org
+public.api.bsky.app

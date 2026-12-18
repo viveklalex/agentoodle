@@ -1,0 +1,283 @@
+# CONTEXT.md — Agentoodle: where things stand (read this first in a new session)
+
+Last updated: 2026-12-15 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
+
+> **Newest status is §11 at the bottom (2026-12-15): what changed, what was found, and the agreed to-do list in order.**
+> §§5–10 are history from 2026-12-09/10 and may be out of date.
+
+## 1. What Agentoodle is
+
+A **local-only universal AI agent platform**. One chat (the "Main Orchestrator") that either answers directly or plans and
+runs a **job**: a graph of agents with tools (files on the computer, web, browser, desktop control, Python, reminders,
+notifications, AI Boards = generated mini-apps). Everything runs on the person's machine with Ollama models. No hosted
+LLM APIs, no tenants (single user).
+
+**Goal right now:** score **91–100 ("production-ready candidate")** on the AI Agent Capability Benchmark
+(`benchmarks/`), tested through the real chat UI/API.
+
+## 2. The person's rules (non-negotiable)
+
+1. **No hard-coding, no patching per case.** "Just AI agent intelligence." Build generic primitives (planner, tools,
+   scheduler, decision model, critic, `tool_create`) and let the models compose them. Don't add regex/keyword special
+   paths for a feature. Reuse what exists before creating ("don't create, do with what we already have").
+2. **Memory:** each agent has its own private memory. The common memory (chat, profile, shared findings) belongs to the
+   orchestrator. Agents only get common memories the orchestrator hands them (relevant matches), or when the plan allows.
+   The knowledge layer, tools and approvals stay shared.
+3. **Outputs go to a normal folder on the computer**: `AGENTOODLE_OUTPUT_DIR` (this machine: `C:/Users/conne/Documents/Agentoodle`), never only inside Docker.
+4. **Reminders/to-dos** follow the person's 12-step workflow: understand → capability discovery → reuse/create tools →
+   store the task with an ID → reminder linked to the task ID → **the scheduler fires it without an LLM** → checks the
+   task status → notifies → updates the status → confirms → reusable.
+5. **Local models only.** Small model downloads (vision/speech/audio) are fine; **ask before GB-sized downloads**.
+6. **Test through the UI** (browser pane) so the person can watch; the unattended runner uses the same chat API.
+7. **Never approve in-app approvals on the person's behalf.** Risky actions wait for approval at run time.
+8. **Don't fix bugs mid-benchmark:** run every test, log bugs with root causes, then fix them all in one round (the
+   person said this on 2026-12-09).
+9. Secrets stay encrypted and are never shown; no personal info to external services; delete test screenshots of the
+   person's screen after checking.
+
+## 3. Architecture (short)
+
+| Piece | Where | Notes |
+|---|---|---|
+| API + UI | `src/agentoodle/main.py`, `api/routes/*`, `static/*` | FastAPI, served at http://localhost:8001 (pages: `#/home` chat, `#/executions`, `#/deliveries`, `#/schedules`, `#/approvals`, `#/memory`, …) |
+| Chat routing | `api/routes/chat.py`, `llm/decider.py` | decision model picks answer / job / board / analyze. Recalled memories from other chats go **only** to the answer writer, not to the decision |
+| Planner | `planning/prompt_planner.py`, `planning/service.py` | LLM writes a JSON plan (agents, tools, schedule) → validated → agents materialized (`agents/factory.py`, always `status="active"`) |
+| Executor | `orchestration/engine.py` | runs each agent's tool loop, then the **critic** (`orchestration/critic.py`) checks the answer against tool evidence, up to `CRITIC_ROUNDS` (2) retries |
+| Tools | `tools/gateway.py`, `integrations/mcp_bridge.py`, `mcp_servers/*` | MCP servers: `computer_files` (host files via desktop helper), `python` (sandbox in Docker), `filesystem` (workspace only), playwright, CUA desktop control, reminder, notify, capability_search/install, tool_create, AI Board tools |
+| Desktop helper | `desktop_host.py`, `scripts/desktop-host.ps1` | runs **on the host** at :8765 (not Docker). Restart it after changing `mcp_servers/local_files.py` |
+| Scheduler | `scheduler.py`, `scheduling/*` | cron + `@once`; `execution_mode="notify"` reminders fire via `scheduling/reminders.fire()` with no LLM |
+| Notifications | `api/routes/notifications.py`, `static/notifications.js` | bell + browser pop-ups |
+| Memory | `memory/manager.py`, `agents/fundamentals.py` | private agent memory, orchestrator common memory, profile, chat history (`conversation_text` = last 24 msgs × 700 chars) |
+| Capability catalog | `capabilities/registry.py`, `skills.py`, `installer.py` | 127 entries, Levels 1–4; `BASE_PY` preinstalled in the image (must match Dockerfile `ARG BASE_PY`) |
+
+**Models (Ollama on the host, http://localhost:11434):**
+- `qwen3:8b`: main model for agents, planner, decisions, answers and critic (`OLLAMA_MODEL` in `.env`).
+- `qwen2.5vl:3b`: vision; reads screenshots and images for the text models.
+- `laya` (421M decision model, `/v1/systemone`): installed but **parked**. Zero-shot it routed only 10–13/24 correctly; fine-tuning or calibration would be needed. The person said "use 8b for decisions, Laya later".
+- qwen3 "thinking" is off by default and on only where asked (`think=True`, e.g. the critic): `llm/ollama.py`.
+- Measured: qwen3:8b routed **24/24** test messages correctly (qwen2.5:3b about 14/24). Decisions take ~7 s; answer replies 20–70 s.
+
+## 4. Running it
+
+```powershell
+.\scripts\start.ps1                       # preferred: uses the Ollama on Windows if one answers, else the bundled one
+docker compose up -d                      # all services; the bundled ollama only with COMPOSE_PROFILES=bundled-ollama
+.\scripts\desktop-host.ps1                # host helper for computer files / desktop / browser (keep window open)
+```
+- One image `agentoodle-app:latest` is built by `api`; worker and scheduler reuse it (`pull_policy: never`).
+- `.env`: `CONTAINER_OLLAMA_URL=http://host.docker.internal:11434` makes the containers use the **host** Ollama (where qwen3:8b is).
+- Dockerfile: dependencies install from `pyproject.toml` in a cached layer, then `COPY src` + `pip install --no-deps .`
+  So code-only rebuilds need no network.
+- **When PyPI or the network is down:** `docker build -f Dockerfile.code-update -t agentoodle-app:latest .` puts the current
+  `src/` on top of the last full image. Then `docker compose up -d api worker scheduler`.
+- **Tests:** never against the real DB:
+  `env -u DATABASE_URL -u MCP_SERVERS_JSON PYTHONPATH=src <venv python> -m pytest -q tests` (last: **146 passed**).
+- **Patch scripts:** write them with the Write tool. Bash heredocs turn `\b` into a backspace (`fixbs.py` repairs that).
+
+## 5. What was done (high level, in order)
+
+1. Universal assistant: full computer control via the host helper, one tool per area with action-level approval, web research, capability catalog with base tools preinstalled, agent fundamentals (time, profile, memory, outputs folder).
+2. Outputs folder on the host (`AGENTOODLE_OUTPUT_DIR`), mounted into api and worker.
+3. Memory model (private agent memory + orchestrator-only common memory, relevance retrieval, `memory.shared_to_agent` events).
+4. Reminders & notifications: `reminder` and `notify` tools, `@once` schedules, notification feed and UI bell, reminders linked to to-do records and skipped when the record is done.
+5. Vision (files `view` → image → vision model) and audio (ffmpeg, faster-whisper, PANNs in the catalog and skills).
+6. Docker: a single shared image; README updated (outputs, benchmark, notifications, memory, images and audio, Docker).
+7. Benchmark fixtures (`benchmarks/make_fixtures.py` → `Documents/agentoodle-benchmark`), 61 cases (`benchmarks/cases.py`), scorer (`benchmarks/score.py`).
+8. Fixes found by the first benchmark attempt:
+   - decider definitions broadened (reasoning and maths are "answer");
+   - agents created `active` (all jobs used to fail);
+   - status-based chat message;
+   - recalled memories moved out of the decision;
+   - wider chat context for agents.
+9. **2026-12-09 evening, root-cause round from the person's failed chats:**
+   - **Critic/evaluator** (`orchestration/critic.py`): checks every agent answer against tool evidence. Claims without a tool, invented facts, partial/truncated data presented as complete, "I will now…" instead of doing, and blaming the person's file all get sent back to the agent with the problems found. Test: `tests/test_critic.py`.
+   - **Windows paths were folded into the Docker workspace**: the `filesystem` tool made `/app/workspace/C:/Users/...` and reported success. The gateway no longer rewrites host paths; the bridge refuses them and points to `computer_files`.
+   - **Inner failures reported as success**: the bridge now marks `{"ok": false}` / non-zero `exit_code` inside a tool result as a failure (`_inner_failure`). Test: `tests/test_tool_results_truthful.py`.
+   - The files `list` action reports true `folders_directly_inside` / `files_directly_inside` even when the 1000-entry list is truncated (Downloads: 124 folders, not "1000").
+   - `analyze_table` reads nested JSON. The `run_python` description says it can't see computer paths. A missing module returns a `how_to_fix` hint (capability_search → capability_install, the person approves).
+   - Workspace images (`screenshots/…`, `outputs/…`) now render in chat (`static/chat.js`, served by `/api/v1/deliveries/files`).
+   - One model per role is configurable: `DECISION_MODEL`, `PLAN_MODEL`, `CRITIC_MODEL`, `CRITIC_ROUNDS`, `OLLAMA_MODEL`.
+   - Verified through the UI: "Create a folder named vivek on my desktop" → `computer_files` mkdir → critic pass → `C:\Users\conne\Desktop\vivek` exists.
+
+## 6. Happening right now
+
+- **Unattended benchmark run** started 2026-12-09 ~23:15 IST in its own PowerShell window:
+  `python benchmarks/run_benchmark.py` (61 cases through the chat API, one at a time, waiting for each job; progress in
+  `benchmarks/results/run-state.json` and `run.log`; scores automatically at the end → `benchmarks/results/`).
+  - It **resumes** if restarted (same command). `--fresh` starts over; `--only ID…` reruns selected cases.
+  - Cases needing the person's approval: P3, C1, C4, F2, I3, S4 (rejecting is correct), E3, A1. Each waits up to 40 min.
+  - First it waits for the resume-analysis job the person started (3-agent plan).
+- **Bug log:** `benchmarks/results/bug-log.md`. Add every bug with its root cause; fix all of them after the run.
+
+## 7. Written but NOT deployed (deploy in the fix round)
+
+- **Reminder vs. work schedules** (bug #1 in the log). A "drink water every 5 minutes" request became a recurring **agent
+  job** (23 runs, GPU blocked) because `natural_language_scheduler.parse` overrode the planner. Fixes:
+  - The planner schema now has `schedule.kind` = `work` | `reminder` (+ `message`).
+  - `planning/service.py` turns `kind=reminder` into a notify reminder (no agents, no LLM at fire time).
+  - The text parser only repairs an invalid cron and no longer forces schedules.
+  - The full suite still passes with it (146). Still needed: its own test, and a check of the planner rules text.
+
+## 8. Next steps
+
+1. Let the benchmark finish. Read `benchmarks/results/` (scorecard JSON/markdown) and the run log.
+2. For each failed case, find the root cause from the job's events (`execution_events`: tool.started/completed, critic.*), add it to the bug log, and fix generically (no per-case code).
+3. Run the tests, rebuild (`docker compose build api` or `Dockerfile.code-update`), restart api/worker/scheduler, restart the desktop helper if `local_files.py` changed.
+4. Rerun failed cases (`run_benchmark.py --only …`). Repeat until 91+. Report the scorecard to the person only then.
+5. Later (agreed, not started): Laya decision model with calibration/fine-tuning; TTS playback in the UI; models page per role; job-graph engine and scaling plan (see the roadmap notes).
+
+## 9. Useful commands
+
+```bash
+# newest jobs and their tool calls / critic verdicts
+docker exec agentoodle-db psql -U agentoodle -d agentoodle -t -A -c "select created_at,status,left(prompt,70) from tasks order by created_at desc limit 10"
+docker exec agentoodle-db psql -U agentoodle -d agentoodle -t -A -c "select event_type,left(message,160) from execution_events where task_id='<id>' order by created_at"
+# models visible to the containers
+docker exec agentoodle-api python -c "import urllib.request,json;print([m['name'] for m in json.load(urllib.request.urlopen('http://host.docker.internal:11434/api/tags'))['models']])"
+```
+
+## 10. Paused 2026-12-10 ~20:30 IST: fix round in progress (resume here)
+
+Done in code (147 tests pass, NOT yet verified live through the UI):
+- #1 reminder kind: test added (tests/test_mvp_regressions.py).
+- #7/#9 search: Bing needed cc=US + results cookie (bots got junk pages); DuckDuckGo 202 now falls back to lite.duckduckgo.com. Live test returns real results.
+- Agent loop (orchestration/engine.py): a tool that fails twice gets a "switch tool or report" nudge and is dropped after 3 failures; when tool rounds run out, one final no-tools call writes an honest answer (no more "no final text response"). Partial jobs start the answer with "⚠ Partial result — …".
+- #8 researchers also get the Playwright navigate+snapshot tools; validators run after the agents they check.
+- #10 workspace tools: a path in the outputs folder goes to outputs/ (reports path_on_computer); ANY other computer path goes to the computer-files tool on the host (the person wants read/write anywhere on the PC, never in Docker). job_search filters by location strictly and falls back to web search.
+- Critic rules 7-8 (answer must contain the requested info; results must match conditions like location).
+- #6 decider knows the real approval policy; Ollama timeouts now say what happened. #6b (slow planning) NOT investigated yet.
+- #2 KaTeX bundled in static/vendor/katex (from npm katex 0.16.11); chat markdown renders maths.
+- #3 live answer: POST /chat takes request_id; GET /api/v1/chat/progress/{id} gives phase + streamed text (llm/progress.py, OllamaClient on_text).
+- #4 document_write tool; file cards in chat job cards + Deliveries; side-panel viewer (GET /api/v1/deliveries/view?path=).
+- #5 plugins/discovery.py: official MCP Registry + awesome-mcp-servers list (mcpservers.org itself blocks bots with 403; not bypassed), skills from sickn33/agentic-awesome-skills; routes /plugins/discover, /skills/discover, /skills/discover/import; capability_search adds online_mcp_servers; UI search cards in Discover and Skills.
+
+Next on resume:
+1. Check the background `docker compose build api && up -d`; restart the desktop helper (scripts/desktop-host.ps1).
+2. Verify the fixes live in the UI (maths, streaming, file cards, search job, computer path write).
+3. Audit the knowledge/memory layer live (shared vs private memory, recall in chat, memory.shared_to_agent events), then fix it.
+4. Investigate #6b slow planning.
+5. Build a runner for ai_agent_capability_benchmark_1000.json (fixtures in Documents/agentoodle-benchmark-1000, manifest.json maps question → folder; answer key is next to that folder). Go question by question: on a failure, fix it and rerun from that question. Log model-capability limits in benchmarks/results/model-limits.md for a later stronger model.
+
+## 11. Status 2026-12-15 (newest: start here)
+
+### 11.1 Current state
+- **Agentoodle is STOPPED.** The person asked on 2026-12-15 to stop it: `docker compose stop` ran with every profile on, and all 9 containers are stopped (nothing deleted; data kept). The desktop helper (:8765) was not answering either. Start again with `.\scripts\start.ps1`. Containers stay stopped across Docker restarts (`restart: unless-stopped`).
+- **Not a git repo.** Backups of edited files are in the scratchpad of the session that made them; there is no other rollback. Consider `git init` plus a first commit before the next round.
+- **Ask before rebuilding containers.** On 2026-12-14 the person said "Not yet" to a rebuild after the intelligence round (§11.2 A). It is not confirmed whether the image has been rebuilt with those changes since. Check `docker image inspect agentoodle-app:latest --format '{{.Created}}'` against the file dates in `src/` before assuming either way.
+- Tests: `PYTHONPATH=src python -m pytest -q -p no:cacheprovider tests` gave **190 passed** after the intelligence round. Don't pass `--timeout`: the SeleniumBase plugin refuses pytest-timeout.
+
+### 11.2 Done since §10
+**A. Intelligence round (2026-12-14).** Review question: "is the platform truly intelligent?" Answer: partly. Five of six fixes are implemented and unit-tested; the sixth, measurement, was skipped on purpose. None has been verified live on a real job.
+1. **Tools chosen by meaning, not keywords.**
+   - `tools/semantic.py` ranks the catalogue by embedding similarity for the planner.
+   - The planner's `judge_needs` returns NEEDS (web_forms, job_listings, own_local_data, save_output, apps…). The tool policies use NEEDS and fall back to word lists only when NEEDS is missing.
+   - Agents can ask for a missing tool mid-run with `request_tool` (`orchestration/tool_requests.py`). The owner approves it (HITL `hitl_tool`, `runtime_grant`). Limits: at most 3 requests per run, and never the same tool twice.
+2. **Re-plan on failure.**
+   - `orchestration/replanner.py` diagnoses the failure and writes a new approach before each retry (`node.replanned` event).
+   - Unverified answers are retried; if nothing passes, the best unverified answer is delivered and labelled.
+3. **Learning loop closed** (`overseer/learning.py`). Learned procedures have `status` (candidate, trusted or retired), `helped`/`hurt` counts and a `hinted` list. Trusted procedures get a boost in matching, and retired ones are no longer used. The new columns are added by `db._ensure_compat_columns`.
+4. **Honest uncertainty.**
+   - If the critic itself fails, the verdict is `unchecked` (not a pass), and the answer gets a "Not verified" note.
+   - The final answer is now chosen by graph position (`final_from_graph`), not by role names.
+   - The user profile is learned by the model (`agents/fundamentals.extract_profile`, run in the background after each chat). The regex profile learning was removed, except for explicit "remember …".
+5. **A model per role** (`llm/roles.py`): `DECISION_MODEL`, `PLAN_MODEL`, `CRITIC_MODEL`. A model that isn't installed falls back to `OLLAMA_MODEL`. Suggested: pull a small model such as qwen3:4b for decision and critic (not pulled; it is a download of several GB, so ask first).
+6. Measurement: **skipped** by the person's choice.
+- Tests: `tests/test_intelligence_loop.py`. Not done: desktop/work_graph procedures still have no trust tracking.
+
+**B. Bundled Ollama container is opt-in (2026-12-15).**
+- The containers use the Ollama on Windows (`CONTAINER_OLLAMA_URL=http://host.docker.internal:11434`). The bundled container had no models, but `docker compose up` started it anyway.
+- `docker-compose.yml`: `ollama` has `profiles: ["bundled-ollama"]`, and the api/worker `depends_on: ollama` entries are `required: false`.
+- `scripts/start.ps1` and `scripts/start.sh` check `127.0.0.1:11434`. If an Ollama answers, they use it. Otherwise they turn on the profile and pull the model into the container.
+- Updated: README, `.env.example`, `.env.windows.example`. Verified with `docker compose config` (with and without the profile); the start scripts were syntax-checked but not run.
+- The unused `agentoodle-ollama` container and the `ollama/ollama` image (8.6 GB) were removed. The empty volume `agentoodle_ollama_data` was kept.
+
+**C. Coding-agent history (earlier session, partly working).**
+- `cognition/histories.py` reads Claude Code, Codex, Cursor, Cline/Roo/Kilo, Antigravity and others into `cog_episodes`.
+- `cognition/cass.py` drives CASS, and `history_search` merges CASS hits with Agentoodle's own episodes.
+- Reported state: CASS search still timed out while its index was rebuilding, so results came from Agentoodle's own memory. The fallback's duplicates and snippets were fixed. Answering from history was **not re-verified**: the test job was cancelled.
+
+### 11.3 Findings 2026-12-15 (analysis only, nothing fixed yet)
+1. **Disk.** C: had about 17–18 GB free out of 476 GB.
+   - `%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx` is 24.4 GB, but Docker now holds only about 9 GB. Compacting it (Docker stopped) should free about 12–15 GB. It does **not** shrink by itself when images are deleted.
+   - Other candidates: 2 dangling Docker volumes (0.4 GB), uv cache 1.8 GB, part of %TEMP% (3.8 GB), Windows Update downloads 1.0 GB, Ubuntu WSL disk 8.9 GB (only if unused). `Downloads\cataloguing project` is 20.5 GB and belongs to the person: compress or move only if they say so.
+   - Keep: host Ollama models (8.4 GB) and ms-playwright (1.4 GB, used by browser tools).
+2. **"No permission" messages in Telegram.** The person thought every Overseer permission was on. There are four separate checks:
+   - **Overseer policy (v15):** autonomy `full`, but `send_message` is overridden to `APPROVAL`, so message sends wait for the owner. Class D actions (e.g. `grant_permission`) can never be enabled, by design.
+   - **Per-agent permissions** (deny by default): the **Main Orchestrator has no read permission on the `telegram_001` memory namespace**. Only "Telegram Connection Checker 1–4" have it. Each Telegram request created another duplicate checker agent (agent sprawl).
+   - **OPA fail-closed:** when OPA is unreachable, the Guardian denies everything (7 denials, last 2026-12-14 21:18).
+   - **Custom tools** (`custom__*`) need approval on every run. Unanswered requests time out and agents report "blocked".
+   - The old UniqueViolation on `memory_permissions` is already fixed in `ensure_memory_permission`.
+3. **"Doesn't know what I'm working on in Claude / Antigravity."**
+   - Claude Code: 8,822 episodes, all embedded, so the data is there. The suspected cause is routing: "what am I working on" questions may never call `history_search`. Not verified.
+   - Antigravity: only 61 episodes. The connector reads only `~/.gemini/antigravity/brain/*/{implementation_plan,task,walkthrough}.md`. The real chats are **141 SQLite files in `~/.gemini/antigravity/conversations/*.db`** (plus `conversation_summaries.db`), and nothing reads them. Some older ones are `.pb` (18).
+   - About 3,200 episodes (agent, workspace, overseer…) are not yet embedded.
+   - CASS: index rebuild/timeouts (see §11.2 C).
+4. **"Can't analyse files."** Agents can already read host files: `workspace_read`/`workspace_list` with a computer path go to the host helper. Instead they made a `custom__file_analyzer` tool and guessed folders ("logs", "workspace", "/path/to/logs"). Every run needed approval and then timed out or was rejected (approval_requests 2026-12-14). Still to check: PDF/DOCX/XLSX reading (`workspace_read` is UTF-8 text only, up to 1 MB).
+5. **The scheduler and guardian containers have `OLLAMA_BASE_URL=http://localhost:11434`**, which inside a container is the container itself. It only matters if they call the model; check `ollama_resolve` / compose for those services.
+6. **Web search:** Bing and DuckDuckGo keep blocking the agents. SearXNG is already supported in code (`web/service.py`, `searxng_url` setting); it just needs to run.
+
+### 11.4 Agreed to-do list (in this order; each with tests; ask before any rebuild, and verify live through the UI)
+1. **Free disk space.** Compact `docker_data.vhdx` with Docker stopped (the person had not said yes yet on 2026-12-15). Remove dangling volumes and caches. Ask about Ubuntu WSL and the person's own folders.
+2. **Permissions made understandable:**
+   - one permissions page showing all four checks (Overseer policy, agent grants, OPA status, custom-tool approvals);
+   - the Main Orchestrator gets read access to every connected integration namespace;
+   - every "blocked" message names the check that blocked it and where to change it;
+   - OPA being down is shown as an outage, not as "you have no permission".
+3. **Reuse agents instead of duplicating them.** Before creating an agent, look for an existing one that fits (by meaning, not by name). If it lacks a tool, reuse it and `request_tool` the gap. New agents are still created when nothing fits (the person asked about this and agreed).
+4. **Files and history:**
+   - Steer agents to the built-in file tools and to real project folders (known from history workspaces), and discourage `tool_create` when a built-in tool fits.
+   - Add document reading (PDF/DOCX/XLSX) if it's missing.
+   - Add an Antigravity reader for the `conversations/*.db` SQLite files. The schema has to be inspected first.
+   - Make "what am I working on" style questions reach `history_search`.
+   - Embed the backlog.
+5. **CASS:** run the index in the background on the host (desktop helper), with a long timeout for the first build and lexical mode until the semantic index is ready. Then re-verify answering from history with a fresh job.
+6. **The five improvement items:**
+   1. **Local web search:** run SearXNG in Docker (image of about 200 MB, so ask first) and set `searxng_url`. Agents stop depending on Bing and DuckDuckGo.
+   2. **Re-plan instead of failing** when a job's assigned agents are deleted or inactive. Today `engine.py` raises `WorkflowCancelled("Agent … was stopped or deleted")`; it should re-plan with the agents that exist.
+   3. **Learn faster:**
+      - merge task kinds that mean the same thing;
+      - make one lesson store instead of several (OverseerProcedure, `cog_skills`, work memory, desktop/work_graph procedures);
+      - save successful re-plans and failure causes as lessons;
+      - trust a lesson once it has worked twice and never failed.
+   4. **Better first answers:** give agents the critic's checklist *before* they answer, not only afterwards.
+   5. **Steadier desktop control:** verify each typing step as it happens, and learn each app's working steps as lessons, never as per-app code.
+7. Later, offered but not accepted: a unified "agent history" connector (CASS plus `antigravity-history` from PyPI for older Antigravity data). It would be read-only, strip secrets, use one approved tool, need Overseer consent per source, and treat content as data.
+
+### 11.5 Reminders for whoever continues
+- The person's rules in §2 still hold: no per-question/app hard-coding, local only, never approve approvals on the person's behalf, ask before GB downloads, test through the UI.
+- The person types fast with typos. Confirm the intent of risky or destructive steps, and do analysis first when they say "analyse first, don't fix".
+- Useful DB tables for this work: `guardian_verdicts`, `overseer_proposals`, `overseer_policies` (latest version), `memory_permissions`, `approval_requests`, `cog_episodes` (`source` = `history:<agent>`), `cog_cursors`, `tasks`.
+
+## 12. New direction 2026-12-18 (owner's request; plan only, nothing built yet)
+
+The §11.4 list still stands. On top of it, the owner asked for six big changes. Proposed order (each phase: tests, ask before rebuild/downloads, verify live in the UI):
+
+### Phase A. llama.cpp inference + request scheduler (replaces Ollama as default; Ollama stays as fallback)
+- `llm/` gets a backend switch `LLM_BACKEND=llamacpp|ollama`. llama.cpp's server speaks the OpenAI API (`/v1/chat/completions`), so one `OpenAICompatClient` covers it. 24 call sites build `OllamaClient(` directly: route them all through one factory first.
+- **Admission scheduler** in-process (asyncio): 4 active, 50 waiting, 3 priorities (interactive > agent task > background) with aging so low never starves, 120 s timeout, HTTP 429 / backpressure on overflow. One model loaded once; the scheduler holds requests, it never starts processes.
+- Starting server values (benchmark, not final): Qwen3-8B Q4_K_M GGUF, `-ngl 8 -np 4 -c 8192 -b 512 -ub 128 --no-kv-offload` (continuous batching is on by default in current builds; check `llama-server --help` for the exact flags, e.g. the suggested `--kv-unified-per-slot` may not exist).
+- Run on the host as a hidden logon task, like the desktop helper. Needs: CUDA llama.cpp build (~200 MB) + GGUF (~5 GB): **ask before downloading**. Vision (qwen2.5vl / PaddleOCR-VL) stays as is.
+- Benchmark script: slots 1/2/4/6 × ngl 4/8/12/16 → tokens/s total and per request, TTFT, p50/p95, RAM/VRAM peak, failures, queue wait. Then 10/20/50 simulated agents.
+
+### Phase B. One Permissions & Approvals centre (replaces the scattered pages; absorbs §11.4 item 2)
+- One model: **grant = (subject agent/job, resource, actions, scope, expiry, granted_by)**. Resources: tools, integrations, memory namespaces, and **file/folder access rules** (allow/deny paths, read vs write) from the Local Files plugin.
+- **Delegation:** a parent agent can pass to a child only a subset of what it holds (never more). Revoking a parent's grant revokes all children's grants at once (cascade). Owner can stop/revoke anything live.
+- Audit view: "what is each agent accessing right now" (live tool calls + files touched).
+- One page in the UI for policy, grants, pending approvals, OPA status, history. Old approval/permission pages are removed.
+
+### Phase C. Jobs instead of workflows
+- Rename and unify: a **Job** = a graph of agents. Kinds: one-off, scheduled, 24/7 continuous, and triggered (depends on other jobs finishing / events). Jobs can share agents and pass outputs to each other.
+- Patterns as graph primitives the planner composes (not hard-coded per case): sequential, fan-out, fan-in, parallel, hierarchical (manager → sub-agents, nested jobs), reflection, evaluator-optimizer, router, planner-executor, generator-critic, human-in-the-loop, loop-until-condition.
+- Any agent (Orchestrator, Overseer, or a manager agent) can create sub-jobs within its own permissions (Phase B delegation). Limits: depth, agent count, budget, time.
+- Agent groups ("societies"): named, persistent teams (explore / research / act) that jobs can assign work to.
+
+### Phase D. Platform boundaries and ethics
+- A constitution check (`OWNER_CONSTITUTION.md` + Guardian/OPA) before every job and action: banned = unethical, illegal, harmful, deceptive. Not overridable by agents.
+- Overseer and parent/orchestrator agents have the power to pause, stop, or kill misbehaving children, revoke their grants, and quarantine them.
+- Investigate why an agent was "exploring Docker" last time (check `execution_events` / Overseer decisions) and add a boundary so agents stay inside the resources granted.
+
+### Phase E. UI rewrite
+- New navigation around: Chat, Jobs (graph view, live), Agents & Groups, Permissions, Deliveries, Overseer, Settings. Fix confusing pages found along the way.
+
+### Phase F. CUA (desktop control) optimisation
+- Covers §11.4 item 6.5: verify each step as it happens, fewer screenshots (UIA tree first, vision only when needed), lessons per app as learned data, and one desktop lease shared fairly through the Phase A scheduler.

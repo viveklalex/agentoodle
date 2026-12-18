@@ -1,0 +1,458 @@
+"""Desktop host helper: lets a Docker install of Agentoodle use the CUA Driver on the real desktop.
+
+Containers have no screen, so the CUA Driver must run on the host, in the logged-in desktop session. Start this helper
+there (``scripts/desktop-host.ps1`` on Windows, ``scripts/desktop-host.sh`` on macOS/Linux). It:
+
+* installs the CUA Driver on the host when the CUA switch in MCP & tools is turned on (CUA's official installer),
+* serves the driver's MCP tools over streamable HTTP at ``/mcp`` (one ``cua-driver mcp`` process, started on demand),
+* serves Agentoodle's Terminal Execution tools at ``/terminal/mcp``, so commands run on this computer (its shells, git,
+  package managers, files) and not inside a container, in the project's ``workspace`` folder (the one the containers mount),
+* reports status at ``/status``.
+
+Every request needs ``Authorization: Bearer <DESKTOP_HOST_TOKEN>``; the containers get the same token from ``.env``.
+Needs only ``mcp``, ``starlette`` and ``uvicorn`` (no database).
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import sys
+import hmac
+import json
+import os
+import platform
+from pathlib import Path
+from typing import Any
+
+import anyio
+from mcp import ClientSession, StdioServerParameters, types
+from mcp.client.stdio import stdio_client
+from mcp.server.lowlevel import Server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
+
+from agentoodle.cua_setup import DOCS, INSTALL_SOURCES, SYSTEM, InstallJob, desktop_session, locate_driver
+
+DATA = Path(os.environ.get("DESKTOP_HOST_DATA") or Path.home() / ".agentoodle-desktop-host")
+WORKSPACE = Path(os.environ.get("DESKTOP_HOST_WORKSPACE") or Path(__file__).resolve().parents[2] / "workspace")
+job = InstallJob(DATA / "cua-install.log")
+
+
+class Upstream:
+    """One long-lived ``cua-driver mcp`` session, opened on first use and reopened after it dies."""
+
+    def __init__(self, params) -> None:
+        self.params = params  # () -> StdioServerParameters; raises RuntimeError when the server can't be started
+        self.session: ClientSession | None = None
+        self.error: str | None = None
+        self.want = anyio.Event()
+        self.ready = anyio.Event()
+        self.closed = anyio.Event()
+        self.lock = anyio.Lock()
+
+    async def run(self) -> None:
+        while True:
+            await self.want.wait()
+            try:
+                async with stdio_client(self.params()) as (read, write):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        self.session, self.error = session, None
+                        self.ready.set()
+                        await self.closed.wait()
+            except Exception as exc:  # noqa: BLE001 — reported to the caller and in /status
+                self.error = f"{type(exc).__name__}: {exc}"[:800]
+            finally:
+                self.session = None
+                self.want, self.closed = anyio.Event(), anyio.Event()
+                self.ready.set()
+
+    async def get(self) -> ClientSession:
+        async with self.lock:
+            if self.session is None:
+                self.ready = anyio.Event()
+                self.want.set()
+                await self.ready.wait()
+            if self.session is None:
+                raise RuntimeError(self.error or "the MCP server could not start")
+            return self.session
+
+    def reset(self) -> None:
+        self.closed.set()
+
+
+def cua_params() -> StdioServerParameters:
+    driver = locate_driver()
+    if not driver:
+        raise RuntimeError("cua-driver is not installed on this computer: switch CUA on in MCP & tools to install it")
+    return StdioServerParameters(command=driver, args=["mcp"], env=dict(os.environ))
+
+
+def terminal_params() -> StdioServerParameters:
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    return StdioServerParameters(command=sys.executable, args=[
+        "-m", "agentoodle.mcp_servers.terminal", "--workspace", str(WORKSPACE),
+        "--max-seconds", os.environ.get("TERMINAL_MAX_SECONDS", "600")], env=dict(os.environ))
+
+
+def make_proxy(name: str, upstream: Upstream) -> Server:
+    server = Server(name)
+
+    @server.list_tools()
+    async def list_tools() -> list[types.Tool]:
+        return (await (await upstream.get()).list_tools()).tools
+
+    @server.call_tool(validate_input=False)
+    async def call_tool(tool: str, arguments: dict[str, Any]) -> Any:
+        session = await upstream.get()
+        try:
+            result = await session.call_tool(tool, arguments or {})
+        except Exception:
+            upstream.reset()  # the server process went away: start a fresh one next time
+            raise
+        if result.isError:
+            text = " ".join(c.text for c in result.content if isinstance(c, types.TextContent))
+            raise RuntimeError(text or f"{tool} failed")
+        if result.structuredContent is not None:
+            return result.content, result.structuredContent
+        return result.content
+
+    return server
+
+
+FILES_CONFIG = DATA / "computer_files.json"
+
+
+def files_params() -> StdioServerParameters:
+    return StdioServerParameters(command=sys.executable, args=[
+        "-m", "agentoodle.mcp_servers.local_files", "--config", str(FILES_CONFIG)], env=dict(os.environ))
+
+
+def browser_params() -> StdioServerParameters:
+    """Playwright MCP on this computer, driving the installed Chrome (or Edge) with a separate temporary profile."""
+    import shutil
+
+    npx = shutil.which("npx")
+    if not npx:
+        raise RuntimeError("Node.js (npx) is not installed on this computer: install Node.js LTS from nodejs.org for the web browser tools")
+    channel = os.environ.get("DESKTOP_HOST_BROWSER") or ("msedge" if SYSTEM == "Windows" and not _has_chrome() else "chrome")
+    args = ["-y", "@playwright/mcp@latest", "--isolated", "--browser", channel]
+    if os.environ.get("DESKTOP_HOST_BROWSER_HEADLESS", "true").lower() != "false":
+        args.append("--headless")
+    if SYSTEM == "Windows":
+        return StdioServerParameters(command="cmd", args=["/c", "npx", *args], env=dict(os.environ))
+    return StdioServerParameters(command=npx, args=args, env=dict(os.environ))
+
+
+def _has_chrome() -> bool:
+    local = os.environ.get("LOCALAPPDATA", "")
+    return any(Path(p).is_file() for p in (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                                           r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                                           os.path.join(local, r"Google\Chrome\Application\chrome.exe")))
+
+
+upstream = Upstream(cua_params)
+SERVICES = {"terminal": Upstream(terminal_params), "files": Upstream(files_params), "browser": Upstream(browser_params)}
+terminal_upstream = SERVICES["terminal"]
+
+
+def status() -> dict[str, Any]:
+    driver = locate_driver()
+    has_desktop, note = desktop_session()
+    return {
+        "os": SYSTEM, "host": platform.node(), "home": str(Path.home()), "desktop_session": has_desktop, "desktop_note": note,
+        "cua": {"installed": bool(driver), "path": driver, "running": upstream.session is not None, "error": upstream.error,
+                "install_command": INSTALL_SOURCES.get(SYSTEM), "docs": DOCS, "needs_permissions": SYSTEM == "Darwin"},
+        "services": {name: {"running": up.session is not None, "error": up.error} for name, up in SERVICES.items()},
+        "terminal": {"workspace": str(WORKSPACE), "running": terminal_upstream.session is not None, "error": terminal_upstream.error},
+        "installer": {"state": job.state, "started_at": job.started_at, "finished_at": job.finished_at,
+                      "exit_code": job.exit_code, "error": job.error, "log": job.tail()},
+    }
+
+
+def build_app(token: str) -> Starlette:
+    manager = StreamableHTTPSessionManager(app=make_proxy("cua-desktop-host", upstream), stateless=True, json_response=True)
+    managers = {name: StreamableHTTPSessionManager(app=make_proxy(f"{name}-desktop-host", up), stateless=True, json_response=True)
+                for name, up in SERVICES.items()}
+
+    def authorized(scope_headers: list[tuple[bytes, bytes]]) -> bool:
+        given = dict(scope_headers).get(b"authorization", b"").decode()
+        return hmac.compare_digest(given, f"Bearer {token}")
+
+    def guarded_asgi(mgr):
+        async def app(scope, receive, send):
+            if not authorized(scope.get("headers", [])):
+                await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
+                return
+            await mgr.handle_request(scope, receive, send)
+        return app
+
+    async def get_status(request: Request):
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return JSONResponse(status())
+
+    async def install(request: Request):
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if locate_driver():
+            return JSONResponse(status())
+        try:
+            job.start()
+        except (RuntimeError, ValueError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        return JSONResponse(status(), status_code=202)
+
+    async def stop(request: Request):
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        upstream.reset()
+        return JSONResponse(status())
+
+    async def files_config(request: Request):
+        """GET: the computer-files scope. PUT: replace it (Agentoodle pushes it when you change it in MCP & tools)."""
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if request.method == "PUT":
+            data = await request.json()
+            DATA.mkdir(parents=True, exist_ok=True)
+            FILES_CONFIG.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        try:
+            current = json.loads(FILES_CONFIG.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            current = {"mode": "computer", "write": True, "folders": []}
+        folders = [{**f, "exists": Path(os.path.expandvars(os.path.expanduser(str(f.get("path", ""))))).is_dir()}
+                   for f in current.get("folders", [])]
+        return JSONResponse({**current, "folders": folders, "home": str(Path.home())})
+
+    from agentoodle.capabilities import installer as cap_installer
+
+    cap_jobs = cap_installer.Installs(DATA / "capability-installs")
+
+    async def caps_status(request: Request):
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        status = await anyio.to_thread.run_sync(lambda: cap_installer.detect(cap_installer.computer_entries(), where="computer"))
+        return JSONResponse({"os": SYSTEM, "status": status})
+
+    async def caps_install(request: Request):
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        cap_id = request.path_params["cap_id"]
+        if request.method == "GET":
+            return JSONResponse(cap_jobs.status(cap_id) or {"id": cap_id, "state": "idle"})
+        try:
+            return JSONResponse(cap_jobs.start(cap_id), status_code=202)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+
+    async def caps_install_many(request: Request):
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        ids = [i for i in (await request.json()).get("ids", []) if i in cap_installer.BY_ID]
+        return JSONResponse({"results": cap_installer.start_many(cap_jobs, ids)}, status_code=202)
+
+    async def history(request: Request):
+        """Coding-agent histories and CASS live in the person's home folder, which containers cannot see: the helper
+        reads them (read-only) for Agentoodle. Cursors stay in Agentoodle's database; the helper keeps no state."""
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agentoodle.cognition import cass, histories
+
+        op = request.path_params["op"]
+        body = await request.json() if request.method == "POST" else {}
+        try:
+            if op == "discover":
+                return JSONResponse({"agents": histories.discover()})
+            if op == "sources":
+                c = histories.CONNECTORS[str(body.get("agent"))]
+                return JSONResponse({"sources": await anyio.to_thread.run_sync(histories.source_meta, c)})
+            if op == "read":
+                c = histories.CONNECTORS[str(body.get("agent"))]
+                path = Path(str(body.get("path")))
+                if path not in set(await anyio.to_thread.run_sync(c.sources)):
+                    return JSONResponse({"error": "not a history source"}, status_code=403)   # no arbitrary reads
+                convs, state = await anyio.to_thread.run_sync(c.read, path, dict(body.get("state") or {}))
+                return JSONResponse({"conversations": [histories.to_json(x) for x in convs], "state": state,
+                                     "changed": histories._changed(path, dict(body.get("state") or {}))})
+            if op == "cass_health":
+                return JSONResponse(await anyio.to_thread.run_sync(cass.health))
+            if op == "cass_info":
+                caps = await anyio.to_thread.run_sync(lambda: cass._run("capabilities", [], timeout=20))
+                stats = await anyio.to_thread.run_sync(lambda: cass._run("stats", [], timeout=30))
+                return JSONResponse({"capabilities": {"connectors": (caps or {}).get("connectors")}, "stats": stats})
+            if op == "cass_index":
+                from agentoodle.cognition.sources import start_index_thread
+
+                return JSONResponse(start_index_thread())
+            if op == "cass_search":
+                hits = await anyio.to_thread.run_sync(lambda: cass.search(
+                    str(body.get("query") or ""), limit=int(body.get("limit") or 10), agent=body.get("agent"),
+                    workspace=body.get("workspace"), days=body.get("days"), agents=body.get("agents")))
+                return JSONResponse({"hits": hits})
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"error": str(exc)[:300]}, status_code=500)
+        return JSONResponse({"error": "unknown"}, status_code=404)
+
+    def _in_scope(path: str) -> bool:
+        """Folders the computer-files tool may read (MCP & tools scope) are the folders Agentoodle may study."""
+        from agentoodle.mcp_servers.local_files import load_folders
+
+        p = os.path.normcase(os.path.abspath(path))
+        return any(p == os.path.normcase(os.path.abspath(f["path"])) or
+                   p.startswith(os.path.normcase(os.path.abspath(f["path"])).rstrip("\\/") + os.sep)
+                   for f in load_folders(FILES_CONFIG))
+
+    async def folders(request: Request):
+        """Read-only understanding of the person's folders for Agentoodle in a container: walk, hash and describe
+        changed files, git state, which folders exist. Nothing is written; the database stays in Agentoodle."""
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agentoodle.cognition import fsscan
+
+        op = request.path_params["op"]
+        body = await request.json() if request.method == "POST" else {}
+        try:
+            if op == "dirs":
+                paths = [str(x) for x in body.get("paths") or [] if _in_scope(str(x))]
+                return JSONResponse({"dirs": await anyio.to_thread.run_sync(fsscan.usable_dirs, paths)})
+            root = str(body.get("root") or "")
+            if not root or not _in_scope(root):
+                return JSONResponse({"error": "outside the computer-files scope set in MCP & tools"}, status_code=403)
+            if op == "scan":
+                res = await anyio.to_thread.run_sync(lambda: fsscan.plan(
+                    root, dict(body.get("known") or {}), int(body.get("max_index") or 300), float(body.get("budget") or 20)))
+                return JSONResponse(res)
+            if op == "git":
+                return JSONResponse({"repos": await anyio.to_thread.run_sync(fsscan.git_info, root, int(body.get("limit") or 20))})
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"error": str(exc)[:300]}, status_code=500)
+        return JSONResponse({"error": "unknown"}, status_code=404)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        try:
+            from agentoodle.cognition.cass_install import ensure_background
+
+            ensure_background()               # CASS install + first index on the host, in the background
+        except Exception:  # noqa: BLE001
+            pass
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(upstream.run)
+            for up in SERVICES.values():
+                tg.start_soon(up.run)
+            async with contextlib.AsyncExitStack() as stack:
+                await stack.enter_async_context(manager.run())
+                for mgr in managers.values():
+                    await stack.enter_async_context(mgr.run())
+                yield
+            tg.cancel_scope.cancel()
+
+    return Starlette(routes=[Route("/status", get_status), Route("/cua/install", install, methods=["POST"]),
+                             Route("/cua/stop", stop, methods=["POST"]),
+                             Route("/files/config", files_config, methods=["GET", "PUT"]),
+                             Route("/history/{op}", history, methods=["GET", "POST"]),
+                             Route("/fs/{op}", folders, methods=["POST"]),
+                             Route("/capabilities/status", caps_status),
+                             Route("/capabilities/install-many", caps_install_many, methods=["POST"]),
+                             Route("/capabilities/install/{cap_id}", caps_install, methods=["GET", "POST"]),
+                             *[Mount(f"/{name}/mcp", app=guarded_asgi(mgr)) for name, mgr in managers.items()],
+                             Mount("/mcp", app=guarded_asgi(manager))],
+                     lifespan=lifespan)
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _env_value(key: str) -> str:
+    """From the environment, else from the project's .env (so the helper can start on its own, with no script)."""
+    if os.environ.get(key, "").strip():
+        return os.environ[key].strip()
+    env = PROJECT_ROOT / ".env"
+    if env.is_file():
+        for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+            k, sep, v = line.partition("=")
+            if sep and k.strip() == key:
+                return v.strip().strip('"').strip("'")
+    return ""
+
+
+def _port_in_use(port: int) -> bool:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+TASK_NAME = "Agentoodle Desktop Host"
+
+
+def autostart(action: str) -> str:
+    """The platform runs its own helper: a per-user Windows logon task starts it with no window (pythonw) and checks
+    every 5 minutes, starting it again if it stopped (a second copy exits at once: see _port_in_use)."""
+    import subprocess
+    if platform.system() != "Windows":
+        return "Autostart is set up by the platform on Windows only."
+    ps = lambda cmd: subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],  # noqa: E731
+                                    capture_output=True, text=True)
+    if action == "status":
+        r = ps(f"(Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue).State")
+        return f"{TASK_NAME}: {r.stdout.strip() or 'not installed'}"
+    if action == "remove":
+        ps(f"Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue")
+        return f"{TASK_NAME}: removed"
+    exe = Path(sys.executable)
+    pyw = exe.with_name("pythonw.exe") if exe.with_name("pythonw.exe").exists() else exe
+    src = PROJECT_ROOT / "src"
+    q = lambda v: str(v).replace("'", "''")  # noqa: E731
+    cmd = (
+        f"$a = New-ScheduledTaskAction -Execute '{q(pyw)}' -Argument '-m agentoodle.desktop_host' -WorkingDirectory '{q(src)}';"
+        f"$t1 = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME;"
+        f"$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5);"
+        f"$s = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable "
+        f"-MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1);"
+        f"$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited;"
+        f"$task = New-ScheduledTask -Action $a -Trigger @($t1,$t2) -Settings $s -Principal $p "
+        f"-Description 'Agentoodle desktop host helper: lets the Agentoodle containers use this desktop (CUA, files, browser, terminal).';"
+        f"Register-ScheduledTask -TaskName '{TASK_NAME}' -InputObject $task -Force | Out-Null;"
+        f"Start-ScheduledTask -TaskName '{TASK_NAME}'"
+    )
+    r = ps(cmd)
+    if r.returncode:
+        return f"{TASK_NAME}: install failed: {(r.stderr or r.stdout).strip()[:500]}"
+    return f"{TASK_NAME}: installed and started (hidden; at logon and checked every 5 minutes)"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--host", default=os.environ.get("DESKTOP_HOST_BIND", "0.0.0.0"))
+    parser.add_argument("--port", type=int, default=int(_env_value("DESKTOP_HOST_PORT") or "8765"))
+    parser.add_argument("--autostart", choices=["install", "remove", "status"],
+                        help="Windows: run this helper hidden at logon and restart it if it stops (current user, no admin)")
+    args = parser.parse_args()
+    if args.autostart:
+        print(autostart(args.autostart))
+        return
+    DATA.mkdir(parents=True, exist_ok=True)
+    if sys.stdout is None or sys.stderr is None:
+        # Started without a window (pythonw, by the Windows logon task): write output to a log file instead.
+        log = open(DATA / "desktop-host.log", "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+        sys.stdout = sys.stdout or log
+        sys.stderr = sys.stderr or log
+    if _port_in_use(args.port):
+        print(f"Desktop host already running on port {args.port}; not starting a second copy.")
+        return
+    token = _env_value("DESKTOP_HOST_TOKEN")
+    if len(token) < 16:
+        raise SystemExit("Set DESKTOP_HOST_TOKEN (16+ characters, the same value as in Agentoodle's .env) before starting.")
+    import uvicorn
+
+    print(f"Agentoodle desktop host on {args.host}:{args.port} ({SYSTEM}); CUA Driver: {locate_driver() or 'not installed yet'}")
+    uvicorn.run(build_app(token), host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

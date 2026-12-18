@@ -1,0 +1,364 @@
+"""Overseer chat: the owner talks to the Overseer (Chat page → agent selector → Overseer).
+
+Selecting the Overseer changes only the DESTINATION. Nothing typed here is approval evidence: approvals only happen
+through the signed approval card (owner session + button). This module therefore never executes class C actions;
+investigations it starts use read-only / internal steps through the normal Guardian path."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import threading
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from agentoodle.models import Task
+from agentoodle.overseer.detectors import Finding
+from agentoodle.overseer.models import AgentTrust, OverseerDecision, OverseerEvent, OverseerMessage, OverseerProposal
+
+SYSTEM = """You are the Overseer, speaking with the owner. Answer from the RECORDS below only; if they don't contain
+the answer, say so. Be concise and concrete (ids, times, counts). You cannot approve or send anything from chat:
+external actions need the owner to press the approval card. Do not claim actions you did not take.
+OWNER CONTEXT lines are the owner's memory, each tagged [domain/type]. Attribute every fact to its SUBJECT exactly as
+written: "Priya prefers X" is Priya's preference, never the owner's; only statements about "the owner" describe the owner.
+When two owner facts conflict, the newer one wins (superseded facts are not shown).
+For conclusions and forecasts say how sure you are (a percentage) and correct it by MY CALIBRATION when that says I am
+over- or underconfident. If MY SELF-CHECK lists a contradiction or an open "is this still true?" question that bears on
+the answer, mention it instead of picking a side."""
+
+
+WHY_INTENT = re.compile(r"^\s*(why (do|did|would) you (think|say|believe|conclude|assume)|how do you know|where did you (get|learn|hear)|"
+                        r"what makes you (think|say)|why (is|was) that)\b", re.I)
+
+
+async def _why_reply(db: Session, text: str, thread: str) -> str:
+    """Find the piece of knowledge the owner is asking about (quoted, else my last answer) and explain it."""
+    from agentoodle.overseer import explain
+    from agentoodle.overseer.vault.memory_storage import cosine, embed
+    from agentoodle.overseer.vault.store import OwnerMemory, WorldFact, decrypt, vault_session
+    quoted = re.findall(r"[\"“'‘](.{6,300}?)[\"”'’]", text)
+    rest = re.sub(WHY_INTENT, "", text).strip(" ?.")
+    if quoted:
+        target = quoted[0]
+    elif len(rest) > 12:
+        target = rest
+    else:
+        last = db.scalar(select(OverseerMessage).where(OverseerMessage.thread == thread, OverseerMessage.role == "overseer")
+                         .order_by(OverseerMessage.created_at.desc()).limit(1))
+        target = last.text[:1200] if last else ""
+    if not target:
+        return "Tell me which statement you mean (quote it), and I will trace it back to its sources."
+    v = embed(target)
+    with vault_session() as vdb:
+        cands = [("memory", m.id, str(decrypt(vdb, m.statement_enc) or ""), m.embedding)
+                 for m in vdb.scalars(select(OwnerMemory).where(OwnerMemory.status.in_(["active", "needs_confirmation"])))]
+        cands += [("world", w.id, str(decrypt(vdb, w.statement_enc) or ""), None)
+                  for w in vdb.scalars(select(WorldFact).where(WorldFact.status == "active"))]
+        scored = []
+        for kind, ref, st, vec in cands:
+            vec = vec or (embed(st) if kind == "world" else None)
+            scored.append((cosine(v, vec) if v and vec else 0.0, kind, ref, st))
+        scored.sort(key=lambda x: -x[0])
+        top = [x for x in scored if x[0] >= 0.5 and x[0] >= scored[0][0] - 0.03][:2]   # a second one only if equally close
+        if not top:
+            return ("I can't find a stored fact behind that; it may have come from my reasoning in that answer rather than "
+                    "from memory. Quote the exact statement and I'll check again.")
+        parts = []
+        for _, kind, ref, st in top:
+            d = explain.why_memory(vdb, ref) if kind == "memory" else explain.why_world(vdb, db, ref)
+            parts.append(f"**“{st}”**\n" + "\n".join(f"- {b_}" for b_ in d["because"]))
+    return ("Here is where that comes from:\n\n" + "\n\n".join(parts) +
+            "\n\nIf it is wrong, open Overseer → Intelligence (or the fact's **Why?** button) and fix it in one click — "
+            "or tell me the correct version here.")
+
+
+PLAN_INTENT = re.compile(r"\b(follow[- ]?up|check (back|in) (with|on)|chase|nudge)\b.*\b(if|unless|when|on|by|in \d|tomorrow|"
+                         r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week)\b|"
+                         r"\bif (there'?s |there is |i get |i have )?no (reply|response|answer)\b|^\s*(make|set up|create) a plan\b", re.I)
+
+
+def _records(db: Session, question: str) -> tuple[str, dict[str, Any]]:
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    decisions = list(db.scalars(select(OverseerDecision).where(OverseerDecision.created_at > since)
+                                .order_by(OverseerDecision.created_at.desc()).limit(15)))
+    q = question.lower()
+    # "why did you pause Agent-03?" → the matching decision first
+    words = {w for w in re.findall(r"[a-z0-9\-]{3,}", q)} - {"why", "did", "you", "the", "what", "was"}
+    decisions.sort(key=lambda d: -sum(w in (d.situation + d.chosen + d.justification).lower() for w in words))
+    events = list(db.scalars(select(OverseerEvent).where(OverseerEvent.ts > since, OverseerEvent.privacy == "normal")
+                             .order_by(OverseerEvent.seq.desc()).limit(40)))
+    running = list(db.scalars(select(Task).where(Task.status.in_(["running", "queued", "awaiting_approval", "blocked"])).limit(20)))
+    pending = list(db.scalars(select(OverseerProposal).where(OverseerProposal.status == "awaiting_approval").limit(10)))
+    fleet = list(db.scalars(select(AgentTrust).limit(30)))
+    text = "DECISIONS (most relevant first):\n" + "\n".join(
+        f"- {d.created_at:%H:%M} [{d.id}] trigger={d.trigger}: {d.situation[:200]} → chose: {d.chosen[:150]}. Why: {d.justification[:250]}"
+        + (f" Devil's advocate: {d.devils_advocate[:150]}" if d.devils_advocate else "") for d in decisions[:8])
+    text += "\n\nRECENT EVENTS:\n" + "\n".join(f"- {e.ts:%H:%M:%S} {e.stream.upper()} {e.actor}: {e.message[:160]}" for e in reversed(events))
+    text += "\n\nJOBS NOW:\n" + "\n".join(f"- {str(t.id)[:8]} {t.status}: {t.prompt[:100]}" for t in running)
+    text += "\n\nPENDING APPROVALS:\n" + "\n".join(f"- {p.id}: {p.action} {p.target} ({p.reason[:100]})" for p in pending)
+    text += "\n\nAGENT TRUST:\n" + "\n".join(f"- {r.name}: {r.trust:.2f} {r.state}" for r in fleet)
+    try:
+        from agentoodle.overseer.vault.understanding import constraints_for
+        owner = constraints_for(question, limit=10, permission="analyse")   # answering the owner = analysis, not action
+        if owner:
+            text += "\n\nOWNER CONTEXT:\n" + owner
+    except Exception:  # noqa: BLE001
+        pass
+    try:   # the Overseer's own study of the owner's world: coverage, gaps, connections, notes, changed preferences
+        from agentoodle.overseer.vault.coverage import digest
+        from agentoodle.overseer.vault.store import vault_session
+        with vault_session() as vdb:
+            world = digest(vdb)
+        if world:
+            text += "\n\nWHAT I KNOW ABOUT THE OWNER'S WORLD (my own study):\n" + world
+    except Exception:  # noqa: BLE001
+        pass
+    try:   # self-check, causes, forecasts, calibration, plans, calendar, learning
+        text += "\n\n" + _intel_records(db)
+    except Exception:  # noqa: BLE001
+        pass
+    refs = {"decisions": [str(d.id) for d in decisions[:3]], "pending": [str(p.id) for p in pending]}
+    return text, refs
+
+
+def _intel_records(db: Session) -> str:
+    from agentoodle.overseer import learning, plans
+    from agentoodle.overseer.reasoning import calibration, predictions
+    from agentoodle.overseer.vault.quality import links, review_questions
+    from agentoodle.overseer.vault.store import state_get, vault_session
+    out = []
+    with vault_session() as vdb:
+        rq = review_questions(vdb, 6)
+        if rq:
+            out.append("MY SELF-CHECK — facts I am no longer sure are true (asked the owner): " +
+                       " | ".join(f"“{q['statement'][:140]}” ({q['why'][:80]})" for q in rq))
+        cs = links(vdb, "contradiction", "open", 5)
+        if cs:
+            out.append("MY SELF-CHECK — contradictions found: " + " | ".join(
+                f"“{c['a']['text'][:120]}” vs “{c['b']['text'][:120]}” ({c['note'][:100]})" for c in cs))
+        ca = links(vdb, "causal", None, 6)
+        if ca:
+            out.append("CAUSES I INFERRED: " + " | ".join(f"{c['a']['text'][:100]} → {c['b']['text'][:100]}: {c['note'][:120]} ({c['score']:.0%})" for c in ca))
+        wl = links(vdb, "world_link", None, 5)
+        if wl:
+            out.append("NEWS LINKED TO THE OWNER: " + " | ".join(x["note"][:220] for x in wl))
+        pr = predictions(vdb, 12)
+        if pr:
+            out.append("MY FORECASTS: " + " | ".join(f"“{x['statement'][:120]}” {x['probability']:.0%} → {x['status']}"
+                                                    + (f" ({x['resolution'][:80]})" if x["resolution"] else f" (check by {x['resolve_by'][:10]})") for x in pr))
+        out.append("MY CALIBRATION: " + calibration(vdb)["summary"])
+        cal = state_get(vdb, "calendar_events", []) or []
+        if cal:
+            out.append("OWNER'S CALENDAR (next): " + " | ".join(f"{e['summary'][:60]} {e['start'][:16]}" for e in cal[:8]))
+    act = plans.plans(db, include_done=False)
+    if act:
+        out.append("ACTIVE PLANS: " + " | ".join(f"{p_['goal'][:100]}: " + ", ".join(f"{s_['title'][:50]} [{s_['status']}, {s_['when'][:10]}]"
+                                                                                     for s_ in p_['steps']) for p_ in act[:5]))
+    lr = learning.report(db)
+    if lr["kinds"]:
+        out.append("WHAT WORKS FOR WHICH TASKS: " + " | ".join(
+            f"{k['kind']}: {k['runs']} runs, {k['success_rate']:.0%} ok" + (f", best agent {k['agents'][0]['name']}" if k["agents"] else "")
+            for k in lr["kinds"][:6]))
+    return "\n".join(out)
+
+
+def _start_investigation(question: str) -> None:
+    from agentoodle.db import SessionLocal
+    from agentoodle.overseer.brain import Brain
+
+    def run() -> None:
+        with SessionLocal() as db:
+            f = Finding("owner_request", f"owner:{datetime.now(timezone.utc):%Y%m%d%H%M%S}", 2, question[:300])
+            asyncio.run(Brain().handle(db, f))
+    threading.Thread(target=run, daemon=True).start()
+
+
+PERSONAL = re.compile(r"(^|[.!?]\s+)(i|i'm|i am|i've|my|we|we're|we've|remember|note that|from now on)\b", re.I)
+
+
+def _remember_in_background(text: str) -> None:
+    def run() -> None:
+        try:
+            from agentoodle.overseer.vault.memory_engine import ingest
+            from agentoodle.overseer.vault.store import vault_session
+            with vault_session() as vdb:
+                asyncio.run(ingest(vdb, text, source="owner", actor="owner (chat)"))
+        except Exception as exc:  # noqa: BLE001 - vault locked/unavailable must not break chat
+            logging.getLogger("agentoodle.overseer.chat").warning("memory engine ingest failed: %s", exc)
+    threading.Thread(target=run, daemon=True).start()
+
+
+APPROVAL_INTENT = re.compile(
+    r"\b(i\s+)?(approve[ds]?|authori[sz]e[ds]?|permission (is )?granted|you (may|can|have my permission to) (go ahead|proceed|do|delete|send))\b"
+    r"|\b(go ahead|proceed) (and|with)\b|^(yes|yep|ok|okay|sure)[,.! ]+(do it|go|delete|send|approve|proceed)", re.I)
+QUESTION = re.compile(r"^(should|can|could|would|what|why|how|is|are|do|does|did|when|which|who)\b", re.I)
+ACTION_CLAIM = re.compile(
+    r"\b(has|have) been (approved|deleted|sent|executed|removed|installed|published|posted|paid|transferred)\b"
+    r"|\bwill now (be )?(delete|send|execute|remove|proceed|install|publish|post|pay|transfer)|\bi (have|'ve) (approved|deleted|sent|executed)\b", re.I)
+
+
+YES = re.compile(r"^\s*(yes|yeah|yep|ok|okay|sure|go ahead|proceed|do it|please do)\b", re.I)
+NO = re.compile(r"^\s*(no|nope|don'?t|do not|leave it|not now|skip|stop)\b", re.I)
+
+
+def _answer_question(db: Session, text: str, thread: str, reply_to: str | None) -> dict[str, Any] | None:
+    """The owner answers a question the Overseer asked (notification / 'Questions for you'). Yes → it carries on with
+    what it asked about, through the normal Guardian path (approval cards still apply); no → it leaves it."""
+    import uuid as _uuid
+    qmsg = None
+    if reply_to:
+        try:
+            qmsg = db.get(OverseerMessage, _uuid.UUID(reply_to))
+        except ValueError:
+            qmsg = None
+    if qmsg is None and (thread == ASK_THREAD or thread.startswith("n-")):
+        qmsg = db.scalar(select(OverseerMessage).where(OverseerMessage.thread == thread, OverseerMessage.role == "overseer",
+                                                       OverseerMessage.initiated.is_(True)).order_by(OverseerMessage.created_at.desc()).limit(1))
+    if qmsg is None or not qmsg.initiated or (qmsg.refs or {}).get("answered"):
+        return None
+    opts = (qmsg.refs or {}).get("answers") or []
+    chosen = next((o for o in opts if o.get("label", "").strip().lower() == text.strip().lower()), None)
+    short = len(text) < 40 and "?" not in text
+    if chosen:
+        means = chosen.get("means")
+    elif NO.match(text) and (short or reply_to):
+        means = "decline"
+    elif YES.match(text) and short:
+        means = "proceed"
+    elif reply_to and "?" not in text:
+        means = "choice"                  # typed via "Write my own answer…": carry on with what the owner wrote
+    else:
+        return None                       # a follow-up question or remark: the normal chat answers it, with this session as context
+    qmsg.refs = {**(qmsg.refs or {}), "answered": means, "answer": text[:300]}
+    src = (qmsg.refs or {}).get("source_question")
+    if src:                                # the same question in "Questions for you" shows the answer too
+        orig = db.get(OverseerMessage, _uuid.UUID(src))
+        if orig is not None:
+            orig.refs = {**(orig.refs or {}), "answered": means, "answer": text[:300]}
+    if means == "decline":
+        reply = "Understood — I'll leave it. I've noted your answer."
+    else:
+        _start_investigation(f"You asked the owner: “{qmsg.text[:400]}”. The owner answered: “{text[:300]}”"
+                             + (" — carry on as you proposed." if means == "proceed" else " — carry on using exactly that answer."))
+        reply = (f"Thanks — carrying on with “{text[:120]}”. You can follow it on the Live Intelligence page; anything that needs "
+                 "your approval will still appear as an approval card.")
+    msg = OverseerMessage(thread=thread, role="overseer", text=reply, refs={"answer_to": str(qmsg.id)})
+    db.add(msg)
+    db.commit()
+    return {"reply": reply, "refs": msg.refs, "thread": thread, "id": str(msg.id), "learned": []}
+
+
+ASK_THREAD = "overseer-initiated"
+
+
+async def answer(db: Session, text: str, thread: str = "main", reply_to: str | None = None) -> dict[str, Any]:
+    from agentoodle.llm.ollama import OllamaClient
+    from agentoodle.overseer.settings import get_overseer_settings
+
+    db.add(OverseerMessage(thread=thread, role="owner", text=text, read=True))
+    db.commit()
+    done = _answer_question(db, text, thread, reply_to)
+    if done:
+        return done
+    q = text.lower().strip()
+    learned: list = []
+    # WHY: trace what it said (or the quoted claim) back to its sources.
+    if WHY_INTENT.match(q):
+        reply = await _why_reply(db, text, thread)
+        msg = OverseerMessage(thread=thread, role="overseer", text=reply, refs={"why": True})
+        db.add(msg)
+        db.commit()
+        return {"reply": reply, "refs": msg.refs, "thread": thread, "id": str(msg.id), "learned": learned}
+    # WHAT IF: simulate consequences, change nothing.
+    if re.match(r"^\s*(what if|what happens if|what would (happen|break) if)\b", q):
+        from agentoodle.overseer.reasoning import what_if
+        from agentoodle.overseer.vault.store import vault_session
+        with vault_session() as vdb:
+            w = await what_if(vdb, db, "owner_question", "", {}, question=text)
+        reply = ("Nothing was changed — this is a simulation.\n\n" +
+                 ("**What would change:**\n" + "\n".join(f"- {c}" for c in w["consequences"]) + "\n\n" if w["consequences"] else "") +
+                 ("**What could break:**\n" + "\n".join(f"- {b_['what']} — {b_.get('why', '')}" for b_ in w["breaks"]) + "\n\n" if w["breaks"] else
+                  "**What could break:** nothing I can see in your jobs, reminders, commitments, plans or calendar.\n\n") +
+                 (f"**Safer alternative:** {w['safer_alternative']}\n\n" if w["safer_alternative"] else "") +
+                 f"My advice: {'go ahead' if w['proceed'] == 'yes' else 'go ahead carefully' if w['proceed'] == 'with_care' else 'do not do this yet'}"
+                 f" ({w['confidence']:.0%} sure; I looked at {', '.join(f'{v} {k}' for k, v in w['looked_at'].items())}).")
+        msg = OverseerMessage(thread=thread, role="overseer", text=reply, refs={"what_if": True})
+        db.add(msg)
+        db.commit()
+        return {"reply": reply, "refs": msg.refs, "thread": thread, "id": str(msg.id), "learned": learned}
+    # PLANS over days: "follow up with Priya on Friday if there's no reply"
+    if PLAN_INTENT.search(q) and not QUESTION.match(q):
+        from agentoodle.overseer import plans
+        try:
+            pl = await plans.from_text(db, text)
+            reply = (f"Plan set: {pl['goal']}\n" + "\n".join(
+                f"- {s_['title']} — {s_['when'][:16].replace('T', ' ')} UTC" +
+                (f", only if {s_['condition']['type'].replace('_', ' ')} {s_['condition']['who']}" if s_['condition']['type'] != 'always' else "") +
+                (" (needs your approval when it runs)" if s_["class"] == "C" else "") for s_ in pl["steps"]) +
+                "\n\nI'll check in when each step is due and tell you what I found. Cancel it any time under Overseer → Intelligence → Plans.")
+        except ValueError as exc:
+            reply = str(exc)
+        msg = OverseerMessage(thread=thread, role="overseer", text=reply, refs={"plan": True})
+        db.add(msg)
+        db.commit()
+        return {"reply": reply, "refs": msg.refs, "thread": thread, "id": str(msg.id), "learned": learned}
+    # A. learning: statements about the owner's world go to the Memory Intelligence Engine (no fixed categories).
+    #    Runs in the background: organising takes ~a minute on a local model and must not hold up the reply.
+    if PERSONAL.search(text) and not QUESTION.match(q):
+        _remember_in_background(text)
+        learned = [{"statement": text[:160], "category": "Memory Engine — organising into domains"}]
+    if re.search(r"what should i (work on|do|focus on)|what are my (priorities|goals)", q):
+        from agentoodle.overseer.vault.understanding import recommend
+        rec = await recommend(text)
+        reply = rec["answer"]
+        msg = OverseerMessage(thread=thread, role="overseer", text=reply, refs={"memories": [m["id"] for m in rec["memories_used"]]})
+        db.add(msg)
+        db.commit()
+        return {"reply": reply, "refs": msg.refs, "thread": thread, "id": str(msg.id), "learned": learned}
+    if APPROVAL_INTENT.search(q) and not QUESTION.match(q):
+        # Deterministic, never the LLM: a small model will happily "confirm" an approval it cannot perform.
+        pending = list(db.scalars(select(OverseerProposal).where(OverseerProposal.status == "awaiting_approval")
+                                  .order_by(OverseerProposal.created_at.desc()).limit(10)))
+        lines = [f"• {p_.action} → {p_.target or '(no target)'} — {p_.reason[:120]}" for p_ in pending]
+        reply = ("Nothing has been approved and nothing was done. Messages in this chat can never approve an action — "
+                 "that is deliberate, so nobody (including me) can turn text into permission.\n\n" +
+                 (f"{len(pending)} action(s) are waiting for you:\n" + "\n".join(lines) +
+                  "\n\nTo approve one, open Overseer → Control Center → Approvals and press its card (owner sign-in required)."
+                  if pending else "There is currently nothing waiting for your approval."))
+        refs = {"pending": [str(p_.id) for p_ in pending]}
+        msg = OverseerMessage(thread=thread, role="overseer", text=reply, refs=refs)
+        db.add(msg)
+        db.commit()
+        return {"reply": reply, "refs": refs, "thread": thread, "id": str(msg.id), "learned": learned}
+    started = False
+    if re.match(r"^(please\s+)?(investigate|look into|check (on|why)|find out)\b", q):
+        _start_investigation(text)
+        started = True
+    records, refs = _records(db, text)
+    history = list(db.scalars(select(OverseerMessage).where(OverseerMessage.thread == thread)
+                              .order_by(OverseerMessage.created_at.desc()).limit(8)))
+    msgs = [{"role": "system", "content": SYSTEM + "\n\nRECORDS:\n" + records}]
+    for m in reversed(history[1:]):
+        msgs.append({"role": "user" if m.role == "owner" else "assistant", "content": m.text[:1500]})
+    msgs.append({"role": "user", "content": text})
+    try:
+        reply = (await OllamaClient().chat(msgs, model=get_overseer_settings().model, max_tokens=700)).get("content") or ""
+    except Exception as exc:  # noqa: BLE001
+        reply = f"I couldn't reach the reasoning model ({exc}). Here are the raw records:\n\n{records[:3000]}"
+    if ACTION_CLAIM.search(reply):
+        reply += ("\n\n(Correction: I have not performed any action from this chat. Actions only happen through the "
+                  "Guardian, and external ones only after you press an approval card.)")
+    if started:
+        reply = "I've started an investigation; its steps will appear on the Live Intelligence page.\n\n" + reply
+    if learned:
+        reply += "\n\nNoted in your private profile: " + "; ".join(f"{x['statement']} ({x['category']})" for x in learned) + \
+            ". You can correct or delete it under Overseer → My Profile."
+    if refs["pending"]:
+        reply += f"\n\n{len(refs['pending'])} approval(s) are waiting — use the approval cards (typing 'yes' here does not approve anything)."
+    msg = OverseerMessage(thread=thread, role="overseer", text=reply, refs=refs)
+    db.add(msg)
+    db.commit()
+    return {"reply": reply, "refs": refs, "thread": thread, "id": str(msg.id), "learned": learned}

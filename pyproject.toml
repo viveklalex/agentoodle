@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentoodle"
+version = "0.1.0"
+description = "A lightweight, PostgreSQL-first agent operating system powered by Ollama."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Agentoodle Contributors" }]
+dependencies = [
+  "tzdata>=2024.1",
+  "pypdf>=4.0",
+  "fastapi>=0.115,<1.0",
+  "uvicorn[standard]>=0.30,<1.0",
+  "pydantic>=2.8,<3.0",
+  "pydantic-settings>=2.4,<3.0",
+  "SQLAlchemy>=2.0,<3.0",
+  "psycopg[binary]>=3.2,<4.0",
+  "httpx>=0.27,<1.0",
+  "APScheduler>=3.10,<4.0",
+  "cryptography>=43,<47",
+  "PyMySQL>=1.1,<2.0",
+  "python-multipart>=0.0.9,<1.0",
+  "openpyxl>=3.1,<4.0",
+  "psutil>=5.9",
+  "structlog>=24.1",
+  "duckdb>=1.1,<3.0",  # Knowledge Layer query engine
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.12,<2.0"]
+pdf = ["pypdf>=4.0,<7.0"]  # PDF text extraction in the Knowledge Layer and chat uploads
+playwright = ["playwright>=1.48,<2.0"]
+overseer-host = ["psutil>=5.9", "watchdog>=4.0", "keyboard>=0.13", "pystray>=0.19", "pillow>=10.0"]  # Overseer host agent: sensors, hotkey + tray kill switch
+observability = ["opentelemetry-sdk>=1.25", "opentelemetry-instrumentation-fastapi>=0.46b0", "opentelemetry-exporter-otlp-proto-http>=1.25"]
+dev = ["pytest>=8.0,<9.0", "pytest-asyncio>=0.24,<1.0", "ruff>=0.6,<1.0", "httpx>=0.27,<1.0"]
+
+[project.scripts]
+agentoodle = "agentoodle.cli:main"
+agentoodle-api = "agentoodle.main:run"
+agentoodle-worker = "agentoodle.worker:run"
+agentoodle-scheduler = "agentoodle.scheduler:run"
+agentoodle-mcp = "agentoodle.mcp_server:run"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+agentoodle = ["static/*", "skills_library/library/**/SKILL.md", "skills_library/catalog_list.txt"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

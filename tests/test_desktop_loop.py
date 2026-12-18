@@ -1,0 +1,121 @@
+"""The general desktop observe → act loop: one action per step, restore minimized windows, judge before success."""
+import asyncio
+import json
+from types import SimpleNamespace
+
+from agentoodle.orchestration import desktop_loop as dl
+
+
+class FakeDesktop:
+    def __init__(self):
+        self.calls, self.minimized, self.text = [], True, ""
+
+    async def execute(self, db, agent, name, args, task_id=None):
+        tool = name.split("__")[-1]
+        self.calls.append((tool, args))
+        if tool == "list_windows":
+            return {"ok": True, "structured_content": {"windows": [{"pid": 7, "window_id": 9, "title": "Notes", "app_name": "Notes.exe"}]}}
+        if tool == "launch_app":
+            return {"ok": True, "ready_window": {"pid": 7, "window_id": 9, "title": "Notes"}}
+        if tool == "bring_to_front":
+            self.minimized = False
+            return {"ok": True}
+        if tool == "get_window_state":
+            x = -32000 if self.minimized else 0
+            tree = f'- [0] Button "New page"\n- [1] Document "Body" value="{self.text}"\n' + "".join(f"- [{i}] Button \"b{i}\"\n" for i in range(2, 9))
+            return {"ok": True, "structured_content": {"window_bounds": {"x": x, "width": 900}, "snapshot_id": "s1",
+                                                       "tree_markdown": tree, "window_title": "Notes"}}
+        if tool == "type_text":
+            self.text += args["text"]
+        return {"ok": True}
+
+
+def test_loop_restores_acts_and_judges():
+    desk = FakeDesktop()
+    script = iter([
+        {"action": "launch_app", "args": {"name": "Notes"}},
+        {"action": "click", "args": {"element": 0}},
+        {"action": "type", "args": {"text": "Hello from the loop"}},
+        {"action": "done", "args": {"summary": "Typed the sentence."}},
+    ])
+
+    async def chat(messages, json_mode=False):
+        if "check whether a computer task" in messages[0]["content"]:
+            seen = "Hello from the loop" in messages[-1]["content"]
+            return {"content": json.dumps({"done": seen, "missing": "" if seen else "text not visible"})}
+        return {"content": json.dumps(next(script))}
+
+    async def read(images):
+        return None
+
+    task = SimpleNamespace(id=None)
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), task, chat, read, lambda *a: None, lambda *a: None)
+    out = asyncio.run(loop.run("open Notes and write a sentence", ""))
+    assert out["verified"] is True, out
+    tools = [c[0] for c in desk.calls]
+    assert "bring_to_front" in tools                                   # the minimized window was restored
+    assert tools.index("click") < tools.index("type_text")
+    assert ("click", {"element_token": "s1:0", "delivery_mode": "foreground"}) in desk.calls
+    assert 'click {"control": "Button' in dl.procedure_summary("x", out["tools_used"]) and "New page" in dl.procedure_summary("x", out["tools_used"])
+
+
+def test_done_without_evidence_is_not_accepted():
+    desk = FakeDesktop()
+
+    async def chat(messages, json_mode=False):
+        if "check whether a computer task" in messages[0]["content"]:
+            return {"content": json.dumps({"done": False, "missing": "nothing was typed"})}
+        return {"content": json.dumps({"action": "done", "args": {"summary": "All done!"}})}
+
+    async def read(images):
+        return None
+
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    out = asyncio.run(loop.run("write a sentence", ""))
+    assert out["verified"] is False and "nothing was typed" in out["output"]
+
+
+def test_area_rows_are_not_click_targets():
+    desk = FakeDesktop()
+    desk.minimized = False
+
+    async def chat(messages, json_mode=False):
+        return {"content": "{}"}
+
+    async def read(images):
+        return None
+
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    loop.current = {"pid": 7, "window_id": 9, "title": "Notes"}
+    obs = asyncio.run(loop.observe())
+    assert "(area 1) Document" in obs
+    out = asyncio.run(loop.act("click", {"element": 1}))
+    assert "whole area" in out and not any(c[0] == "click" for c in desk.calls)
+
+
+def test_text_already_present_is_not_proof():
+    desk = FakeDesktop()
+    desk.minimized = False
+    desk.text = "Hello there friend"
+
+    async def chat(messages, json_mode=False):
+        return {"content": "{}"}
+
+    async def read(images):
+        return None
+
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    loop.current = {"pid": 7, "window_id": 9, "title": "Notes"}
+    real = desk.execute
+
+    async def swallow(db, agent, name, args, task_id=None):   # typing goes nowhere
+        if name.endswith("type_text"):
+            desk.calls.append(("type_text", args))
+            return {"ok": True}
+        return await real(db, agent, name, args, task_id)
+    desk.execute = swallow
+    out = asyncio.run(loop.act("type", {"text": "Hello there friend"}))
+    assert "NOT CONFIRMED" in out and "already" in out
+    desk.execute = real
+    out = asyncio.run(loop.act("type", {"text": "Second line here"}))
+    assert "CONFIRMED" in out and "NOT" not in out

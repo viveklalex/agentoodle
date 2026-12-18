@@ -1,0 +1,6 @@
+# Offline code update: puts the current src/ on top of the last full image (all dependencies already inside).
+# Use when the network is down:  docker build -f Dockerfile.code-update -t agentoodle-app:latest .
+# A normal `docker compose build` (Dockerfile) rebuilds everything, including dependencies.
+FROM agentoodle-app:latest
+COPY src/agentoodle /usr/local/lib/python3.11/site-packages/agentoodle
+COPY src ./src

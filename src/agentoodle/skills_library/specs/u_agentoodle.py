@@ -1,0 +1,42 @@
+"""U. Agentoodle-specific skills (tools the platform has that the general list does not cover)."""
+from agentoodle.skills_library.specs import PY
+
+DEFAULTS = {"domain": "agentoodle", "folder": "core/platform"}
+
+SKILLS = [
+    {"name": "job-search", "title": "Job search", "d": "Find current job openings that match role, location and level, with links.",
+     "tools": ["job_search", "web_search", "web_fetch", "document_write"], "trig": ["job", "jobs", "hiring", "openings", "vacancy"],
+     "use": ["The person looks for job openings."], "not_": ["Applying to jobs on their behalf — that is their action."],
+     "steps": ["Confirm role, location, experience, remote/onsite.", "job_search; if thin, web_search on job boards with location words.",
+               "Filter out wrong locations/levels; dedupe.", "Table: title, company, location, posted date, link; save if asked."],
+     "fail": ["Results in wrong country → add the country/city explicitly and filter; say how many were removed."],
+     "verify": ["Every listed job matches the requested location and has a working link."]},
+    {"name": "ai-board-management", "title": "AI boards", "d": "Create and update Agentoodle AI boards that track sources and summaries.",
+     "tools": ["ai_board_create", "ai_board_update", "ai_board_list_sources"], "trig": ["board", "ai board", "dashboard of sources"],
+     "use": ["The person wants a living board of sources/insights."], "not_": ["A one-off answer."],
+     "steps": ["List sources; create the board with a clear title.", "Update with new findings; keep sources attached."],
+     "verify": ["Board lists the sources and latest update time."]},
+    {"name": "app-data-records", "title": "App records", "d": "Store and query structured records in Agentoodle apps and workspace datasets.",
+     "tools": ["app_record_list", "app_record_upsert", "app_record_delete", "workspace_records_list", "workspace_record_upsert"],
+     "trig": ["record", "save entry", "list entries", "tracker"], "use": ["Keeping structured data (trackers, lists) inside Agentoodle."],
+     "not_": ["Large analytics — use spreadsheets/Python."],
+     "steps": ["List existing records first to match the schema.", "Upsert with all required fields.", "Deletes need approval."],
+     "approve": ["deleting records"], "verify": ["Listing again shows the change."]},
+    {"name": "time-and-timezones", "title": "Dates, times and time zones", "d": "Get the current time and do date/time-zone arithmetic correctly.",
+     "tools": ["time_now", f"{PY}run_python"], "trig": ["time", "date", "today", "tomorrow", "timezone", "deadline", "how many days"],
+     "use": ["Anything involving 'now', dates, deadlines or time zones."], "not_": ["Guessing today's date — always call time_now."],
+     "steps": ["time_now for current date/time/zone.", "Compute with Python datetime/zoneinfo for anything non-trivial.", "State the zone in answers."],
+     "verify": ["Answer states the date with its time zone and came from time_now."]},
+    {"name": "safe-code-execution", "title": "Running code in the sandbox", "d": "Use the isolated Python sandbox for calculations, data work and file generation.",
+     "tools": [f"{PY}run_python", f"{PY}analyze_table", f"{PY}installed_packages", f"{PY}list_files"],
+     "trig": ["calculate", "compute", "python", "analyze data", "chart"], "use": ["Exact maths, data processing, charts, file generation."],
+     "not_": ["Simple arithmetic you can show in one line.", "Code that needs the person's machine — use the terminal with approval."],
+     "steps": ["installed_packages to know what's available.", "Write small, printed steps; save outputs to the workspace.", "Read the output before answering."],
+     "fail": ["ModuleNotFoundError → use an available package or ask before installing."],
+     "verify": ["Numbers in the answer appear in the printed output."]},
+    {"name": "output-delivery", "title": "Delivering results", "d": "Finish jobs with a clear answer and files saved where the person can open them.",
+     "tools": ["document_write", "workspace_write", "notify"], "trig": ["save", "export", "report", "file", "deliver"],
+     "use": ["Every job that produces a file or a long result."], "not_": ["Short answers — reply directly."],
+     "steps": ["Save files to the output folder (or the path the person named).", "Final answer: what was done, key result, file paths, what was not verified."],
+     "verify": ["Each reported path exists."]},
+]

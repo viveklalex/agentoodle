@@ -1,0 +1,244 @@
+# domain | folder | skill | responsibility
+computer|computer|computer-use|Visual computer interaction
+computer|computer|windows-automation|Windows desktop and applications
+computer|computer|windows-uia|Windows accessibility tree
+computer|computer|powershell-operations|Windows system administration
+computer|computer|macos-automation|macOS desktop automation
+computer|computer|macos-accessibility|Native accessibility controls
+computer|computer|applescript-automation|Native Mac application control
+computer|computer|linux-desktop-automation|Linux GUI interaction
+computer|computer|linux-at-spi|Linux accessibility interface
+computer|computer|linux-shell-operations|Bash, Zsh and system operations
+computer|computer|window-management|Windows, workspaces and virtual desktops
+computer|computer|keyboard-shortcuts|Keyboard-driven control
+computer|computer|clipboard-management|Clipboard operations
+computer|computer|display-management|Monitor, resolution and display configuration
+computer|computer|audio-device-management|Microphones, speakers and volume
+computer|computer|application-lifecycle|Install, launch, update and uninstall
+computer|computer|system-diagnostics|Processes, memory, CPU and disk
+computer|computer|permission-management|OS-level permission checks
+browser|browser|playwright-automation|Browser interaction
+browser|browser|browser-session-management|Cookies, sessions and profiles
+browser|browser|multi-tab-management|Coordinate multiple tabs
+browser|browser|web-navigation|Navigate complex websites
+browser|browser|web-research|Research and collect information
+browser|browser|web-data-extraction|Extract structured information
+browser|browser|web-form-automation|Fill and submit forms
+browser|browser|web-authentication|Handle authorized login flows
+browser|browser|download-management|Download and organize files
+browser|browser|browser-debugging|Console, network and page errors
+browser|browser|web-monitoring|Monitor changes on websites
+browser|browser|web-accessibility|Semantic page interaction
+browser|browser|captcha-handling|Detect challenges and request human assistance
+browser|browser|website-testing|Regression and UI testing
+files|files|file-system-navigation|Search and navigate files
+files|files|file-operations|Copy, move, rename and delete
+files|files|document-reading|Read PDF, DOCX and other documents
+files|files|document-creation|Generate reports and documents
+files|files|spreadsheet-management|Excel, CSV and XLSX
+files|files|database-management|SQL databases
+files|files|data-extraction|Extract structured data
+files|files|data-cleaning|Clean and normalize datasets
+files|files|archive-management|ZIP, TAR and compression
+files|files|cloud-storage|Drive, S3 and object storage
+files|files|backup-management|Backup and restore
+files|files|file-deduplication|Identify duplicate files
+files|files|metadata-management|File metadata and indexing
+communication|integrations/communication|email-management|Read, classify and draft emails
+communication|integrations/communication|email-response|Prepare contextual responses
+communication|integrations/communication|calendar-management|Schedule and manage events
+communication|integrations/communication|meeting-management|Meeting preparation and follow-ups
+communication|integrations/communication|messaging-management|Authorized messaging platforms
+communication|integrations/communication|voice-calling|Voice calls through supported services
+communication|integrations/communication|sms-management|SMS through authorized providers
+communication|integrations/communication|contact-management|Contacts and relationship context
+communication|integrations/communication|notification-management|Notifications and reminders
+communication|integrations/communication|communication-prioritization|Identify important communications
+research|intelligence/research|deep-research|Multi-source investigations
+research|intelligence/research|source-verification|Verify claims and sources
+research|intelligence/research|fact-checking|Detect contradictions
+research|intelligence/research|competitive-intelligence|Company and competitor research
+research|intelligence/research|market-research|Market opportunities
+research|intelligence/research|technical-research|Papers, documentation and technologies
+research|intelligence/research|news-monitoring|Current events
+research|intelligence/research|trend-detection|Emerging patterns
+research|intelligence/research|entity-research|People, organizations and products
+research|intelligence/research|relationship-discovery|Connect related information
+research|intelligence/research|research-synthesis|Combine evidence into conclusions
+research|intelligence/research|citation-management|Track sources and provenance
+memory|memory|episodic-memory|Remember experiences and events
+memory|memory|semantic-memory|Store facts and knowledge
+memory|memory|procedural-memory|Remember how tasks are performed
+memory|memory|working-memory|Maintain active task context
+memory|memory|memory-consolidation|Merge and summarize memories
+memory|memory|memory-retrieval|Retrieve relevant information
+memory|memory|knowledge-graph|Connect entities and relationships
+memory|memory|user-preference-model|Understand preferences
+memory|memory|behavioral-pattern-analysis|Identify recurring patterns
+memory|memory|decision-history|Track decisions and rationale
+memory|memory|self-reflection|Evaluate previous actions
+memory|memory|continuous-learning|Improve from feedback
+memory|memory|knowledge-validation|Identify outdated or conflicting information
+planning|core|goal-decomposition|Convert objectives into subtasks
+planning|core|task-planning|Generate execution plans
+planning|core|dynamic-replanning|Change plans when conditions change
+planning|core|multi-step-execution|Execute long workflows
+planning|core|task-prioritization|Decide what matters
+planning|core|dependency-management|Identify task dependencies
+planning|core|agent-orchestration|Coordinate specialized agents
+planning|core|parallel-execution|Run independent tasks simultaneously
+planning|core|delegation|Delegate tasks to other agents
+planning|core|decision-making|Choose between alternatives
+planning|core|risk-assessment|Evaluate potential consequences
+planning|core|uncertainty-management|Handle incomplete information
+planning|core|goal-tracking|Track progress toward objectives
+planning|core|task-verification|Validate completed tasks
+planning|core|failure-recovery|Recover from failed execution
+planning|core|human-escalation|Request help when necessary
+planning|core|long-running-tasks|Maintain multi-hour or multi-day objectives
+engineering|engineering|python-development|Python development
+engineering|engineering|javascript-development|JavaScript and TypeScript
+engineering|engineering|software-architecture|Design software systems
+engineering|engineering|code-generation|Generate code
+engineering|engineering|code-review|Review code
+engineering|engineering|debugging|Diagnose application failures
+engineering|engineering|testing|Unit, integration and E2E tests
+engineering|engineering|git-management|Branches, commits and PRs
+engineering|engineering|github-management|Issues, releases and repositories
+engineering|engineering|api-integration|REST, GraphQL and webhooks
+engineering|engineering|mcp-development|Build and use MCP servers
+engineering|engineering|database-engineering|SQL and database design
+engineering|engineering|data-engineering|Spark, pipelines and orchestration
+engineering|engineering|ml-engineering|Model development and evaluation
+engineering|engineering|docker-management|Containers and Compose
+engineering|engineering|ci-cd-management|Build and deployment pipelines
+engineering|engineering|package-dependency-management|Packages and environments
+engineering|engineering|documentation-generation|Technical documentation
+cloud|engineering/infrastructure|cloud-management|Cloud resources
+cloud|engineering/infrastructure|aws-operations|AWS services
+cloud|engineering/infrastructure|azure-operations|Azure services
+cloud|engineering/infrastructure|gcp-operations|Google Cloud
+cloud|engineering/infrastructure|kubernetes-management|Cluster operations
+cloud|engineering/infrastructure|container-management|Docker and container runtimes
+cloud|engineering/infrastructure|server-management|Linux and Windows servers
+cloud|engineering/infrastructure|network-diagnostics|Connectivity and DNS
+cloud|engineering/infrastructure|firewall-management|Network security
+cloud|engineering/infrastructure|storage-management|Disk and object storage
+cloud|engineering/infrastructure|monitoring-observability|Logs, metrics and traces
+cloud|engineering/infrastructure|infrastructure-as-code|Terraform and configuration
+cloud|engineering/infrastructure|deployment-management|Application deployments
+cloud|engineering/infrastructure|incident-response|Production incident handling
+security|governance|security-posture-assessment|Assess security configuration
+security|governance|credential-management|Secure secret handling
+security|governance|permission-auditing|Review granted permissions
+security|governance|privacy-protection|Protect personal information
+security|governance|data-classification|Identify sensitive data
+security|governance|access-control|Manage authorized access
+security|governance|audit-logging|Record agent actions
+security|governance|prompt-injection-defense|Handle malicious external instructions
+security|governance|malware-awareness|Detect suspicious files and behavior
+security|governance|backup-and-recovery|Protect against data loss
+security|governance|approval-management|Enforce action approvals
+security|governance|security-incident-response|Respond to security incidents
+personal|personal/productivity|personal-profile-management|Maintain personal context
+personal|personal/productivity|daily-planning|Organize daily activities
+personal|personal/productivity|goal-management|Track personal goals
+personal|personal/productivity|habit-tracking|Track recurring habits
+personal|personal/productivity|reminder-management|Manage reminders
+personal|personal/travel|travel-planning|Plan trips
+personal|personal/travel|booking-management|Manage authorized bookings
+personal|personal/productivity|shopping-assistance|Research and compare purchases
+personal|personal/finance|subscription-management|Track subscriptions
+personal|personal/productivity|life-administration|Organize personal tasks
+personal|personal/communication|relationship-management|Remember important interactions
+health|personal/health|health-record-management|Organize personal health records
+health|personal/health|fitness-tracking|Track workouts
+health|personal/health|nutrition-tracking|Track meals and nutrition
+health|personal/health|sleep-analysis|Understand sleep patterns
+health|personal/health|activity-monitoring|Track activity
+health|personal/health|health-research|Research medical topics
+health|personal/health|appointment-preparation|Prepare questions for clinicians
+health|personal/health|wellness-tracking|Track general wellness
+finance|personal/finance|expense-tracking|Categorize expenses
+finance|personal/finance|budget-management|Maintain budgets
+finance|personal/finance|bill-management|Track upcoming bills
+finance|personal/finance|invoice-processing|Process invoices
+finance|personal/finance|tax-document-management|Organize tax documents
+finance|personal/finance|financial-reporting|Produce summaries
+finance|personal/finance|financial-research|Research financial information
+finance|personal/finance|investment-research|Analyze investment information
+finance|personal/finance|financial-risk-analysis|Identify financial risks
+knowledge|knowledge|knowledge-ingestion|Ingest files and information
+knowledge|knowledge|knowledge-extraction|Extract entities and facts
+knowledge|knowledge|document-classification|Categorize documents
+knowledge|knowledge|semantic-search|Search by meaning
+knowledge|knowledge|information-linking|Connect related information
+knowledge|knowledge|knowledge-summarization|Summarize knowledge
+knowledge|knowledge|knowledge-versioning|Track changes
+knowledge|knowledge|knowledge-gap-detection|Identify missing information
+knowledge|knowledge|knowledge-maintenance|Update stale information
+business|business|project-management|Manage projects
+business|business|task-management|Manage tasks
+business|business|workflow-automation|Automate business processes
+business|business|crm-management|Manage customer relationships
+business|business|sales-intelligence|Research sales opportunities
+business|business|marketing-automation|Marketing workflows
+business|business|content-management|Manage content
+business|business|report-generation|Produce reports
+business|business|business-analysis|Analyze business operations
+business|business|process-optimization|Improve workflows
+social|intelligence/social-listening|social-listening|Monitor public conversations
+social|intelligence/social-listening|reddit-intelligence|Research Reddit discussions
+social|intelligence/social-listening|linkedin-intelligence|Research public professional information
+social|intelligence/social-listening|community-monitoring|Monitor communities
+social|intelligence/social-listening|sentiment-analysis|Analyze public sentiment
+social|intelligence/social-listening|reputation-monitoring|Track brand reputation
+social|intelligence/social-listening|discussion-analysis|Extract community insights
+social|intelligence/social-listening|trend-monitoring|Detect emerging conversations
+social|intelligence/social-listening|network-analysis|Analyze public relationships
+world|intelligence/world-monitoring|global-news-intelligence|Monitor global events
+world|intelligence/world-monitoring|geopolitical-analysis|Understand geopolitical developments
+world|intelligence/world-monitoring|economic-monitoring|Track economic indicators
+world|intelligence/world-monitoring|weather-intelligence|Monitor weather
+world|intelligence/world-monitoring|climate-intelligence|Track climate developments
+world|intelligence/world-monitoring|disaster-monitoring|Monitor natural disasters
+world|intelligence/world-monitoring|public-health-monitoring|Monitor public health information
+world|intelligence/world-monitoring|scientific-discovery|Track scientific developments
+world|intelligence/world-monitoring|technology-intelligence|Monitor emerging technologies
+world|intelligence/world-monitoring|regulatory-monitoring|Track policy and regulation changes
+world|intelligence/world-monitoring|supply-chain-intelligence|Monitor supply-chain developments
+world|intelligence/world-monitoring|energy-intelligence|Monitor energy markets
+world|intelligence/world-monitoring|geospatial-analysis|Understand geographic information
+world|intelligence/world-monitoring|environmental-monitoring|Monitor environmental indicators
+media|media|image-generation|Generate images
+media|media|image-understanding|Analyze images
+media|media|video-understanding|Analyze video
+media|media|video-generation|Generate video
+media|media|audio-processing|Process audio
+media|media|speech-to-text|Transcribe speech
+media|media|text-to-speech|Generate speech
+media|media|presentation-creation|Create presentations
+media|media|visual-design|Design visual assets
+media|media|content-writing|Create written content
+media|media|translation|Translate languages
+media|media|media-library-management|Organize media
+monitoring|monitoring|event-monitoring|Watch for events
+monitoring|monitoring|scheduled-execution|Execute scheduled tasks
+monitoring|monitoring|condition-monitoring|Watch for specified conditions
+monitoring|monitoring|change-detection|Detect changes
+monitoring|monitoring|anomaly-detection|Identify unusual activity
+monitoring|monitoring|automated-reporting|Produce recurring reports
+monitoring|monitoring|proactive-notifications|Alert when necessary
+monitoring|monitoring|workflow-retries|Retry failed workflows
+monitoring|monitoring|automation-health|Monitor agent automations
+monitoring|monitoring|resource-monitoring|Monitor agent resource usage
+evolution|evolution|skill-discovery|Discover new capabilities
+evolution|evolution|skill-installation|Install approved skills
+evolution|evolution|skill-evaluation|Test skill effectiveness
+evolution|evolution|skill-composition|Combine multiple skills
+evolution|evolution|skill-generation|Create new skills
+evolution|evolution|skill-versioning|Maintain skill versions
+evolution|evolution|performance-evaluation|Evaluate task performance
+evolution|evolution|failure-analysis|Learn from mistakes
+evolution|evolution|strategy-optimization|Improve execution strategies
+evolution|evolution|capability-gap-analysis|Identify missing capabilities

@@ -1,0 +1,666 @@
+// ---------------------------------------------------------------------------
+// Home = a chat with the Main Orchestrator: persistent sessions, a message
+// thread, and live job cards (agents, approvals, progress, final output).
+// Depends on helpers from app.js: api, escapeHtml, navigate, refresh,
+// refreshAiBoardCatalog, openAiBoard, refreshApprovals.
+// ---------------------------------------------------------------------------
+(() => {
+  const byId = id => document.getElementById(id);
+  const esc = value => escapeHtml(value);
+  const FINAL = new Set(['completed', 'failed', 'cancelled']);
+  const SESSION_KEY = 'agentoodle_chat_session';
+
+  const state = { attachments: [],
+    sessions: [],
+    sessionId: localStorage.getItem(SESSION_KEY) || null,
+    messages: [],
+    sending: false,
+    jobs: new Map(),        // taskId -> { graph, approvals }
+    jobTimer: null,
+  };
+
+  // ------------------------------- helpers --------------------------------
+  // Maths ($…$, $$…$$, \(…\), \[…\]) is rendered with KaTeX bundled in /static/vendor (no CDN). Formulas are cut out
+  // before the markdown pass (so * and _ inside them stay maths) and put back as rendered HTML afterwards.
+  function renderTex(tex, display) {
+    if (!window.katex) return `<code>${esc(tex)}</code>`;
+    try { return window.katex.renderToString(tex, { displayMode: display, throwOnError: false, output: 'html' }); }
+    catch { return `<code>${esc(tex)}</code>`; }
+  }
+  function cutMath(block, store) {
+    return block.replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(^|[^\\\w$])\$(?![\s\d])([^$\n]+?)(?<![\s\\])\$(?![\w])/g,
+      (m, a, b, c, pre, d) => {
+        const display = a !== undefined || b !== undefined;
+        store.push(renderTex((a ?? b ?? c ?? d).trim(), display));
+        return `${pre || ''}\u0000M${store.length - 1}\u0000`;
+      });
+  }
+  function markdown(text) {
+    const store = [];
+    const html = markdownCore(String(text || ''), store);
+    return store.length ? html.replace(/\u0000M(\d+)\u0000/g, (m, i) => store[Number(i)] || '') : html;
+  }
+  function markdownCore(text, store) {
+    const blocks = String(text || '').split(/```/);
+    return blocks.map((block, index) => {
+      if (index % 2 === 1) {
+        const body = block.replace(/^[\w-]*\n/, '');
+        return `<pre class="md-code"><code>${esc(body)}</code></pre>`;
+      }
+      block = cutMath(block, store);
+      // GitHub-style tables first (agents often answer with them), then line-level markdown.
+      const parts = [];
+      const lines = block.split('\n');
+      let buf = [];
+      const flush = () => { if (buf.length) { parts.push(mdText(buf.join('\n'))); buf = []; } };
+      for (let i = 0; i < lines.length; i++) {
+        if (/^\s*\|.*\|\s*$/.test(lines[i]) && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1] || '')) {
+          flush();
+          const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+          const head = cells(lines[i]);
+          const rows = [];
+          i += 2;
+          while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+          i--;
+          parts.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${head.map(h => `<th>${mdInline(h)}</th>`).join('')}</tr></thead>
+            <tbody>${rows.map(r => `<tr>${head.map((_, j) => `<td>${mdInline(r[j] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+        } else buf.push(lines[i]);
+      }
+      flush();
+      return parts.join('');
+    }).join('');
+  }
+  const wsFile = p => '/api/v1/deliveries/files?path=' + encodeURIComponent(p.replace(/&amp;/g, '&'));
+  function mdInline(raw) {
+    return esc(raw)
+      .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, '<img class="md-img" src="$2" alt="$1" loading="lazy">')
+      // Images in the agent workspace (screenshots/…, outputs/…) are served by the deliveries file route.
+      .replace(/!\[([^\]]*)\]\(((?![a-z]+:|\/)[^)\s]+\.(?:png|jpe?g|gif|webp))\)/gi,
+        (m, alt, p) => p.includes('..') ? m : `<a href="${wsFile(p)}" target="_blank" rel="noopener"><img class="md-img" src="${wsFile(p)}" alt="${alt}" loading="lazy"></a>`)
+      .replace(/`((?:screenshots|outputs|uploads)\/[^`\s]+\.(?:png|jpe?g|gif|webp))`/gi,
+        (m, p) => p.includes('..') ? m : `<code>${p}</code><br><a href="${wsFile(p)}" target="_blank" rel="noopener"><img class="md-img" src="${wsFile(p)}" alt="" loading="lazy"></a>`)
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*|__(?=\S)([^_]*?\S)__/g, (m, a, b) => `<strong>${a ?? b}</strong>`)
+      .replace(/(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?!\*)/g, '$1<em>$2</em>')
+      .replace(/(^|[^_\w])_(?=[^\s_])([^_\n]*?[^\s_])_(?![_\w])/g, '$1<em>$2</em>')
+      .replace(/~~(?=\S)([^~]*?\S)~~/g, '<del>$1</del>');
+  }
+  // Block-level markdown: headings (# to ######), --- rules, > quotes, nested - * + and 1. lists, paragraphs.
+  function mdText(block) {
+    const lines = block.split('\n');
+    const out = [];
+    let para = [];
+    const endPara = () => { if (para.length) { out.push(`<p>${para.map(mdInline).join('<br>')}</p>`); para = []; } };
+    const LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      let m;
+      if (!line.trim()) { endPara(); continue; }
+      if ((m = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/))) {
+        endPara();
+        const level = Math.min(6, m[1].length + 1);   // # → h2 … the card title is the page's h1
+        out.push(`<h${level} class="md-h">${mdInline(m[2])}</h${level}>`);
+      } else if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
+        endPara(); out.push('<hr class="md-hr">');
+      } else if (/^\s{0,3}>/.test(line)) {
+        endPara();
+        const quote = [];
+        while (i < lines.length && /^\s{0,3}>/.test(lines[i])) quote.push(lines[i++].replace(/^\s{0,3}>\s?/, ''));
+        i--;
+        out.push(`<blockquote class="md-quote">${mdText(quote.join('\n'))}</blockquote>`);
+      } else if (LIST.test(line)) {
+        endPara();
+        const items = [];
+        while (i < lines.length) {
+          const l = lines[i];
+          const lm = l.match(LIST);
+          if (lm) items.push({ indent: lm[1].replace(/\t/g, '    ').length, ordered: /\d/.test(lm[2]), start: parseInt(lm[2], 10), text: lm[3] });
+          else if (l.trim() && /^\s+/.test(l) && items.length) items[items.length - 1].text += '\n' + l.trim();   // continuation line
+          else if (!l.trim() && LIST.test(lines[i + 1] || '')) { /* blank line between items: same list */ }
+          else break;
+          i++;
+        }
+        i--;
+        out.push(renderList(items));
+      } else para.push(line);
+    }
+    endPara();
+    return out.join('');
+  }
+  function renderList(items) {
+    let html = '';
+    const stack = [];   // open lists: { indent, tag }
+    for (const it of items) {
+      while (stack.length && it.indent < stack[stack.length - 1].indent) html += `</li></${stack.pop().tag}>`;
+      const top = stack[stack.length - 1];
+      if (!top || it.indent > top.indent) {
+        const tag = it.ordered ? 'ol' : 'ul';
+        html += `<${tag} class="md-list"${it.ordered && it.start !== 1 ? ` start="${it.start}"` : ''}>`;
+        stack.push({ indent: it.indent, tag });
+      } else html += '</li>';
+      html += `<li>${it.text.split('\n').map(mdInline).join('<br>')}`;
+    }
+    while (stack.length) html += `</li></${stack.pop().tag}>`;
+    return html;
+  }
+
+  function relativeTime(value) {
+    if (!value) return '';
+    const diff = (Date.now() - new Date(value).getTime()) / 1000;
+    if (diff < 60) return 'just now';
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return new Date(value).toLocaleDateString();
+  }
+
+  function statusChip(status) {
+    const value = String(status || 'idle').toLowerCase();
+    return `<span class="status-chip s-${esc(value.replace(/[^a-z_]/g, ''))}">${esc(value.replace(/_/g, ' '))}</span>`;
+  }
+
+  // ------------------------------- sessions -------------------------------
+  async function loadSessions() {
+    try {
+      state.sessions = await api('/api/v1/chat/sessions?limit=100');
+    } catch (error) {
+      state.sessions = [];
+      byId('chatSessionList').innerHTML = `<p class="empty-note">Sessions unavailable: ${esc(error.message)}</p>`;
+      return;
+    }
+    renderSessions();
+  }
+
+  function renderSessions() {
+    const filter = (byId('chatSessionSearch').value || '').toLowerCase().trim();
+    const items = state.sessions.filter(item => !filter || (item.title || '').toLowerCase().includes(filter));
+    byId('chatSessionList').innerHTML = items.length ? items.map(item => `
+      <div class="chat-session ${item.id === state.sessionId ? 'active' : ''}" data-session="${esc(item.id)}" role="button" tabindex="0">
+        <span class="chat-session-title">${esc(item.title || 'New chat')}</span>
+        <small>${esc(relativeTime(item.updated_at || item.created_at))}</small>
+        <button class="chat-session-delete" data-delete-session="${esc(item.id)}" title="Delete chat" aria-label="Delete chat">×</button>
+      </div>`).join('') : `<p class="empty-note">${filter ? 'No chats match.' : 'No chats yet.'}</p>`;
+    byId('chatSessionList').querySelectorAll('[data-session]').forEach(row => {
+      row.addEventListener('click', event => {
+        if (event.target.closest('[data-delete-session]')) return;
+        openSession(row.dataset.session);
+      });
+      row.addEventListener('keydown', event => { if (event.key === 'Enter') openSession(row.dataset.session); });
+    });
+    byId('chatSessionList').querySelectorAll('[data-delete-session]').forEach(button => button.addEventListener('click', async () => {
+      if (!confirm('Delete this chat? Jobs and agents it created are kept.')) return;
+      try {
+        await api(`/api/v1/chat/sessions/${button.dataset.deleteSession}`, { method: 'DELETE' });
+        if (state.sessionId === button.dataset.deleteSession) newChat();
+        await loadSessions();
+      } catch (error) { alert(error.message); }
+    }));
+  }
+
+  async function openSession(id) {
+    try {
+      const data = await api(`/api/v1/chat/sessions/${id}`);
+      state.sessionId = data.id;
+      localStorage.setItem(SESSION_KEY, data.id);
+      state.messages = data.messages || [];
+      renderSessions();
+      renderThread(true);
+    } catch (error) {
+      if (String(error.message).includes('not found')) { newChat(); return; }
+      alert(error.message);
+    }
+  }
+
+  function newChat() {
+    state.sessionId = null;
+    localStorage.removeItem(SESSION_KEY);
+    state.messages = [];
+    renderSessions();
+    renderThread(true);
+    byId('chatInput').focus();
+  }
+
+  // -------------------------------- thread --------------------------------
+  function jobIdsOf(message) {
+    const payload = message.payload || {};
+    return payload.task?.id ? [payload.task.id] : [];
+  }
+
+  function payloadHtml(message) {
+    const payload = message.payload || {};
+    let html = '';
+    if (payload.kind === 'error') html += `<div class="chat-error">${esc(payload.message || message.content)}</div>`;
+    if (payload.app) {
+      const app = payload.app;
+      html += `<div class="chat-card board-card-inline">
+        <div class="chat-card-head"><span class="chat-card-icon">▦</span><div><strong>${esc(app.name)}</strong>
+        <small>AI Board · ${(app.spec?.widgets || []).length} widgets · ${esc(app.status)} · storage ${esc(app.storage_backend || app.storage?.backend || 'managed')}</small></div></div>
+        <div class="chat-card-actions"><button class="small-button" data-open-board="${esc(app.id)}">Open board</button>
+        <button class="small-button" data-modify-board="${esc(app.id)}" data-board-name="${esc(app.name)}">Modify in chat</button></div></div>`;
+    }
+    if (payload.decision) {
+      const d = payload.decision;
+      html += `<details class="decision-badge"><summary>⚖ Decided: <b>${esc(String(d.intent).replace(/_/g, ' + '))}</b> · ${Math.round((d.confidence || 0) * 100)}% · ${esc(d.model)}</summary>
+        <p>${esc(d.reason || '')}</p><small>${d.source === 'model' ? `Decision model, ${Math.round(d.latency_ms || 0)} ms` : 'Keyword fallback'} · hints ${esc(Object.entries(d.hints || {}).filter(([, v]) => v).map(([k]) => k).join(', ') || 'none')}</small></details>`;
+    }
+    const viz = window.AgentoodleViz;
+    if (viz && payload.kind === 'analysis' && payload.analysis) html += viz.analysisCard(payload.analysis);
+    if (viz && payload.kind === 'dashboard' && payload.dashboard) html += viz.dashboard(payload.dashboard);
+    if (payload.planning_error) html += `<div class="chat-error">Workflow planning needs attention: ${esc(payload.planning_error)}</div>`;
+    jobIdsOf(message).forEach(id => { html += `<div class="chat-card job-card" data-job-card="${esc(id)}">${jobCardHtml(id)}</div>`; });
+    return html;
+  }
+
+  // -------------------------------- attachments ---------------------------
+  function attIcon(category) { return { structured: '▦', semi_structured: '{ }', unstructured: '¶', binary: '◧' }[category] || '📄'; }
+  function sizeText(n) { return n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`; }
+  function renderAttachments() {
+    const box = byId('chatAttachments');
+    box.hidden = !state.attachments.length;
+    box.innerHTML = state.attachments.map((a, i) => `<span class="att-chip ${a.error ? 'err' : a.uploading ? 'busy' : 'done'}" title="${esc(a.error || a.path || '')}">
+      ${a.uploading ? '<i class="att-spin"></i>' : attIcon(a.category)} ${esc(a.filename)} <small>${a.error ? esc(a.error) : a.uploading ? 'uploading…' : `${esc((a.category || '').replace('_', '-'))} · ${sizeText(a.size_bytes || 0)}`}</small>
+      <button type="button" data-att-remove="${i}" aria-label="Remove ${esc(a.filename)}">×</button></span>`).join('');
+    box.querySelectorAll('[data-att-remove]').forEach(b => b.addEventListener('click', () => { state.attachments.splice(Number(b.dataset.attRemove), 1); renderAttachments(); }));
+  }
+  async function addFiles(files) {
+    for (const file of Array.from(files || [])) {
+      const item = { filename: file.name, uploading: true };
+      state.attachments.push(item);
+      renderAttachments();
+      try {
+        const form = new FormData();
+        form.append('file', file);
+        if (state.sessionId) form.append('session_id', state.sessionId);
+        Object.assign(item, await apiForm('/api/v1/chat/upload', form), { uploading: false });
+      } catch (error) { Object.assign(item, { uploading: false, error: error.message }); }
+      renderAttachments();
+    }
+  }
+
+  function messageHtml(message) {
+    if (message.role === 'user') {
+      const files = (message.payload?.attachments || []).map(a => `<span class="att-chip done" title="${esc(a.path)}">${attIcon(a.category)} ${esc(a.filename)}</span>`).join('');
+      return `<div class="msg user"><div class="msg-bubble">${files ? `<div class="msg-files">${files}</div>` : ''}${esc(message.content).replace(/\n/g, '<br>')}</div></div>`;
+    }
+    const body = message.pending
+      ? (message.live
+        ? `${message.live.text ? `<div class="msg-text">${markdown(message.live.text)}</div>` : ''}<div class="typing"><i></i><i></i><i></i><span>${esc(message.live.phase || 'Main Orchestrator is thinking…')}${message.live.text ? '' : '…'}</span></div>`
+        : '<div class="typing"><i></i><i></i><i></i><span>Main Orchestrator is thinking…</span></div>')
+      : (message.payload?.kind === 'error' ? '' : `<div class="msg-text">${markdown(message.content)}</div>`);
+    return `<div class="msg assistant"><div class="msg-avatar" aria-hidden="true">✳</div>
+      <div class="msg-body"><div class="msg-name">Main Orchestrator</div>${body}${message.pending ? '' : payloadHtml(message)}</div></div>`;
+  }
+
+  function renderThread(scroll = false) {
+    const thread = byId('chatThread');
+    if (!state.messages.length) {
+      thread.innerHTML = `<div class="chat-empty"><img src="/static/agentoodle-logo.png" alt=""><h2>Main Orchestrator</h2>
+        <p>Ask a question, or describe a job. For example: research news sites, monitor files, build a tracker app, or schedule a report.</p></div>`;
+      return;
+    }
+    const nearBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 120;
+    thread.innerHTML = state.messages.map(messageHtml).join('');
+    bindThreadActions();
+    if (scroll || nearBottom) thread.scrollTop = thread.scrollHeight;
+    ensureJobPolling();
+  }
+
+  function bindThreadActions() {
+    const thread = byId('chatThread');
+    thread.querySelectorAll('[data-open-board]').forEach(button => button.addEventListener('click', async () => {
+      navigate('boards');
+      await refreshAiBoardCatalog(true);
+      await openAiBoard(button.dataset.openBoard);
+    }));
+    thread.querySelectorAll('[data-modify-board]').forEach(button => button.addEventListener('click', () => {
+      setBoardTarget(button.dataset.modifyBoard);
+      byId('chatInput').placeholder = `Describe a change to ${button.dataset.boardName}…`;
+      byId('chatInput').focus();
+    }));
+    bindJobActions(thread);
+    window.AgentoodleViz?.bind(thread, id => {
+      for (const m of state.messages) {
+        const p = m.payload || {};
+        const all = [p.analysis, ...(p.dashboard?.panels || [])].filter(Boolean);
+        const hit = all.find(q => String(q.id) === String(id));
+        if (hit) return hit;
+      }
+      return null;
+    });
+  }
+
+  // ------------------------------ job cards -------------------------------
+  function jobCardHtml(id) {
+    const entry = state.jobs.get(id);
+    if (!entry) return '<div class="job-loading">Loading job…</div>';
+    const { graph, approvals } = entry;
+    const job = graph.job || {};
+    const agents = (graph.nodes || []).filter(node => ['leader', 'assistant', 'sub_assistant'].includes(node.type));
+    const pending = approvals.filter(item => item.task_id === id);
+    const done = agents.filter(node => node.status === 'completed').length;
+    const progress = agents.length ? Math.round((done / agents.length) * 100) : 0;
+    const scheduleNode = (graph.nodes || []).find(node => node.type === 'job')?.schedule;
+    const agentRows = agents.map(node => `
+      <div class="job-agent depth-${Math.min(node.depth || 1, 3)}" data-agent-trace="${esc(node.id.replace('agent:', ''))}" role="button" tabindex="0" title="Open agent trace">
+        <span class="job-agent-dot s-${esc(node.status)}"></span>
+        <div class="job-agent-main"><strong>${esc(node.label)}</strong>
+          <small>${esc(node.type.replace('_', '-'))} · ${esc(node.role || '')} · ${esc(node.lifecycle || '')}${node.tools_requested?.length ? ` · ${node.tools_requested.length} tools` : ''}</small>
+          ${node.activity ? `<small class="job-agent-activity">${esc(node.activity)}</small>` : ''}</div>
+        ${statusChip(node.status)}
+      </div>`).join('');
+    const approvalRows = pending.length ? `
+      <div class="job-approvals"><div class="job-approvals-head"><strong>${pending.length} permission${pending.length === 1 ? '' : 's'} waiting for you</strong>
+        <button class="small-button success" data-approve-all="${esc(id)}">Approve all</button></div>
+        ${pending.map(item => `<div class="job-approval"><div><strong>${esc(item.agent_name || 'Agent')}</strong> wants <code>${esc(item.resource_name)}</code>
+          <small>${esc(item.description || item.permission || '')}</small></div>
+          <div class="row-actions"><button class="small-button success" data-approve="${esc(item.id)}">Approve</button>
+          <button class="small-button danger" data-reject="${esc(item.id)}">Reject</button></div></div>`).join('')}</div>` : '';
+    const answer = (graph.result_preview || '') + (entry.more || '');
+    const total = graph.result_total ?? answer.length;
+    const loadMore = answer.length < total
+      ? `<div class="load-more-row"><button class="small-button" data-load-more="${esc(id)}">Load more</button>
+         <small>${answer.length.toLocaleString()} of ${total.toLocaleString()} characters shown</small></div>` : '';
+    const result = job.status === 'completed' && answer
+      ? `<div class="job-result"><p class="job-result-label">Final output</p><div class="msg-text">${markdown(answer)}</div>${loadMore}</div>` : '';
+    const files = (entry.files || []).length ? `<div class="file-cards">${entry.files.map(fileCardHtml).join('')}</div>` : '';
+    const error = graph.error ? `<div class="chat-error">${esc(graph.error)}</div>` : '';
+    const runNow = job.status === 'scheduled' && !pending.length ? `<button class="small-button" data-run-job="${esc(id)}">Run now</button>` : '';
+    const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
+    return `
+      <div class="chat-card-head"><span class="chat-card-icon">◈</span><div><strong>Job: ${esc(job.title || 'Workflow')}</strong>
+        <small>${agents.length} agents${job.leader ? ` · led by ${esc(job.leader)}` : ''}${scheduleNode ? ` · ⏱ ${esc(scheduleNode.cron)} ${scheduleNode.enabled ? '' : '(paused)'}` : ''}</small></div>${statusChip(job.status)}</div>
+      <div class="job-progress"><i style="width:${progress}%"></i></div>
+      <div class="job-agents">${agentRows}</div>
+      ${approvalRows}${error}${result}${files}
+      <div class="chat-card-actions"><button class="small-button" data-open-lineage="${esc(id)}">Open in Lineage</button>${runNow}${stop}</div>`;
+  }
+
+  function bindJobActions(root) {
+    root.querySelectorAll('[data-view-file]').forEach(card => card.addEventListener('click', () => openFileViewer(card.dataset.viewFile)));
+    root.querySelectorAll('[data-approve]').forEach(button => button.addEventListener('click', () => decide(button.dataset.approve, true, button)));
+    root.querySelectorAll('[data-reject]').forEach(button => button.addEventListener('click', () => decide(button.dataset.reject, false, button)));
+    root.querySelectorAll('[data-approve-all]').forEach(button => button.addEventListener('click', async () => {
+      button.disabled = true;
+      const entry = state.jobs.get(button.dataset.approveAll);
+      for (const item of (entry?.approvals || []).filter(row => row.task_id === button.dataset.approveAll)) {
+        try { await api(`/api/v1/approvals/${item.id}/approve`, { method: 'POST', body: JSON.stringify({ actor: 'user', reason: 'Approved from chat' }) }); }
+        catch (error) { alert(error.message); break; }
+      }
+      await pollJobs(true);
+      refreshApprovals?.().catch?.(console.warn);
+    }));
+    root.querySelectorAll('[data-open-lineage]').forEach(button => button.addEventListener('click', () => {
+      window.AgentoodleLineage?.selectJob(button.dataset.openLineage);
+      navigate('lineage');
+    }));
+    root.querySelectorAll('[data-load-more]').forEach(button => button.addEventListener('click', async () => {
+      const id = button.dataset.loadMore;
+      const entry = state.jobs.get(id);
+      if (!entry) return;
+      button.disabled = true;
+      button.textContent = 'Loading…';
+      try {
+        const offset = (entry.graph.result_preview || '').length + (entry.more || '').length;
+        const page = await api(`/api/v1/lineage/jobs/${id}/result?offset=${offset}`);
+        entry.more = (entry.more || '') + (page.text || '');
+        if (page.total != null) entry.graph.result_total = page.total;
+      } catch (error) { alert(`Could not load more: ${error.message}`); }
+      document.querySelectorAll(`[data-job-card="${CSS.escape(id)}"]`).forEach(card => { card.innerHTML = jobCardHtml(id); bindJobActions(card); });
+    }));
+    root.querySelectorAll('[data-run-job]').forEach(button => button.addEventListener('click', async () => {
+      button.disabled = true;
+      try { await api(`/api/v1/tasks/${button.dataset.runJob}/run`, { method: 'POST' }); await pollJobs(true); }
+      catch (error) { alert(error.message); button.disabled = false; }
+    }));
+    root.querySelectorAll('[data-stop-job]').forEach(button => button.addEventListener('click', async () => {
+      if (!confirm('Stop this job? Running agents are cancelled.')) return;
+      button.disabled = true;
+      try { await api(`/api/v1/tasks/${button.dataset.stopJob}/stop`, { method: 'POST' }); await pollJobs(true); }
+      catch (error) { alert(error.message); button.disabled = false; }
+    }));
+    root.querySelectorAll('[data-agent-trace]').forEach(row => {
+      const open = () => window.AgentoodleLineage?.openAgent(row.dataset.agentTrace);
+      row.addEventListener('click', open);
+      row.addEventListener('keydown', event => { if (event.key === 'Enter') open(); });
+    });
+  }
+
+  async function decide(id, approve, button) {
+    button.disabled = true;
+    try {
+      await api(`/api/v1/approvals/${id}/${approve ? 'approve' : 'reject'}`, { method: 'POST', body: JSON.stringify({ actor: 'user', reason: approve ? 'Approved from chat' : 'Rejected from chat' }) });
+      await pollJobs(true);
+      refreshApprovals?.().catch?.(console.warn);
+    } catch (error) { alert(error.message); button.disabled = false; }
+  }
+
+  function visibleJobIds() {
+    return Array.from(document.querySelectorAll('[data-job-card]')).map(node => node.dataset.jobCard);
+  }
+
+  async function pollJobs(force = false) {
+    const ids = Array.from(new Set(visibleJobIds()));
+    if (!ids.length) return;
+    const stale = ids.filter(id => force || !state.jobs.has(id) || !FINAL.has(state.jobs.get(id).graph.job?.status));
+    if (!stale.length) return;
+    let approvals = [];
+    try { approvals = await api('/api/v1/approvals?status=pending&limit=200'); } catch { approvals = []; }
+    await Promise.all(stale.map(async id => {
+      try {
+        const graph = await api(`/api/v1/lineage/jobs/${id}`);
+        const prev = state.jobs.get(id);   // keep pages already loaded with "Load more"
+        state.jobs.set(id, { graph, approvals, more: prev?.graph?.result_preview === graph.result_preview ? prev.more : '' });
+      } catch (error) {
+        state.jobs.set(id, { graph: { job: { status: 'missing', title: 'Job no longer exists' }, nodes: [], error: error.message }, approvals: [] });
+      }
+    }));
+    // Files the job created (anywhere on the computer) appear as cards once it has finished.
+    await Promise.all(stale.filter(id => FINAL.has(state.jobs.get(id)?.graph.job?.status)).map(async id => {
+      try { state.jobs.get(id).files = (await api(`/api/v1/deliveries/${id}`)).files || []; } catch { /* no delivery */ }
+    }));
+    stale.forEach(id => document.querySelectorAll(`[data-job-card="${CSS.escape(id)}"]`).forEach(card => {
+      card.innerHTML = jobCardHtml(id);
+      bindJobActions(card);
+    }));
+  }
+
+  function ensureJobPolling() {
+    pollJobs().catch(console.warn);
+    if (state.jobTimer) return;
+    state.jobTimer = setInterval(() => {
+      if (document.hidden || byId('chatSection').hidden) return;
+      pollJobs().catch(console.warn);
+    }, 3000);
+  }
+
+  // ------------------------------ file viewer ------------------------------
+  const FILE_ICON = { md: '📝', markdown: '📝', csv: '▦', tsv: '▦', xlsx: '▦', txt: '¶', json: '{ }', pdf: '📕', png: '🖼', jpg: '🖼', jpeg: '🖼', gif: '🖼', webp: '🖼', svg: '🖼', docx: '📄', pptx: '📊', py: '⌨', html: '⌨' };
+  function fileCardHtml(f) {
+    const ext = String(f.name || '').split('.').pop().toLowerCase();
+    const where = f.on_computer || f.path;
+    return `<button type="button" class="file-card" data-view-file="${esc(f.on_computer || f.path)}" title="${esc(where)}">
+      <span class="file-card-icon">${FILE_ICON[ext] || '📄'}</span><span class="file-card-main"><strong>${esc(f.name)}</strong>
+      <small>${esc(ext.toUpperCase())}${f.bytes != null ? ` · ${sizeText(f.bytes)}` : ''}${f.by ? ` · ${esc(f.by)}` : ''}</small></span></button>`;
+  }
+  function csvTable(text) {
+    const rows = [];
+    for (const line of String(text).split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const cells = []; let cur = '', q = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (q) { if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+        else if (ch === '"') q = true; else if (ch === ',' || ch === '\t') { cells.push(cur); cur = ''; } else cur += ch;
+      }
+      cells.push(cur); rows.push(cells);
+    }
+    if (!rows.length) return '<p class="empty-note">Empty file.</p>';
+    const [head, ...body] = rows;
+    return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+      <tbody>${body.map(r => `<tr>${head.map((_, j) => `<td>${esc(r[j] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  }
+  async function openFileViewer(path) {
+    let panel = byId('fileViewer');
+    if (!panel) {
+      document.body.insertAdjacentHTML('beforeend', `<aside id="fileViewer" class="file-viewer" aria-label="File viewer">
+        <div class="file-viewer-head"><strong id="fileViewerName"></strong><span class="file-viewer-actions" id="fileViewerActions"></span>
+        <button type="button" class="small-button" id="fileViewerClose" aria-label="Close">✕</button></div>
+        <div class="file-viewer-where" id="fileViewerWhere"></div><div class="file-viewer-body" id="fileViewerBody"></div></aside>`);
+      panel = byId('fileViewer');
+      byId('fileViewerClose').addEventListener('click', () => panel.classList.remove('open'));
+    }
+    panel.classList.add('open');
+    byId('fileViewerName').textContent = path.split(/[\\/]/).pop();
+    byId('fileViewerWhere').textContent = '';
+    byId('fileViewerActions').innerHTML = '';
+    byId('fileViewerBody').innerHTML = '<div class="job-loading">Opening…</div>';
+    try {
+      const f = await api(`/api/v1/deliveries/view?path=${encodeURIComponent(path)}`);
+      byId('fileViewerName').textContent = f.name;
+      byId('fileViewerWhere').textContent = f.on_computer ? `On your computer: ${f.on_computer}` : '';
+      if (f.url) byId('fileViewerActions').innerHTML = `<a class="small-button" href="${esc(f.url)}" target="_blank" rel="noopener">Open</a> <a class="small-button" href="${esc(f.url)}" download>Download</a>`;
+      const body = byId('fileViewerBody');
+      if (['markdown', 'csv', 'text'].includes(f.kind) && f.content != null) {
+        // Long files come in pages; "Load more" fetches the next one. Nothing is ever cut off.
+        const view = { text: f.content || '', next: f.next_offset, total: f.total_chars };
+        const draw = () => {
+          // While more is coming, a CSV shows whole rows only (a page can end mid-row).
+          const text = view.next != null && f.kind === 'csv' ? view.text.slice(0, view.text.lastIndexOf('\n') + 1) : view.text;
+          const inner = f.kind === 'markdown' ? `<div class="msg-text">${markdown(text)}</div>`
+            : f.kind === 'csv' ? csvTable(text) : `<pre class="md-code"><code>${esc(text)}</code></pre>`;
+          const more = view.next != null ? `<div class="load-more-row"><button type="button" class="small-button" id="fileViewerMore">Load more</button>
+            <small>${view.text.length.toLocaleString()} of ${Number(view.total || 0).toLocaleString()} characters shown</small></div>` : '';
+          body.innerHTML = inner + more;
+          byId('fileViewerMore')?.addEventListener('click', async event => {
+            event.target.disabled = true; event.target.textContent = 'Loading…';
+            try {
+              const page = await api(`/api/v1/deliveries/view?path=${encodeURIComponent(path)}&offset=${view.next}`);
+              view.text += page.content || ''; view.next = page.next_offset; view.total = page.total_chars ?? view.total;
+              draw();
+            } catch (error) { event.target.disabled = false; event.target.textContent = 'Load more'; alert(`Could not load more: ${error.message}`); }
+          });
+        };
+        draw();
+      }
+      else if (f.kind === 'image') body.innerHTML = `<img class="md-img" src="${esc(f.url || f.data_url || '')}" alt="${esc(f.name)}">`;
+      else if (f.kind === 'pdf' && f.url) body.innerHTML = `<iframe class="file-viewer-frame" src="${esc(f.url)}" title="${esc(f.name)}"></iframe>`;
+      else if (f.content != null) body.innerHTML = `<pre class="md-code"><code>${esc(f.content)}</code></pre>`;
+      else body.innerHTML = '<p class="empty-note">This file type cannot be shown here. Use Open or Download.</p>';
+    } catch (error) {
+      byId('fileViewerBody').innerHTML = `<div class="chat-error">${esc(error.message)}</div>`;
+    }
+  }
+  window.AgentoodleFiles = { openFileViewer, fileCardHtml };
+
+  // -------------------------------- send ----------------------------------
+  function setBoardTarget(id) {
+    const select = byId('chatBoardTarget');
+    if (id && !Array.from(select.options).some(option => option.value === id)) {
+      select.insertAdjacentHTML('beforeend', `<option value="${esc(id)}">${esc(id)}</option>`);
+    }
+    select.value = id || '';
+    byId('chatBoardTargetWrap').classList.toggle('active', Boolean(id));
+  }
+
+  async function send(event) {
+    event?.preventDefault();
+    const input = byId('chatInput');
+    let prompt = input.value.trim();
+    const ready = state.attachments.filter(a => a.id);
+    if (state.attachments.some(a => a.uploading)) { alert('Wait for the files to finish uploading.'); return; }
+    if (!prompt && ready.length) prompt = 'Look at the attached file(s) and tell me what they contain.';
+    if (!prompt || state.sending) return;
+    state.sending = true;
+    byId('chatSend').disabled = true;
+    input.value = '';
+    autoSize();
+    state.messages.push({ role: 'user', content: prompt, payload: ready.length ? { attachments: ready } : {} });
+    const attachmentIds = ready.map(a => a.id);
+    state.attachments = [];
+    renderAttachments();
+    const placeholder = { role: 'assistant', content: '', pending: true };
+    state.messages.push(placeholder);
+    renderThread(true);
+    // Show what the orchestrator is doing, and the answer as it is written, while the request runs.
+    const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 60);
+    let lastShown = '';
+    const liveTimer = setInterval(async () => {
+      if (!placeholder.pending) return;
+      try {
+        const live = await api(`/api/v1/chat/progress/${encodeURIComponent(requestId)}`);
+        const key = `${live.phase}|${(live.text || '').length}`;
+        if (live.unknown || key === lastShown || !placeholder.pending) return;
+        lastShown = key;
+        placeholder.live = live;
+        renderThread();
+      } catch { /* progress is only a view */ }
+    }, 700);
+    try {
+      const result = await api('/api/v1/chat', { method: 'POST', body: JSON.stringify({
+        request_id: requestId,
+        prompt, session_id: state.sessionId, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata',
+        retain_memory: true, create_workspace_if_needed: true, app_id: byId('chatBoardTarget').value || null,
+        attachment_ids: attachmentIds,
+      }) });
+      if (result.session_id) {
+        state.sessionId = result.session_id;
+        localStorage.setItem(SESSION_KEY, result.session_id);
+      }
+      Object.assign(placeholder, { pending: false, content: result.message || '', payload: result });
+      if (result.app) setBoardTarget('');
+      byId('chatInput').placeholder = 'Message the Main Orchestrator…';
+      loadSessions();
+      if (result.task || result.app) { refresh?.(true); refreshAiBoardCatalog?.(true); refreshApprovals?.(); }
+    } catch (error) {
+      Object.assign(placeholder, { pending: false, content: '', payload: { kind: 'error', message: error.message } });
+    } finally {
+      clearInterval(liveTimer);
+      state.sending = false;
+      byId('chatSend').disabled = false;
+      renderThread(true);
+      input.focus();
+    }
+  }
+
+  function autoSize() {
+    const input = byId('chatInput');
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
+  }
+
+  function syncBoards() {
+    const select = byId('chatBoardTarget');
+    const current = select.value;
+    const boards = (typeof aiApps !== 'undefined' ? aiApps : []).filter(app => app.status !== 'deleted');
+    select.innerHTML = `<option value="">— none —</option>${boards.map(app => `<option value="${esc(app.id)}">${esc(app.name)}</option>`).join('')}`;
+    if (current) select.value = current;
+    byId('chatBoardTargetWrap').classList.toggle('active', Boolean(select.value));
+  }
+
+  // -------------------------------- wiring --------------------------------
+  byId('chatComposer').addEventListener('submit', send);
+  byId('chatInput').addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) send(event);
+  });
+  byId('chatInput').addEventListener('input', autoSize);
+  byId('newChatBtn').addEventListener('click', newChat);
+  byId('newTaskBtn')?.addEventListener('click', event => { event.stopImmediatePropagation(); navigate('home'); newChat(); }, true);
+  byId('chatSessionSearch').addEventListener('input', renderSessions);
+  byId('chatBoardTarget').addEventListener('change', () => byId('chatBoardTargetWrap').classList.toggle('active', Boolean(byId('chatBoardTarget').value)));
+
+  byId('chatAttachBtn').addEventListener('click', () => byId('chatFileInput').click());
+  byId('chatFileInput').addEventListener('change', () => { addFiles(byId('chatFileInput').files); byId('chatFileInput').value = ''; });
+  const composer = byId('chatComposer');
+  ['dragenter', 'dragover'].forEach(ev => composer.addEventListener(ev, e => { e.preventDefault(); composer.classList.add('drop'); }));
+  ['dragleave', 'drop'].forEach(ev => composer.addEventListener(ev, e => { e.preventDefault(); composer.classList.remove('drop'); }));
+  composer.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+  window.renderMarkdown = markdown;
+  window.AgentoodleChat = { syncBoards, newChat, openSession, messageHtml };
+  loadSessions().then(() => {
+    if (state.sessionId && state.sessions.some(item => item.id === state.sessionId)) openSession(state.sessionId);
+    else newChat();
+  });
+  setInterval(syncBoards, 5000);
+  syncBoards();
+})();
