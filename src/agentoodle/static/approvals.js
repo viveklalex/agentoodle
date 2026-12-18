@@ -291,19 +291,19 @@
     if (!box) return;
     try {
       const p = await api('/api/v1/hitl/risk-policy');
-      const on = p.high_risk === 'approve';
-      box.innerHTML = `<label class="check-row"><input type="checkbox" id="apRiskToggle" ${on ? 'checked' : ''}>
-        <span><b>Risk-based approval</b> — high-risk actions (send, email, post, publish, delete, payment, transfer) wait for a person for every agent; reads, searches, local files and board updates run without you.
-        <small class="muted">${p.high_risk_tools.length} installed tools are high-risk${p.high_risk_tools.length ? ': ' + esc(p.high_risk_tools.slice(0, 6).map(t => t.split('__').pop()).join(', ')) + (p.high_risk_tools.length > 6 ? '…' : '') : ''}. An agent's own HITL settings override this per tool.</small></span></label>`;
-      byId('apRiskToggle').addEventListener('change', async e => {
-        if (!e.target.checked && !confirm('Turn off risk-based approval?\n\nSending messages and email, posting, publishing, deleting and payments will then run WITHOUT asking you.')) {
-          e.target.checked = true;
-          return;
-        }
-        try { await api('/api/v1/hitl/risk-policy', { method: 'PUT', body: JSON.stringify({ high_risk: e.target.checked ? 'approve' : 'allow' }) }); }
+      const modes = [
+        ['approve', 'Ask me', 'Every high-risk action (computer and browser control, send, post, delete, payment) waits for you.'],
+        ['supervised', 'Free use, supervised', 'Agents use your computer, browser and tools freely. An AI supervisor checks each risky step against your request and your rules, and asks you only when it is unsure or the step goes beyond what you asked.'],
+        ['allow', 'Free use, unchecked', 'Nothing is checked. Only for trusted, closed setups.']];
+      box.innerHTML = `<b>Access to your computer and outward actions</b>
+        <div class="risk-modes">${modes.map(([v, l, d]) => `<label class="risk-mode ${p.high_risk === v ? 'on' : ''}"><input type="radio" name="apRiskMode" value="${v}" ${p.high_risk === v ? 'checked' : ''}><span><b>${l}</b><small>${d}</small></span></label>`).join('')}</div>
+        <small class="muted">Always kept: after reading untrusted web pages, files or mail, actions toward people you did not name go to you; the ethics rules and the Overseer kill switch apply in every mode. ${p.high_risk_tools.length} installed tools are high-risk. An agent's own settings override this per tool.</small>`;
+      box.querySelectorAll('input[name=apRiskMode]').forEach(r => r.addEventListener('change', async e => {
+        if (e.target.value === 'allow' && !confirm('Free use, unchecked?\n\nSending, posting, deleting and payments will then run WITHOUT any check.')) { renderRisk(); return; }
+        try { await api('/api/v1/hitl/risk-policy', { method: 'PUT', body: JSON.stringify({ high_risk: e.target.value }) }); }
         catch (error) { alert(error.message); }
         renderRisk();
-      });
+      }));
     } catch (error) { box.innerHTML = `<p class="widget-error">${esc(error.message)}</p>`; }
   }
 

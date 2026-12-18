@@ -147,7 +147,7 @@ ACTION_RISK = {
                                    "mv", "rename", "cp", "write_file", "create_directory", "make_dir", "open_file"},
 }
 RISK_SETTING_KEY = "risk_policy"
-RISK_MODES = ("approve", "allow")
+RISK_MODES = ("approve", "supervised", "allow")   # supervised: an AI supervisor approves within the owner's rules
 
 
 def is_high_risk(tool_name: str, arguments: dict[str, Any] | None = None) -> bool:
@@ -182,9 +182,10 @@ def effective_tool_policy(db: Session, cfg: AgentHitlConfig | None, tool_name: s
 
     if is_owner_destination(db, tool_name, arguments):
         return "never", "message to the owner's own linked chat"
-    if is_high_risk(tool_name, arguments if tool_name in ACTION_RISK else None) and risk_mode(db) == "approve":
+    mode = risk_mode(db)
+    if is_high_risk(tool_name, arguments if tool_name in ACTION_RISK else None) and mode in ("approve", "supervised"):
         action = f" ({arguments.get('action')})" if tool_name in ACTION_RISK and arguments else ""
-        return "always", f"platform risk policy: high-risk action{action}"
+        return ("supervised" if mode == "supervised" else "always"), f"platform risk policy: high-risk action{action}"
     return "never", "low risk"
 
 

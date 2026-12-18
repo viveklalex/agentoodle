@@ -543,7 +543,6 @@ const SECTIONS = {
   agents: [['agents', 'Agents'], ['memory', 'Memory'], ['lineage', 'Lineage']],
   profile: [['profile', 'Profile'], ['memory', 'Memory']],
   jobs: [['jobs', 'Jobs'], ['deliveries', 'Deliveries'], ['executions', 'Run history'], ['workflows', 'Job designer'], ['schedules', 'Reminders']],
-  knowledge: [['knowledge', 'Knowledge'], ['boards', 'AI Boards']],
   tools: [['tools', 'MCP & tools'], ['integrations', 'Integrations']],
   overseer: [['overseer', 'Overseer'], ['overseer-live', 'Live Intelligence'], ['overview', 'Metrics']],
 };

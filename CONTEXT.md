@@ -1,8 +1,8 @@
 # CONTEXT.md — Agentoodle: where things stand (read this first in a new session)
 
-Last updated: 2026-12-15 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
+Last updated: 2026-12-18 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
 
-> **Newest status is §11 at the bottom (2026-12-15): what changed, what was found, and the agreed to-do list in order.**
+> **Newest status is §13 at the bottom (2026-12-18). Update this file with every change.** Older: §11 (2026-12-15): what changed, what was found, and the agreed to-do list in order.**
 > §§5–10 are history from 2026-12-09/10 and may be out of date.
 
 ## 1. What Agentoodle is
@@ -295,3 +295,53 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
 - Overseer: no daily job limit; the same self-started job is not repeated within 24 h; web research runs read-only.
 - "Exploring Docker" cause: the Overseer's world-watch started web_research jobs about Docker news (reading only,
   no Docker commands). They are now read-only and de-duplicated.
+
+## 13. Status 2026-12-18 (newest: start here)
+
+**Rule from the owner:** update this file every time something is implemented.
+
+### 13.1 Platform (backend)
+- Context never limits a job: system prompt + first request pinned, older turns condensed into a digest (`llm/context.py`
+  `fit`), tool schemas ranked to fit (`fit_tools`). Both clients (llama.cpp, Ollama) use it.
+- Prompt injection "rule of two" (`taint.py`): after reading untrusted content, high-risk actions toward destinations the
+  owner did not name go to the owner.
+- Self-learning: `overseer/learning.py` `reflect()` writes lessons from failed jobs; `write_learned_skill` rewrites
+  `learned-*` skills (never the owner's); lessons reach new jobs by meaning through `hints_for`.
+- Overseer notify triage: routine notes go to the digest; urgent ones interrupt; same message muted for 6 h.
+- Jobs (`jobs/service.py`): `runner_for` — a job that is only a prompt (manual or scheduled) runs as the Main
+  Orchestrator (fixed the "no agents assigned" failure in both paths); `job_facts` — each run carries its previous run's
+  outcome. No fixed fact queries (owner: "no hard-coding, everything is intelligence").
+- Daily self-improvement job (`jobs/self_improve.py`, cron 30 3 * * *): runs end to end (verified 2026-12-18).
+- **Access modes** (`hitl/controller.py` RISK_MODES): `approve` (ask the owner), `supervised` (NEW: free use of
+  computer/browser/tools; `hitl/supervisor.py` judges each high-risk step against the request, constitution and profile;
+  allow → runs, unsure → owner), `allow` (unchecked). Taint rule, ethics and kill switch apply in every mode.
+  Chosen on Access → "Access to your computer and outward actions". Tests: `tests/test_supervisor.py`.
+- Profile (`agents/fundamentals.py` PROFILE_FIELDS): name, about, profession, organization, goals, skills, preferences,
+  working style, people, location, timezone, language — fed to every agent.
+- Errors name the real model server (llama.cpp or Ollama).
+
+### 13.2 UI
+- Design system `static/premium.css` (loaded last): white/neutral base, accent only for actions, full width, tight spacing,
+  same cards/tables/forms/buttons on every page, light and dark.
+- `static/ambient.js`: 8 moments (sunrise, morning, afternoon, evening, sunset, dusk, night, midnight) drawn as layered
+  landscapes; Appearance studio (themes with previews, Auto/Light/Dark/System, palettes, accent, typeface, size,
+  density, radius, shadow, backdrop, weather, season, identity, undo/redo, saved designs). Landscape shows in the
+  Overview hero; behind every page only with intensity "Immersive".
+- `static/dashboard.js` Overview: hero + Ctrl+K search, stats with 24h trend, Agent activity, Running now, Quick actions,
+  My agents (All/Favourites/Recent), Recent runs, Job flow, Live activity, Pinned & shortcuts, Outcomes, Resources;
+  views, per-card menu (title, size, refresh, chart, metrics, duplicate, remove), drag to move, drag corner to resize.
+- Sidebar: Overview, Chat, Agents, Jobs, Knowledge, AI Boards, Tools & Integrations, Observability, Profile, Access.
+  Other pages are tabs inside their section (`SECTIONS` in `app.js`).
+
+### 13.3 Running
+- After a reboot: `scripts/llm-server.ps1` must be started again (start it detached: a background shell that ends
+  takes llama-server with it). Containers come back by themselves.
+- Static UI edits can be tested with `docker cp` into `agentoodle-api`; bake them with `docker compose build api`.
+
+### 13.4 Open
+- Push to GitHub: `git push origin main` needs the owner's sign-in.
+- Not ours, uncommitted: `orchestration/engine.py` agent-resolution change + `orchestration/agent_resolution.py` +
+  `tests/test_agent_resolution.py` (another session; tests pass).
+- llama-server does not start automatically at logon yet.
+- Desktop + browser end-to-end job test started 2026-12-18 (result pending).
+

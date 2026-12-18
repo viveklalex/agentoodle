@@ -98,11 +98,12 @@ class Orchestrator:
         agent_ids = [UUID(value) for value in (task.agent_ids or [])]
         if not agent_ids:
             raise WorkflowError("The task has no agents assigned. Register agents and pass agent_ids.")
-        agents = list(db.scalars(select(Agent).where(Agent.id.in_(agent_ids), Agent.status == "active")))
-        by_id = {agent.id: agent for agent in agents}
-        ordered_agents = [by_id[agent_id] for agent_id in agent_ids if agent_id in by_id]
-        if len(ordered_agents) != len(agent_ids):
-            raise WorkflowError("One or more assigned agents do not exist or are not active")
+        from agentoodle.orchestration.agent_resolution import resolve_task_agents
+
+        # A deleted or never-activated agent is replaced by the active agent closest in meaning to its step;
+        # an agent that was STOPPED is not worked around (AgentsUnavailable, not retried).
+        ordered_agents = resolve_task_agents(db, task)
+        db.commit()
 
         add_execution_event(db, "task.started", "Orchestrator started the workflow", task_id=task.id, details={"mode": task.execution_mode, "agent_count": len(ordered_agents)})
         instances = lifecycle_manager.create_instances(db, ordered_agents, task.id)
@@ -505,6 +506,16 @@ class Orchestrator:
                         why_taint = taint.needs_owner(task.id, task.prompt or "", str(tool_name), arguments)
                         if why_taint and policy_why != "message to the owner's own linked chat":
                             policy, policy_why = "always", why_taint
+                    if policy == "supervised":
+                        # Free use under supervision: an AI supervisor judges this step against the request and the
+                        # owner's rules; it runs at once when allowed, otherwise the owner is asked as usual.
+                        from agentoodle.agents.fundamentals import load_profile, profile_text
+                        from agentoodle.hitl.supervisor import review as supervise
+                        ok, why_sup = await supervise(task.prompt or "", str(tool_name), arguments, profile_text(load_profile(db)))
+                        activity_manager.record(db, "tool.supervised", f"Supervisor {'allowed' if ok else 'asked the owner about'} {tool_name}: {why_sup}",
+                                                task_id=task.id, agent_id=agent.id, details={"tool": str(tool_name), "allowed": ok, "reason": why_sup})
+                        db.commit()
+                        policy, policy_why = ("never", f"supervisor: {why_sup}") if ok else ("always", f"supervisor asked you: {why_sup}")
                     if policy == "always" and str(tool_name) != "request_tool" and not (owner_blocked and str(tool_name) in WORKAROUND_TOOLS):
                         # HITL trigger 1: this tool needs a person before it runs (arguments can be edited).
                         review = await hitl.request_and_wait(

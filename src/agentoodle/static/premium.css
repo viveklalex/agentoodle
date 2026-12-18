@@ -344,3 +344,7 @@ html[data-tone="dark"] .subnav a.active, html[data-tone="dark"] .nav a.active { 
 .topbar { padding: 12px 24px 4px !important; }
 .db-hero { min-height: 200px; }
 .db-run li.db-empty, .db-recent li.db-empty { display: block; }
+.risk-modes { display: grid; gap: 8px; margin: 10px 0; }
+.risk-mode { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r); cursor: pointer; background: var(--surface); }
+.risk-mode.on { border-color: var(--accent); background: var(--accent-soft); }
+.risk-mode b { display: block; font-size: 13.5px; color: var(--text); } .risk-mode small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
