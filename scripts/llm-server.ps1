@@ -17,7 +17,7 @@ param(
     [int]$Batch = 512,
     [int]$MicroBatch = 128,
     [int]$MaxWaiting = 50,
-    [string]$GatewayHost = '0.0.0.0'
+    [string]$GatewayHost = '127.0.0.1'   # Docker Desktop reaches this; on Linux use the address of the Docker bridge
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot

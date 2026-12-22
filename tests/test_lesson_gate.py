@@ -83,3 +83,20 @@ def test_a_repeated_job_counts_as_the_same_procedure_even_with_other_looks_in_be
         assert same(db, "x", "Do the weekly thing 7319", shape("search", "read")) is None        # another way of doing it
         assert same(db, "x", "Something else 7319", shape("look", "open", "write")) is None      # another job
         db.rollback()
+
+
+def test_a_kept_lesson_is_withdrawn_when_it_goes_with_failures():
+    kept = {"lesson": "x", "standing": "kept", "version": 1}
+    assert learning.gate_lesson({**kept, "helped": 2, "hurt": 2})[1] == "kept"
+    out, result = learning.gate_lesson({**kept, "helped": 2, "hurt": 3})
+    assert result == "reverted" and out["lesson"] == "" and out["gate"]["rejected"] == "x"
+
+
+def test_a_job_the_owner_or_the_computer_stopped_teaches_nothing():
+    from agentoodle.models import Task
+
+    ended = lambda state, **ex: Task(prompt="p", status=state, result={"execution": ex} if ex else None)  # noqa: E731
+    assert learning.taught_nothing(ended("failed"))                                                           # paused, restarted, model server away
+    assert learning.taught_nothing(ended("failed", outcome="failed", nodes={"a": {"state": "blocked"}}))      # the owner said no
+    assert not learning.taught_nothing(ended("failed", outcome="failed", nodes={"a": {"state": "failed"}}))
+    assert not learning.taught_nothing(ended("completed"))

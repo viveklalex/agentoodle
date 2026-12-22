@@ -450,7 +450,7 @@ def autostart(action: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--host", default=os.environ.get("DESKTOP_HOST_BIND", "0.0.0.0"))
+    parser.add_argument("--host", default=os.environ.get("DESKTOP_HOST_BIND", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(_env_value("DESKTOP_HOST_PORT") or "8765"))
     parser.add_argument("--autostart", choices=["install", "remove", "status"],
                         help="Windows: run this helper hidden at logon and restart it if it stops (current user, no admin)")

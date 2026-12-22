@@ -292,7 +292,7 @@ class HostAgent:
             def log_message(self, *a):  # noqa: D401
                 return
 
-        threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", port), H).serve_forever, daemon=True).start()
+        threading.Thread(target=ThreadingHTTPServer((os.environ.get("DESKTOP_HOST_BIND", "127.0.0.1"), port), H).serve_forever, daemon=True).start()
 
     def run(self, port: int, activitywatch: bool, screen_minutes: int = 0) -> None:
         self.start_kill_controls()

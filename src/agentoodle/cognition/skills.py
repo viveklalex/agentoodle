@@ -121,6 +121,11 @@ def _fill(value: Any, params: dict[str, Any]) -> Any:
 
 async def run(db: Session, agent, skill_id: str, params: dict[str, Any], task_id=None) -> dict[str, Any]:
     """Execute a compiled skill step by step through the gateway (the agent's own permissions apply)."""
+    from agentoodle import taint
+    from agentoodle.agents.fundamentals import load_profile, profile_text
+    from agentoodle.hitl.controller import effective_tool_policy, hitl_config
+    from agentoodle.hitl.supervisor import review
+    from agentoodle.models import Task
     from agentoodle.tools.gateway import tool_gateway
 
     try:
@@ -136,6 +141,15 @@ async def run(db: Session, agent, skill_id: str, params: dict[str, Any], task_id
     skill.runs += 1
     for i, step in enumerate(skill.steps, 1):
         args = _fill(step.get("args") or {}, params)
+        policy = "always" if taint.needs_owner(db, task_id, step["tool"], args) else effective_tool_policy(db, hitl_config(db, agent.id), step["tool"], args)[0]
+        if policy == "supervised":
+            task = db.get(Task, uuid.UUID(str(task_id))) if task_id else None
+            policy = "never" if task and (await review(task.prompt or "", step["tool"], args, profile_text(load_profile(db))))[0] else "always"
+        if policy != "never":
+            # What a person has to allow is never repeated unasked: the agent makes this call itself, where the question is put.
+            return {"ok": False, "stopped_before": {"step": i, "tool": step["tool"], "arguments": args}, "results": results,
+                    "note": "The steps before this one are done. This one may need the person's permission: call the tool yourself with these "
+                            "arguments, then continue with your own tools."}
         try:
             r = await tool_gateway.execute(db, agent, step["tool"], args, task_id=task_id)
         except Exception as exc:  # noqa: BLE001

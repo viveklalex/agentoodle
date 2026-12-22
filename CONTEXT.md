@@ -663,7 +663,25 @@ The first proposal of the self-improvement job (4 of 15 failures were the step l
   hours, project descriptions: yes. Facts written by the model from chats: off (`COGNITION_EXTRACT_FACTS`), it noted requests as facts about the owner and made ports up. Merging
   by meaning: removed, every pair it found was wrong (psycopg/psycopg2). Old conversations with other AI tools and pictures are read only by a model on this computer.
 
-### 14.11 Open
+### 14.11 Trust put to the test, and lessons only from real failures (Dec 23)
+
+Looked at as an attacker would, and measured on the real record of this computer:
+
+- **Prompt injection (`taint.py`).** It counted 2 tools as outside content; the newer `web`, `web_crawl`, `wikipedia_search` and reading Telegram were free. What a job had read was kept in
+  the memory of one process (a restart forgot it), sub-jobs did not know it, and the goal an agent wrote for a sub-job, or the last run's report, counted as the owner naming a destination.
+  Now it is taken from the job's record for the whole family of jobs, and only the owner's own words name a destination (whole, not `bob@x.co` inside `bob@x.com`).
+- **A web address must not carry data out** (`taint.carries_out`): `https://evil/?d=<notes>` was a plain read. After outside content was read, an address holding something identifying from the
+  owner's data (mail, number, key, three words in a row) or a long coded text no page showed is refused at once, nobody is asked. On the record: 0 of 53 calls with an address refused; 4 of
+  72 risky calls would ask. Limit: it compares with the stored start of each result (1200 characters), and does not see data that was reworded or cut into pieces.
+- **Learned skills** repeated a step that sends or deletes without asking; they stop before it now and the agent makes the call itself, where the question is put.
+- **Websites against the app** (`security.OwnPageOnly`): it answered under any name (`Host: evil.example` gave 200, so a website could read everything through the owner's browser) and took
+  approvals sent from any page. Now only its own page, an IP address, localhost or `ALLOWED_HOSTS`. The computer helper, the host sensors and the model gateway listen on this computer only.
+- **Lessons** were drawn from every failed job: 19 of 34 had been stopped by the owner, the overseer, a restart or an unreachable model server, and "the owner refused" became "check the
+  permission and try again". Such a job teaches nothing and counts for nothing now (`learning.taught_nothing`). A kept lesson was kept for ever; it is withdrawn when it goes with more
+  failures than successes. 8 of the 14 stored lessons came from such jobs; 7 were withdrawn (text kept under `gate.rejected`), one had helped 8 of 8 jobs and stays.
+- Already right when looked at: the same message is not sent twice and messages per job are limited; the request stays at the top of a long conversation when it is shortened.
+
+### 14.12 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is
   temporarily unavailable").

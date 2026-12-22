@@ -544,7 +544,7 @@ class Orchestrator:
                     policy, policy_why = hitl.effective_tool_policy(db, hitl_cfg, str(tool_name), arguments)
                     if policy != "always":
                         from agentoodle import taint
-                        why_taint = taint.needs_owner(task.id, task.prompt or "", str(tool_name), arguments)
+                        why_taint = taint.needs_owner(db, task.id, str(tool_name), arguments)
                         if why_taint and policy_why != "message to the owner's own linked chat":
                             policy, policy_why = "always", why_taint
                     if policy != "never":

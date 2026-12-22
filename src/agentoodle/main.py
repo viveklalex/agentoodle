@@ -14,6 +14,7 @@ from agentoodle.api.routes import overseer as overseer_routes
 from agentoodle.api.routes import cognition as cognition_routes
 from agentoodle.api.routes import model_registry as model_registry_routes
 from agentoodle.config import get_settings
+from agentoodle.security import OwnPageOnly
 from agentoodle.db import SessionLocal, init_db
 from agentoodle.services.agents import seed_default_agents
 from agentoodle.plugins.service import seed_skills
@@ -79,6 +80,8 @@ app = FastAPI(
     version=__version__,
     lifespan=lifespan,
 )
+
+app.add_middleware(OwnPageOnly)
 
 static_dir = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=static_dir), name="static")

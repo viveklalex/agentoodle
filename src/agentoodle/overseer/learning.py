@@ -102,6 +102,13 @@ def task_succeeded(t: Task) -> bool:
     return not any(isinstance(o, dict) and o.get("unverified") for o in result.get("outputs") or [])
 
 
+def taught_nothing(t: Task) -> bool:
+    """The job ended for a reason outside the agents' work: the owner refused a step, it was paused, or the computer or the model server
+    went away before there was a result to judge. No lesson, no count: "the owner said no" would become "check permissions and try again"."""
+    run = (t.result.get("execution") if isinstance(t.result, dict) else None) or {}
+    return t.status == "failed" and (not run.get("outcome") or any((n or {}).get("state") == "blocked" for n in (run.get("nodes") or {}).values()))
+
+
 def same_procedure(db: Session, sig: str, goal: str, shape: list[tuple[str, str]]) -> OverseerProcedure | None:
     """The stored procedure this run repeats. Two runs of one job are never step for step alike (one more look at the screen, one
     extra key) and may get another kind label; compared exactly, every run was new and nothing could ever become trusted.
@@ -146,6 +153,10 @@ def gate_lesson(content: dict[str, Any], baseline: float | None = None) -> tuple
     jobs did at least as well as with the version before it (for the first version: as well as this kind of task did
     without any lesson). Returns the content to store and "trial", "kept" or "reverted"."""
     helped, hurt = int(content.get("helped") or 0), int(content.get("hurt") or 0)
+    if content.get("standing") == "kept" and hurt >= 2 and hurt > helped:
+        # Once good is not good for ever: a kept lesson that now goes with more failures than successes is withdrawn.
+        gate = {"version": content.get("version") or 1, "helped": helped, "hurt": hurt, "result": "withdrawn", "rejected": content.get("lesson")}
+        return {**content, "lesson": "", "helped": 0, "hurt": 0, "hinted": [], "previous": None, "gate": gate}, "reverted"
     if content.get("standing") == "kept" or helped + hurt < TRIAL_RUNS:
         return content, str(content.get("standing") or "trial")
     prev = content.get("previous") or None
@@ -161,7 +172,7 @@ def gate_lesson(content: dict[str, Any], baseline: float | None = None) -> tuple
     return back, "reverted"
 
 
-def _judge_lessons(db: Session, t: Task, ok: bool) -> int:
+def _judge_lessons(db: Session, t: Task, ok: bool | None) -> int:
     """Every lesson offered to this job learns whether the job then worked; a version that did worse is taken back."""
     from agentoodle.models import MemoryNode
     judged = 0
@@ -170,6 +181,9 @@ def _judge_lessons(db: Session, t: Task, ok: bool) -> int:
         if str(t.id) not in (c.get("hinted") or []):
             continue
         c["hinted"] = [x for x in c["hinted"] if x != str(t.id)]
+        if ok is None:
+            n.content = c
+            continue
         c["helped" if ok else "hurt"] = int(c.get("helped" if ok else "hurt") or 0) + 1
         c, result = gate_lesson(c, c.get("baseline"))
         n.content = c
@@ -180,14 +194,16 @@ def _judge_lessons(db: Session, t: Task, ok: bool) -> int:
     return judged
 
 
-def _judge_hints(db: Session, t: Task, ok: bool) -> int:
-    """Close the loop: every procedure and lesson offered to this job learns whether the job then worked."""
+def _judge_hints(db: Session, t: Task, ok: bool | None) -> int:
+    """Close the loop: every procedure and lesson offered to this job learns whether the job then worked (None: it says nothing)."""
     judged = _judge_lessons(db, t, ok)
     for p in db.scalars(select(OverseerProcedure).where(OverseerProcedure.hinted.is_not(None))):
         pending = list(p.hinted or [])
         if str(t.id) not in pending:
             continue
         p.hinted = [x for x in pending if x != str(t.id)] or None
+        if ok is None:
+            continue
         if ok:
             p.helped = int(p.helped or 0) + 1
         else:
@@ -208,9 +224,13 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
                             .order_by(Task.finished_at).limit(limit)))
     if not tasks:
         return {"learned": 0}
-    kinds = await _kinds(db, tasks)
+    telling = [t for t in tasks if not taught_nothing(t)]
+    kinds = await _kinds(db, telling) if telling else {}
     learned, procs = 0, 0
     for t in tasks:
+        if taught_nothing(t):
+            _judge_hints(db, t, None)
+            continue
         kind = kinds.get(str(t.id))
         if not kind:
             _judge_hints(db, t, task_succeeded(t))

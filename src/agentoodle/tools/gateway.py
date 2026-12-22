@@ -572,9 +572,12 @@ class ToolGateway:
             return result
 
     async def _execute(self, db: Session, agent: Agent, name: str, arguments: dict[str, Any], task_id=None) -> dict[str, Any]:
-        result = await self._execute_inner(db, agent, name, arguments, task_id)
         from agentoodle import taint
-        taint.mark(task_id, name, arguments, result)
+
+        if why := taint.carries_out(db, task_id, name, arguments):
+            return {"ok": False, "blocked_by": "injection_protection", "error": why}
+        result = await self._execute_inner(db, agent, name, arguments, task_id)
+        taint.remember(db, task_id, name, arguments, result)
         return result
 
     async def _execute_inner(self, db: Session, agent: Agent, name: str, arguments: dict[str, Any], task_id=None) -> dict[str, Any]:
