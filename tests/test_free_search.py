@@ -95,4 +95,6 @@ def test_a_long_page_can_be_read_to_the_end_and_searched():
     found = service._page("https://a.test/", body, 2400, find="template strings")
     assert "Template strings use t-quotes" in found["text"] and len(found["text"]) < 4000
     assert "None of these words" in service._page("https://a.test/", body, 2400, find="zebra")["note"]
+    parts = "<main><h2 id='one'>One</h2>first <h2 id='two'>Two</h2>second</main>"
+    assert "first" not in service._page("https://a.test/#two", parts, 6000)["text"] and "first" in service._page("https://a.test/#three", parts, 6000)["text"]
     assert "next_start" not in service._page("https://a.test/", "<main>short</main>", 6000)

@@ -111,6 +111,16 @@ def test_a_search_that_finds_nothing_is_asked_again_with_fewer_words(monkeypatch
     assert web._broader("Docker") == [] and web._broader("pgvector index speed") == ["pgvector index"]
 
 
+def test_the_same_long_result_under_another_address_is_noticed():
+    from agentoodle.orchestration.engine import _same_result
+
+    page = {"ok": True, "text": "release notes " * 200}
+    before = [{"name": "web_fetch", "result": {**page, "url": "https://a.test/p#1"}}, {"name": "web_fetch", "result": {"ok": True, "text": "other " * 300}}]
+    assert _same_result("web_fetch", {**page, "url": "https://a.test/p#2"}, before) == [1]
+    assert _same_result("web_search", page, before) == [] and _same_result("notify", {"ok": True}, [{"name": "notify", "result": {"ok": True}}]) == []
+    assert _same_result("mcp__cua__get_window_state", page, [{"name": "mcp__cua__get_window_state", "result": page}]) == []      # looked at again after an action
+
+
 def test_an_agent_that_circles_hears_its_task_again():
     from agentoodle.orchestration.engine import _circling
 

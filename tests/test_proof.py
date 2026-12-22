@@ -49,6 +49,13 @@ def test_a_part_whose_place_is_not_in_the_report_is_left_out():
     assert asyncio.run(proof.left_out(invented, None, REQUEST, REPORT)) == [] and len(invented.calls) == 1
 
 
+def test_the_whole_request_is_not_a_part_that_is_missing():
+    request = "Read the release notes of version 17 and of version 18 and write a comparison with three changes each and the two addresses"
+    assert asyncio.run(proof.left_out(Reader([part(request, "nowhere", "nothing")]), None, request, "a report")) == []
+    assert asyncio.run(proof.left_out(Reader([part("the two addresses", "nowhere", "nothing")]), None, request, "a report")) == ["the two addresses"]
+    assert asyncio.run(proof.left_out(Reader([part("Which ports are open", "nowhere", "nothing")]), None, "Which ports are open?", "a report"))      # a short one is one part
+
+
 def test_a_value_counts_as_wrong_only_when_the_evidence_shows_another():
     said = "api ports 8001"
     check = lambda line: asyncio.run(proof.contradicted(Reader([], line=line), None, REPORT, said))  # noqa: E731
@@ -70,6 +77,15 @@ def test_a_reviewer_says_what_is_missing_instead_of_a_bare_no():
     assert asyncio.run(patterns.judge(node, REPORT, {"until": ""}, Reader([SERVICES, PORTS]))) == (True, "")
     ok, why = asyncio.run(patterns.judge(node, REPORT, {"until": ""}, Reader([part("which volumes keep data", "nowhere", "nothing")])))
     assert not ok and why == "Missing: which volumes keep data"
+
+
+def test_the_reviewer_sees_the_passage_an_answer_rests_on_however_much_was_read():
+    parts = [{"name": "web_fetch", "arguments": {"start": n}, "result": {"ok": True, "text": f"Chapter {n}. " + "Notes about many other things.\n" * 200 +
+              ("Add function uuidv7 to make sortable identifiers.\n" if n == 7 else "") + "More notes.\n" * 100}} for n in range(12)] * 2
+    seen = critic.evidence(parts, about="The new function `uuidv7` makes sortable identifiers.")
+    assert "Add function uuidv7 to make sortable identifiers." in seen and len(seen) < 10500
+    assert "uuidv7" not in critic.evidence(parts)
+    assert "PASSAGES" not in critic.evidence([{"name": "time_now", "arguments": {}, "result": {"ok": True, "now": "12"}}], about="It is 12.")
 
 
 def test_a_big_model_sees_whole_files_as_evidence(monkeypatch):

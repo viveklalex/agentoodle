@@ -79,7 +79,8 @@ async def left_out(client: Any, model: str | None, request: str, report: str) ->
     """The things REQUEST asks for that REPORT does not give, in the words of REQUEST."""
     ask, text, asked = _asker(client, model), plain(report), set(plain(request).split())
     found = await ask(_FIND, f"REQUEST:\n{request[:4000]}\n\nREPORT:\n{report[:16000]}", _FIND_SHAPE, 900)
-    parts = [p for p in found.get("parts") or [] if (w := plain(p.get("asked")).split()) and sum(x in asked for x in w) >= 0.8 * len(w)]
+    parts = [p for p in found.get("parts") or [] if (w := plain(p.get("asked")).split()) and sum(x in asked for x in w) >= 0.8 * len(w)
+             and (len(asked) < 12 or len(asked & set(w)) < 0.7 * len(asked))]          # the whole request again is no part of it
     doubtful = [p["asked"] for p in parts if plain(p.get("tells")) in {"", "nothing"} or not plain(p.get("place")) or plain(p["place"]) not in text][:6]
     for _ in range(2):          # what is really missing is missing both times; a false alarm (the opening sentence of a request) seldom twice
         if not doubtful:

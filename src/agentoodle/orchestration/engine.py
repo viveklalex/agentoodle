@@ -617,6 +617,7 @@ class Orchestrator:
                         tool_ok = False
                     stored = ({k: v for k, v in result.items() if k != "images"} | {"images_returned": len(result["images"])}
                               if isinstance(result, dict) and result.get("images") else result)  # keep pixels out of the DB
+                    same = _same_result(str(tool_name), stored, used_tools) if tool_ok else []
                     used_tools.append({"name": tool_name, "arguments": arguments, "result": stored})
                     activity_manager.record(db, "tool.completed" if tool_ok else "tool.failed", f"Tool {'completed' if tool_ok else 'failed'}: {tool_name}",
                                             task_id=task.id, agent_id=agent.id, level="info" if tool_ok else "warning",
@@ -636,6 +637,17 @@ class Orchestrator:
                         # Tell the model what actually ran, so its answer matches the reviewed call.
                         tool_content = (f"[A human reviewer changed this call to {tool_name}({json.dumps(arguments, ensure_ascii=False)})"
                                         f"{' — ' + review.reason if review.reason else ''}. Describe the results for these arguments.]\n" + tool_content)
+                    if same:
+                        # The newest copy stays (older ones are shortened first when the talk grows long), with the word that it is nothing new.
+                        word = (f"[NOTHING NEW: {tool_name} gave exactly this result {len(same)} time(s) before, with other arguments or the same. Asking in "
+                                "this way again will not change it: use what you have, ask for another part or source, or go on with your task.]\n")
+                        if len(same) < 3:
+                            for m in messages:
+                                if m.get("role") == "tool" and str(m.get("content")).endswith(tool_content):
+                                    m["content"] = "(the same result came again further down)"
+                            tool_content = word + tool_content
+                        else:
+                            tool_content = word + f"This is your task, word for word:\n{(task.prompt or '')[:2500]}"
                     messages.append({"role": "tool", "tool_name": str(tool_name), "content": tool_content})
                     call_key = (str(tool_name), json.dumps(arguments, sort_keys=True, default=str))
                     if tool_ok and call_key == last_ok_call:
@@ -873,6 +885,20 @@ def _from_last_run(arguments: Any, request: str, used_tools: list[dict[str, Any]
         return ""
     old = outdated("\n".join(v for v in arguments.values() if isinstance(v, str) and len(v) > 80), request, used_tools)
     return old and _OLD_VALUES + "; ".join(old) + ". Look them up now, then do this again with today's values; where you mean the old value, say that it is old." or ""
+
+
+def _same_result(tool_name: str, result: Any, used: list[dict[str, Any]]) -> list[int]:
+    """Which earlier calls of this tool gave the same long result (seen live: one page fetched 25 times under 25 addresses). Short results
+    ("ok", a time) and the screen, which is looked at again after every action, do not count."""
+    from agentoodle.orchestration import desktop_lease
+
+    def content(x: Any) -> str:
+        return json.dumps({k: v for k, v in x.items() if k not in {"url", "latency_ms", "elapsed"}} if isinstance(x, dict) else x, ensure_ascii=False, default=str, sort_keys=True)
+
+    now = content(result)
+    if len(now) < 1000 or desktop_lease.is_desktop(tool_name):
+        return []
+    return [n for n, u in enumerate(used, 1) if u.get("name") == tool_name and content(u.get("result")) == now]
 
 
 def _circling(tool_name: str, arguments: Any, used: list[dict[str, Any]], goal: str) -> str:

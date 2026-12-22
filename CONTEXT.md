@@ -683,6 +683,16 @@ Looked at as an attacker would, and measured on the real record of this computer
   and an agent could not read on; now `start` reads on, `find` gives the parts about some words, and the result says that it is a part. `proof.unseen` (code only) finds web addresses and names
   in code marks that nothing showed: sent back once, and what still stands is marked "from the model's memory" under the answer. The same question asked again: the agent read on by itself
   and all three changes were right.
+- **Quick web answers, measured by whether they are right** (13 questions with a known page, 4 tries each): of 32 where the page holds the answer 16 were right and 3 wrong; now 28 right and none
+  wrong, and all 20 where it does not are refused. What was lost: only the first 20,000 characters of a page were looked at and 5,000 shown to the model (now the parts about the question
+  from the whole page, as much as the model can take); a quote with one other word was refused (`decider._quoted`); a number in the heading beside the quote counted as made up; "the page does not
+  say" was given as the answer (`answer_gives`: now a job takes over). Measure right answers, not accepted ones: a first version accepted more and was wrong more often.
+  Three finders of the right passage are one now (`web/service.relevant`).
+- **Jobs that read long pages** (a comparison of two release notes: over 8 minutes and not finished; now 88 seconds, passed at the first review). The reviewer saw the start of each result only
+  and sent a right answer back three times ("no result confirms this"): `critic.evidence(about=answer)` adds the passages that speak about the answer. One page was fetched 25 times under
+  25 `#section` addresses: a section address starts at its section now, and a long result that came before is called nothing new (`engine._same_result`; the third time the agent hears its
+  task instead). `proof.left_out` took the whole request for a missing part. Still open: one of the six findings stood on the other of the two pages (a name is looked for in all that was
+  read, not in the page it is ascribed to), and what the small model calls "most important" is a matter of taste.
 - Already right when looked at: the same message is not sent twice and messages per job are limited; the request stays at the top of a long conversation when it is shortened.
 
 ### 14.12 Open

@@ -117,5 +117,23 @@ async def test_the_source_is_named_by_the_platform(monkeypatch):
 def test_a_fact_far_down_a_long_page_is_read():
     page = "\n".join(f"line {i} about gears and other machines of the old factory" for i in range(900))
     page = page.replace("line 700 about", "Stable release 7.1 for")
-    text = decider._relevant(page, "latest stable release of widget", 4000)
+    text = web.relevant(page, "latest stable release of widget", 4000)
     assert "Stable release 7.1" in text and text.startswith("line 0") and len(text) <= 4000
+
+
+def test_a_quote_may_differ_in_a_word_but_must_be_on_the_page():
+    page = "Intro. " * 60 + "\n3.15\nbugfix\nDownload\n2026-10-09\nPEP 790\n" + "PEP 750: Template strings\nTemplate strings are a new mechanism for custom processing.\n" + "Outro. " * 60
+    assert "3.15" in decider._quoted(page, ["Python 3.15 bugfix Download 2026-10-09 PEP 790"])[0]        # one word put before it
+    assert "PEP 750" in decider._quoted(page, ["Template strings are a new mechanism"])[0]                 # the heading right above counts
+    assert decider._quoted(page, ["Python 3.13 is the latest stable release of all", "strings", ""]) == []
+
+
+@pytest.mark.asyncio
+async def test_that_a_page_does_not_tell_it_is_no_answer(monkeypatch):
+    class Model:
+        async def chat(self, *_a, **_k):
+            return {"content": json.dumps({"proof": ["Widget 7.1 was released"], "answer": "The page does not tell the price.", "answer_gives": "only_that_it_is_missing"})}
+
+    monkeypatch.setattr(decider, "OllamaClient", Model)
+    page = {**PAGE[0], "page": {"ok": True, "text": "Widget 7.1 was released in May."}}
+    assert await decider._from_page("what does a widget cost?", [], page, "widget price", "m") == ""

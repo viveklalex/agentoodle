@@ -66,38 +66,20 @@ def _key(item: dict[str, Any]) -> str:
     return re.sub(r"[^a-z0-9]+", "", (item.get("title") or "").lower())[:60] or item.get("url", "")
 
 
-def _excerpt(text: str, query: str, size: int) -> str:
-    """The most query-relevant part of a page, not just its first lines (which are often menus)."""
-    text = re.sub(r"\n{2,}", "\n", text or "")
-    paras = [p.strip() for p in text.split("\n") if len(p.strip()) > 60]
-    if not paras:
-        return text[:size]
-    terms = {t for t in re.findall(r"[a-z0-9]{3,}", query.lower())}
-    ranked = sorted(paras, key=lambda p: -sum(p.lower().count(t) for t in terms))
-    out, total = [], 0
-    for p in ranked[:8]:
-        out.append(p)
-        total += len(p)
-        if total >= size:
-            break
-    order = {p: i for i, p in enumerate(paras)}
-    return "\n".join(sorted(out, key=lambda p: order.get(p, 0)))[:size]
-
-
 async def _read(item: dict[str, Any], query: str, chars: int, sem: asyncio.Semaphore) -> dict[str, Any]:
     async with sem:
         try:
-            page = await asyncio.wait_for(web.web_fetch(item["url"], max_chars=20000), timeout=15)
+            page = await asyncio.wait_for(web.web_fetch(item["url"], max_chars=20000, find=query), timeout=15)
         except Exception as exc:  # noqa: BLE001 — a page that fails keeps its snippet
             return {**item, "read": False, "read_error": type(exc).__name__}
     text = (page.get("text") or page.get("json") or "") if page.get("ok") else ""
-    if len(text) < 400:  # blocked or a JavaScript page: read it with the real browser (Playwright MCP) we already run
+    if len(text) < 400 and not page.get("page_chars"):  # blocked or a JavaScript page: read it with the real browser (Playwright MCP) we already run
         browsed = await browser_text(item["url"], sem)
         if browsed:
             text, page = browsed, {"ok": True, "url": item["url"]}
     if not text:
-        return {**item, "read": False, "read_error": page.get("error") or "empty page"}
-    excerpt = _excerpt(text, query, chars)
+        return {**item, "read": False, "read_error": page.get("error") or page.get("note") or "empty page"}
+    excerpt = web.relevant(text, query, chars)
     published = item.get("published")
     if not published:
         m = re.search(r"\b(20\d\d-\d\d-\d\d)\b", text[:3000])

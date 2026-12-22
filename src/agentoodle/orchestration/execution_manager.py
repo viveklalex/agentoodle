@@ -693,7 +693,7 @@ class AgentExecutionManager:
         if result.get("proved") and spec.get("reviewer", "").lower() in {"", "self", "itself"}:
             return result                                     # the same check has just been made; a reviewer with a view of its own still looks
         for round_no in range(1, spec.get("max_rounds", 3) + 1):
-            seen = critic.evidence(result["tools_used"], **critic.room(role_model("critic"))) if result.get("tools_used") else ""
+            seen = critic.evidence(result["tools_used"], **critic.room(role_model("critic")), about=str(result.get("output") or "")) if result.get("tools_used") else ""
             passed, feedback = await judge(node, str(result.get("output") or ""), {**spec, "evidence": seen})
             with SessionLocal() as db:
                 add_execution_event(db, "node.reviewed", f"{node.get('name', key)} review {round_no}: "

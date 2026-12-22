@@ -16,7 +16,7 @@ import os
 import re
 import time
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, urljoin, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -479,23 +479,41 @@ async def _allowed(client: httpx.AsyncClient, url: str) -> bool:
     return cached[1].can_fetch(BOT_UA, url) if cached[1] else True
 
 
+def _terms(text: str) -> set[str]:
+    return set(re.findall(r"[^\W_]+", (text or "").lower()))
+
+
+def relevant(text: str, query: str, size: int) -> str:
+    """The beginning of a long page and the passages that share most words with the question, in the page's own order: a fact in
+    a side box or halfway down was cut off when only the first part was read."""
+    if len(text) <= size:
+        return text
+    blocks, now = [], ""
+    for line in (piece for whole in text.split("\n") for piece in (whole[i:i + 900] for i in range(0, max(1, len(whole)), 900))):
+        now += line + "\n"
+        if len(now) > 400:
+            blocks.append(now)
+            now = ""
+    blocks.append(now)
+    terms = _terms(query)
+    held = [terms & _terms(b) for b in blocks]
+    rare = {t: 1 / (1 + sum(t in h for h in held)) for t in terms}
+    ranked = sorted(range(1, len(blocks)), key=lambda i: -sum(rare[t] for t in held[i]))
+    keep, used = {0}, len(blocks[0])
+    for i in ranked:
+        if used + len(blocks[i]) <= size:
+            keep.add(i)
+            used += len(blocks[i])
+    return "".join(blocks[i] for i in sorted(keep))
+
+
 def _part(text: str, max_chars: int, start: int = 0, find: str = "") -> dict[str, Any]:
     """The piece of a page that was asked for, and how to get the rest: a long page used to end where the first piece did, and what stood
     further down was filled in from memory."""
-    words = [w for w in re.findall(r"[\w.]+", find.lower()) if len(w) > 2]
-    if words:
-        low, size = text.lower(), 1200
-        hits = [(sum(w in low[i:i + size] for w in words), -i) for i in range(0, max(1, len(low)), size // 2)]
-        best = sorted(-i for n, i in sorted(hits, reverse=True)[:max(1, max_chars // size)] if n)
-        spans: list[list[int]] = []
-        for i in best:
-            if spans and i <= spans[-1][1]:
-                spans[-1][1] = i + size
-            else:
-                spans.append([i, i + size])
-        if spans:
-            return {"text": "\n[...]\n".join(text[a:b] for a, b in spans), "truncated": True, "page_chars": len(text)}
-        return {"text": "", "note": f"None of these words is on the page: {find[:100]}", "truncated": True, "page_chars": len(text)}
+    if find.strip():
+        if not _terms(find) & _terms(text):
+            return {"text": "", "note": f"None of these words is on the page: {find[:100]}", "truncated": True, "page_chars": len(text)}
+        return {"text": relevant(text, find, max_chars), "truncated": len(text) > max_chars, "page_chars": len(text)}
     start = max(0, start)
     end = start + max_chars
     return {"text": text[start:end], "truncated": len(text) > end,
@@ -504,6 +522,10 @@ def _part(text: str, max_chars: int, start: int = 0, find: str = "") -> dict[str
 
 def _page(url: str, body: str, max_chars: int, start: int = 0, find: str = "") -> dict[str, Any]:
     title = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.S | re.I)
+    name = unquote(urlparse(url).fragment)
+    place = re.search(rf"<[^>]+\b(?:id|name)=[\"']{re.escape(name)}[\"']", body) if name else None
+    if place:                                       # page#section: from that section on, as a browser shows it
+        body = body[place.start():]
     main = re.search(r"<main[^>]*>(.*?)</main>", body, flags=re.S | re.I)
     articles = re.findall(r"<article[^>]*>(.*?)</article>", body, flags=re.S | re.I)
     # One article is the page's content; many are the cards of a list (a shop, a news page) and all of them count.
@@ -546,7 +568,7 @@ async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int, reader: bo
         return {"ok": False, "error": f"HTTP {r.status_code}", "url": url}
     if "json" in r.headers.get("content-type", ""):
         return {"ok": True, "url": str(r.url), "json": r.text[:max_chars]}
-    page = _page(str(r.url), r.text, max_chars, start, find)
+    page = _page(str(r.url).split("#")[0] + ("#" + url.split("#", 1)[1] if "#" in url else ""), r.text, max_chars, start, find)
     page["links"] = page["links"][:40]
     return {"ok": True, **page}
 

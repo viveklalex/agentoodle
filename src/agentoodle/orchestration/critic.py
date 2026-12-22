@@ -79,8 +79,18 @@ def room(model: str | None) -> dict[str, int]:
     return {"per_call": max(900, most // 2), "total": max(9000, most)} if most > 9000 else {}
 
 
-def evidence(used_tools: list[dict[str, Any]], per_call: int = 900, total: int = 9000) -> str:
-    """A compact, honest record of every tool call: name, arguments, success, error and the start of the result."""
+def evidence(used_tools: list[dict[str, Any]], per_call: int = 900, total: int = 9000, about: str = "") -> str:
+    """A compact, honest record of every tool call: name, arguments, success, error and the start of the result. Where results had to be cut, the
+    passages that speak about the answer (`about`) follow word for word: a page read to its end was "not confirmed by any result", three times."""
+    if about and used_tools:
+        from agentoodle.web.service import relevant
+
+        read = [json.dumps(u.get("result"), ensure_ascii=False, default=str).replace("\\n", "\n") for u in used_tools
+                if not isinstance(u.get("result"), dict) or u["result"].get("ok", True)]
+        if any(len(r) > per_call for r in read) or sum(map(len, read)) > total:
+            lines = dict.fromkeys(line.strip() for r in read for line in r.split("\n"))          # the same page read twice counts once
+            return (evidence(used_tools, per_call, total // 2) + "\n\nPASSAGES OF THESE RESULTS THAT SPEAK ABOUT THE ANSWER, word for word:\n" +
+                    relevant("\n".join(x for x in lines if x), about, total // 2))
     text = "(the agent called no tools)"
     for shown, asked in ((per_call, 300), (per_call // 2, 200), (per_call // 4, 160), (120, 120), (40, 80)) if used_tools else ():
         text = _record(used_tools, shown, asked)        # shorter for all rather than the last calls missing: a message is sent at the very end
@@ -122,7 +132,7 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
 
     whole, goal = goal, goal.partition(PREVIOUS_RUN)[0].strip() or goal      # last run's report is no part of what is asked, and its numbers were taken for facts
     prompt = (f"GOAL (what the person asked):\n{goal[:3000]}\n\nAGENT'S FINAL ANSWER:\n{answer[:4000]}\n\n"
-              f"TOOL EVIDENCE (what really happened, in order):\n{evidence(used_tools, **room(model))}")
+              f"TOOL EVIDENCE (what really happened, in order):\n{evidence(used_tools, **room(model), about=answer)}")
     if refused:
         prompt += ("\n\nTHE OWNER REFUSED: " + ", ".join(dict.fromkeys(refused)) + ". Every part of the goal that needs a "
                    "refused action is \"cannot_be_done\" — the owner's decision, not the agent's failure. Never ask the agent "
@@ -155,7 +165,7 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
         try:
             gone, idle, wrong = await asyncio.gather(proof.left_out(ollama, model, goal, answer),
                                                proof.not_carried_out(ollama, model, goal, used_tools),
-                                               proof.contradicted(ollama, model, answer, evidence(used_tools, **room(model))) if used_tools else _none())
+                                               proof.contradicted(ollama, model, answer, evidence(used_tools, **room(model), about=answer)) if used_tools else _none())
         except Exception as exc:  # noqa: BLE001 - the verdict above stands
             logger.warning("proof of an answer not done: %s", type(exc).__name__)
             gone, idle, wrong = [], [], []
