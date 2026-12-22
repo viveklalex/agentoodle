@@ -601,7 +601,11 @@ class Orchestrator:
 
                             seen = [str(m.get("content") or "") for m in messages if m.get("role") in {"tool", "user", "system"}]
                             bad = ungrounded_ids(arguments if isinstance(arguments, dict) else {}, seen)
-                            result = (refusal(str(tool_name), bad) if bad else
+                            circling = _circling(str(tool_name), arguments, used_tools, task.prompt or "")
+                            if circling:
+                                add_execution_event(db, "agent.circling", f"{agent.name} kept asking {tool_name} almost the same: sent back to its task",
+                                                    task_id=task.id, agent_id=agent.id, level="warning", details={"tool": str(tool_name)})
+                            result = (refusal(str(tool_name), bad) if bad else {"ok": False, "error": circling} if circling else
                                       await tool_gateway.execute(db, agent, str(tool_name), arguments, task_id=task.id))
                         if isinstance(result, dict) and result.get("blocked_by") in {"overseer", "owner"} and not owner_blocked:
                             owner_blocked = str(result.get("error") or "")[:160]
@@ -851,6 +855,27 @@ def _fundamentals(db, task) -> str:
         return fundamentals(db, task)
     except Exception:  # noqa: BLE001 — context is an aid; the agent still runs
         return ""
+
+
+def _circling(tool_name: str, arguments: Any, used: list[dict[str, Any]], goal: str) -> str:
+    """An agent that asks a search the same thing in other words, again and again, has lost its task: every call succeeds, so nothing stopped it
+    (13 searches in a row about something the job never mentioned). After three such calls it hears its task again instead of a result."""
+    def words(args: Any) -> set[str]:
+        said = (args or {}).get("query") if isinstance(args, dict) else None
+        return {w.rstrip("s") for w in re.findall(r"\w{3,}", said.lower())} if isinstance(said, str) else set()
+
+    now = words(arguments)
+    if len(now) < 2:
+        return ""
+    alike, known = 0, set()
+    for u in used:
+        then = words(u.get("arguments")) if u.get("name") == tool_name else set()
+        if then and len(now & then) / min(len(now), len(then)) >= 0.6:
+            alike, known = alike + 1, known | then
+    if alike < 3 or now - known:                              # one new word is a new question: the same search for the next product
+        return ""
+    return (f"You have already asked {tool_name} almost this {alike} times; the results are above and another wording will not add to them. "
+            f"This is your task, word for word:\n{goal[:2500]}\nSay which of its steps are done, and do the next one that is not.")
 
 
 def _repeated_failure_nudge(tool_name: str, errors: list[str], tool_specs: list[dict[str, Any]] | None) -> str | None:

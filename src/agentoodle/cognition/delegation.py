@@ -175,16 +175,21 @@ def dispatch(db: Session) -> int:
         Investigation.status.in_(["running", "awaiting_approval"]), Investigation.recurring.is_(None))) or 0
     day = utcnow() - timedelta(days=1)
     # What was refused, stopped or broke down did not use the day up (but three times the budget is a limit for tries too).
-    tried = list(db.scalars(select(Investigation.status).where(Investigation.proposal_id.is_not(None), Investigation.created_at > day)))
+    tried = list(db.scalars(select(Investigation.status).where(Investigation.proposal_id.is_not(None), Investigation.created_at > day,
+                                                               Investigation.specialty != "explorer")))
     per_day = _env("COGNITION_INVESTIGATIONS_PER_DAY", 8)
     today = max(sum(s in {"running", "awaiting_approval", "done", "timeout"} for s in tried), len(tried) - 2 * per_day)
     for old in db.scalars(select(Investigation).where(Investigation.status == "waiting", Investigation.created_at < utcnow() - timedelta(days=14))):
         old.status, old.finished_at, old.outcome = "cancelled", utcnow(), "waited two weeks: what triggered it is no longer current"
-    slots = min(_env("COGNITION_MAX_INVESTIGATIONS", 2) - running, per_day - today)
-    if slots <= 0:
+    free = _env("COGNITION_MAX_INVESTIGATIONS", 2) - running
+    if free <= 0:
         return 0
     waiting = sorted(db.scalars(select(Investigation).where(Investigation.status == "waiting")),
                      key=lambda i: (-(i.scope or {}).get("priority", 3), i.created_at))
+    # What the explorer asks has its own number per day (explorer.due) and does not wait behind the queue about files.
+    own = [i for i in waiting if i.specialty == "explorer"]
+    waiting = own + [i for i in waiting if i.specialty != "explorer"][:max(0, per_day - today)]
+    slots = free
     n = 0
     for inv in waiting[:slots]:
         db.commit()                                   # the Guardian writes in its own session
@@ -277,12 +282,61 @@ def _report(t) -> dict[str, Any]:
     return result.get("read_report") or parse_report(str(result.get("final_output") or t.error or ""))
 
 
+def _pages(result: dict[str, Any] | None) -> dict[str, str]:
+    """address -> what the agents of a job really got to see of it, from the kept tool results."""
+    pages: dict[str, str] = {}
+
+    def walk(x: Any) -> None:
+        if isinstance(x, dict):
+            url = x.get("url")
+            if isinstance(url, str) and url.startswith("http"):
+                pages[url] = pages.get(url, "") + " " + " ".join(str(v) for k, v in x.items() if k != "url" and isinstance(v, str))
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    for o in (result or {}).get("outputs") or []:
+        for u in (o.get("tools_used") or []) if isinstance(o, dict) else []:
+            walk(u.get("result"))
+    return pages
+
+
+def with_source(finding: dict[str, Any], pages: dict[str, str]) -> dict[str, Any]:
+    """A finding from the web with the address of a page that was really read. The specialist writes "[1]", or an address nobody opened: code looks
+    for the page that names the subject and shares most words. Without one it stays a finding, but none that asks for attention."""
+    said = f"{finding.get('title')} {finding.get('evidence') or ''}"
+    given = [u.rstrip(".,;") for u in re.findall(r"https?://[^\s)\]>\"']+", said)]
+    if any(u.rstrip("/") == p.rstrip("/") for u in given for p in pages):
+        return finding
+    words = {w for w in re.findall(r"[a-z0-9]{4,}", said.lower())}
+    subject = next(iter(re.findall(r"[A-Za-z0-9][\w.+#-]{2,}", str(finding.get("title") or ""))), "").lower()
+    best, share = "", 0.0
+    for url, text in pages.items():
+        low = f"{url} {text}".lower()
+        if subject and subject in low and words:
+            got = sum(w in low for w in words) / len(words)
+            if got > share:
+                best, share = url, got
+    clean = re.sub(r"\s*\[\d+\]|https?://\S+", "", str(finding.get("evidence") or "")).strip()
+    if share >= 0.4:
+        return {**finding, "evidence": f"{clean[:480]} {best}".strip()}
+    return {**finding, "evidence": clean, "severity": min(2, int(finding.get("severity") or 2)), "unproven": True}
+
+
 def _finish(db: Session, inv: Investigation, report: dict[str, Any], ok: bool, task_ref: str | None) -> None:
     from agentoodle.cognition import autonomy, reasoning
     from agentoodle.cognition.scrub import scrub_all
 
     report = scrub_all(report)                              # a finding may be about a password in a file; the password itself stays there
     findings = [f for f in report.get("findings") or [] if isinstance(f, dict) and f.get("title")][:20]
+    if inv.specialty == "explorer":
+        from agentoodle.models import Task
+
+        t = db.get(Task, uuid.UUID(str(task_ref))) if task_ref else None
+        pages = _pages(t.result if t is not None else None)
+        findings = [with_source(f, pages) for f in findings]
     proj = ("project", (inv.scope or {}).get("project")) if (inv.scope or {}).get("project") else None
     for f in findings:
         sev = max(1, min(5, int(f.get("severity") or 2)))
@@ -462,7 +516,8 @@ def detect(db: Session, workspace: list[tuple[Episode, dict[str, float]]]) -> in
                      trigger_key=f"review:{proj}:{utcnow():%Y%m%d}", scope={"project": proj, "paths": (hot or paths)[:15]},
                      priority=4 if hot else 3):
                 made += 1
-    # 4. an unfamiliar technology: a dependency the graph knows nothing about yet
+    # 4. unfamiliar technology: dependencies the graph knows nothing about yet, one investigation per project for all of them
+    fresh: dict[Any, list[str]] = {}
     for f in db.scalars(select(Fact).where(Fact.predicate == mem.DEPENDS_ON, Fact.valid_to.is_(None),
                                            Fact.source.like("manifest:%"), Fact.recorded_at > since).limit(300)):
         pkg = db.get(Entity, f.object_id)
@@ -471,12 +526,13 @@ def detect(db: Session, workspace: list[tuple[Episode, dict[str, float]]]) -> in
         users = db.scalar(select(func.count()).select_from(Fact).where(Fact.object_id == pkg.id, Fact.predicate == mem.DEPENDS_ON)) or 0
         known = db.scalar(select(func.count()).select_from(Fact).where(Fact.subject_id == pkg.id, Fact.source.notlike("manifest:%"))) or 0
         if users == 1 and known == 0 and _new_dependency(db, f):
-            proj = db.get(Entity, f.subject_id)
-            if spawn(db, "research", f"Research the dependency {pkg.name} ({(pkg.attrs or {}).get('ecosystem')}) newly used by "
-                                     f"{proj.name if proj else 'a project'}: what it does, how it is used here, health and risks.",
-                     trigger_key=f"research:{pkg.key}", scope={"project": proj.key if proj else None}, priority=2):
-                made += 1
-                break                                               # at most one research topic per step
+            fresh.setdefault(f.subject_id, []).append(f"{pkg.name} ({(pkg.attrs or {}).get('ecosystem')})")
+    for project_id, packages in fresh.items():
+        proj = db.get(Entity, project_id)
+        if spawn(db, "research", f"Look at the dependencies newly used by {proj.name if proj else 'a project'}: {', '.join(sorted(set(packages))[:40])}. "
+                                 "Which of them has a known security problem, is no longer maintained or is not needed? Report only those.",
+                 trigger_key=f"research:{proj.key if proj else project_id}", scope={"project": proj.key if proj else None}, priority=2):
+            made += 1
     # 5. recurring failures -> monitoring
     fails = list(db.scalars(select(Episode).where(Episode.kind == "job.finished", Episode.ts > since)))
     failed = [e for e in fails if (e.data or {}).get("ok") is False and (e.data or {}).get("status") != "cancelled"]

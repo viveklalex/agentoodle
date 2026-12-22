@@ -68,11 +68,12 @@ def learn_from_message(db, text: str) -> str | None:
 
 
 _ONE = ("name", "profession", "location", "timezone", "language", "working_style")      # one value each; the rest are lists
-_PROFILE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["said"], "properties": {"said": {"type": "array", "maxItems": 5, "items": {
+_PROFILE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["asks", "said"], "properties": {"asks": {"type": "array", "maxItems": 12, "items": {"type": "string"}}, "said": {"type": "array", "maxItems": 5, "items": {
     "type": "object", "additionalProperties": False, "required": ["words", "about", "kind", "value", "holds"], "properties": {
         "words": {"type": "string"}, "about": {"type": "string", "enum": ["the writer", "a thing or a task", "somebody else"]},
         "kind": {"type": "string", "enum": [*_ONE, "preference", "fact"]}, "value": {"type": "string"}, "holds": {"type": "string", "enum": ["always", "now"]}}}}}}
-_PROFILE_SYSTEM = """MESSAGE was written by a person to their assistant. List what the person says about THEMSELVES that JSON "said", one entry for each separate thing (work and place in one sentence are two entries):
+_PROFILE_SYSTEM = """MESSAGE was written by a person to their assistant. First copy into JSON "asks" the exact words of every question, task and wish in it: what they want to be told or done now, each item of a list by itself.
+Then list what the person says about THEMSELVES that JSON "said", one entry for each separate thing (work and place in one sentence are two entries):
 "words": the exact words of MESSAGE that say it
 "about": whom or what those words describe: "the writer" only when the person speaks of themselves (I, me, my); a name given to a file, a board, an agent or a job describes "a thing or a task"
 "kind": name (what they are called), profession (what they work as), location (where they live or work), timezone, language, working_style, "preference" (how they want to be answered or worked with, always) or "fact" (anything else lasting)
@@ -101,15 +102,20 @@ async def extract_profile(text: str, chat) -> dict[str, Any]:
         reply = await chat([{"role": "system", "content": _PROFILE_SYSTEM}, {"role": "user", "content": f"MESSAGE: {text}"}], _PROFILE_SCHEMA)
         import json as _json
 
-        said = _json.loads(reply.get("content") or "{}").get("said") or []
+        got = _json.loads(reply.get("content") or "{}")
+        said, asks = got.get("said") or [], [str(a) for a in got.get("asks") or []]
     except Exception:  # noqa: BLE001 — profile learning is best effort
         return {}
     patch: dict[str, Any] = {}
     facts: list[str] = []
     whole = f" {_flat(text)} "
+    asked = [f" {_flat(a)} " for a in asks if len(_flat(a)) > 3]
     for item in said:
         words, value = _flat(str(item.get("words") or "")), " ".join(str(item.get("value") or "").split())
         if item.get("about") != "the writer" or item.get("holds") == "now" or not words or not value or f" {words} " not in whole:
+            continue
+        # What they want to know today is no fact about them. "Which ports are open" once stood in the profile, and so in every job's memory.
+        if item.get("kind") != "preference" and any(f" {words} " in a or a in f" {words} " for a in asked):
             continue
         kind = item.get("kind")
         if kind in ("name", "location") and f" {_flat(value)} " not in whole:
@@ -147,7 +153,7 @@ async def learn_profile(text: str) -> dict[str, Any]:
 
         async def chat(messages, schema):
             return await OllamaClient().chat(messages, model=role_model("decision"), temperature=0.0,
-                                             response_format=schema, max_tokens=400)
+                                             response_format=schema, max_tokens=700)
 
         patch = await extract_profile(text, chat)
         if patch:

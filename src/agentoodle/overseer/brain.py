@@ -165,6 +165,9 @@ class Brain:
                      message=f"Read {len(seen)} new item(s) about '{f.subject_id}': nothing that changes anything for you.", correlation_id=corr)
                 return
             f.data["items"] = kept
+            for i in kept:
+                emit(db, source="overseer", kind="news.touches", stream="thinking", actor="Overseer", correlation_id=corr,
+                     message=f"This may matter to you: {i['title']} (touches {i['touches']})", data={"title": i["title"], "touches": i["touches"], "changes": i["changes"]})
             f.summary = f"News about '{f.subject_id}' that touches the owner's work: " + "; ".join(f"{i['title']} (touches {i['touches']}: {i['changes']})" for i in kept)
         plan: dict[str, Any] | None = None
         if book.get("think", True):

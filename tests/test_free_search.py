@@ -81,5 +81,5 @@ def test_the_open_index_is_read_and_a_long_search_without_results_says_how_to_as
     assert asyncio.run(web._mwmbl(client, "dify alternative", 5, {})) == [
         {"title": "Best Dify alternative", "url": "https://a.test/dify", "snippet": "Five tools"}]
     _engines(monkeypatch)
-    assert "2 or 3 words" in asyncio.run(web.web_search("platform workflow orchestration competitor Dify"))["try_instead"]
+    assert "Fewer words were tried" in asyncio.run(web.web_search("platform workflow orchestration competitor Dify"))["try_instead"]
     assert "try_instead" not in asyncio.run(web.web_search("Dify"))

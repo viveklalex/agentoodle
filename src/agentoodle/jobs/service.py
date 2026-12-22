@@ -258,7 +258,60 @@ def find(db: Session, number: str) -> Task | None:
     return db.get(Task, hits[0]) if len(hits) == 1 else None
 
 
-def job_status(db: Session, job_id: str) -> dict[str, Any]:
+def _cause(error: str) -> str:
+    """The reason without what differs from job to job (which agent, which job, which path), so equal causes can be counted."""
+    text = " ".join(str(error or "").split())
+    inner = re.search(r"did not succeed: [^(]{1,120}\((?:failed|blocked|cancelled|skipped): (.+)", text)
+    text = inner.group(1) if inner else text
+    parts = [p.strip() for p in re.split(r"[.:;(—\n]", text) if p.strip()] or ["no reason was recorded"]
+    return (parts[0] if " " in parts[0] or len(parts) == 1 else f"{parts[0]}: {parts[1]}")[:90]      # "Stopped" alone says nothing
+
+
+def overview(db: Session, hours: int = 24) -> dict[str, Any]:
+    """What really happened lately, counted from the records: jobs by outcome, why they failed, what kept failing.
+    Before this, an agent asked to review the last day had no way to see it, and wrote about its own run instead."""
+    from agentoodle.cognition.scrub import scrub
+    from agentoodle.models import ExecutionEvent
+
+    hours = max(1, min(int(hours or 24), 24 * 30))
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    line = lambda text, n: scrub(" ".join(str(text or "").split()))[:n]  # noqa: E731
+    counts: dict[str, int] = {}
+    failed, partial, refused = [], [], []
+    causes: dict[str, list[str]] = {}
+    for t in db.scalars(select(Task).where(Task.created_at > since).order_by(Task.created_at.desc()).limit(2000)):
+        counts[t.status] = counts.get(t.status, 0) + 1
+        entry = {"job_id": str(t.id)[:8], "about": line(t.prompt, 110)}
+        output = str((t.result or {}).get("final_output") or "")
+        if t.status in {"failed", "blocked"}:
+            why, cause = line(t.error or output, 260), _cause(t.error or output)
+            if cause.lower().startswith("the owner refused"):          # the owner's decision is no fault of the platform
+                refused.append({**entry, "why": why})
+                continue
+            failed.append({**entry, "why": why})
+            causes.setdefault(cause, []).append(entry["job_id"])
+        elif t.status == "completed" and (output.startswith("⚠") or not output.strip()):
+            partial.append({**entry, "why": line(output, 200) or "it finished without an answer"})
+    tools: dict[str, dict[str, Any]] = {}
+    for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type == "tool.failed", ExecutionEvent.created_at > since)
+                        .order_by(ExecutionEvent.created_at.desc()).limit(3000)):
+        d = e.details if isinstance(e.details, dict) else {}
+        row = tools.setdefault(str(d.get("tool") or "?"), {"failed": 0, "jobs": set(), "last_error": ""})
+        row["failed"] += 1
+        row["jobs"].add(str(e.task_id))
+        if not row["last_error"]:
+            m = re.search(r'\\?"error\\?":\s*\\?"(.+?)\\?"\s*[,}]', str(d.get("result_preview") or ""))
+            row["last_error"] = line(m.group(1) if m else d.get("error") or "", 180)
+    worst = sorted(tools.items(), key=lambda kv: (-len(kv[1]["jobs"]), -kv[1]["failed"]))[:10]
+    return {"ok": True, "hours": hours, "jobs_by_status": counts,
+            "causes_most_frequent_first": [{"cause": k, "jobs": len(v), "examples": v[:4]} for k, v in sorted(causes.items(), key=lambda kv: -len(kv[1]))[:10]],
+            "failed_jobs": failed[:20], "refused_by_the_owner": refused[:10], "partly_done_jobs": partial[:10],
+            "tools_that_failed_most_affected_jobs_first": [{"tool": k, "times": v["failed"], "in_jobs": len(v["jobs"]), "last_error": v["last_error"]} for k, v in worst]}
+
+
+def job_status(db: Session, job_id: str = "", hours: int = 24) -> dict[str, Any]:
+    if not str(job_id or "").strip():
+        return overview(db, hours)
     task = find(db, job_id)
     if task is None:
         recent = [{"job_id": str(t.id), "status": t.status, "about": " ".join((t.prompt or "").split())[:100]}

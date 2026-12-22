@@ -606,7 +606,33 @@ numbers, `cognition/explorer.py` (looks into things on its own from open files, 
 offers a permanent agent), `cognition/vitals.py` (notices when a part of itself went silent), `jobs/updates.py` (says where long jobs are), `chatcaps/preferences.py` (one
 question before long or ongoing work with an open choice; 10 to 11 of 13).
 
-### 14.9 Open
+### 14.9 Exploring and self-improvement, watched for a whole round (Dec 22, late)
+
+Both had been built and tested, and neither had ever finished a round by itself. What stopped them, all at the shared layer:
+
+- *The self-improvement job could not see the platform.* `job_status` wanted a job number, so the agent invented one and reported on its own run ("1 active job").
+  Without a number it now returns the counted record (`jobs/service.overview`): jobs by outcome, causes grouped and sorted in code (the small model called a cause with one
+  case "the biggest"), the owner's refusals apart, the tools that failed in the most jobs with their last error. The job's text follows the platform unless the owner edited it
+  (`self_improve._EARLIER` holds fingerprints of older texts).
+- *It waited for approval to send the owner their own report.* `notify` reaches only the owner's screen: granted when asked for (`tool_requests.TO_OWNER`), limited to 3 messages
+  per job and 12 per hour from all agents.
+- *One web search in three came back empty*, mostly ten keywords no page has together. `web_search` asks again with fewer words (two thirds, then three), sorts by the original words and
+  says that it searched more broadly. 16 of 16 failed searches found something; a model rewrite managed 15. In the next run 15 of 15 searches worked.
+- *The profile held pieces of requests* ("which ports are open"), and the profile goes into every job: the improvement job researched Docker security, a subject of another chat.
+  `extract_profile` first copies what is being asked for; whatever lies in there is no fact about the person. 25 such entries, all from test questions, were removed.
+- *Nothing stopped an agent that circles while every call succeeds* (13 searches in a row). `engine._circling`: after three alike searches one that brings no new word is answered with the
+  task, word for word.
+- *The explorer asked things no stranger can answer* ("the platform's rate limit"). It now first describes what the person does in general words and asks from that, short, about named public
+  things; up to three sets per round, an empty round again after an hour. The privacy check stays strict: it stops 18 of 18 labelled private questions and half of 12 public ones; four
+  milder wordings let private ones out and were dropped.
+- *Its question waited behind 85 others* that share 8 starts a day: exploring has its own number per day. One investigation per project now looks at all new dependencies (49 single ones
+  were waiting). Only news that touched the person's work counts as a signal, and the platform's own upkeep does not.
+- *Six model calls an hour* was the limit for one graphics card; with a provider it is one minute's worth of calls per hour (`Kernel._share`).
+- *Findings said "[1]" instead of an address.* `delegation.with_source` looks in the kept tool results for the page that names the subject; a finding without a page that was really read is
+  shown, but never as urgent. The reviewer's own technical errors no longer appear as text: the core took one for a syntax error in the owner's code.
+- The critic's reply had 600 tokens and was cut off on long goals: 1600, with short evidence.
+
+### 14.10 Open
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is
   temporarily unavailable").
 - PC sensors and the independent hotkey kill switch are off: `python -m agentoodle.overseer.host_agent` is not running.

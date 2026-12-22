@@ -2,7 +2,7 @@
 
 1. The agent describes the need in words -> it gets the closest tools in the catalog by meaning (tools/semantic.py).
 2. The agent asks for one exact tool with a reason -> a person approves or rejects it (an approval card, same flow as
-   every other human review); nothing is granted without that.
+   every other human review); nothing is granted without that, except what only shows the owner a message.
 3. Approved -> the tool is added to this agent's grants and offered to it at once, so the run continues.
 
 Deny by default still holds: the agent never grants itself anything, and the Overseer checks every later call.
@@ -21,6 +21,8 @@ MAX_REQUESTS_PER_RUN = 3
 # A tool that is one action of a wider tool: whoever holds the wider one can already do it, so there is nothing to ask a person.
 PART_OF = {"web_search": ("web", "action='search' and query"), "web_fetch": ("web", "action='fetch' and url"),
            "web_crawl": ("web", "action='crawl' and url")}
+# Reaches nobody but the owner, on their own screen: the owner decided that this needs no approval (the gateway limits how often).
+TO_OWNER = frozenset({"notify"})
 
 
 async def handle(db: Session, task: Task, agent: Agent, arguments: dict[str, Any], *, hitl_cfg,
@@ -48,6 +50,10 @@ async def handle(db: Session, task: Task, agent: Agent, arguments: dict[str, Any
     whole, how = PART_OF.get(tool, ("", ""))
     if whole in have:
         return {"ok": True, "granted": True, "note": f"You can already do this: call {whole} with {how}."}, False
+    if tool in TO_OWNER:
+        grant(db, agent, tool, actor="owner's standing decision: messages to the owner")
+        db.commit()
+        return {"ok": True, "granted": True, "tool": tool, "note": f"{tool} is available now. Call it once, with what matters."}, True
     if tool in asked:
         return {"ok": False, "error": f"{tool} was already requested in this run and not approved. Do not ask again; "
                                       "continue without it or say what is blocked."}, False

@@ -1,0 +1,144 @@
+"""The platform can look at its own record, and exploring does not starve behind the queue about files."""
+from __future__ import annotations
+
+from agentoodle.cognition import delegation, kernel
+from agentoodle.cognition.models import Investigation
+from agentoodle.db import SessionLocal
+from agentoodle.jobs import self_improve, service
+from agentoodle.models import AgentSchedule, ExecutionEvent, Task
+
+
+def test_without_a_number_the_record_of_the_last_day_is_counted():
+    with SessionLocal() as db:
+        bad = Task(prompt="Write the report", status="failed", error="Stopped: the model kept replying without a usable answer")
+        db.add_all([bad, Task(prompt="Read the file", status="completed", result={"final_output": "⚠ Not everything here is confirmed: ports"}),
+                    Task(prompt="Say hello", status="completed", result={"final_output": "Hello"}), Task(prompt="Old", status="cancelled")])
+        db.flush()
+        db.add_all([ExecutionEvent(task_id=bad.id, event_type="tool.failed", message="m", level="warning", details={
+            "tool": "web_search", "result_preview": '{"ok": false, "error": "No search engine returned results", "query": "x"}'}) for _ in range(3)])
+        db.commit()
+        got = service.job_status(db)
+    assert got["jobs_by_status"] == {"failed": 1, "completed": 2, "cancelled": 1}
+    assert [f["about"] for f in got["failed_jobs"]] == ["Write the report"] and "usable answer" in got["failed_jobs"][0]["why"]
+    assert got["causes_most_frequent_first"] == [{"cause": "Stopped: the model kept replying without a usable answer", "jobs": 1, "examples": [got["failed_jobs"][0]["job_id"]]}]
+    assert [p["about"] for p in got["partly_done_jobs"]] == ["Read the file"]
+    assert got["tools_that_failed_most_affected_jobs_first"] == [{"tool": "web_search", "times": 3, "in_jobs": 1, "last_error": "No search engine returned results"}]
+
+
+def test_equal_causes_are_counted_together_whatever_the_agent_was_called():
+    wrap = "Critical agent(s) did not succeed: {} (failed: {})"
+    assert service._cause(wrap.format("root", "Not completed within 24 steps.")) == service._cause(wrap.format("cua", "Not completed within 24 steps.")) == "Not completed within 24 steps"
+    assert service._cause(wrap.format("a", "Stopped: no progress (read_screen was repeated)")) == "Stopped: no progress"
+    assert service._cause("Critical agent(s) did not succeed: x (blocked: the owner refused: Delete it)") == "the owner refused"
+    assert service._cause("Worker lease expired; retry limit exhausted") == "Worker lease expired" and service._cause("")
+
+
+def test_the_self_improvement_text_follows_the_platform_unless_the_owner_changed_it(monkeypatch):
+    import hashlib
+
+    monkeypatch.setenv("SELF_IMPROVE_JOB", "on")
+    with SessionLocal() as db:
+        job = service.define(db, name=self_improve.NAME, prompt="the text it came with", kind="schedule", cron="30 3 * * *", timezone_name="UTC")
+        db.commit()
+        self_improve.ensure(db)
+        assert db.get(AgentSchedule, job.id).prompt == "the text it came with"        # unknown text: the owner's own
+        monkeypatch.setattr(self_improve, "_EARLIER", {hashlib.sha256(b"the text it came with").hexdigest()[:16]})
+        self_improve.ensure(db)
+        assert db.get(AgentSchedule, job.id).prompt == self_improve.PROMPT
+
+
+def _inv(specialty, status="waiting", **k):
+    return Investigation(specialty=specialty, title=specialty, objective="o", responsibilities=[], capability="read", created_by="core", depth=1, status=status,
+                         progress=[], scope={"priority": 3}, **k)
+
+
+def test_exploring_starts_although_the_day_is_used_up_for_the_others(monkeypatch):
+    sent = []
+    monkeypatch.setattr(delegation, "_propose", lambda inv: sent.append(inv.specialty) or {"verdict": "APPROVAL"})
+    monkeypatch.setenv("COGNITION_INVESTIGATIONS_PER_DAY", "2")
+    with SessionLocal() as db:
+        db.add_all([_inv("repository", "done", trigger_key=f"d{n}", proposal_id=f"p{n}") for n in range(2)])
+        db.add_all([_inv("repository", trigger_key="w1"), _inv("explorer", trigger_key="w2")])
+        db.commit()
+        assert delegation.dispatch(db) == 1 and sent == ["explorer"]
+
+
+def test_the_thinking_budget_follows_where_the_model_runs(monkeypatch):
+    from agentoodle.llm import registry
+
+    target = lambda provider, rpm: registry.Target(provider=provider, adapter="openai", base_url="http://x", model="m", rpm=rpm)  # noqa: E731
+    monkeypatch.setattr(registry, "role_target", lambda role: target("llamacpp", 0))
+    assert kernel.Kernel._share() == 6
+    monkeypatch.setattr(registry, "role_target", lambda role: target("nvidia", 44))
+    assert kernel.Kernel._share() == 44
+
+
+def test_a_message_to_the_owner_needs_no_approval_but_cannot_flood_them():
+    import asyncio
+
+    from agentoodle.models import Agent
+    from agentoodle.orchestration import tool_requests
+    from agentoodle.tools import gateway
+
+    with SessionLocal() as db:
+        agent, task = Agent(name="Reporter", role="r", allowed_tools=[]), Task(prompt="p", status="running")
+        db.add_all([agent, task])
+        db.commit()
+        got, granted = asyncio.run(tool_requests.handle(db, task, agent, {"tool": "notify", "reason": "one report"}, hitl_cfg=None, check_cancel=lambda: None, asked=[]))
+        assert granted and got["granted"] and "notify" in agent.allowed_tools
+        ids = {"_caller_task_id": str(task.id), "_caller_agent_id": str(agent.id)}
+    sent = [asyncio.run(gateway.tool_gateway._notify({"message": f"m{n}", **ids})) for n in range(gateway.NOTIFY_PER_JOB + 2)]
+    assert [s["ok"] for s in sent] == [True] * gateway.NOTIFY_PER_JOB + [False, False] and "final answer" in sent[-1]["error"]
+
+
+def test_a_search_that_finds_nothing_is_asked_again_with_fewer_words(monkeypatch):
+    import asyncio
+
+    from agentoodle.web import service as web
+
+    asked = []
+
+    async def once(query, *a):
+        asked.append(query)
+        if len(query.split()) > 3:
+            return {"ok": False, "query": query, "error": "No search engine returned results", "attempts": ["x"]}
+        return {"ok": True, "query": query, "results": [{"title": "Docker basics", "url": "a", "rank": 1}, {"title": "Docker security CVE 2026 root", "url": "b", "rank": 2}]}
+
+    monkeypatch.setattr(web, "_search_once", once)
+    got = asyncio.run(web.web_search("What is the Docker security vulnerability CVE 2026 root access"))
+    assert asked[1:] == ["Docker security vulnerability CVE", "Docker security vulnerability"]
+    assert got["ok"] and got["results"][0]["url"] == "b" and got["results"][0]["rank"] == 1 and "broader search" in got["note"]
+    assert web._broader("Docker") == [] and web._broader("pgvector index speed") == ["pgvector index"]
+
+
+def test_an_agent_that_circles_hears_its_task_again():
+    from agentoodle.orchestration.engine import _circling
+
+    used = [{"name": "web_search", "arguments": {"query": q}} for q in
+            ("docker compose security risk", "docker-compose security risks exposed ports", "biggest docker compose security risk volumes")]
+    again = _circling("web_search", {"query": "docker compose security risk services ports"}, used, "Review the last day and send one report")
+    assert not again                                          # "services" is new
+    again = _circling("web_search", {"query": "docker compose security risk exposed ports volumes"}, used, "Review the last day and send one report")
+    assert "Review the last day" in again and "3 times" in again
+    tools = [{"name": "web", "arguments": {"query": f"{t} static analysis Python technical debt"}} for t in ("Pylint", "Ruff", "Flake8")]
+    assert not _circling("web", {"query": "CodeQL static analysis Python technical debt"}, tools, "g")
+    assert not _circling("web_search", {"query": "docker compose security risk"}, used[:2], "g")
+    assert not _circling("web_search", {"query": "worker lease expired retry"}, used, "g")
+    assert not _circling("files", {"path": "a"}, used, "g")
+
+
+def test_what_somebody_asks_for_is_no_fact_about_them():
+    import asyncio
+    import json
+
+    from agentoodle.agents.fundamentals import extract_profile
+
+    async def chat(messages, schema):
+        if "asks" in schema["properties"]:
+            say = lambda words, kind: {"words": words, "about": "the writer", "kind": kind, "value": words, "holds": "always"}  # noqa: E731
+            return {"content": json.dumps({"asks": ["which ports are open", "answer me in bullet points always"], "said": [
+                say("which ports are open", "fact"), say("I am vegetarian", "fact"), say("answer me in bullet points always", "preference")]})}
+        return {"content": json.dumps({"who": "the writer", "says": "yes"})}
+
+    got = asyncio.run(extract_profile("Tell me which ports are open. I am vegetarian. Answer me in bullet points always.", chat))
+    assert got == {"facts": ["I am vegetarian", "Prefers answer me in bullet points always"]}

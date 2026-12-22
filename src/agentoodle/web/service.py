@@ -341,8 +341,39 @@ def _usable(engine: str, cfg: dict[str, Any]) -> bool:
     return True
 
 
+_FUNCTION_WORDS = set("a an and are as at be by did do does for from has have how in is it of on or that the their this to was were what when where "
+                      "which who why will with".split())
+
+
+def _broader(query: str) -> list[str]:
+    """The same search with fewer words: people and agents put what matters first. Two thirds of the words, then three."""
+    words = [w for w in query.split() if w.lower().strip("?,.") not in _FUNCTION_WORDS]
+    out = []
+    for size in (min(6, len(words) * 2 // 3), 3):
+        shorter = " ".join(words[:size])
+        if 2 <= size < len(words) and shorter not in out:
+            out.append(shorter)
+    return out
+
+
 async def web_search(query: str, max_results: int = 8, site: str | None = None, engine: str | None = None,
                      saved_sites_only: bool = False, subject: str = "") -> dict[str, Any]:
+    """A search that finds nothing is asked again with fewer words, and says so. One search in three used to end empty because no page
+    has all of ten words; of 16 such searches all found something this way."""
+    first = await _search_once(query, max_results, site, engine, saved_sites_only, subject)
+    if first["ok"] or "attempts" not in first:
+        return first
+    terms = set(re.findall(r"[a-z0-9+#]{3,}", query.lower())) - _FUNCTION_WORDS
+    for shorter in _broader(query):
+        found = await _search_once(shorter, max_results, site, engine, saved_sites_only, subject)
+        if found["ok"]:
+            near = lambda r: sum(t in f"{r.get('title', '')} {r.get('snippet', '')}".lower() for t in terms)  # noqa: E731
+            found["results"] = [{**r, "rank": i + 1} for i, r in enumerate(sorted(found["results"], key=near, reverse=True))]
+            return {**found, "asked": query, "note": f"No page matched all of “{query[:200]}”. These are for the broader search “{shorter}”: check that they are about what you need."}
+    return first
+
+
+async def _search_once(query: str, max_results: int, site: str | None, engine: str | None, saved_sites_only: bool, subject: str) -> dict[str, Any]:
     """`subject`: the thing the question is about ("Python"), for sources that are organised by subject and not by question."""
     cfg = {**load_config(), "subject": subject.strip()}
     query = (query or "").strip()
@@ -384,7 +415,7 @@ async def web_search(query: str, max_results: int = 8, site: str | None = None, 
             if results:
                 return answer("+".join(used), results)
     return {"ok": False, "query": q, "error": "No search engine returned results", "attempts": errors,
-            **({"try_instead": "Search again with only the 2 or 3 words that matter most."} if len(query.split()) > 3 else {})}
+            **({"try_instead": "Fewer words were tried too. Use other words, or open an address you know."} if len(query.split()) > 3 else {})}
 
 
 async def wikipedia_search(query: str, max_results: int = 5) -> dict[str, Any]:

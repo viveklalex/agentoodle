@@ -105,7 +105,17 @@ class Kernel:
         if db.scalar(select(func.count()).select_from(Task).where(Task.status == "running", Task.id.not_in(waits))):
             return False
         window = [t for t in (c.data or {}).get("llm_calls", []) if time.time() - t < 3600]
-        return len(window) < int(_env("COGNITION_LLM_CALLS_PER_HOUR", 6))
+        return len(window) < int(_env("COGNITION_LLM_CALLS_PER_HOUR", 0) or self._share())
+
+    @staticmethod
+    def _share() -> int:
+        """Six calls an hour on this computer's own graphics card; one minute's worth of calls an hour where a provider does the work."""
+        from agentoodle.llm import registry
+
+        t = registry.role_target("decision")
+        if t is None or registry._is_local(t.provider):
+            return 6
+        return max(6, int(getattr(t, "rpm", 0) or 30))
 
     def _spend(self, c: Cursor) -> None:
         window = [t for t in (c.data or {}).get("llm_calls", []) if time.time() - t < 3600] + [time.time()]
@@ -234,6 +244,8 @@ class Kernel:
             self._mark(c, "explore")
             try:
                 report["explore"] = await explorer.step(db, self._chat)
+                if "exploring" not in report["explore"]:          # nothing fit to ask: again in an hour, not only after the whole pause
+                    c.data = {**(c.data or {}), "explore": time.time() - max(0.0, _env("COGNITION_EXPLORE_HOURS", 3) - 1) * 3600}
                 logger.info("explorer: %s", report["explore"])
                 vitals.worked(db, "exploring on my own")
                 db.commit()

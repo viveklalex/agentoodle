@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from fastapi import HTTPException
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import Session
 
 from agentoodle.config import get_settings
@@ -28,6 +28,9 @@ ToolHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 _DESKTOP_INPUT = {"type_text", "press_key", "hotkey", "click", "double_click", "right_click", "scroll", "set_value",
                   "drag", "type_text_chars", "press_keys"}
 _DESKTOP_LOOK = {"get_window_state", "get_desktop_state", "screenshot", "list_windows"}
+# Messages an agent may send the owner without asking: per job, and from all agents together per hour.
+NOTIFY_PER_JOB = 3
+NOTIFY_PER_HOUR = 12
 _unverified_typing: dict[tuple[str, str, str], float] = {}
 _looked: dict[str, set[str]] = {}       # agent id -> window pids it has read with get_window_state ("*" = whole desktop)
 
@@ -316,8 +319,11 @@ class ToolGateway:
                     "agent_name": {"type": "string"}, "reason": {"type": "string"}}, "required": ["agent_name", "reason"]}}},
             "job_status": {"type": "function", "function": {
                 "name": "job_status",
-                "description": "Status and, when finished, the result of a job you started with job_create.",
-                "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}}},
+                "description": "With job_id: status and, when finished, the result of that job. Without job_id: the record of the "
+                               "last hours, counted: jobs by outcome, which failed or were partly done and why, which tools kept failing.",
+                "parameters": {"type": "object", "properties": {
+                    "job_id": {"type": "string", "description": "a number you have seen; leave it out to see what happened lately"},
+                    "hours": {"type": "integer", "description": "how far back without job_id, normally 24"}}}}},
             "request_tool": {"type": "function", "function": {
                 "name": "request_tool",
                 "description": "Ask for a tool you were not given, in the middle of your work. Describe the capability you "
@@ -827,6 +833,20 @@ class ToolGateway:
             db.commit()
             return result
 
+    @staticmethod
+    def _too_many_messages(db: Session, task_id) -> str:
+        """An agent may tell the owner something without asking, so it must not be able to flood them."""
+        from datetime import datetime, timedelta, timezone
+
+        from agentoodle.models import ExecutionEvent
+
+        sent = select(func.count()).select_from(ExecutionEvent).where(ExecutionEvent.event_type == "notify", ExecutionEvent.agent_id.is_not(None))
+        if task_id is not None and (db.scalar(sent.where(ExecutionEvent.task_id == task_id)) or 0) >= NOTIFY_PER_JOB:
+            return f"This job has already sent the person {NOTIFY_PER_JOB} messages. Put the rest in your final answer; it is delivered to them."
+        if (db.scalar(sent.where(ExecutionEvent.created_at > datetime.now(timezone.utc) - timedelta(hours=1))) or 0) >= NOTIFY_PER_HOUR:
+            return "The person has had enough messages from agents this hour. Put it in your final answer; it is delivered to them."
+        return ""
+
     async def _notify(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID
 
@@ -839,6 +859,8 @@ class ToolGateway:
         with SessionLocal() as db:
             task_id = UUID(str(args["_caller_task_id"])) if args.get("_caller_task_id") else None
             agent_id = UUID(str(args["_caller_agent_id"])) if args.get("_caller_agent_id") else None
+            if why := self._too_many_messages(db, task_id):
+                return {"ok": False, "final": True, "error": why}
             add_execution_event(db, "notify", f"{title}: {message}", task_id=task_id, agent_id=agent_id,
                                 level="warning" if args.get("urgency") == "high" else "info",
                                 details={"title": title, "message": message, "urgency": args.get("urgency") or "normal"})
@@ -1048,7 +1070,7 @@ class ToolGateway:
         from agentoodle.jobs.service import job_status
 
         with SessionLocal() as db:
-            return job_status(db, str(args.get("job_id") or ""))
+            return job_status(db, str(args.get("job_id") or ""), int(args.get("hours") or 24))
 
     async def _request_tool(self, args: dict[str, Any]) -> dict[str, Any]:
         """Outside an agent run there is nobody to approve: just list the closest tools (the engine handles grants)."""

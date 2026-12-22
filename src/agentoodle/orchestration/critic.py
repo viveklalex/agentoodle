@@ -17,12 +17,12 @@ logger = logging.getLogger("agentoodle.critic")
 SCHEMA = {
     "type": "object",
     "properties": {
-        "parts": {"type": "array", "items": {"type": "object", "properties": {
+        "parts": {"type": "array", "maxItems": 12, "items": {"type": "object", "properties": {
             "part": {"type": "string"}, "evidence": {"type": "string"},
             "status": {"type": "string", "enum": ["done", "not_done", "cannot_be_done"]}},
             "required": ["part", "evidence", "status"]}},
         "verdict": {"type": "string", "enum": ["pass", "revise"]},
-        "problems": {"type": "array", "items": {"type": "string"}},
+        "problems": {"type": "array", "maxItems": 6, "items": {"type": "string"}},
         "fix": {"type": "string"},
     },
     "required": ["parts", "verdict", "problems", "fix"],
@@ -31,8 +31,8 @@ SCHEMA = {
 SYSTEM = """You are the critic in an AI agent system. You did not do the work; you check it. Decide whether the agent's
 final answer may be given to the person, using ONLY the goal, the answer and the tool evidence below.
 
-First list in "parts" every separate thing the goal asks for. For each part write the evidence (the tool result, or the
-general knowledge, that shows it is done) and a status: "done", "not_done", or "cannot_be_done" (truly impossible here
+First list in "parts" every separate thing the goal asks for. For each part write in at most 25 words the evidence (the
+tool result, or the general knowledge, that shows it is done) and a status: "done", "not_done", or "cannot_be_done" (truly impossible here
 and the answer says so honestly). A claim in the answer is not evidence.
 
 Answer "revise" when any of these is true:
@@ -126,10 +126,10 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
         # Thinking mode made each review take minutes on a local model (it ran after every agent); a structured
         # verdict without thinking takes seconds. CRITIC_THINK=true turns deep thinking back on (e.g. a GPU box).
         response = await ollama.chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-                                     model=model, temperature=0.0, response_format=SCHEMA, think=think, max_tokens=600)
+                                     model=model, temperature=0.0, response_format=SCHEMA, think=think, max_tokens=1600)
         data = json.loads(response.get("content") or "{}")
     except Exception as exc:  # noqa: BLE001 — a broken critic must not block the work, but must not vouch for it either
-        return {"verdict": "unchecked", "problems": [f"The independent check could not run ({str(exc)[:160]})"],
+        return {"verdict": "unchecked", "problems": ["The independent check could not run"],         # why is in "error": as text here it was taken for a fault in the owner's code
                 "fix": "", "error": str(exc)[:300], "parts": []}
     parts = [p for p in (data.get("parts") or []) if isinstance(p, dict)][:12]
     undone = [str(p.get("part") or "")[:200] for p in parts if str(p.get("status")) == "not_done"]

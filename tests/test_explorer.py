@@ -25,7 +25,12 @@ def _chat(*questions):
     async def chat(role, messages, schema=None):
         if messages[1]["content"].startswith("QUESTION: "):
             return {"content": json.dumps({"answerable": "no" if "our own" in messages[1]["content"] else "yes"})}
-        chat.seen = json.loads(messages[1]["content"])
+        said = json.loads(messages[1]["content"])
+        if "SIGNALS" in said:
+            chat.signals = said["SIGNALS"]
+            return {"content": json.dumps({"doing": [{"signals": [n], "doing": "Builds software that searches documents by meaning", "hard": "speed"}
+                                                     for n in range(len(said["SIGNALS"]))]})}
+        chat.seen, chat.rounds = said, getattr(chat, "rounds", 0) + 1
         return {"content": json.dumps({"questions": list(questions)})}
     return chat
 
@@ -259,3 +264,37 @@ def test_the_evening_summary_tells_what_was_kept_for_it():
         db.commit()
         f = briefing.facts(db, utcnow() - timedelta(hours=12), utcnow())
         assert "What I found for you:" in briefing.template(f, "evening") and "A quieter fan exists" in briefing.template(f, "evening")
+
+
+@pytest.mark.asyncio
+async def test_questions_are_asked_from_what_the_person_does_and_once_more_when_none_fits(monkeypatch):
+    monkeypatch.setattr(explorer, "_private_names", lambda: set())
+    monkeypatch.setattr(explorer, "signals", lambda db: ["Files worked on in secret-project: billing_v2.py"])
+    with SessionLocal() as db:
+        chat = _chat(_q("How fast is our own billing job compared with yesterday?"))
+        got = await explorer.step(db, chat)
+        assert "exploring" not in got and chat.rounds == 3                          # tried again, not at once given up for hours
+        assert chat.seen["REJECTED"] == ["How fast is our own billing job compared with yesterday?"]
+        assert "billing_v2" not in json.dumps(chat.seen) and "searches documents" in chat.seen["DOING"][0]
+
+
+def test_only_news_that_touches_their_work_is_a_signal():
+    from agentoodle.overseer.events import emit
+
+    with SessionLocal() as db:
+        emit(db, source="overseer", kind="news.touches", message="m", data={"title": "Agent engine 2.0 released"})
+        emit(db, source="rss", kind="news.relevant", message="A tobacco rule", data={"title": "A tobacco rule"})
+        news = [s for s in explorer.signals(db) if s.startswith("In the news")]
+    assert news == ["In the news: Agent engine 2.0 released"]
+
+
+def test_a_finding_carries_the_page_that_was_really_read_or_does_not_ask_for_attention():
+    result = {"outputs": [{"tools_used": [{"name": "web", "result": {"items": [
+        {"title": "Ruff 1.0 released", "url": "https://example.org/ruff", "text": "The Ruff linter checks Python code ten times faster"},
+        {"title": "Weather", "url": "https://example.org/rain", "text": "It rains"}]}}]}]}
+    pages = delegation._pages(result)
+    good = delegation.with_source({"title": "Ruff checks Python faster", "severity": 4, "evidence": "[1] The linter checks code ten times faster [1]"}, pages)
+    assert good["severity"] == 4 and good["evidence"].endswith("https://example.org/ruff") and "[1]" not in good["evidence"]
+    for made_up in ("https://invented.example/ruff9", "[3]", ""):
+        bad = delegation.with_source({"title": "Foobar 9 is out", "severity": 5, "evidence": made_up}, pages)
+        assert bad["severity"] == 2 and bad["unproven"] and "http" not in bad["evidence"]
