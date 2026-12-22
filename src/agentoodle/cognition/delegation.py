@@ -559,7 +559,6 @@ def _new_dependency(db: Session, f) -> bool:
 
 def auto_discover(db: Session) -> list[str]:
     """Workspaces of coding-agent sessions that exist on disk become watched folders (COGNITION_AUTO_DISCOVER)."""
-    from pathlib import Path
 
     from agentoodle.cognition.models import Entity, Fact
     from agentoodle.cognition.perception import roots, set_roots

@@ -13,9 +13,8 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -24,16 +23,10 @@ from sqlalchemy.orm import Session
 from agentoodle.overseer.events import emit
 from agentoodle.overseer.models import WatchTopic, WorldItem
 from agentoodle.timeutil import now as _now
+from agentoodle.timeutil import env_number as _hours
 
 logger = logging.getLogger("agentoodle.overseer.world")
 AUTO = "auto"
-
-
-def _hours(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, default))
-    except ValueError:
-        return default
 
 
 # ----------------------------------------------------------------------------- 1. topics from what it knows
@@ -173,7 +166,6 @@ def _recent_items(db: Session, hours: float = 26, limit: int = 40) -> list[World
 
 
 async def daily_digest(db: Session, vdb: Session) -> dict[str, Any]:
-    from agentoodle.overseer.vault.coverage import digest as owner_digest
     from agentoodle.overseer.vault.memory_engine import _llm
     from agentoodle.overseer.vault.store import WorldFact, decrypt, encrypt, state_put
     from agentoodle.overseer.vault.store import state_get as _sg
@@ -190,7 +182,6 @@ async def daily_digest(db: Session, vdb: Session) -> dict[str, Any]:
 
 
 async def _digest(db: Session, vdb: Session) -> dict[str, Any]:
-    from agentoodle.overseer.vault.coverage import digest as owner_digest
     from agentoodle.overseer.vault.memory_engine import _llm
     from agentoodle.overseer.vault.store import WorldFact, decrypt, encrypt, state_put
     items = _recent_items(db)

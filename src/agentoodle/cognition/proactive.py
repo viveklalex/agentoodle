@@ -19,8 +19,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from agentoodle.cognition import attention, goals as goals_mod, memory as mem
-from agentoodle.cognition.models import Episode, Fact, Goal, InterestStat, Investigation, Suggestion, utcnow
+from agentoodle.cognition import goals as goals_mod, memory as mem
+from agentoodle.cognition.models import Episode, Fact, InterestStat, Investigation, Suggestion, utcnow
 
 
 @dataclass

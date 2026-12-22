@@ -8,12 +8,7 @@ from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSO
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from agentoodle.db import Base
-
-
-def _utcnow() -> datetime:
-    """Wall-clock time of the insert. Postgres now() is the transaction's start time, so rows written late in a long
-    request (a 2-minute planning call) were stamped minutes early and the job timeline was wrong."""
-    return datetime.now(timezone.utc)
+from agentoodle.timeutil import now as _utcnow
 
 
 class TimestampMixin:

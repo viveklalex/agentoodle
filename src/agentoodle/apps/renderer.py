@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
-from uuid import UUID
 
 from agentoodle.apps.connectors import DataConnectorManager, DataSourceError
 from agentoodle.models import DataSource, GeneratedApp

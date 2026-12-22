@@ -94,6 +94,8 @@ def test_a_long_page_can_be_read_to_the_end_and_searched():
     assert service._page("https://a.test/", body, 6000, start=first["next_start"])["text"] == service._page("https://a.test/", body, 12000)["text"][6000:]
     found = service._page("https://a.test/", body, 2400, find="template strings")
     assert "Template strings use t-quotes" in found["text"] and len(found["text"]) < 4000
+    told = service._page("https://a.test/", body.replace("</main>", "<p>enable_join_elimination</p></main>"), 2400, find="enable_join_elimination enable_join_optimization")["note"]
+    assert told.endswith("written like this: enable_join_optimization")
     assert "None of these words" in service._page("https://a.test/", body, 2400, find="zebra")["note"]
     parts = "<main><h2 id='one'>One</h2>first <h2 id='two'>Two</h2>second</main>"
     assert "first" not in service._page("https://a.test/#two", parts, 6000)["text"] and "first" in service._page("https://a.test/#three", parts, 6000)["text"]

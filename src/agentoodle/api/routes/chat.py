@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 
-import json
 import re
 from agentoodle.llm.priority import set_priority as set_llm_priority
 from datetime import datetime, timezone
@@ -17,7 +16,6 @@ from agentoodle.apps.meaning import NeedsAnswer
 from agentoodle.chatcaps.boards import ask as ask_about_board, change_board
 from agentoodle.apps.service import app_creation_service
 from agentoodle.db import get_db
-from agentoodle.llm.ollama import OllamaClient
 from agentoodle.models import Agent, DataSource, GeneratedApp, AppLineage, ApprovalRequest, ChatAttachment, ChatMessage, ChatSession
 from agentoodle.planning.service import plan_submission_service
 from agentoodle.schemas import ChatRequest, ChatSessionUpdate

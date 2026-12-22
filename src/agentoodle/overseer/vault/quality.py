@@ -23,7 +23,7 @@ import logging
 import os
 import re
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 from agentoodle.overseer.vault.store import (KnowledgeLink, MemoryDomain, MemoryEntity, MemoryMention, OwnerMemory, WorldFact,
                                              decrypt, encrypt, state_get, state_put)
 from agentoodle.timeutil import aware as _aware, now as _now
+from agentoodle.overseer.vault.memory_storage import embed as _embed
 
 logger = logging.getLogger("agentoodle.overseer.quality")
 
@@ -149,11 +150,6 @@ def restore(db: Session, mid: uuid.UUID) -> dict[str, Any]:
 
 
 # ============================================================================================ shared helpers
-def _embed(text: str) -> list[float] | None:
-    from agentoodle.overseer.vault.memory_storage import embed   # same model as the owner's memories, so vectors compare
-    return embed(text)
-
-
 def _cos(a: list[float] | None, b: list[float] | None) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0

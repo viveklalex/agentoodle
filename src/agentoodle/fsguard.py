@@ -214,15 +214,9 @@ def effects(name: str, args: dict[str, Any] | None) -> list[Effect]:
                 out.append(Effect("modify" if os.path.exists(dst) else "create", dst))
             return out
     if name in {"workspace_write", "document_write"}:
-        raw = str(args.get("path") or "").strip()
-        if name == "document_write":
-            title = str(args.get("title") or "Document").strip()[:160]
-            stem = re.sub(r"[^A-Za-z0-9 _-]+", "", title).strip().replace(" ", "_")[:80] or "document"
-            if not raw:
-                raw = f"outputs/{stem}.md"
-            elif not re.search(r"\.[A-Za-z0-9]{1,5}$", raw):
-                raw = raw.rstrip("/\\") + f"/{stem}.md"
-        target = _workspace_target(raw)
+        from agentoodle.tools.gateway import what_is_written
+
+        target = _workspace_target(what_is_written(name, args)[0])
         return [Effect("modify" if os.path.exists(target) else "create", target)]
     if name in {"mcp__terminal__run_command", "mcp__terminal__start_process"}:
         return command_effects(str(args.get("command") or args.get("cmd") or ""))
@@ -243,6 +237,29 @@ def effects(name: str, args: dict[str, Any] | None) -> list[Effect]:
         if is_high_risk(name, args) or re.search(r"(write|edit|create|delete|remove|move|rename|save|upload|exec|run|install|patch|put|update)", short):
             return [Effect("execute", f"{name} {json.dumps(args, default=str)[:300]}")]
     return []
+
+
+def nothing_to_ask(name: str, args: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The answer to a write that would change nothing: this very text is in the file already, or another text is and `overwrite` is not given.
+    The owner is not asked about it (seen live: asked three times for one report, and the approved write failed). Nothing is written here."""
+    if name not in {"workspace_write", "document_write"}:
+        return None
+    from agentoodle.tools.gateway import what_is_written
+
+    raw, text = what_is_written(name, args or {})
+    file = Path(_workspace_target(raw))
+    try:
+        if not raw or not file.is_file():
+            return None
+        same = file.stat().st_size < 4_000_000 and file.read_bytes().replace(b"\r\n", b"\n") == text.replace("\r\n", "\n").encode("utf-8")
+    except (OSError, ValueError):
+        return None
+    if same:
+        return {"ok": True, "path": raw, "unchanged": True, "note": "This file is already saved with exactly this text. Nothing was written; go on with your task."}
+    if (args or {}).get("overwrite"):
+        return None
+    return {"ok": False, "path": raw, "error": f"{raw} already exists with another text, and nothing was changed. To replace it, call again with overwrite: true "
+                                               "(the owner is asked); to keep both, give another path."}
 
 
 # ------------------------------------------------------------------------------------------------ decisions
@@ -381,6 +398,9 @@ async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | Non
         return blocked, args
     if not effs:
         return None, args
+    settled = nothing_to_ask(name, args)
+    if settled:
+        return settled, args
     agent_name = getattr(agent, "name", "agent")
     key = call_key(name, args)
     if f"{task_id}:{key}" in _APPROVED.get() or f"overseer:{key}" in _APPROVED.get():

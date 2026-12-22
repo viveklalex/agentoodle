@@ -102,16 +102,67 @@ def unseen(text: str, request: str, used_tools: list[dict[str, Any]]) -> list[st
     if not any(is_untrusted_source(str(u.get("name")), u.get("arguments") if isinstance(u.get("arguments"), dict) else None) for u in ok):
         return []
 
-    def flat(x: Any) -> str:
-        return re.sub(r"[\s\\\"'“”‘’]+", " ", html.unescape(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, default=str)).replace("\\n", " ").lower())
+    def came_back(u: dict[str, Any]) -> Any:          # without what the agent itself put in: a search for a name does not show that it exists
+        r = u.get("result")
+        return {k: v for k, v in r.items() if k not in {"note", "query"}} if isinstance(r, dict) else r
 
-    shown = flat(request) + " " + " ".join(flat(u.get("arguments")) + " " + flat(u.get("result")) for u in ok)
-    prose = re.sub(r"```.*?```", " ", text, flags=re.S)
-    links = [u.rstrip(".,;:/*_") for u in re.findall(r"https?://[^\s\"'<>\)\]|`]+", text)]
-    names = [n for n in re.findall(r"`+([^`\n]+)`+", prose) if 1 < len(n) <= 80 and not n.startswith("http")]
+    opened = [v for u in ok for v in (u.get("arguments") or {}).values() if str(v).startswith("http")] if ok else []
+    shown = " ".join([flat(request), *map(flat, opened), *(f"{u.get('name')} {flat(came_back(u))}" for u in used_tools)])
+    links = [u.rstrip(".,;:/*_") for u in _LINK.findall(text)]
     gone = [u for u in links if re.sub(r"^https?://(www\.)?", "", u.lower()) not in shown]
-    gone += [n for n in names if not re.search(rf"(?<!\w){re.escape(flat(n).strip())}(?!\w)", shown)]
+    gone += [n for n in _code_names(text) if not _stands(n, shown)]
     return list(dict.fromkeys(gone))[:8]
+
+
+def other_page(text: str, used_tools: list[dict[str, Any]]) -> list[str]:
+    """Names in code marks that a part of the answer credits to one page while only another page that was read has them (seen live: a setting of
+    version 18 told as new in 17, with the address of 17 beside it). A part is what stands under one heading. It names its page by the address, or, for
+    pages that differ by a number in the address (a version, a year), by that number in its heading or the heading above. Code only."""
+    pages: dict[str, str] = {}
+    for u in used_tools:
+        r = u.get("result")
+        if isinstance(r, dict) and r.get("ok", True) and str(r.get("url") or "").startswith("http"):
+            pages[_page(r["url"])] = pages.get(_page(r["url"]), "") + " " + flat(r.get("text") or r.get("json") or "")
+    if len(pages) < 2:
+        return []
+    numbers = {p: set(_NUMBER.findall(p)) for p in pages}
+    own = {p: {n for n in ns if sum(n in o for o in numbers.values()) == 1} for p, ns in numbers.items()}
+    wrong, above = [], {}                                     # heading level -> the page it names
+    for part in re.split(r"\n(?=#{1,6} )", text):
+        level = len(re.match(r"#*", part).group())
+        said = set(_NUMBER.findall(re.sub(r"^#*\s*(\d+[.)]\s)?", "", part.split("\n")[0]))) if level else set()
+        above = {k: p for k, p in above.items() if k < level}
+        by_number = [p for p in pages if own[p] & said]
+        if by_number:
+            above[level] = by_number[0] if len(by_number) == 1 else ""
+        named = {_page(u) for u in _LINK.findall(part)} & set(pages)
+        here = named.pop() if len(named) == 1 else "" if named else above[max(above)] if above else ""
+        if not here:
+            continue
+        for n in _code_names(part):
+            if not _stands(n, pages[here]) and (there := next((p for p, t in pages.items() if _stands(n, t)), None)):
+                wrong.append(f"`{n}` stands on {there}, and nowhere in what was read of {here}")
+    return list(dict.fromkeys(wrong))[:6]
+
+
+_NUMBER = re.compile(r"\d+(?:\.\d+)*")
+_LINK = re.compile(r"https?://[^\s\"'<>\)\]|`]+")
+
+
+def _page(url: str) -> str:
+    return re.sub(r"^https?://(www\.)?", "", str(url).split("#")[0].lower()).rstrip(".,;:/*_")
+
+
+def flat(x: Any) -> str:
+    return re.sub(r"[\s\\\"'“”‘’]+", " ", html.unescape(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, default=str)).replace("\\n", " ").lower())
+
+
+def _code_names(text: str) -> list[str]:
+    return [n for n in re.findall(r"`+([^`\n]+)`+", re.sub(r"```.*?```", " ", text, flags=re.S)) if 1 < len(n) <= 80 and not n.startswith("http")]
+
+
+def _stands(name: str, text: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(flat(name).strip())}(?!\w)", text) is not None
 
 
 def outdated(text: str, request: str, used_tools: list[dict[str, Any]]) -> list[str]:

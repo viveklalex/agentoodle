@@ -140,6 +140,51 @@ def test_a_name_or_address_nothing_showed_is_found():
     assert unseen("`$name`", "", [{"name": "workspace_read", "arguments": {}, "result": {"ok": True}}]) == []    # nothing was looked up outside
 
 
+def test_a_step_is_judged_by_its_own_part_and_the_last_one_by_the_whole_request():
+    from types import SimpleNamespace
+
+    from agentoodle.orchestration.engine import _hands_on, _own_part
+
+    told = "Original user objective:\nCompare 17 and 18\n\n\nYour specific responsibility: Read the notes of 17\n\nmore"
+    assert _own_part(told) == "Read the notes of 17" and _own_part("Compare") == ""
+    job = SimpleNamespace(plan_json={"agents": [{"key": "a", "agent_id": "1", "depends_on": []}, {"key": "b", "agent_id": "2", "depends_on": ["a"]}]})
+    assert _hands_on(job, SimpleNamespace(id="1")) and not _hands_on(job, SimpleNamespace(id="2"))
+    asked = []
+
+    class Model:
+        async def chat(self, messages, **kw):
+            asked.append(messages[-1]["content"])
+            return {"content": json.dumps({"parts": [], "verdict": "pass", "problems": [], "fix": ""})}
+
+    asyncio.run(critic.review(Model(), told, "`17` is read", PAGE, part=_own_part(told)))
+    assert "own part" in asked[0] and asked[0].index("Read the notes of 17") < asked[0].index("Compare 17 and 18")
+    assert any(a.startswith("REQUEST:\nRead the notes of 17\n") for a in asked[1:]) and not any("Compare 17" in a for a in asked[1:])
+
+
+def test_a_finding_credited_to_the_other_page_is_noticed():
+    from agentoodle.orchestration.proof import other_page
+
+    read = [{"name": "web_fetch", "result": {"ok": True, "url": f"https://docs.example/{v}#x", "text": t}} for v, t in (("17", "adds allow_alter_system"), ("18", "adds"), ("18", "io_method and more"))]
+    right = "## 17\n`allow_alter_system`\nSource: https://docs.example/17\n## 18\n`io_method`\nSource: https://docs.example/18."
+    assert other_page(right, read) == [] and other_page(right, read[:1]) == []
+    assert other_page(right.replace("`allow_alter_system`", "`io_method`"), read) == ["`io_method` stands on docs.example/18, and nowhere in what was read of docs.example/17"]
+    # the addresses at the top only: the number in the heading says which page
+    top = "# 17 vs 18\nhttps://docs.example/17 https://docs.example/18\n## Version 17\n### 1. Settings\n`allow_alter_system`\n## Version 18\n### 2. More\n`io_method`"
+    assert other_page(top, read) == [] and other_page(top.replace("`io_method`", "`allow_alter_system`"), read) == [
+        "`allow_alter_system` stands on docs.example/17, and nowhere in what was read of docs.example/18"]
+    assert other_page("## Both, 17 and 18\n`io_method`\n## Summary\n`allow_alter_system`", read) == []
+    assert other_page("`io_method`, see https://docs.example/17 and https://docs.example/18", read) == []          # both named: not said which
+
+
+def test_what_only_the_agent_typed_itself_does_not_count_as_shown():
+    from agentoodle.orchestration.proof import unseen
+
+    asked = [*PAGE, {"name": "web_fetch", "arguments": {"find": "array_sort"}, "result": {"ok": True, "text": "", "note": "None of these words is on the page: array_sort"}},
+             {"name": "document_write", "arguments": {}, "result": {"ok": False, "error": "This job is read-only: `report.md` not written"}}]
+    assert unseen("`array_sort`", "", asked) == ["array_sort"]
+    assert unseen("`document_write` could not write `report.md`", "", asked) == []                 # its own tools and what they answered
+
+
 def test_a_name_from_memory_is_sent_back_once_and_then_marked(monkeypatch):
     import asyncio
     import json

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
-from agentoodle.integrations.mcp_bridge import MCPBridgeError, mcp_bridge
+from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.models import Agent, PluginInstall, Skill
 from agentoodle.plugins import service
 from agentoodle.plugins.catalog import CATALOG, PLACEHOLDERS, requirement_status

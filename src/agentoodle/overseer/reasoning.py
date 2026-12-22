@@ -20,14 +20,13 @@ import json
 import logging
 import os
 import re
-import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.overseer.vault.store import KnowledgeLink, OwnerMemory, Prediction, WorldFact, decrypt, encrypt, state_get, state_put
+from agentoodle.overseer.vault.store import KnowledgeLink, Prediction, WorldFact, decrypt, encrypt, state_get, state_put
 from agentoodle.timeutil import aware as _aware, now as _now
 
 logger = logging.getLogger("agentoodle.overseer.reasoning")

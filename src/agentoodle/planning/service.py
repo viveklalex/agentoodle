@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -10,12 +10,12 @@ from sqlalchemy.orm.attributes import flag_modified
 from agentoodle.agents.factory import agent_factory
 from agentoodle.agents.subagent_manager import subagent_manager
 from agentoodle.activity.manager import activity_manager
-from agentoodle.approvals.manager import approval_manager
 from agentoodle.models import AgentSchedule, ApprovalRequest, Task
 from agentoodle.planning.prompt_planner import prompt_planner
 from agentoodle.scheduling.natural_language import natural_language_scheduler
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
+from agentoodle.timeutil import now
 from agentoodle.workflow.engine import plan_summary, topological_levels
 
 
@@ -25,7 +25,8 @@ class PlanSubmissionService:
                      resource_context: list[dict[str, Any]] | None = None,
                      tool_scopes: dict[str, dict[str, Any]] | None = None,
                      trigger: dict[str, Any] | None = None, definition: dict[str, Any] | None = None,
-                     schedule_override: dict[str, Any] | None = None) -> Task:
+                     schedule_override: dict[str, Any] | None = None, again: Task | None = None) -> Task:
+        """`again`: a job that waited for a connection is planned anew, as the same job."""
         # Platform ethics boundary: reviewed before any agent exists (overseer/ethics.py). No plan can lower it.
         import os as _os
 
@@ -64,19 +65,18 @@ class PlanSubmissionService:
         levels = topological_levels(plan["agents"])
         summary = plan_summary(plan)
         plan["summary_stats"] = summary
-        task = Task(
-            prompt=prompt,
-            execution_mode="dag",
-            agent_ids=[],
-            retain_memory=retain_memory,
-            status="planning",
-            plan_json=plan,
-            max_attempts=3,
-            trigger_json={**(trigger or {"type": "api"}), "ethics": {"checked": verdict.get("checked"), "reason": verdict.get("reason", "")[:200]}},
-        )
+        if again is not None:
+            db.refresh(again)
+            if again.status != "needs_configuration":          # stopped by the person while it was planned
+                return again
+        task = again or Task(prompt=prompt, execution_mode="dag", retain_memory=retain_memory, max_attempts=3)
+        task.agent_ids, task.status, task.plan_json, task.error = [], "planning", plan, None
+        task.trigger_json = {**{k: v for k, v in (trigger or {"type": "api"}).items() if k != "waits_for"},
+                             "ethics": {"checked": verdict.get("checked"), "reason": verdict.get("reason", "")[:200]}}
         db.add(task)
         db.flush()
-        activity_manager.record_prompt(db, prompt, task.id)
+        if again is None:
+            activity_manager.record_prompt(db, prompt, task.id)
         add_execution_event(db, "plan.created", "Workflow definition imported" if definition is not None else "Ollama created a workflow plan", task_id=task.id,
                             details={"summary": plan.get("summary"), **summary, "planner_model": plan.get("planner_model")})
 
@@ -141,6 +141,12 @@ class PlanSubmissionService:
         if plan.get("unmet_requirements"):
             task.status = "needs_configuration"
             task.error = "Connect required integrations before execution: " + "; ".join(plan["unmet_requirements"])
+            if definition is None and schedule_override is None:
+                from agentoodle.integrations.mcp_bridge import mcp_bridge
+
+                task.trigger_json = {**task.trigger_json, "waits_for": {
+                    "servers": sorted(set(mcp_bridge.servers) - mcp_bridge.connected()), "tries": int(((trigger or {}).get("waits_for") or {}).get("tries") or 0) + 1,
+                    "ask": {"timezone_name": timezone_name, "run_now": run_now, "tool_scopes": tool_scopes}}}
             if task.schedule_id:
                 schedule = db.get(AgentSchedule, task.schedule_id)
                 if schedule:
@@ -169,6 +175,41 @@ class PlanSubmissionService:
         db.commit()
         db.refresh(task)
         return task
+
+    async def resume_waiting(self, most: int = 3, hours: float = 24) -> list[str]:
+        """Jobs that could not start because a connection was missing go on by themselves once it is there: they are planned anew, with the same
+        checks and permissions as a new job (seen live: the helper on the computer was back after 16 seconds, the job stood still for good)."""
+        from agentoodle.db import SessionLocal
+        from agentoodle.integrations.mcp_bridge import mcp_bridge
+
+        here, resumed = mcp_bridge.connected(), []
+        with SessionLocal() as db:
+            waiting = list(db.scalars(select(Task).where(Task.status == "needs_configuration", Task.created_at > now() - timedelta(hours=hours))
+                                      .order_by(Task.created_at).limit(20)))
+            for task in waiting:
+                waits = (task.trigger_json or {}).get("waits_for") or {}
+                back = sorted(here & set(waits.get("servers") or []))
+                if not back or int(waits.get("tries") or 0) > most:
+                    continue
+                for request in db.scalars(select(ApprovalRequest).where(ApprovalRequest.task_id == task.id, ApprovalRequest.status == "pending")):
+                    request.status, request.decided_by, request.decided_at = "rejected", "system", now()
+                    request.decision_reason = "Withdrawn: the job is planned anew."
+                planned, task.schedule_id = task.schedule_id, None
+                db.flush()
+                if planned and (schedule := db.get(AgentSchedule, planned)) and not schedule.enabled:
+                    db.delete(schedule)                  # proposed with the plan that could not run, never switched on
+                add_execution_event(db, "plan.resumed", f"{', '.join(back)} is connected again: the job is planned anew", task_id=task.id)
+                db.commit()                              # nothing stays locked while the model plans
+                try:
+                    await self.submit(db, task.prompt, retain_memory=task.retain_memory, trigger=task.trigger_json, again=task,
+                                      resource_context=(task.plan_json or {}).get("resources"), **(waits.get("ask") or {}))
+                    resumed.append(str(task.id))
+                except Exception as exc:  # noqa: BLE001 - one job that cannot be planned must not hold up the others
+                    db.rollback()
+                    task.trigger_json = {**task.trigger_json, "waits_for": {**waits, "tries": int(waits.get("tries") or 0) + 1}}
+                    add_execution_event(db, "plan.resume_failed", f"Planning anew failed: {str(exc)[:300]}", task_id=task.id, level="warning")
+                    db.commit()
+        return resumed
 
 
 plan_submission_service = PlanSubmissionService()

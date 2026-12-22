@@ -1,11 +1,10 @@
-from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.models import Agent, AgentInstance
+from agentoodle.models import Agent
 from agentoodle.schemas import AgentCreate
 from agentoodle.services.audit import record_audit
 

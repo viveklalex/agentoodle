@@ -6,7 +6,7 @@ from the real source instead (the clock in the user's time zone, the stored chat
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 

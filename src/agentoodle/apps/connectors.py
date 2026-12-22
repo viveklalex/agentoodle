@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
-from uuid import UUID
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
@@ -18,7 +17,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from agentoodle.config import get_settings
-from agentoodle.models import DataSource, WorkspaceDataset, WorkspaceRecord
+from agentoodle.models import DataSource, WorkspaceRecord
 
 
 class DataSourceError(ValueError):

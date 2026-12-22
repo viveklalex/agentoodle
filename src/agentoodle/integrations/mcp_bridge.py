@@ -365,6 +365,10 @@ class MCPBridge:
                 stopped.append(name)
         return {"started": started, "stopped": stopped}
 
+    def connected(self) -> set[str]:
+        """Servers whose tools can be used now."""
+        return {str(item["server"]) for item in self.external_tools.values() if item.get("server")} - self.disabled_servers
+
     async def reconnect_failed(self, startup_window: float = 90.0, max_wait: float = 25.0) -> list[str]:
         """Reconnect switched-on servers that are offline, before a plan is made from the tool list. A planner that
         looks while a server is still reconnecting would report it as switched off. Each offline server gets one try;

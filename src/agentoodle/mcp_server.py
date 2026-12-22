@@ -1,7 +1,6 @@
 """Expose Agentoodle itself as an MCP server (optional dependency)."""
 from __future__ import annotations
 
-import json
 from uuid import UUID
 
 

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from agentoodle.apps.connectors import DataConnectorManager, DataSourceError
+from agentoodle.apps.connectors import DataConnectorManager
 from agentoodle.db import get_db
 from agentoodle.models import DataSource, GeneratedApp, WorkspaceDataset, WorkspaceRecord
 from agentoodle.apps.workspace import workspace_manager, WorkspaceDataError

@@ -13,7 +13,6 @@ Each part fails on its own: one broken part never stops the others.
 from __future__ import annotations
 
 import logging
-import os
 import time
 from typing import Any
 

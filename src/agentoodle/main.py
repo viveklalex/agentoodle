@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -56,6 +57,8 @@ async def lifespan(_: FastAPI):
     ensure_cass()                         # CASS install + first index in the background (host only)
     await tool_gateway.refresh_external_tools()
 
+    from agentoodle.planning.service import plan_submission_service
+
     async def keep_servers_connected() -> None:
         # The UI's server status comes from THIS process: reconnect servers that were unreachable (e.g. the desktop
         # host helper started after the API) and pick up switch changes, like the worker does.
@@ -63,8 +66,9 @@ async def lifespan(_: FastAPI):
             await asyncio.sleep(30)
             try:
                 await mcp_bridge.sync_toggles()
+                await plan_submission_service.resume_waiting()
             except Exception:  # noqa: BLE001 — retried on the next round
-                pass
+                logging.getLogger("agentoodle.main").warning("Reconnecting or resuming waiting jobs failed", exc_info=True)
 
     reconnect = asyncio.create_task(keep_servers_connected())
     try:

@@ -7,7 +7,7 @@ know. The profile is a platform setting: edited under Settings → Profile and l
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import timezone
 from typing import Any
 
 PROFILE_KEY = "user_profile"

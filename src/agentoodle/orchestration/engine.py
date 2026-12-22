@@ -5,7 +5,7 @@ import os
 import logging
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -465,8 +465,7 @@ class Orchestrator:
             cls = desktop_loop.DesktopLoop if loop_kind == "desktop" else browser_loop.BrowserLoop
             loop = cls(tool_gateway, db, agent, task, _chat, _read, _log, _event)
             # A planned step's own part is its "specific responsibility"; the judge checks only that part.
-            own = re.search(r"Your specific responsibility:\s*(.+?)(?:\n\n|\Z)", user_input or "", re.S)
-            goal = task.prompt if solo or not own or not own.group(1).strip() else own.group(1).strip()
+            goal = task.prompt if solo else _own_part(user_input) or task.prompt
             context = ((f"The person's whole request (other steps do the rest; do only your part):\n{task.prompt[:1500]}\n\n"
                         if not solo else "")
                        + f"What you know (memory, including procedures that worked before):\n{memory_context}"
@@ -548,10 +547,11 @@ class Orchestrator:
                         if why_taint and policy_why != "message to the owner's own linked chat":
                             policy, policy_why = "always", why_taint
                     if policy != "never":
+                        from agentoodle.fsguard import nothing_to_ask
                         from agentoodle.tools.gateway import refused_as_read_only
 
-                        if refused_as_read_only(db, task.id, str(tool_name), arguments):
-                            policy = "never"          # the gateway refuses it right away: nothing to ask a person about
+                        if refused_as_read_only(db, task.id, str(tool_name), arguments) or nothing_to_ask(str(tool_name), arguments):
+                            policy = "never"          # the gateway answers it right away: nothing to ask a person about
                     if policy == "supervised":
                         # Free use under supervision: an AI supervisor judges this step against the request and the
                         # owner's rules; it runs at once when allowed, otherwise the owner is asked as usual.
@@ -656,7 +656,7 @@ class Orchestrator:
                         messages.append({"role": "user", "content": f"You just called {tool_name} with these arguments "
                                          "and have its result above. Use it and take the next step instead of repeating it."})
                     last_ok_call = call_key if tool_ok else None
-                    if tool_ok and call_key not in seen_calls:
+                    if tool_ok and call_key not in seen_calls and not same:      # the same result under other arguments is no step ahead
                         seen_calls.add(call_key)
                         idle = -1
                     if not tool_ok:
@@ -724,7 +724,7 @@ class Orchestrator:
             from agentoodle.llm.roles import role_model
 
             verdict = await critic.review(self.ollama, user_input, answer, used_tools, model=role_model("critic", default=model),
-                                          had_tools=bool(tool_specs), again=attempt > 0)
+                                          had_tools=bool(tool_specs), again=attempt > 0, part=_own_part(user_input) if _hands_on(task, agent) else "")
             last_verdict = verdict
             add_execution_event(db, 'critic.' + verdict['verdict'],
                                 f"Critic: {verdict['verdict']}" + (f" — {'; '.join(verdict['problems'])[:400]}" if verdict['problems'] else ''),
@@ -885,6 +885,19 @@ def _from_last_run(arguments: Any, request: str, used_tools: list[dict[str, Any]
         return ""
     old = outdated("\n".join(v for v in arguments.values() if isinstance(v, str) and len(v) > 80), request, used_tools)
     return old and _OLD_VALUES + "; ".join(old) + ". Look them up now, then do this again with today's values; where you mean the old value, say that it is old." or ""
+
+
+def _own_part(user_input: str) -> str:
+    """What a planned step itself has to do, out of everything it was told."""
+    own = re.search(r"Your specific responsibility:\s*(.+?)(?:\n\n|\Z)", user_input or "", re.S)
+    return own.group(1).strip() if own else ""
+
+
+def _hands_on(task: Task, agent: Agent) -> bool:
+    """Does another step of the job take over what this one brings? The last step answers the person, for the whole request."""
+    nodes = (task.plan_json or {}).get("agents") or []
+    keys = {n.get("key") for n in nodes if str(n.get("agent_id")) == str(agent.id)}
+    return any(keys & set(n.get("depends_on") or []) for n in nodes)
 
 
 def _same_result(tool_name: str, result: Any, used: list[dict[str, Any]]) -> list[int]:

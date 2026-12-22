@@ -30,19 +30,10 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from typing import TYPE_CHECKING
+from agentoodle.cognition.cass import _LazyMemory
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
-
-
-class _LazyMemory:
-    """The memory module, imported on first use: the file readers also run in the desktop helper, which has no
-    database layer installed."""
-
-    def __getattr__(self, name: str):
-        from agentoodle.cognition import memory
-
-        return getattr(memory, name)
 
 
 mem = _LazyMemory()

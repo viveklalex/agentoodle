@@ -19,11 +19,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import delete, func, select
@@ -33,6 +32,7 @@ from agentoodle.overseer.vault.memory_storage import backend, cosine, embed
 from agentoodle.overseer.vault.store import (DOMAIN_CATEGORY, PERMISSIONS, DomainEvent, DomainLink, MemoryDomain, MemoryEntity,
                                              MemoryMention, MemoryRelation, OwnerConsent, OwnerMemory, blind_key, decrypt, encrypt)
 from agentoodle.timeutil import aware as _aware, now as _now
+from agentoodle.timeutil import env_number as _f
 
 logger = logging.getLogger("agentoodle.overseer.memory")
 SENSITIVE_HINT = re.compile(r"\b(depress|anxi|adhd|autis|bipolar|diagnos|disorder|illness|disease|medicat|therap|mental|"
@@ -42,13 +42,6 @@ SENSITIVE_HINT = re.compile(r"\b(depress|anxi|adhd|autis|bipolar|diagnos|disorde
                             r"emergency contact|in case of (?:an )?emergenc|if (?:any|some)thing happens to|restraining order|stalk|harass|"
                             r"following (?:the owner|me|him|her)|lives alone|break-in|burglar|passport number|social security)\w*", re.I)
 NEW_DOMAIN_POLICY = "__new_domain__"   # OwnerConsent row: the owner's default permissions for domains not discovered yet
-
-
-def _f(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, default))
-    except ValueError:
-        return default
 
 
 @dataclass

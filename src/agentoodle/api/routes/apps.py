@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,17 +8,14 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from agentoodle.apps import meaning
-from agentoodle.apps.generator import AppGenerationError
 from agentoodle.apps.service import app_creation_service
 from agentoodle.apps.storage import AppStorageError, app_storage_manager
 from agentoodle.apps.renderer import app_renderer
 from agentoodle.db import get_db
 from agentoodle.models import Agent, AppLineage, AppVersion, DataSource, GeneratedApp, Task
-from agentoodle.apps.workspace import workspace_manager
 from agentoodle.schemas import AppGenerate, AppUpdate, AppRefreshConfig, AppLineageCreate, AppRecordWrite
 from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
-from agentoodle.services.execution_events import add_execution_event
 
 router = APIRouter(prefix="/api/v1/apps", tags=["AI Boards / dynamic apps"], dependencies=[Depends(require_api_key)])
 

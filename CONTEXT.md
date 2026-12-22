@@ -691,8 +691,24 @@ Looked at as an attacker would, and measured on the real record of this computer
 - **Jobs that read long pages** (a comparison of two release notes: over 8 minutes and not finished; now 88 seconds, passed at the first review). The reviewer saw the start of each result only
   and sent a right answer back three times ("no result confirms this"): `critic.evidence(about=answer)` adds the passages that speak about the answer. One page was fetched 25 times under
   25 `#section` addresses: a section address starts at its section now, and a long result that came before is called nothing new (`engine._same_result`; the third time the agent hears its
-  task instead). `proof.left_out` took the whole request for a missing part. Still open: one of the six findings stood on the other of the two pages (a name is looked for in all that was
-  read, not in the page it is ascribed to), and what the small model calls "most important" is a matter of taste.
+  task instead). `proof.left_out` took the whole request for a missing part. What the small model calls "most important" stays a matter of taste.
+- **A finding belongs to the page it is credited to** (one of the six findings above stood on the page of the other version): `proof.other_page` compares the names in code marks under one heading with the
+  page named there. On that real answer it names exactly the wrong one; sent back once, then marked "Credited to the wrong page". It sees code names only, not reworded claims. `unseen` no longer
+  counts what the agent typed itself (a search for a name does not show that the name exists), and knows the names of its own tools.
+  When the addresses stand at the top only, the number in the heading (a version, a year) says which page is meant: checked against the two real pages, it names all four wrong names in two real
+  answers and nothing else.
+- **A job that lacks a connection goes on by itself** (`planning.service.resume_waiting`, every 30 s; seen live: the helper on the computer was back 16 s after the job was refused, the job stood still for
+  good). It is planned anew as the same job, with the same checks and permissions; at most three times, within 24 hours, never when it was stopped. Reading pages no longer counts as needing a browser when
+  the web tools are there; filling in, logging in and looking at the screen do.
+- **No question that leads nowhere** (seen live: asked three times about one report, and the approved write failed with "File exists"): `fsguard.nothing_to_ask` answers a write of the same text ("already
+  saved") and one onto another text without `overwrite` at once; with `overwrite` the owner is asked as before, and then it works. `document_write` with `overwrite` used to delete the old file
+  without a copy; undo covers it now. `tools.gateway.what_is_written` is the one place that knows path and text (tool, protection, undo).
+- **A step is judged by its own part**, the last one by the whole request (a step that read version 17 was sent back for leaving out 18); the same rule as in the desktop loop. `find` says which words
+  are nowhere on the page, and the same result under other arguments is no step ahead any more (21 searches for one word).
+- **Tried and dropped:** asking the model to sort the parts of a request into "to give", "background" and "way to work" gave more false alarms (2 instead of 1 of 16 real reports) and found fewer cut-off
+  reports (4 instead of 5).
+- **Simpler:** 16 copies of small helpers (time, number settings, vector comparison, addresses) are one each now, 75 unused imports are gone; the same 83 tables and 403 routes as before. The Guardian and
+  the file protection keep their own copies on purpose.
 - Already right when looked at: the same message is not sent twice and messages per job are limited; the request stays at the top of a long conversation when it is shortened.
 
 ### 14.12 Open

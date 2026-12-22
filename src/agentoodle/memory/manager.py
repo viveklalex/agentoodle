@@ -4,7 +4,6 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy import event
 from sqlalchemy import String, cast, or_, select
@@ -14,7 +13,6 @@ from sqlalchemy.orm import Session
 from agentoodle.cognition.scrub import scrub, scrub_all
 from agentoodle.llm.ollama import OllamaClient
 from agentoodle.models import Agent, MemoryEdge, MemoryNode, Task
-from agentoodle.permission_manager import permission_manager
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
 

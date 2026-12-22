@@ -9,18 +9,17 @@ Rules (docs/overseer-plan.md §7b):
 from __future__ import annotations
 
 import json
-import math
 import re
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from agentoodle.overseer.vault.store import (CATEGORIES, PERMISSIONS, ContextSlice, OwnerConsent, OwnerMemory, OwnerMemoryEdge,
-                                             VaultAccess, VaultKey, decrypt, encrypt, vault_session)
+from agentoodle.overseer.vault.store import CATEGORIES, PERMISSIONS, ContextSlice, OwnerConsent, OwnerMemory, OwnerMemoryEdge, VaultAccess, VaultKey, decrypt, encrypt
 from agentoodle.timeutil import aware as _aware, now as _now
+from agentoodle.llm.embeddings import cosine as _cos
 
 SENSITIVE = re.compile(r"\b(depress|anxi|adhd|autis|bipolar|diagnos|disorder|illness|disease|medicat|therap|mental|"
                        r"religio|caste|politic|vote[sd]?|sexual|gay|lesbian|pregnan|addict|trauma)\w*", re.I)
@@ -97,14 +96,6 @@ def _embed(text: str) -> list[float] | None:
         return v if isinstance(v, list) and v else None
     except Exception:  # noqa: BLE001
         return None
-
-
-def _cos(a: list[float], b: list[float]) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
-    na, nb = math.sqrt(sum(x * x for x in a)), math.sqrt(sum(y * y for y in b))
-    return dot / (na * nb) if na and nb else 0.0
 
 
 # --------------------------------------------------------------------------------------------- learning

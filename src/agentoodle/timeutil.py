@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 
 
 def now() -> datetime:
+    """Wall-clock time, also for the rows of a table: the now() of PostgreSQL is the start of the transaction, so rows written late in a long
+    request (a 2-minute planning call) were stamped minutes early and the job timeline was wrong."""
     return datetime.now(timezone.utc)
 
 
@@ -21,3 +23,7 @@ def env_number(name: str, default: float) -> float:
     except ValueError:
         return default
     return int(value) if value.is_integer() and isinstance(default, int) else value
+
+
+def iso(t: datetime | None) -> str | None:
+    return aware(t).isoformat() if t else None

@@ -20,12 +20,10 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from agentoodle.integrations.platform.telegram import TelegramClient, TelegramError, author_of, chat_name, message_of
-from agentoodle.models import (
-    ActivityEvent, Agent, AgentPermission, IntegrationConnection, IntegrationCredential, IntegrationItem,
-    IntegrationSyncState, MemoryEdge, MemoryNamespace, MemoryNode, MemoryPermission,
-)
+from agentoodle.models import ActivityEvent, Agent, IntegrationConnection, IntegrationCredential, IntegrationItem, IntegrationSyncState, MemoryEdge, MemoryNamespace, MemoryNode, MemoryPermission
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
+from agentoodle.timeutil import now
 
 PROVIDERS = {
     "telegram": {
@@ -44,10 +42,6 @@ TOOL_ACTIONS = {
 }
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 MAX_UPLOAD_BYTES = 45 * 1024 * 1024  # Telegram bot uploads are limited to 50 MB
-
-
-def now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _fernet():

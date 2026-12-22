@@ -513,7 +513,10 @@ def _part(text: str, max_chars: int, start: int = 0, find: str = "") -> dict[str
     if find.strip():
         if not _terms(find) & _terms(text):
             return {"text": "", "note": f"None of these words is on the page: {find[:100]}", "truncated": True, "page_chars": len(text)}
-        return {"text": relevant(text, find, max_chars), "truncated": len(text) > max_chars, "page_chars": len(text)}
+        exact, low = [w.strip(".,;:()\"'`") for w in find.split()], text.lower()
+        missing = [w for w in dict.fromkeys(exact) if w and w.lower() not in low]
+        return {"text": relevant(text, find, max_chars), "truncated": len(text) > max_chars, "page_chars": len(text),
+                "note": "The whole page was searched, whatever start says." + (f" Nowhere on it, written like this: {', '.join(missing)[:200]}" if missing else "")}
     start = max(0, start)
     end = start + max_chars
     return {"text": text[start:end], "truncated": len(text) > end,

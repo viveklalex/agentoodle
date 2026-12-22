@@ -8,19 +8,17 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 from uuid import UUID
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from agentoodle.apps.connectors import DataConnectorManager, DataSourceError, _decrypt, _encrypt
+from agentoodle.apps.connectors import DataConnectorManager, DataSourceError, _encrypt
 from agentoodle.config import get_settings
 from agentoodle.llm.roles import role_model
 from agentoodle.llm.ollama import OllamaClient
-from agentoodle.models import AppLineage, DataSource, GeneratedApp
+from agentoodle.models import DataSource, GeneratedApp
 
 
 class AppStorageError(ValueError):

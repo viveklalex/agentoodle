@@ -129,7 +129,6 @@ class AgentFactory:
         # Tools are granted when the job is planned (no separate permission step): each grant is still recorded as an
         # approved request for the audit trail, and risky ACTIONS (sending, deleting, desktop clicks, commands, file
         # changes) wait for the person at run time under the risk policy (hitl.controller.HIGH_RISK_PATTERNS).
-        from agentoodle.models import AgentPermission
 
         catalog_descriptions = plan.get("tool_descriptions") or {}
         tool_scopes = tool_scopes or {}

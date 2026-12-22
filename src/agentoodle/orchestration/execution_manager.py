@@ -31,7 +31,6 @@ import asyncio
 import time
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 from uuid import UUID
 
@@ -44,6 +43,7 @@ from agentoodle.db import SessionLocal
 from agentoodle.models import ExecutionCheckpoint
 from agentoodle.services.execution_events import add_execution_event
 from agentoodle.orchestration.patterns import choose_routes, judge, map_items, map_spec, refine_spec
+from agentoodle.timeutil import now
 
 TERMINAL = {"succeeded", "failed", "timed_out", "blocked", "skipped", "cancelled"}
 NOT_OK = {"failed", "timed_out", "blocked", "cancelled"}
@@ -69,10 +69,6 @@ class InvalidOutput(Exception):
 
 class ToolsFailed(Exception):
     """Every tool the agent called failed, and its answer says it could not do the job: report the real error."""
-
-
-def now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 # ----------------------------------------------------------------------------- policy (Dependency Manager)

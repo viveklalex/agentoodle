@@ -9,7 +9,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from agentoodle.knowledge import ontology
-from agentoodle.knowledge.connectors import DuckStore, Item, LocalFilesConnector, table_name
+from agentoodle.knowledge.connectors import DuckStore, LocalFilesConnector, table_name
 from agentoodle.models import (ConceptMapping, DatasetRelationship, KnowledgeDataset, KnowledgeSource, OntologyConcept,
                                RetrievalChunk)
 from agentoodle.services.audit import record_audit

@@ -14,17 +14,14 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import BigInteger, Boolean, DateTime, Float, Index, Integer, JSON, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from agentoodle.db import Base
-
-
-def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+from agentoodle.timeutil import now as utcnow
 
 
 class Episode(Base):

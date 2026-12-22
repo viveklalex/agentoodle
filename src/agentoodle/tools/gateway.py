@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import Session
 
 from agentoodle.config import get_settings
-from agentoodle.models import Agent, AppLineage, DataSource, GeneratedApp
+from agentoodle.models import Agent, DataSource, GeneratedApp
 from agentoodle.permissions import permission_engine
 import agentoodle.integrations.mcp_bridge as mcp_bridge_module
 from agentoodle.integrations.mcp_bridge import mcp_bridge
@@ -395,8 +395,8 @@ class ToolGateway:
             },
             "workspace_write": {
                 "type": "function", "function": {
-                    "name": "workspace_write", "description": "Write a UTF-8 text file. A full computer path (e.g. C:/Users/.../report.md) saves it at that place on the person's computer; a relative path saves in the workspace (outputs/... is the outputs folder on the computer). Existing files are not overwritten.",
-                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]},
+                    "name": "workspace_write", "description": "Write a UTF-8 text file. A full computer path (e.g. C:/Users/.../report.md) saves it at that place on the person's computer; a relative path saves in the workspace (outputs/... is the outputs folder on the computer). An existing file is only replaced with overwrite: true.",
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}, "overwrite": {"type": "boolean"}}, "required": ["path", "content"]},
                 },
             },
             "document_write": {
@@ -615,7 +615,7 @@ class ToolGateway:
         if task_id and desktop_lease.is_desktop(name) and not await desktop_lease.acquire(task_id):
             return {"ok": False, "error": "The desktop is in use by another job and did not become free in time. "
                                           "Finish without desktop control or report that the desktop was busy."}
-        if name.endswith("computer_files__files") or name == "workspace_write":
+        if name.endswith("computer_files__files") or name in {"workspace_write", "document_write"}:
             # Undo: keep a copy of what this call is about to change (cognition/undo.py); never blocks the call.
             from agentoodle.cognition.undo import before_tool
 
@@ -1298,15 +1298,16 @@ class ToolGateway:
         try:
             _map_computer_path(str(args.get("path", "")))
         except ComputerPath as cp:
-            return await _on_computer("write", str(cp), **{"content": str(args.get("content", ""))})
+            return await _on_computer("write", str(cp), content=str(args.get("content", "")), **({"overwrite": True} if args.get("overwrite") else {}))
         path = self._safe_path(str(args.get("path", "")))
         content = str(args.get("content", ""))
+        overwrite = bool(args.get("overwrite"))
         if not path.name:
             raise ValueError("A file name is required")
         if len(content.encode("utf-8")) > 1_000_000:
             raise ValueError("File content exceeds the 1 MB write limit")
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("x", encoding="utf-8") as handle:
+        with path.open("w" if overwrite else "x", encoding="utf-8") as handle:
             handle.write(content)
         rel = path.relative_to(self.workspace).as_posix()
         out = {"ok": True, "path": rel, "bytes_written": len(content.encode("utf-8"))}
@@ -1317,28 +1318,12 @@ class ToolGateway:
         return out
 
     async def _document_write(self, args: dict[str, Any]) -> dict[str, Any]:
-        title = str(args.get("title") or "Document").strip()[:160]
-        body = str(args.get("markdown") or args.get("content") or "").strip()
-        if not body:
+        if not str(args.get("markdown") or args.get("content") or "").strip():
             raise ValueError("markdown (the document body) is required")
-        body = _tidy_markdown(body)
-        text = body if body.lstrip().startswith("# ") else f"# {title}\n\n{body}"
-        stem = re.sub(r"[^A-Za-z0-9 _-]+", "", title).strip().replace(" ", "_")[:80] or "document"
-        raw = str(args.get("path") or "").strip()
-        if not raw:
-            raw = f"outputs/{stem}.md"
-        elif not re.search(r"\.[A-Za-z0-9]{1,5}$", raw):
-            raw = raw.rstrip("/\\") + f"/{stem}.md"
-        if args.get("overwrite"):
-            try:
-                existing = self._safe_path(raw)
-                if existing.is_file():
-                    existing.unlink()
-            except (ComputerPath, ValueError):
-                pass
-        result = await self._workspace_write({"path": raw, "content": text + "\n"})
+        path, text = what_is_written("document_write", args)
+        result = await self._workspace_write({"path": path, "content": text, "overwrite": args.get("overwrite")})
         if isinstance(result, dict) and result.get("ok") is not False:
-            result["document"] = {"title": title, "format": "markdown"}
+            result["document"] = {"title": str(args.get("title") or "Document").strip()[:160], "format": "markdown"}
         return result
 
     async def _ai_board_list_sources(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -1583,6 +1568,21 @@ def _map_computer_path(raw_path: str) -> str:
 
 class ComputerPath(Exception):
     """A path on the person's computer (outside the outputs folder): handled on the computer, never in Docker."""
+
+
+def what_is_written(name: str, args: dict[str, Any]) -> tuple[str, str]:
+    """(path, text) a workspace_write or document_write call puts down: the same for the tool, the file protection and undo."""
+    raw = str(args.get("path") or "").strip()
+    if name != "document_write":
+        return raw, str(args.get("content", ""))
+    title = str(args.get("title") or "Document").strip()[:160]
+    stem = re.sub(r"[^A-Za-z0-9 _-]+", "", title).strip().replace(" ", "_")[:80] or "document"
+    if not raw:
+        raw = f"outputs/{stem}.md"
+    elif not re.search(r"\.[A-Za-z0-9]{1,5}$", raw):
+        raw = raw.rstrip("/\\") + f"/{stem}.md"
+    body = _tidy_markdown(str(args.get("markdown") or args.get("content") or "").strip())
+    return raw, (body if body.startswith("# ") else f"# {title}\n\n{body}") + "\n"
 
 
 async def _on_computer(action: str, path: str, **extra: Any) -> dict[str, Any]:

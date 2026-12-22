@@ -19,7 +19,6 @@ from __future__ import annotations
 import uuid
 import hashlib
 import json
-import os
 import re
 from collections import Counter
 from datetime import datetime, timezone
@@ -32,6 +31,7 @@ from sqlalchemy.orm import Session
 from agentoodle.overseer.vault.memory_storage import cosine, embed
 from agentoodle.overseer.vault.store import (DOMAIN_CATEGORY, DomainEvent, DomainLink, MemoryDomain, MemoryEntity,
                                              MemoryMention, MemoryRelation, OwnerMemory, WorldFact, decrypt, state_get, state_put)
+from agentoodle.timeutil import env_number as _f
 
 
 def _a(name: str, about: str, ask: str = "") -> dict[str, str]:
@@ -127,13 +127,6 @@ INTELLIGENCE_ABOUT = {
     "spatial": "geography: places it knows and facts at local-to-planetary levels",
     "adaptive": "updating when the world changes: replaced facts, merges, splits, reclassifications",
 }
-
-
-def _f(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, default))
-    except ValueError:
-        return default
 
 
 MATCH = _f("OVERSEER_COVERAGE_MATCH", 0.38)      # embedding fallback: a fact counts for an area at or above this

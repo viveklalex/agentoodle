@@ -1,7 +1,5 @@
 from fastapi import Depends
-from sqlalchemy.orm import Session
 
-from agentoodle.db import get_db
 from agentoodle.security import require_api_key
 
 

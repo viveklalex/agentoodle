@@ -11,8 +11,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.models import AgentSchedule, IntegrationItem, Task
 from agentoodle.overseer import clients
-from agentoodle.overseer.models import (AgentTrust, OverseerMessage, OverseerBriefing, OverseerDecision, OverseerEvent, OverseerProposal, OwnerApproval,
-                                        WorldItem)
+from agentoodle.overseer.models import AgentTrust, OverseerMessage, OverseerBriefing, OverseerDecision, OverseerEvent, OverseerProposal, WorldItem
 from agentoodle.overseer.settings import get_overseer_settings
 from agentoodle.timeutil import aware as _aware
 

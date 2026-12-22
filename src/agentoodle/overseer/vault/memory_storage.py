@@ -9,7 +9,6 @@ PostgresBackend (default) keeps all three in the encrypted owner vault:
   graph      → memory_entities / memory_relations / memory_mentions"""
 from __future__ import annotations
 
-import math
 import os
 import uuid
 from functools import lru_cache
@@ -19,14 +18,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.overseer.vault.store import MemoryMention, MemoryRelation, OwnerMemory
-
-
-def cosine(a: list[float] | None, b: list[float] | None) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
-    na, nb = math.sqrt(sum(x * x for x in a)), math.sqrt(sum(y * y for y in b))
-    return dot / (na * nb) if na and nb else 0.0
+from agentoodle.llm.embeddings import _ollama
+from agentoodle.llm.embeddings import cosine
 
 
 @lru_cache
@@ -51,10 +44,6 @@ def embedding_model() -> str | None:
         if "embed" in n.lower():
             return n
     return None
-
-
-def _ollama() -> str:
-    return os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
 
 
 def embed(text: str) -> list[float] | None:

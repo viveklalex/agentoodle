@@ -17,15 +17,12 @@ from sqlalchemy.orm import Session
 
 from agentoodle.models import AgentSchedule, Task
 from agentoodle.timeutil import aware as _aware
+from agentoodle.timeutil import iso as _iso
 
 RUNNING = {"running", "retrying", "planning", "cancel_requested"}
 WAITS = {"awaiting_approval": "Needs your approval", "needs_configuration": "Needs a setting from you"}
 ACTIVE = ("running", "needs_you", "queued", "watching", "scheduled")   # also the order they are shown in
 OVER = {"completed": "finished", "failed": "failed", "cancelled": "stopped"}
-
-
-def _iso(t: datetime | None) -> str | None:
-    return _aware(t).isoformat() if t else None
 
 
 def _agent(id_: str, label: str, role: str, state: str, note: str = "", last: datetime | None = None) -> dict[str, Any]:

@@ -751,7 +751,10 @@ Rules:
         required_gaps = []
         # The planning model asking for a browser tool that is not installed is itself the browser intent.
         browser_intent = browser_intent or any(str(n).startswith("mcp__playwright__") for n in unavailable)
-        if browser_intent and not has_browser:
+        if browser_intent and not has_browser and tool_names & {"web", "web_fetch"} and not (want("web_forms") or want("screenshot")):
+            # Reading pages works without a browser: only filling in, logging in and looking at the screen need one.
+            plan.unmet_requirements = [u for u in plan.unmet_requirements if "mcp__playwright__" not in u]
+        elif browser_intent and not has_browser:
             required_gaps.append("Playwright MCP is required for browser/web research but is not connected.")
         if desktop_intent and not has_desktop:
             required_gaps.append("Desktop automation is off: switch on CUA Driver in MCP & tools → Built-in tools (it installs itself).")

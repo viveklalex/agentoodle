@@ -23,6 +23,7 @@ from agentoodle.jobs import live as live_work
 from agentoodle.models import Agent, ApprovalRequest, ExecutionEvent as E, Task
 from agentoodle.security import require_api_key
 from agentoodle.timeutil import aware as _aware
+from agentoodle.timeutil import iso as _iso
 
 router = APIRouter(prefix="/api/v1/lineage/dashboard", tags=["lineage dashboard"], dependencies=[Depends(require_api_key)])
 
@@ -36,10 +37,6 @@ LIVE = {"running", "queued", "retrying", "cancel_requested"}
 OVER = {"completed", "failed", "cancelled"}
 MOST_JOBS = 24                                                 # drawn at once; the list beside the graph has them all
 GROUPS = 7                                                     # more kinds of agents than this are shown together as "Other"
-
-
-def _iso(t: datetime | None) -> str | None:
-    return _aware(t).isoformat() if t else None
 
 
 def _title(t: Task) -> str:

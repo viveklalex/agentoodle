@@ -1,7 +1,7 @@
 """Phase 4 — undo: before a tool changes a file, a copy is kept, so autonomous work can be reversed.
 
 The tool gateway calls `before_tool` for every file-changing call (computer files: write, append, move, delete, copy
-onto an existing file; workspace_write). A snapshot records the file's previous bytes (or that it did not exist).
+onto an existing file; workspace_write, document_write). A snapshot records the file's previous bytes (or that it did not exist).
 `restore` puts it back — and first snapshots the current state, so a restore can itself be undone.
 Snapshots live in COGNITION_SNAPSHOT_DIR (default: <workspace>/.agentoodle-snapshots) and are pruned after 14 days.
 """
@@ -98,10 +98,11 @@ def _before_tool(db: Session, name: str, args: dict[str, Any], task_id=None) -> 
                 d = _local(str(dest))
                 if d is not None:
                     targets.append(d)                             # overwriting a destination is a change too
-        elif name == "workspace_write":
+        elif name in {"workspace_write", "document_write"}:
             from agentoodle.config import get_settings
+            from agentoodle.tools.gateway import what_is_written
 
-            rel = str(args.get("path") or "")
+            rel = what_is_written(name, args)[0]
             if rel and not Path(rel).is_absolute():
                 targets.append(Path(get_settings().workspace_dir) / rel)
         for t in targets:

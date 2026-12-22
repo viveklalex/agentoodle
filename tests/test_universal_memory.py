@@ -336,6 +336,38 @@ def test_effects_are_classified_by_what_they_really_do(tmp_path):
         assert fsguard.command_effects(cmd), cmd
 
 
+def test_the_owner_is_not_asked_about_a_write_that_changes_nothing(monkeypatch):
+    from agentoodle.cognition.models import Snapshot
+    from agentoodle.hitl import controller as hitl
+    from agentoodle.tools.gateway import tool_gateway
+
+    asked = []
+
+    async def allow(**kw):
+        asked.append(kw["resource"])
+        return hitl.Decision(status="approved")
+
+    monkeypatch.setattr(hitl, "request_and_wait", allow)
+    monkeypatch.setattr("agentoodle.tools.gateway.permission_engine.can_use_tool", lambda *a, **k: True)
+    title = f"Report {uuid.uuid4().hex[:8]}"
+    file = Path(tool_gateway.workspace) / f"outputs/{title.replace(' ', '_')}.md"
+    with SessionLocal() as db:
+        a, t = _agent_and_task(db)
+
+        def write(**args):
+            return asyncio.run(tool_gateway.execute(db, a, "document_write", {"title": title, **args}, task_id=t.id))
+
+        assert write(markdown="first")["ok"] and len(asked) == 1
+        again = write(markdown="first", path=f"outputs/{file.name}")
+        assert again["ok"] and again["unchanged"] and len(asked) == 1                                # the same text: no question, no error
+        other = write(markdown="second")
+        assert not other["ok"] and "overwrite" in other["error"] and len(asked) == 1 and "first" in file.read_text(encoding="utf-8")
+        assert write(markdown="second", overwrite=True)["ok"] and len(asked) == 2 and "change" in asked[1]       # a real change: asked, and it works
+        assert "second" in file.read_text(encoding="utf-8")
+        kept = [s for s in db.scalars(select(Snapshot)) if s.stored_at and Path(s.path).resolve() == file.resolve()]
+        assert len(kept) == 1 and "first" in Path(kept[0].stored_at).read_text(encoding="utf-8")                 # and can be undone
+
+
 def test_guard_asks_the_owner_and_a_refusal_binds_every_route(tmp_path, monkeypatch):
     from agentoodle.hitl import controller as hitl
     from agentoodle.tools.gateway import tool_gateway

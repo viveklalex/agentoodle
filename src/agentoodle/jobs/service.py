@@ -23,7 +23,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, String, Text, Uuid, func, select
+from sqlalchemy import JSON, DateTime, String, Text, Uuid, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from agentoodle.db import Base

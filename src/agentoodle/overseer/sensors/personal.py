@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.overseer.models import SensorStatus
 from agentoodle.timeutil import now as _now
+from agentoodle.overseer.sensors.computer import sensor_config as config
 
 logger = logging.getLogger("agentoodle.overseer.personal")
 UA = {"User-Agent": "Agentoodle-Overseer/1.0 (local assistant)"}
@@ -49,11 +50,6 @@ def _status(db: Session, name: str, healthy: bool, detail: str) -> None:
 def enabled(db: Session, name: str, default: bool) -> bool:
     row = db.get(SensorStatus, name)
     return row.enabled if row is not None else default
-
-
-def config(db: Session, name: str) -> dict[str, Any]:
-    row = db.get(SensorStatus, name)
-    return dict(row.config or {}) if row else {}
 
 
 # ============================================================================================ calendar (ICS)
