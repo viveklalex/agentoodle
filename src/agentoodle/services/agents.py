@@ -115,17 +115,3 @@ def set_agent_status(db: Session, agent_id: UUID, status: str) -> Agent:
     db.refresh(agent)
     return agent
 
-
-def create_instance(db: Session, agent: Agent, task_id: UUID) -> AgentInstance:
-    now = datetime.now(timezone.utc)
-    instance = AgentInstance(
-        agent_id=agent.id,
-        task_id=task_id,
-        lifecycle_type=agent.lifecycle_type,
-        state="running",
-        started_at=now,
-        context_json={"agent_name": agent.name, "role": agent.role},
-    )
-    db.add(instance)
-    db.flush()
-    return instance

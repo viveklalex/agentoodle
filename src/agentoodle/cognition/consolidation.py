@@ -1,12 +1,14 @@
 """Phase 3 — consolidation ("sleep"): turn the day's episodes into lasting, connected knowledge.
 
-Runs when the computer is idle (the kernel decides), in steps that each have a budget:
+Runs when the person is away, or when it is long overdue (the kernel decides), in steps that each have a budget:
 1. mirror the platform's stores into the log (memory.sync);
 2. give new entities a meaning vector (local embedding model) so recall works by meaning;
 3. read text episodes (chats, agent results, insights) with the model and store the facts they state — a newer
-   fact on the same subject closes the old one (bitemporal), so knowledge never silently goes stale;
-4. merge duplicate entities (same kind, same name, or nearly identical meaning);
-5. look at images the workspace watcher marked (local vision model), so screenshots and photos become knowledge;
+   fact on the same subject closes the old one (bitemporal), so knowledge never silently goes stale. Off unless
+   COGNITION_EXTRACT_FACTS=on: a 30B model wrote requests down as facts about the owner and made ports up;
+4. merge duplicate entities (same kind, same name but for its punctuation). Not by meaning: psycopg and psycopg2 are 0.98 alike;
+5. look at images the workspace watcher marked, so screenshots and photos become knowledge. Like reading old conversations with
+   other tools, only with a model on this computer: these are not sent to a provider in the background;
 6. learn the owner's behaviour from observations, not from what they had to type: when they work, what they accept;
 7. decay activation and thin out old, unimportant episode payloads.
 """
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from collections import Counter
 from datetime import timedelta
 from typing import Any
@@ -39,13 +42,21 @@ STRUCTURAL = ["symbol", "module", "class", "function", "interface", "struct", "e
               "conversation", "error", "decision"]
 
 
-def embed_entities(db: Session, limit: int = 256) -> int:
+def _on_this_computer(role: str) -> bool:
+    from agentoodle.llm import registry
+
+    t = registry.role_target(role)
+    return t is None or registry._is_local(t.provider)
+
+
+def embed_entities(db: Session, limit: int = 1024) -> int:
     from agentoodle.llm import embeddings
 
     if not embeddings.model():
         return 0
     rows = list(db.scalars(select(Entity).where(Entity.embedding.is_(None), Entity.merged_into.is_(None),
-                                                Entity.kind.notin_(STRUCTURAL)).limit(limit)))
+                                                Entity.kind.notin_(STRUCTURAL), Entity.name.not_like("_" * 8 + "-____-____-____-" + "_" * 12))      # a bare number means nothing
+                           .order_by(Entity.last_seen.desc()).limit(limit)))
     done = 0
     for start in range(0, len(rows), 64):
         batch = rows[start:start + 64]
@@ -64,7 +75,8 @@ def embed_entities(db: Session, limit: int = 256) -> int:
 
 async def extract_facts(db: Session, chat, limit: int = 12) -> int:
     """Read unconsolidated text episodes with the model and store the facts they state."""
-    eps = list(db.scalars(select(Episode).where(Episode.kind.in_(TEXT_KINDS), Episode.status.in_(["filed", "attended"]))
+    kinds = [k for k in TEXT_KINDS if k != "conversation.turn" or _on_this_computer("decision")]
+    eps = list(db.scalars(select(Episode).where(Episode.kind.in_(kinds), Episode.status.in_(["filed", "attended"]))
                           .order_by(Episode.ts).limit(limit)))
     if not eps:
         return 0
@@ -108,15 +120,13 @@ def merge_entities(db: Session, keep: Entity, gone: Entity) -> None:
     keep.activation = float(keep.activation or 0) + float(gone.activation or 0)
 
 
-def dedupe(db: Session, threshold: float = 0.93, limit: int = 2000) -> int:
-    from agentoodle.llm import embeddings
-
+def dedupe(db: Session, limit: int = 2000) -> int:
     merged = 0
     by_kind: dict[str, list[Entity]] = {}
     for e in db.scalars(select(Entity).where(Entity.merged_into.is_(None), Entity.kind.notin_(["file", "job", "goal", "project", *STRUCTURAL]))
                         .order_by(Entity.first_seen).limit(limit)):
         by_kind.setdefault(e.kind, []).append(e)
-    for kind, ents in by_kind.items():
+    for ents in by_kind.values():
         names: dict[str, Entity] = {}
         for e in ents:
             if e.merged_into:
@@ -127,14 +137,6 @@ def dedupe(db: Session, threshold: float = 0.93, limit: int = 2000) -> int:
                 merged += 1
                 continue
             names.setdefault(k, e)
-        vec = [e for e in ents if e.embedding and not e.merged_into]
-        for i, a in enumerate(vec):
-            if a.merged_into:
-                continue
-            for b in vec[i + 1:i + 200]:
-                if not b.merged_into and embeddings.cosine(a.embedding, b.embedding) >= threshold:
-                    merge_entities(db, a, b)
-                    merged += 1
     return merged
 
 
@@ -206,12 +208,13 @@ async def consolidate(db: Session, chat=None, extract_batches: int = 2) -> dict[
     report: dict[str, Any] = {"synced": mem.sync(db)}
     report["embedded"] = embed_entities(db)
     stored = 0
-    if chat is not None:
+    if chat is not None and os.environ.get("COGNITION_EXTRACT_FACTS", "").strip().lower() in {"on", "true", "1"}:
         for _ in range(extract_batches):
             got = await extract_facts(db, chat)
             stored += got
             if not got:
                 break
+    if chat is not None and _on_this_computer("vision"):
         report["images_read"] = await look_at_images(db)
     report["facts_extracted"] = stored
     report["merged"] = dedupe(db)

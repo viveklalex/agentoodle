@@ -16,6 +16,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from agentoodle.overseer.settings import data_dir
+from agentoodle.timeutil import now as _now
 
 # Legacy only (memories stored before the Memory Intelligence Engine). New knowledge is organised into DYNAMIC
 # domains discovered from the information itself (see memory_engine.py) — there are no predefined categories.
@@ -24,10 +25,6 @@ CATEGORIES = ["identity", "preferences", "behaviour", "communication", "goals", 
 DOMAIN_CATEGORY = "domain"   # OwnerMemory.category value for engine-organised memories
 PERMISSIONS = ["observe", "remember", "analyse", "infer", "share", "act"]
 MEMORY_TYPES = ["explicit", "observation", "inference", "temporary", "outdated"]
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 class VaultBase(DeclarativeBase):

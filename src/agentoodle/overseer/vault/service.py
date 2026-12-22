@@ -20,19 +20,12 @@ from sqlalchemy.orm import Session
 
 from agentoodle.overseer.vault.store import (CATEGORIES, PERMISSIONS, ContextSlice, OwnerConsent, OwnerMemory, OwnerMemoryEdge,
                                              VaultAccess, VaultKey, decrypt, encrypt, vault_session)
+from agentoodle.timeutil import aware as _aware, now as _now
 
 SENSITIVE = re.compile(r"\b(depress|anxi|adhd|autis|bipolar|diagnos|disorder|illness|disease|medicat|therap|mental|"
                        r"religio|caste|politic|vote[sd]?|sexual|gay|lesbian|pregnan|addict|trauma)\w*", re.I)
 DECAY_PER_WEEK = 0.03
 CONFIRM_BELOW = 0.4
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _aware(dt: datetime | None) -> datetime | None:
-    return None if dt is None else (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc))
 
 
 # --------------------------------------------------------------------------------------------- consent
@@ -157,45 +150,6 @@ def infer(db: Session, category: str, statement: str, evidence: list[str], confi
         return None
     return _store(db, category=category, statement=statement, memory_type="inference", source=source,
                   confidence=max(0.1, min(0.9, confidence)), evidence=evidence, status="needs_confirmation", consent=False)
-
-
-EXPLICIT_PATTERNS = [
-    (re.compile(r"^(?:please\s+)?remember(?: that)?\s+(.+)$", re.I), None),
-    (re.compile(r"^i (?:prefer|like|want|always|never|don't like|do not like|hate)\b.+$", re.I), "preferences"),
-    (re.compile(r"^my (?:goal|priority|aim) (?:is|for .+? is)\b.+$", re.I), "goals"),
-    (re.compile(r"^(?:i|we) (?:decided|have decided|will not|won't)\b.+$", re.I), "decisions"),
-    (re.compile(r"^i(?:'m| am) (?:working on|building)\b.+$", re.I), "projects"),
-]
-
-
-def learn_from_owner_message(db: Session, text: str) -> list[dict[str, Any]]:
-    """Explicit statements in Overseer chat ('I prefer…', 'remember that…', 'we decided…') are captured as explicit facts."""
-    out = []
-    for line in re.split(r"(?<=[.!?])\s+", text.strip()):
-        for pat, cat in EXPLICIT_PATTERNS:
-            m = pat.match(line.strip())
-            if not m:
-                continue
-            statement = (m.group(1) if m.groups() else line).strip().rstrip(".")
-            category = cat or _guess_category(statement)
-            try:
-                mem = remember_explicit(db, category, statement)
-                out.append({"id": str(mem.id), "category": category, "statement": statement})
-            except PermissionError:
-                pass
-            break
-    return out
-
-
-def _guess_category(s: str) -> str:
-    s = s.lower()
-    for cat, words in {"decisions": ["decid", "not to", "won't", "will not"], "goals": ["goal", "want to achieve", "aim"],
-                       "projects": ["project", "building", "working on"], "communication": ["reply", "answer", "explain", "tone"],
-                       "productivity": ["morning", "evening", "focus", "hours"], "relationships": ["manager", "colleague", "friend"],
-                       "knowledge": ["learning", "know", "studying"]}.items():
-        if any(w in s for w in words):
-            return cat
-    return "preferences"
 
 
 # --------------------------------------------------------------------------------------------- lifecycle
@@ -387,7 +341,3 @@ def reset_key_after_delete(db: Session) -> None:
         db.delete(key)
         db.commit()
 
-
-def with_vault(fn, *a, **kw):
-    with vault_session() as db:
-        return fn(db, *a, **kw)

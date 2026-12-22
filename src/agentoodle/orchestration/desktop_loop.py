@@ -39,7 +39,8 @@ ACTIONS = {
 # The CUA tool each action needs; actions the agent is not permitted to use are not offered.
 NEEDS = {"launch_app": "launch_app", "focus_window": "bring_to_front", "click": "click", "type": "type_text",
          "key": "press_key", "scroll": "scroll", "close_window": "hotkey"}
-MAX_STEPS = 24
+STAGE_STEPS = 24   # after so many steps the parts of the task are counted: more of them proven done than last time = go on, else stop
+MAX_STEPS = 96     # the end in any case
 MAX_PLAN = 5       # actions the model may plan in one reply
 TREE_CHARS, READ_CHARS = 6000, 14000
 WRITABLE = {"Edit", "Document", "ComboBox"}
@@ -709,10 +710,11 @@ class DesktopLoop:
 
     async def judge(self, goal: str) -> tuple[bool, str]:
         """Every part of the request needs proof: the model points at it, and the platform checks that it is there."""
+        self.open_parts = None                                  # how many are still open; None = this check could not tell
         parts = await self.split(goal)
         obs = await self.observe(read=True)
         obs = obs[obs.find("Current window:"):] if "Current window:" in obs else obs   # not the person's other windows
-        lines = self.actions[-30:]
+        lines = self.actions[-60:]                              # a long task proves its first parts early
         log = "\n".join(f"L{i}: {a}" for i, a in enumerate(lines, 1)) or "(no actions)"
         ask = [
             {"role": "system", "content": "You check whether a computer task was really completed. For each numbered part, point at its proof. "
@@ -750,6 +752,7 @@ class DesktopLoop:
             if p["kind"] == "limit" and x.get("broken") and not self._proof(x, lines) and lines:
                 x["log_line"] = await self._broke(p["part"], log, len(lines))
         undone = [str(p["part"]) for i, p in enumerate(parts, 1) if not self._part_done(p["kind"], proof.get(i) or {}, lines, log + "\n" + obs, goal)]
+        self.open_parts = len(undone)
         return not undone, "; ".join(undone)
 
     async def _broke(self, limit: str, log: str, n: int) -> str:
@@ -823,7 +826,20 @@ class DesktopLoop:
         note, judged, checks = "", 0, 0      # refused "done"s, and the loop's own checks after a confirmed action
         self.pending_check = None
         self.goal = goal
+        limit, self.open_parts, open_before, open_said = STAGE_STEPS, None, None, None
         for step in range(1, MAX_STEPS + 1):
+            if step > limit:
+                ok, missing = await self.judge(goal)
+                self.event(f"{self.KIND}.judge", ("Verified: " if ok else f"After {limit} steps still open: ") + (missing or "all parts are done")[:300],
+                           {"done": ok, "missing": missing, "open_parts": self.open_parts, "after_steps": limit})
+                if ok:
+                    return {"verified": True, "tools_used": self.used,
+                            "output": (await self.report(goal) or "Done.") + " (Verified by the completion check.)"}
+                parts = sum(p["kind"] != "limit" for p in await self.split(goal))      # what is only to be avoided is met from the start
+                if self.open_parts is None or self.open_parts >= (open_before if open_before is not None else parts):
+                    return {"verified": False, "tools_used": self.used, "output": f"Stopped after {limit} steps without getting further. Still open: {missing}"}
+                open_before, limit, checks, queue = self.open_parts, min(MAX_STEPS, limit + STAGE_STEPS), 0, []
+                note += f"\nPart of the task is done. Still open, do this next: {missing}"
             obs = await self.observe()
             if self.pending_check and self.current:
                 act_name, before_sig = self.pending_check
@@ -840,7 +856,7 @@ class DesktopLoop:
                         queue, note = [], "\nThe plan stopped: row numbers belong to the window they were read in. Continue from here."
                         continue
             else:
-                messages.append({"role": "user", "content": f"Task: {goal}\nStep {step}/{MAX_STEPS}.{note}\n\n{obs}"})
+                messages.append({"role": "user", "content": f"Task: {goal}\nStep {step}/{limit}.{note}\n\n{obs}"})
                 messages = messages[:1] + messages[1:][-8:]                   # system + recent turns: keeps the prompt small
                 reply = await self.chat(messages, json_mode=True, schema=schema)
                 text = reply.get("content") or ""
@@ -867,7 +883,9 @@ class DesktopLoop:
                 return {"verified": False, "output": f"Stopped: {args.get('reason') or 'the agent could not continue'}.", "tools_used": self.used}
             if action == "done":
                 ok, missing = await self.judge(goal)
-                judged += 1
+                if self.open_parts is not None and open_said is not None and self.open_parts < open_said:
+                    judged = 0                              # it said "done" too early, but it did get further since the last time
+                judged, open_said = judged + 1, self.open_parts
                 self.event(f"{self.KIND}.judge", ("Verified: " if ok else "Not done: ") + (missing or str(args.get("summary") or ""))[:300],
                            {"done": ok, "missing": missing})
                 if ok:

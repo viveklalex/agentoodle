@@ -47,11 +47,6 @@ def _is_board_request(prompt: str) -> bool:
     return any(item in value for item in indicators)
 
 
-def _is_filesystem_request(prompt: str) -> bool:
-    value = prompt.casefold()
-    return any(item in value for item in ("local file", "my files", "local folder", "folder on my", "filesystem", "file changes", "track files", "file inventory"))
-
-
 def _is_automation_request(prompt: str) -> bool:
     value = prompt.casefold()
     return any(item in value for item in (
@@ -392,34 +387,6 @@ def _platform_context(db: Session) -> str:
     boards = db.scalar(select(func.count()).select_from(GeneratedApp).where(GeneratedApp.status != "deleted")) or 0
     return (f"Connected MCP servers: {', '.join(servers) or 'none'}. Agents: {agents}. Jobs run so far: {jobs}. "
             f"AI Boards: {boards}. {registry.describe()}")
-
-
-async def _direct_answer(prompt: str, history: list[dict[str, str]], context: str = "") -> dict | None:
-    """Answer conversational questions directly. Returns None when the request needs a job."""
-    if _TASK_WORDS.search(prompt):
-        return None
-    schema = {"type": "object", "properties": {"mode": {"type": "string", "enum": ["answer", "job"]},
-                                               "reply": {"type": "string"}}, "required": ["mode"]}
-    system = ("You are the Main Orchestrator of Agentoodle, a self-hosted agent operating system running on the user's "
-              "computer. You turn requests into JOBS: you assign a Job Leader, who creates "
-              "assistant and sub-assistant agents, requests tools (Playwright browser, Filesystem, desktop control via "
-              "MCP) that the user must approve, runs them sequentially or in parallel, remembers results, schedules "
-              "recurring work and generates live AI Boards (dashboards and small apps with their own storage). "
-              f"Platform status: {context} "
-              "If the message is a question or "
-              "conversation you can answer from your own knowledge, return {\"mode\": \"answer\", \"reply\": <helpful markdown answer>}. "
-              "If it needs actions such as tools, files, web access, data, recurring work or specialist agents, "
-              "return {\"mode\": \"job\"}. Never claim to have performed actions.")
-    try:
-        response = await OllamaClient().chat(
-            [{"role": "system", "content": system}, *history, {"role": "user", "content": prompt}],
-            temperature=0.3, response_format=schema)
-        decision = json.loads(response.get("content") or "{}")
-    except Exception:
-        return None
-    if decision.get("mode") == "answer" and str(decision.get("reply") or "").strip():
-        return {"kind": "answer", "message": str(decision["reply"]).strip()}
-    return None
 
 
 @router.get("/sessions")

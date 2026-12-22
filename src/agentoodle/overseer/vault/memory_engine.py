@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 from agentoodle.overseer.vault.memory_storage import backend, cosine, embed
 from agentoodle.overseer.vault.store import (DOMAIN_CATEGORY, PERMISSIONS, DomainEvent, DomainLink, MemoryDomain, MemoryEntity,
                                              MemoryMention, MemoryRelation, OwnerConsent, OwnerMemory, blind_key, decrypt, encrypt)
+from agentoodle.timeutil import aware as _aware, now as _now
 
 logger = logging.getLogger("agentoodle.overseer.memory")
 SENSITIVE_HINT = re.compile(r"\b(depress|anxi|adhd|autis|bipolar|diagnos|disorder|illness|disease|medicat|therap|mental|"
@@ -68,14 +69,6 @@ class Tuning:
 
 
 T = Tuning()
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _aware(dt: datetime | None) -> datetime | None:
-    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 # ================================================================================================ LLM

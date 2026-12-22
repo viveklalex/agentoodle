@@ -81,6 +81,15 @@ def room(model: str | None) -> dict[str, int]:
 
 def evidence(used_tools: list[dict[str, Any]], per_call: int = 900, total: int = 9000) -> str:
     """A compact, honest record of every tool call: name, arguments, success, error and the start of the result."""
+    text = "(the agent called no tools)"
+    for shown, asked in ((per_call, 300), (per_call // 2, 200), (per_call // 4, 160), (120, 120), (40, 80)) if used_tools else ():
+        text = _record(used_tools, shown, asked)        # shorter for all rather than the last calls missing: a message is sent at the very end
+        if len(text) <= total:
+            break
+    return text if len(text) <= total else text[:total // 2] + "\n… (calls in between left out) …\n" + text[-total // 2:]
+
+
+def _record(used_tools: list[dict[str, Any]], per_call: int, asked: int) -> str:
     lines: list[str] = []
     for i, item in enumerate(used_tools, 1):
         result = item.get("result")
@@ -94,10 +103,9 @@ def evidence(used_tools: list[dict[str, Any]], per_call: int = 900, total: int =
                 flags.append("REFUSED BY THE OWNER (final decision)")
             if result.get("error"):
                 flags.append("error: " + _short(result.get("error"), 300))
-        lines.append(f"{i}. {item.get('name')}({_short(item.get('arguments') or {}, 300)}) -> "
+        lines.append(f"{i}. {item.get('name')}({_short(item.get('arguments') or {}, asked)}) -> "
                      f"{'OK' if ok else 'FAILED'}{' [' + '; '.join(flags) + ']' if flags else ''}\n   result: {_short(result, per_call)}")
-    text = "\n".join(lines) or "(the agent called no tools)"
-    return text if len(text) <= total else text[:total] + "\n… (earlier evidence above; later calls omitted)"
+    return "\n".join(lines)
 
 
 async def _none() -> list[str]:
@@ -110,6 +118,9 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
     verdict is "unchecked": the work goes on, but the answer is labelled as not verified instead of passing as checked."""
     refused = [str(item.get("name")) for item in used_tools
                if isinstance(item.get("result"), dict) and item["result"].get("blocked_by") in {"owner", "overseer"}]
+    from agentoodle.jobs.service import PREVIOUS_RUN
+
+    whole, goal = goal, goal.partition(PREVIOUS_RUN)[0].strip() or goal      # last run's report is no part of what is asked, and its numbers were taken for facts
     prompt = (f"GOAL (what the person asked):\n{goal[:3000]}\n\nAGENT'S FINAL ANSWER:\n{answer[:4000]}\n\n"
               f"TOOL EVIDENCE (what really happened, in order):\n{evidence(used_tools, **room(model))}")
     if refused:
@@ -142,19 +153,27 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
         # Its "pass" is only believed when the parts are really there and no value differs from what the tools returned.
         from agentoodle.orchestration import proof
         try:
-            gone, wrong = await asyncio.gather(proof.left_out(ollama, model, goal, answer),
+            gone, idle, wrong = await asyncio.gather(proof.left_out(ollama, model, goal, answer),
+                                               proof.not_carried_out(ollama, model, goal, used_tools),
                                                proof.contradicted(ollama, model, answer, evidence(used_tools, **room(model))) if used_tools else _none())
         except Exception as exc:  # noqa: BLE001 - the verdict above stands
             logger.warning("proof of an answer not done: %s", type(exc).__name__)
-            gone, wrong = [], []
-        if gone or wrong:
-            data["verdict"], data["problems"] = "revise", [*(f"The answer leaves out: {g}" for g in gone), *(f"Wrong value: {w}" for w in wrong)]
-            data["fix"] = ("Write the whole answer again with this put right. Read again only what you need for it, and do not repeat actions that "
+            gone, idle, wrong = [], [], []
+        if gone or idle or wrong:
+            data["verdict"], data["problems"] = "revise", [*(f"No tool call did this: {i}" for i in idle), *(f"The answer leaves out: {g}" for g in gone),
+                                                           *(f"Wrong value: {w}" for w in wrong)]
+            data["fix"] = (("Do what no tool call did yet, now, with the tool for it; when you have none, say plainly that it was not done. " if idle else "") +
+                           "Write the whole answer again with this put right. Read again only what you need for it, and do not repeat actions that "
                            "are already done. If something cannot be found, say so and why.")
-    verdict = "revise" if (str(data.get("verdict")).lower() == "revise" or undone) else "pass"
-    problems = [str(p)[:400] for p in (data.get("problems") or []) if str(p).strip()][:8]
+    from agentoodle.orchestration.proof import outdated
+
+    old = [f"\"{x}\" is from the previous run, not from what was looked up in this run" for x in outdated(answer, whole, used_tools)]
+    if old:
+        data["fix"] = "Put today's values from this run's tool results in place of the old ones. " + str(data.get("fix") or "Then give the whole answer again.")
+    verdict = "revise" if (str(data.get("verdict")).lower() == "revise" or undone or old) else "pass"
+    problems = [*old, *(str(p)[:400] for p in (data.get("problems") or []) if str(p).strip())][:8]
     problems += [f"Not done yet: {u}" for u in undone if not any(u[:40].lower() in p.lower() for p in problems)]
-    return {"verdict": verdict, "problems": problems[:10], "fix": str(data.get("fix") or "")[:800],
+    return {"verdict": verdict, "problems": problems[:10], "old_values": old, "fix": str(data.get("fix") or "")[:800],
             "parts": [{k: str(p.get(k) or "")[:200] for k in ("part", "evidence", "status")} for p in parts]}
 
 
@@ -177,7 +196,7 @@ def refused_parts(verdict: dict[str, Any] | None) -> list[str]:
 
 def unverified_items(result: dict[str, Any]) -> list[str]:
     """The parts of an answer the check could not confirm (or why it could not check at all)."""
-    items = [p.get("part") for p in result.get("parts") or [] if p.get("status") == "not_done"] or result.get("problems") or []
+    items = [*(result.get("old_values") or []), *(p.get("part") for p in result.get("parts") or [] if p.get("status") == "not_done")] or result.get("problems") or []
     return [str(i) for i in items if str(i).strip()][:6]
 
 

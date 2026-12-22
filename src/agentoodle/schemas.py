@@ -154,12 +154,6 @@ class ToolExecute(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
-class StatusResponse(BaseModel):
-    status: str
-    details: dict[str, Any] = Field(default_factory=dict)
-
-
-
 class DataSourceConnect(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     kind: Literal["mysql", "postgresql"]

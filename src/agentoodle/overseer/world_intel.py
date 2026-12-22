@@ -23,13 +23,10 @@ from sqlalchemy.orm import Session
 
 from agentoodle.overseer.events import emit
 from agentoodle.overseer.models import WatchTopic, WorldItem
+from agentoodle.timeutil import now as _now
 
 logger = logging.getLogger("agentoodle.overseer.world")
 AUTO = "auto"
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _hours(name: str, default: float) -> float:

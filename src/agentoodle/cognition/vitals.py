@@ -17,13 +17,10 @@ from sqlalchemy.orm import Session
 
 from agentoodle.cognition import memory as mem
 from agentoodle.cognition.models import Cursor, Episode, Suggestion, utcnow
+from agentoodle.timeutil import aware as _aware
 
 logger = logging.getLogger("agentoodle.cognition.vitals")
 BY_PEOPLE = {"chat", "owner", "workspace"}                    # quiet there means the person does something else
-
-
-def _aware(t: datetime) -> datetime:
-    return t if t.tzinfo else t.replace(tzinfo=utcnow().tzinfo)
 
 
 def _state(db: Session) -> Cursor:

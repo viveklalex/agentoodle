@@ -536,6 +536,7 @@ class Orchestrator:
                             arguments = json.loads(arguments)
                         except json.JSONDecodeError:
                             arguments = {}
+                    arguments = tool_gateway.without_blanks(str(tool_name), arguments)
                     activity_manager.record(db, "tool.started", f"Calling tool: {tool_name}", task_id=task.id, agent_id=agent.id,
                                             details={"tool": str(tool_name), "arguments": arguments})
                     db.commit()
@@ -605,7 +606,8 @@ class Orchestrator:
                             if circling:
                                 add_execution_event(db, "agent.circling", f"{agent.name} kept asking {tool_name} almost the same: sent back to its task",
                                                     task_id=task.id, agent_id=agent.id, level="warning", details={"tool": str(tool_name)})
-                            result = (refusal(str(tool_name), bad) if bad else {"ok": False, "error": circling} if circling else
+                            old = _from_last_run(arguments, task.prompt or "", used_tools)
+                            result = (refusal(str(tool_name), bad) if bad else {"ok": False, "error": old} if old else {"ok": False, "error": circling} if circling else
                                       await tool_gateway.execute(db, agent, str(tool_name), arguments, task_id=task.id))
                         if isinstance(result, dict) and result.get("blocked_by") in {"overseer", "owner"} and not owner_blocked:
                             owner_blocked = str(result.get("error") or "")[:160]
@@ -704,7 +706,7 @@ class Orchestrator:
                                     level="info" if answer else "warning",
                                     details={**{k: last.get(k, 0) for k in ("prompt_tokens", "completion_tokens", "total_tokens", "latency_ms", "model")},
                                              "assistant_text_preview": answer[:1200], "tool_calls": [], "closing": True})
-            if not answer or attempt >= critic_limit or getattr(self.settings, 'critic_rounds', 2) <= 0:
+            if not answer or critic_limit <= 0 or getattr(self.settings, 'critic_rounds', 2) <= 0:
                 break
             # The critic checks the answer against what the tools really did before anyone sees it.
             from agentoodle.llm.roles import role_model
@@ -717,8 +719,8 @@ class Orchestrator:
                                 task_id=task.id, agent_id=agent.id, level='info' if verdict['verdict'] == 'pass' else 'warning',
                                 details={**verdict, 'attempt': attempt + 1})
             db.commit()
-            if verdict['verdict'] in {'pass', 'unchecked'}:
-                break                       # unchecked: retrying cannot fix a broken check; the answer is labelled
+            if verdict['verdict'] in {'pass', 'unchecked'} or attempt >= critic_limit:
+                break                       # unchecked: retrying cannot fix a broken check; the last version is checked too: its label is about itself, not about the one before
             # Same complaint twice in a row = the agent cannot satisfy it; looping again only wastes model time.
             sig = ' '.join(sorted(verdict['problems']))[:300].lower()
             if attempt > 0 and sig and sig == getattr(self, '_last_critic_sig', {}).get(str(agent.id)):
@@ -855,6 +857,20 @@ def _fundamentals(db, task) -> str:
         return fundamentals(db, task)
     except Exception:  # noqa: BLE001 — context is an aid; the agent still runs
         return ""
+
+
+_OLD_VALUES = "Not done: these values are from the previous run, and nothing you looked up in this run says so: "
+
+
+def _from_last_run(arguments: Any, request: str, used_tools: list[dict[str, Any]]) -> str:
+    """A text that would go out (message, file) with numbers of the job's last run as if they were today's: why it is held back, or "".
+    Said once: an agent that means the old value writes that it is old and is not stopped again."""
+    from agentoodle.orchestration.proof import outdated
+
+    if not isinstance(arguments, dict) or any(_OLD_VALUES in str(u["result"].get("error")) for u in used_tools if isinstance(u.get("result"), dict)):
+        return ""
+    old = outdated("\n".join(v for v in arguments.values() if isinstance(v, str) and len(v) > 80), request, used_tools)
+    return old and _OLD_VALUES + "; ".join(old) + ". Look them up now, then do this again with today's values; where you mean the old value, say that it is old." or ""
 
 
 def _circling(tool_name: str, arguments: Any, used: list[dict[str, Any]], goal: str) -> str:

@@ -94,10 +94,6 @@ def _dashboard_plan(db: Session, topic: str) -> tuple[list[str], str | None]:
     return qs[:5], fact.name
 
 
-def _deterministic_questions(db: Session, topic: str) -> list[str]:
-    return _dashboard_plan(db, topic)[0]
-
-
 async def dashboard_questions(db: Session, prompt: str) -> tuple[list[str], str | None]:
     """Up to 6 focused questions for a dashboard. Ontology first (grounded, never invents periods or filters);
     the model is asked only when the ontology can't produce enough."""

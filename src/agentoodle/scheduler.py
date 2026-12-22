@@ -67,7 +67,7 @@ def poll_due_schedules() -> int:
                 continue
             plan = schedule.plan_json
             cog = plan.get("cognition") if isinstance(plan, dict) and set(plan) == {"cognition"} else None
-            from agentoodle.jobs.service import job_facts, runner_for
+            from agentoodle.jobs.service import job_facts, reads_only, runner_for
             run_agents, run_mode = runner_for(db, schedule)
             scheduled_task = Task(
                     prompt=schedule.prompt + job_facts(db, schedule),
@@ -79,7 +79,7 @@ def poll_due_schedules() -> int:
                     plan_json=None if cog else plan,      # a monitor workflow carries context, not a plan
                     max_attempts=3,
                     trigger_json={**(cog or {}), "type": "schedule", "by": "scheduler", "schedule_id": str(schedule.id),
-                                  "schedule_name": schedule.name, "cron": schedule.cron_expression,
+                                  "schedule_name": schedule.name, "cron": schedule.cron_expression, **reads_only(schedule),
                                   "fired_for": schedule.next_run_at.isoformat() if schedule.next_run_at else None},
                 )
             db.add(scheduled_task)

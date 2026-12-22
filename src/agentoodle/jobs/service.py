@@ -29,16 +29,13 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from agentoodle.db import Base
 from agentoodle.models import Agent, AgentSchedule, Task
 from agentoodle.services.execution_events import add_execution_event
+from agentoodle.timeutil import now as _now
 
 CONTINUOUS, AFTER, MANUAL = "@continuous", "@after", "@manual"
 EVENT_DRIVEN = {CONTINUOUS, AFTER, MANUAL}
 FAR_FUTURE = datetime(9999, 1, 1, tzinfo=timezone.utc)   # keeps event-driven definitions out of the cron poll
 ACTIVE = ("queued", "planning", "running", "retrying", "awaiting_approval", "cancel_requested")
 MIN_CONTINUOUS_GAP = 30
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 class AgentGroup(Base):
@@ -98,6 +95,9 @@ def runner_for(db: Session, job: AgentSchedule) -> tuple[list[str], str]:
     return agent_ids, mode
 
 
+PREVIOUS_RUN = "PREVIOUS RUN OF THIS JOB"
+
+
 def job_facts(db: Session, job: AgentSchedule) -> str:
     """Continuity for a repeating job: how its previous run ended, so this run builds on it instead of repeating it.
     Same for every job; what is relevant beyond that (lessons, similar past work) is found by meaning at run time."""
@@ -105,8 +105,14 @@ def job_facts(db: Session, job: AgentSchedule) -> str:
     if last is None:
         return ""
     outcome = (last.error or (last.result or {}).get("final_output") or "")[:600]
-    return (f"\n\nPREVIOUS RUN OF THIS JOB ({last.status}, {last.finished_at or last.created_at}):\n{outcome}\n"
-            "Build on it: check what changed since then, and do not repeat what it already reported.")
+    return (f"\n\n{PREVIOUS_RUN} ({last.status}, {last.finished_at or last.created_at}):\n{outcome}\n"
+            "Build on it: check what changed since then, and do not repeat what it already reported. Its numbers are from then, not "
+            "from now: look every one of them up again before you use it.")
+
+
+def reads_only(job: AgentSchedule) -> dict[str, bool]:
+    """A job that only reads says so on every run: what would change something is refused at once and never waits for a person who is asleep."""
+    return {"read_only": True} if (job.trigger_json or {}).get("read_only") else {}
 
 
 def enqueue(db: Session, job: AgentSchedule, *, reason: str, extra: dict | None = None, prompt_suffix: str = "") -> Task:
@@ -118,7 +124,7 @@ def enqueue(db: Session, job: AgentSchedule, *, reason: str, extra: dict | None 
                 max_attempts=3, trigger_json={"type": trigger.get("kind") or "schedule", "by": reason,
                                               "schedule_id": str(job.id), "schedule_name": job.name,
                                               **({"group_id": trigger["group_id"]} if trigger.get("group_id") else {}),
-                                              **(extra or {})})
+                                              **reads_only(job), **(extra or {})})
     db.add(task)
     job.last_run_at = _now()
     db.flush()
@@ -316,7 +322,8 @@ def job_status(db: Session, job_id: str = "", hours: int = 24) -> dict[str, Any]
     if task is None:
         recent = [{"job_id": str(t.id), "status": t.status, "about": " ".join((t.prompt or "").split())[:100]}
                   for t in db.scalars(select(Task).order_by(Task.created_at.desc()).limit(8))]
-        return {"ok": False, "error": f"There is no job with the number {str(job_id)[:60]}.", "latest_jobs": recent}
+        return {"ok": False, "error": f"There is no job with the number {str(job_id)[:60]}. For the counted record of all jobs of the last hours "
+                                      "call job_status again without job_id.", "latest_jobs": recent}
     result = task.result or {}
     return {"ok": True, "job_id": str(task.id), "status": task.status,
             "result": str(result.get("final_output") or "")[:6000] if task.status not in ACTIVE else None,

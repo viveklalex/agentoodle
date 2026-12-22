@@ -543,3 +543,28 @@ def test_folders_on_the_host_are_understood_through_the_helper(tmp_path, monkeyp
         (proj / "app" / "main.py").unlink()                      # deletion travels back too
         assert perception.scan(db, str(proj))["deleted"] == 1
         assert p is not None and calls.count("scan") == 2
+
+
+def test_the_latest_changed_project_is_described_first_and_only_once():
+    import asyncio
+    import json
+
+    from agentoodle.cognition import memory as mem, repo
+    from agentoodle.db import SessionLocal
+
+    asked = []
+
+    async def chat(messages, schema):
+        asked.append(messages[-1]["content"])
+        return {"content": json.dumps({"purpose": "sells things", "architecture": "api and worker", "key_components": [], "risks": [], "open_questions": []})}
+
+    with SessionLocal() as db:
+        for name in ("narrate-old", "narrate-new"):
+            e = mem.entity(db, "project", f"c:/{name}", name)
+            mem.assert_fact(db, e, "summary_l0", value=f"Project {name}", source="test")
+        db.flush()
+        assert asyncio.run(repo.narrate(db, chat, limit=1)) == 1 and "narrate-new" in asked[0]
+        assert repo.summary(db, "c:/narrate-new")["narrative"]["purpose"] == "sells things"
+        asyncio.run(repo.narrate(db, chat, limit=1))
+        assert "narrate-new" not in asked[1]                    # described already, and unchanged since
+        db.rollback()

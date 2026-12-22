@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from agentoodle.overseer.events import emit
+from agentoodle.timeutil import env_number as _env
 
 logger = logging.getLogger("agentoodle.overseer.cognition")
 _LAST: dict[str, float] = {}
@@ -30,13 +31,6 @@ def _due(name: str, minutes: float) -> bool:
         _LAST[name] = time.time()
         return True
     return False
-
-
-def _env(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, default) or default)
-    except ValueError:
-        return default
 
 
 def _say(db: Session, kind: str, message: str, stream: str = "thinking", severity: int = 1) -> None:

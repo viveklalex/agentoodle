@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.overseer.vault.store import (KnowledgeLink, MemoryDomain, MemoryEntity, MemoryMention, OwnerMemory, WorldFact,
                                              decrypt, encrypt, state_get, state_put)
+from agentoodle.timeutil import aware as _aware, now as _now
 
 logger = logging.getLogger("agentoodle.overseer.quality")
 
@@ -47,14 +48,6 @@ CHANGING = re.compile(r"\b(currently|right now|at the moment|these days|this (?:
                       r"are (?:negotiating|working|planning|building|discussing)|in progress|pending|temporar)\b", re.I)
 PREFERENCE = re.compile(r"\b(prefers?|likes?|loves?|dislikes?|hates?|enjoys?|wants?|no longer|usually|tends to|habit|"
                         r"always|never|favou?rite|drinks?|eats?)\b", re.I)
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _aware(dt: datetime | None) -> datetime | None:
-    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def _days(name: str, default: float) -> float:

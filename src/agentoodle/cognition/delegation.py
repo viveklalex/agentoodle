@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.cognition import memory as mem
 from agentoodle.cognition.models import Episode, Investigation, utcnow
+from agentoodle.timeutil import aware as _aware, env_number as _env
 
 SPECIALISTS: dict[str, dict[str, Any]] = {
     "repository": {"title": "Repository Investigation Agent",
@@ -57,13 +58,6 @@ SPECIALISTS: dict[str, dict[str, Any]] = {
                 "responsibilities": ["search earlier coding-agent sessions for prior work, decisions and fixes",
                                      "connect them to the current question"]},
 }
-
-
-def _env(name: str, default: int) -> int:
-    try:
-        return int(os.environ.get(name, default))
-    except ValueError:
-        return default
 
 
 def enabled() -> bool:
@@ -189,7 +183,7 @@ def dispatch(db: Session) -> int:
     # What the explorer asks has its own number per day (explorer.due) and does not wait behind the queue about files.
     own = [i for i in waiting if i.specialty == "explorer"]
     waiting = own + [i for i in waiting if i.specialty != "explorer"][:max(0, per_day - today)]
-    slots = free
+    slots = int(free)
     n = 0
     for inv in waiting[:slots]:
         db.commit()                                   # the Guardian writes in its own session
@@ -434,12 +428,6 @@ def _ok(t) -> bool:
     from agentoodle.overseer.learning import task_succeeded
 
     return t.status == "completed" and task_succeeded(t)
-
-
-def _aware(dt):
-    from datetime import timezone
-
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def _event_count(db: Session, task_id) -> int:

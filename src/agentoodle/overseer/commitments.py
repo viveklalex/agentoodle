@@ -12,10 +12,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.models import AgentSchedule, IntegrationItem, Task
 from agentoodle.overseer.models import OverseerEvent, OverseerMessage, OverseerProposal
-
-
-def _aware(dt: datetime | None) -> datetime | None:
-    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+from agentoodle.timeutil import aware as _aware
 
 
 def _age(dt: datetime | None, now: datetime) -> str:

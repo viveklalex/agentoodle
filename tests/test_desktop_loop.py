@@ -3,6 +3,8 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from agentoodle.orchestration import desktop_loop as dl
 
 
@@ -225,3 +227,41 @@ def test_loop_finishes_once_a_confirmed_action_meets_the_goal():
     assert out["verified"] is True, out
     assert [c[0] for c in desk.calls].count("type_text") == 1          # typed once, never repeated
     assert desk.text == "Agentoodle desktop test OK"
+
+
+@pytest.mark.parametrize("still_open,steps,verified", [([3, 2, 0], 72, True), ([4], 24, False), ([3, 3], 48, False), ([3, 2, 1, 1], 96, False)])
+def test_a_long_task_goes_on_only_while_more_of_it_is_proven_done(monkeypatch, still_open, steps, verified):
+    from agentoodle.orchestration import desktop_loop as dl
+
+    done = {"steps": 0}
+
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        done["steps"] += 1
+        return {"content": json.dumps({"thought": "t", "actions": [{"action": "key", "args": {"key": f"f{done['steps']}"}}]})}
+
+    async def nothing(*a, **k):
+        return ""
+
+    loop = dl.DesktopLoop(None, None, SimpleNamespace(), SimpleNamespace(id=None), chat, nothing, lambda *a: None, lambda *a: None)
+    counts = iter(still_open)
+
+    async def judge(goal):
+        loop.open_parts = next(counts)
+        return loop.open_parts == 0, "the rest"
+
+    async def split(goal):
+        return [{"kind": "do", "part": str(n)} for n in range(4)] + [{"kind": "limit", "part": "do not save"}]
+
+    async def act(action, args):
+        return "pressed"
+
+    async def report(goal):
+        return "All done."
+
+    monkeypatch.setattr(loop, "offered", lambda: {"key": "press a key"})
+    for name, fn in (("observe", nothing), ("judge", judge), ("split", split), ("act", act), ("report", report), ("follow_place", nothing)):
+        monkeypatch.setattr(loop, name, fn)
+    out = asyncio.run(loop.run("do four things", ""))
+    assert out["verified"] is verified and done["steps"] == steps
+    assert verified or "the rest" in out["output"] or "within 96" in out["output"]
+

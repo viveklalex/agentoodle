@@ -46,15 +46,6 @@ def _serialize(app: GeneratedApp) -> dict:
             "storage": app_storage_manager.storage_info(app)}
 
 
-def _create_lineage(db: Session, app: GeneratedApp, sources: list[DataSource]) -> None:
-    for source in sources:
-        db.add(AppLineage(app_id=app.id, source_id=source.id, relation_type="reads_from", details={"source_name": source.name}))
-    if app.created_by_agent_id:
-        db.add(AppLineage(app_id=app.id, agent_id=app.created_by_agent_id, relation_type="created_by", details={}))
-    if app.created_by_task_id:
-        db.add(AppLineage(app_id=app.id, task_id=app.created_by_task_id, relation_type="derived_from", details={}))
-
-
 @router.get("")
 def list_apps(db: Session = Depends(get_db)):
     return [_serialize(app) for app in db.scalars(select(GeneratedApp).order_by(GeneratedApp.updated_at.desc()).limit(100))]

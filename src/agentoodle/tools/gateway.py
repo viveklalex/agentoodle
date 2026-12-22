@@ -541,6 +541,13 @@ class ToolGateway:
                           "provider": "integration", "server": item["namespace"]})
         return items
 
+    def _parameters(self, name: str) -> dict[str, Any]:
+        schema = self._schemas.get(name) or next((x[name].get("schema") for x in (mcp_bridge.external_tools, self.custom_tools, self.integration_tools) if name in x), None)
+        return ((schema or {}).get("function") or {}).get("parameters") or {}
+
+    def without_blanks(self, name: str, arguments: Any) -> Any:
+        return _without_blanks(arguments, self._parameters(name))
+
     def available_for(self, agent: Agent) -> list[dict[str, Any]]:
         from agentoodle.permission_manager import BASELINE_TOOLS
 
@@ -559,7 +566,7 @@ class ToolGateway:
 
         with span("tool.execute", **{"agentoodle.tool": name, "agentoodle.agent": agent.name,
                                      "agentoodle.task_id": str(task_id) if task_id else None}) as current:
-            result = await self._execute(db, agent, name, _fix_escaped_text(arguments), task_id)
+            result = await self._execute(db, agent, name, self.without_blanks(name, _fix_escaped_text(arguments)), task_id)
             if current is not None and isinstance(result, dict):
                 current.set_attribute("agentoodle.tool.ok", bool(result.get("ok", True)))
             return result
@@ -847,6 +854,20 @@ class ToolGateway:
             return "The person has had enough messages from agents this hour. Put it in your final answer; it is delivered to them."
         return ""
 
+    @staticmethod
+    def _said_already(db: Session, task_id, text: str) -> bool:
+        """The same message again (an agent sent back by its reviewer repeats it word for word). Other numbers make it another message."""
+        from agentoodle.models import ExecutionEvent
+
+        if task_id is None:
+            return False
+        words = set(re.findall(r"\w+", text.lower()))
+        for old in db.scalars(select(ExecutionEvent.message).where(ExecutionEvent.event_type == "notify", ExecutionEvent.task_id == task_id)):
+            differ = words ^ set(re.findall(r"\w+", old.lower()))
+            if len(differ) <= 0.1 * len(words) and not any(re.search(r"\d", w) for w in differ):
+                return True
+        return False
+
     async def _notify(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID
 
@@ -859,6 +880,8 @@ class ToolGateway:
         with SessionLocal() as db:
             task_id = UUID(str(args["_caller_task_id"])) if args.get("_caller_task_id") else None
             agent_id = UUID(str(args["_caller_agent_id"])) if args.get("_caller_agent_id") else None
+            if self._said_already(db, task_id, f"{title}: {message}"):
+                return {"ok": True, "delivered": "earlier in this job", "note": "The person already has this message; it was not sent a second time."}
             if why := self._too_many_messages(db, task_id):
                 return {"ok": False, "final": True, "error": why}
             add_execution_event(db, "notify", f"{title}: {message}", task_id=task_id, agent_id=agent_id,
@@ -1585,6 +1608,15 @@ def _tidy_markdown(text: str) -> str:
 
 
 _TEXT_ARGS = ("content", "markdown", "text", "body", "code", "message")
+
+
+def _without_blanks(arguments: dict[str, Any], parameters: dict[str, Any]) -> dict[str, Any]:
+    """A small model fills an optional field it means to leave out with "None" or "null". Such a word is no value, unless the field needs one or lists it."""
+    if not isinstance(arguments, dict):
+        return arguments
+    fields, needed = parameters.get("properties") or {}, set(parameters.get("required") or [])
+    return {k: v for k, v in arguments.items() if not (isinstance(v, str) and v.strip().lower() in {"none", "null", "undefined"} and k in fields
+                                                       and k not in needed and v not in ((fields[k] or {}).get("enum") or []))}
 
 
 def _fix_escaped_text(arguments: dict[str, Any]) -> dict[str, Any]:

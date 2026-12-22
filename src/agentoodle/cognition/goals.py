@@ -22,12 +22,9 @@ from sqlalchemy.orm import Session
 
 from agentoodle.cognition import memory as mem
 from agentoodle.cognition.models import Goal, utcnow
+from agentoodle.timeutil import aware as _aware
 
 LEVELS = ("objective", "project", "milestone", "task")
-
-
-def _aware(dt: datetime | None) -> datetime | None:
-    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def create(db: Session, title: str, *, level: str = "project", parent_id: uuid.UUID | None = None, description: str = "",

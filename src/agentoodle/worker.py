@@ -138,13 +138,6 @@ class TaskWorker:
             # Runs beside job processing so a slow extraction never delays queued jobs.
             self._integration_task = asyncio.create_task(self._integrations_safe())
 
-    async def process_one(self) -> bool:
-        task_id = self.claim_one()
-        if not task_id:
-            return False
-        await self.run_claimed(task_id)
-        return True
-
     async def run_claimed(self, task_id: UUID) -> bool:
         logger.info("Claimed task %s", task_id)
         heartbeat = asyncio.create_task(self._keep_task_lease(task_id))

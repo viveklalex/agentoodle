@@ -28,16 +28,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.overseer.vault.store import KnowledgeLink, OwnerMemory, Prediction, WorldFact, decrypt, encrypt, state_get, state_put
+from agentoodle.timeutil import aware as _aware, now as _now
 
 logger = logging.getLogger("agentoodle.overseer.reasoning")
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _aware(dt: datetime | None) -> datetime | None:
-    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 async def _ask(system: str, user: str, max_tokens: int = 900, model: str | None = None) -> dict[str, Any] | None:

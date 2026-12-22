@@ -25,6 +25,7 @@ from agentoodle.overseer.events import emit
 from agentoodle.overseer.guardian import _aware, verify_signature
 from agentoodle.overseer.models import GuardianVerdict, OverseerMessage, OverseerProposal
 from agentoodle.overseer.settings import data_dir, ingest_token
+from agentoodle.timeutil import now as _now
 
 logger = logging.getLogger(__name__)
 PAUSE_MARK = "paused by overseer"
@@ -32,10 +33,6 @@ PAUSE_MARK = "paused by overseer"
 
 class GatewayRefused(Exception):
     pass
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def execute(db: Session, verdict_id: uuid.UUID) -> dict[str, Any]:

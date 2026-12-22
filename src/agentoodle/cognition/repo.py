@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.cognition import memory as mem
 from agentoodle.cognition.models import Cursor, Entity, Fact
+from agentoodle.timeutil import aware
 
 ENTRY_NAMES = {"main.py", "__main__.py", "app.py", "manage.py", "server.py", "cli.py", "wsgi.py", "asgi.py",
                "index.js", "index.ts", "main.ts", "main.js", "server.js", "server.ts", "main.go", "main.rs", "program.cs"}
@@ -255,25 +256,28 @@ engineer who has never seen it. Reply JSON only: {"purpose": "...", "architectur
 Use only what the summary shows; say "unknown" rather than guessing."""
 
 
+_NARRATIVE = {"type": "object", "additionalProperties": False, "required": ["purpose", "architecture", "key_components", "risks", "open_questions"], "properties": {
+    "purpose": {"type": "string"}, "architecture": {"type": "string"},
+    **{k: {"type": "array", "maxItems": 6, "items": {"type": "string"}} for k in ("key_components", "risks", "open_questions")}}}
+
+
 async def narrate(db: Session, chat, limit: int = 1) -> int:
-    """Model narrative (purpose, architecture, risks) for projects whose structural L0 is newer than their narrative."""
-    done = 0
+    """Model narrative (purpose, architecture, risks) for projects whose structural L0 is newer than their narrative; the latest changed first."""
+    due = []
     for proj in db.scalars(select(Entity).where(Entity.kind == "project", Entity.merged_into.is_(None))):
-        s0 = _current(db, proj, "summary_l0")
-        if not s0:
-            continue
-        nar = _current(db, proj, "narrative_l0")
-        if nar and nar[-1].valid_from >= s0[-1].valid_from:
-            continue
+        s0, nar = _current(db, proj, "summary_l0"), _current(db, proj, "narrative_l0")
+        if s0 and not (nar and nar[-1].valid_from >= s0[-1].valid_from):
+            due.append((aware(s0[-1].valid_from), proj, str(s0[-1].value)[:6000]))
+    done = 0
+    for _, proj, shown in sorted(due, key=lambda x: x[0], reverse=True)[:limit]:
         try:
-            r = await chat([{"role": "system", "content": NARRATE}, {"role": "user", "content": str(s0[-1].value)[:6000]}])
+            r = await chat([{"role": "system", "content": NARRATE}, {"role": "user", "content": shown}], _NARRATIVE)
             data = json.loads(r.get("content") or "{}")
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - next round again
             continue
-        mem.assert_fact(db, proj, "narrative_l0", value=data, source="repo.model", confidence=0.7)
-        done += 1
-        if done >= limit:
-            break
+        if data.get("purpose") and data.get("architecture"):
+            mem.assert_fact(db, proj, "narrative_l0", value=data, source="repo.model", confidence=0.7)
+            done += 1
     return done
 
 

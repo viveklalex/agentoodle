@@ -22,10 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.models import Agent, AgentPermission, ApprovalRequest, ExecutionEvent
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
+from agentoodle.timeutil import now as _now
 
 
 def _live(g: AgentPermission) -> bool:
@@ -83,19 +80,6 @@ def delegate(db: Session, parent: Agent, child: Agent, resource_type: str, name:
         # A child's grant never outlives the parent's.
     return grant(db, child, resource_type, name, permission, by=by or f"agent:{parent.name}", scope=scope,
                  expires_at=parent_grant.expires_at if parent_grant else None, parent_grant=parent_grant, task_id=task_id)
-
-
-def delegate_many(db: Session, parent: Agent, child: Agent, tools: list[str], *, task_id=None, scope_for=None,
-                  by: str | None = None) -> tuple[list[str], list[str]]:
-    """Delegate the tools the parent can give; returns (given, refused)."""
-    given, refused = [], []
-    for tool in tools:
-        try:
-            delegate(db, parent, child, "tool", tool, task_id=task_id, scope=(scope_for or {}).get(tool), by=by)
-            given.append(tool)
-        except DelegationRefused:
-            refused.append(tool)
-    return given, refused
 
 
 def revoke(db: Session, grant_id: uuid.UUID, by: str = "owner", reason: str = "") -> list[AgentPermission]:

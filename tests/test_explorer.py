@@ -298,3 +298,25 @@ def test_a_finding_carries_the_page_that_was_really_read_or_does_not_ask_for_att
     for made_up in ("https://invented.example/ruff9", "[3]", ""):
         bad = delegation.with_source({"title": "Foobar 9 is out", "severity": 5, "evidence": made_up}, pages)
         assert bad["severity"] == 2 and bad["unproven"] and "http" not in bad["evidence"]
+
+
+def test_after_a_pause_one_update_not_all_the_missed_ones():
+    from datetime import datetime, timedelta, timezone
+
+    from agentoodle.db import SessionLocal
+    from agentoodle.jobs import updates
+    from agentoodle.models import ExecutionEvent, Task
+
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        for t in db.query(Task).filter(Task.status == "running"):
+            t.status = "cancelled"
+        task = Task(prompt="a long job", status="running")
+        db.add(task)
+        db.flush()
+        db.add(ExecutionEvent(task_id=task.id, event_type="task.started", message="s", created_at=now - timedelta(minutes=97)))
+        db.commit()
+        assert [updates.tell(db, now + timedelta(minutes=m)) for m in (0, 1, 2, 60)] == [1, 0, 0, 0]
+        assert updates.tell(db, now + timedelta(minutes=100)) == 1
+        task.status = "completed"
+        db.commit()

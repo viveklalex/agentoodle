@@ -14,6 +14,7 @@ from agentoodle.overseer import clients
 from agentoodle.overseer.models import (AgentTrust, OverseerMessage, OverseerBriefing, OverseerDecision, OverseerEvent, OverseerProposal, OwnerApproval,
                                         WorldItem)
 from agentoodle.overseer.settings import get_overseer_settings
+from agentoodle.timeutil import aware as _aware
 
 
 def facts(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
@@ -261,10 +262,6 @@ def _more_facts(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         out["thinking"] = {}
     return out
-
-
-def _aware(dt: datetime) -> datetime:
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 COMPOSE = """You are the owner's Overseer — their chief of staff. Write today's briefing from the SOURCES only.

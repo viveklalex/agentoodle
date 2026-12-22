@@ -25,10 +25,6 @@ from agentoodle.cognition.models import Cursor, Entity, Episode, Fact, utcnow
 EntityRef = "Entity | uuid.UUID | str | tuple[str, str] | tuple[str, str, str]"
 
 
-def _aware(dt: datetime | None) -> datetime | None:
-    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
-
 # Structural relations of the world graph (upper case). Model-extracted attributes keep snake_case predicates.
 CONTAINS, DEPENDS_ON, MODIFIES, DISCUSSED_IN, IMPLEMENTED_BY, RELATED_TO, RESOLVED_BY, WORKS_ON = (
     "CONTAINS", "DEPENDS_ON", "MODIFIES", "DISCUSSED_IN", "IMPLEMENTED_BY", "RELATED_TO", "RESOLVED_BY", "WORKS_ON")
@@ -36,6 +32,7 @@ RELATIONS = (CONTAINS, DEPENDS_ON, MODIFIES, DISCUSSED_IN, IMPLEMENTED_BY, RELAT
 PATH_KINDS = {"file", "folder", "directory", "project", "repo"}
 
 from agentoodle.cognition.scrub import scrub  # noqa: E402,F401  (re-exported: mem.scrub)
+from agentoodle.timeutil import aware as _aware
 
 
 def norm_key(kind: str, key: str) -> str:

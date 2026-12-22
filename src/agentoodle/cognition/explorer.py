@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.cognition import delegation, memory as mem
 from agentoodle.cognition.models import Episode, InterestStat, Investigation, Suggestion, utcnow
+from agentoodle.timeutil import env_number as _env
 
 logger = logging.getLogger("agentoodle.cognition.explorer")
 SPECIALTY = "explorer"
@@ -56,13 +57,6 @@ _SCHEMA = {"type": "object", "additionalProperties": False, "required": ["questi
         "type": "object", "additionalProperties": False, "required": ["signal", "relation", "about", "area", "question", "why"], "properties": {
             "signal": {"type": "integer"}, "relation": {"type": "string", "enum": ["deepens", "next_to", "new"]},
             "about": {"type": "array", "items": {"type": "string"}}, "area": {"type": "string"}, "question": {"type": "string"}, "why": {"type": "string"}}}}}}
-
-
-def _env(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, default))
-    except ValueError:
-        return default
 
 
 def kind_of(area: str) -> str:

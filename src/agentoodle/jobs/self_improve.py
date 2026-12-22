@@ -23,11 +23,11 @@ PROMPT = (
     "for what is new for personal AI agents.\n"
     "3. Decide the 3 improvements with the highest value for the owner, each with: the problem seen (how many times, "
     "in which jobs), the change, how to check it worked, and the risk. No problem without a number from the record.\n"
-    "4. Send the owner ONE short report (notify). Do not change code, settings or permissions yourself — "
+    "4. Your answer is the report: short, the three improvements first. The owner gets it by itself, so send nothing. Do not change code, settings or permissions yourself — "
     "propose them; the owner approves.")
 
 
-_EARLIER = {"a9b6dc2eee2a506a"}                                             # the texts this job was delivered with before, by fingerprint
+_EARLIER = {"a9b6dc2eee2a506a", "e2fa97b47e08e764", "129d36644d6e3fd8"}                                             # the texts this job was delivered with before, by fingerprint
 
 
 def ensure(db: Session) -> None:
@@ -39,6 +39,9 @@ def ensure(db: Session) -> None:
     if kept is not None and hashlib.sha256((kept.prompt or "").encode()).hexdigest()[:16] in _EARLIER:
         kept.prompt = PROMPT                                  # the owner never changed the text: it follows the platform
         db.commit()
+    if kept is not None and kept.prompt == PROMPT and not (kept.trigger_json or {}).get("read_only"):
+        kept.trigger_json = {**(kept.trigger_json or {}), "read_only": True}
+        db.commit()
     flag = db.get(PlatformSetting, "self_improve_job_created")
     if flag is not None or db.scalar(select(AgentSchedule).where(AgentSchedule.name == NAME)):
         return
@@ -46,6 +49,7 @@ def ensure(db: Session) -> None:
     from agentoodle.scheduler import _advance
     job = define(db, name=NAME, prompt=PROMPT, kind="schedule", cron=os.environ.get("SELF_IMPROVE_CRON", "30 3 * * *"),
                  timezone_name=os.environ.get("TZ", "UTC"))
+    job.trigger_json = {**(job.trigger_json or {}), "read_only": True}
     _advance(job)
     db.add(PlatformSetting(key="self_improve_job_created", value={"job_id": str(job.id)}))
     db.commit()

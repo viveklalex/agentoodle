@@ -34,13 +34,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.overseer.models import SensorStatus
+from agentoodle.timeutil import now as _now
 
 logger = logging.getLogger("agentoodle.overseer.personal")
 UA = {"User-Agent": "Agentoodle-Overseer/1.0 (local assistant)"}
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _status(db: Session, name: str, healthy: bool, detail: str) -> None:

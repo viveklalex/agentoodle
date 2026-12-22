@@ -13,12 +13,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.models import ExecutionEvent, Task
+from agentoodle.timeutil import aware as _aware
 
 FIRST_MINUTES = float(os.environ.get("JOB_UPDATE_MINUTES", "10") or 10)
-
-
-def _aware(t: datetime) -> datetime:
-    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
 def _minutes(m: float) -> str:
@@ -69,9 +66,12 @@ def tell(db: Session, now: datetime | None = None) -> int:
         if s["started"] is None:
             continue
         minutes = (now - s["started"]).total_seconds() / 60
-        said = len(list(db.scalars(select(ExecutionEvent.id).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == "job.update",
-                                                                   ExecutionEvent.created_at >= s["started"]))))
-        if minutes < FIRST_MINUTES * 2 ** said:
+        last = db.scalar(select(ExecutionEvent.created_at).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == "job.update",
+                                                                 ExecutionEvent.created_at >= s["started"]).order_by(ExecutionEvent.created_at.desc()).limit(1))
+        due = FIRST_MINUTES
+        while last and due <= (_aware(last) - s["started"]).total_seconds() / 60:     # the next one after the last word, not after the number of them:
+            due *= 2                                                                  # after a pause of the platform the missed ones came one a minute
+        if minutes < due:
             continue
         message = text(task, s, minutes)
         add_execution_event(db, "job.update", message, task_id=task.id, details={"minutes": round(minutes), "done": len(s["done"]), "total": s["total"]})

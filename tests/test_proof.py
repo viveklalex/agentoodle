@@ -14,7 +14,8 @@ EVIDENCE = [{"name": "files", "arguments": {}, "result": {"ok": True, "content":
 class Reader:
     """Says "pass" to everything, like the real model, but finds and copies correctly."""
 
-    def __init__(self, found, looked="nothing", answers="no", line=None):
+    def __init__(self, found, looked="nothing", answers="no", line=None, steps=(), closest="C1", leaves="find_out", which=()):
+        self.steps, self.closest, self.leaves, self.which = list(steps), closest, leaves, list(which)
         self.found, self.looked, self.answers, self.line, self.calls = found, looked, answers, line or {"evidence": "", "verdict": "not_there"}, []
 
     async def chat(self, messages, response_format=None, **kw):
@@ -24,6 +25,10 @@ class Reader:
                {"pairs": [{"n": 1, "reply_is_about": "x", "answers": self.answers}]} if "pairs" in props else
                {"where": "nowhere", "tells": self.looked} if "tells" in props else
                {"about": "port", **self.line} if "about" in props else
+               {"does": "x", "steps": self.which} if "steps" in props and "does" in props else
+               {"steps": self.steps} if "steps" in props else
+               {"would_need": "x", "closest": self.closest, "closest_does": "x"} if "closest" in props else
+               {"does": "x", "leaves": self.leaves} if "leaves" in props else
                {"parts": [{"part": "all", "evidence": "", "status": "done"}], "verdict": "pass", "problems": [], "fix": ""})
         return {"content": json.dumps(got)}
 
@@ -72,3 +77,32 @@ def test_a_big_model_sees_whole_files_as_evidence(monkeypatch):
 
     monkeypatch.setattr(context, "window", lambda model: (65536, True) if model == "big" else (8192, False))
     assert critic.room("small") == {} and critic.room("big")["per_call"] > 14_000
+
+
+SEND = {"step": "Send the owner one short report", "wanted": "do_it", "kind": "deliver"}
+GOAL = "Look at the record, tell me the causes. Send the owner one short report. Do not save the file."
+
+
+def call(name, ok=True):
+    return {"name": name, "arguments": {}, "result": {"ok": ok}}
+
+
+def test_a_report_that_only_looks_like_the_one_to_send_was_not_sent():
+    check = lambda calls, **k: asyncio.run(proof.not_carried_out(Reader([], steps=[SEND], **k), None, GOAL, calls))  # noqa: E731
+    assert check([call("job_status")]) == [SEND["step"]]                                             # the closest call only looked something up
+    assert check([call("job_status"), call("notify")], closest="C2", leaves="deliver") == []
+    assert check([call("job_status"), call("notify", ok=False)], closest="C2", leaves="deliver") == [SEND["step"]]
+    assert check([]) == [SEND["step"]]
+    forbidden = {"step": "save the file", "wanted": "leave_it", "kind": "change"}
+    assert asyncio.run(proof.not_carried_out(Reader([], steps=[forbidden, {**SEND, "kind": "tell"}]), None, GOAL, [])) == []
+
+
+def test_one_call_named_for_two_steps_counts_for_the_one_it_did():
+    save = {"step": "save the file", "wanted": "do_it", "kind": "change"}
+    reader = Reader([], steps=[SEND, save], leaves="change", which=["S2"])
+    assert asyncio.run(proof.not_carried_out(reader, None, GOAL, [call("files")])) == [SEND["step"]]
+
+
+def test_the_critic_sends_back_what_no_call_did():
+    verdict = asyncio.run(critic.review(Reader([SERVICES, PORTS], steps=[SEND]), GOAL, REPORT, EVIDENCE))
+    assert verdict["verdict"] == "revise" and "No tool call did this: Send the owner" in verdict["problems"][0] and "not done" in verdict["fix"]

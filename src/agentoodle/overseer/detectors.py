@@ -14,6 +14,7 @@ from agentoodle.models import Task
 from agentoodle.overseer.events import task_snapshot
 from agentoodle.overseer.models import OverseerEvent
 from agentoodle.overseer.settings import get_overseer_settings
+from agentoodle.timeutil import aware as _aware
 
 
 @dataclass
@@ -26,10 +27,6 @@ class Finding:
     subject_id: str = ""
     event_ids: list[str] = field(default_factory=list)
     data: dict[str, Any] = field(default_factory=dict)
-
-
-def _aware(dt: datetime) -> datetime:
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def _words(text: str) -> set[str]:

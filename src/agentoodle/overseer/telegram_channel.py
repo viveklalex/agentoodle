@@ -21,17 +21,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.timeutil import aware as _aware, now as _now
+
 logger = logging.getLogger("agentoodle.overseer.telegram")
 KEY = "owner_channel"
 MAX_TEXT = 3900
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _aware(dt: datetime | None) -> datetime | None:
-    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
 
 
 def cfg(conn) -> dict[str, Any]:

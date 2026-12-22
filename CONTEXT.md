@@ -632,7 +632,39 @@ Both had been built and tested, and neither had ever finished a round by itself.
   shown, but never as urgent. The reviewer's own technical errors no longer appear as text: the core took one for a syntax error in the owner's code.
 - The critic's reply had 600 tokens and was cut off on long goals: 1600, with short evidence.
 
-### 14.10 Open
+### 14.10 Steps that follow progress, reports that are really sent, less code (Dec 22, night)
+
+The first proposal of the self-improvement job (4 of 15 failures were the step limit or stalled replies), and what its own run got wrong.
+
+- *The desktop and browser loop had a fixed end of 24 steps.* Now every 24 steps (`STAGE_STEPS`) the parts of the request are counted by the same check that decides "done": more of them
+  proven than last time = 24 more, none = stop and say which are open. 96 is the end in any case. Parts that only forbid something ("do not save") are not progress. An early "done" no
+  longer counts towards the limit of three when more was finished since the last one.
+- *The self-improvement job did not send its report, and the critic passed it*: "the entire answer is structured as a report". `proof.not_carried_out`: the model says for each step of the
+  request whether it is wanted and of which kind (find out, tell, deliver, change), names the closest call by its label, and says what kind of call that was without seeing the step; code
+  compares the two and knows which calls failed. Asked "was that it?" it said yes to a web search as a sent report. 24 of 25 labelled cases, no false alarm; in 24 real finished jobs it
+  flagged the two that had not sent their report and nothing else. Costs one model call per reviewed answer, two or three more when a step sends or changes something.
+- *An ability nobody called:* `repo.narrate` (purpose, architecture, risks of a project) had its place in the context and no caller. It runs with the consolidation, two projects a round,
+  the latest changed first.
+- *Less code, same abilities:* `timeutil.py` replaces 18 copies of `_aware`, 14 of `_now`, 4 of `_env` in 27 files. The Guardian and `fsguard.py` keep their own: they stand alone on
+  purpose. Twelve pieces of code that nothing called are gone, among them a learner with fixed word patterns that the model based one had replaced.
+
+- *Watched live, the job then sent yesterday's numbers as today's, three times.* It had called `job_status` with the word "None", got an error, and copied the counts from the PREVIOUS RUN
+  text in its own request. Now: "None"/"null" in an optional field is no value, for every tool (`gateway._without_blanks`); the error names the way out; a line with a number of an earlier
+  run (from the previous run's text or from the agent's memory) for which this run looked up another number, or none, holds back a message or file once and fails the review
+  (`proof.outdated`, code only); the same message goes out once per job, a corrected one again; the reviewer's evidence is shortened evenly instead of losing the last calls.
+- *Second live run:* it then invented a reminder as proof of sending. The bell shows every finished job anyway, so the job no longer sends anything: its answer is the report. Third
+  run: today's numbers, three improvements, delivered. Last run: the check caught an old "52 failures" and the agent put 59, the real number. It also asked to write a file, which at
+  03:30 would have waited for the morning: the job is read-only now (`service.reads_only`), such a call is refused without asking anybody.
+- *The reviewer:* it does not get the previous run's text any more (it took those numbers for facts), checks the last version too (its note used to be about the draft before), and an
+  omission counts when it is found twice: 0 of 8 false alarms on a whole report, 7 of 8 found on one with the improvements cut out.
+- *"Still working on" came four times in four minutes* after the platform had been down: `updates.tell` counted updates instead of looking when the last one was.
+- *The tidying of memory (`consolidation`) had never run on this computer.* It waited for 30 minutes without a file being written; programs write 16,000 a day. It now runs when the person
+  is away or when it is twice overdue. Its first dry run on real data (rolled back) decided what may run: the local meaning index (0 of 82,380 entities had one), same-name merges, working
+  hours, project descriptions: yes. Facts written by the model from chats: off (`COGNITION_EXTRACT_FACTS`), it noted requests as facts about the owner and made ports up. Merging
+  by meaning: removed, every pair it found was wrong (psycopg/psycopg2). Old conversations with other AI tools and pictures are read only by a model on this computer.
+
+### 14.11 Open
+- Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is
   temporarily unavailable").
 - PC sensors and the independent hotkey kill switch are off: `python -m agentoodle.overseer.host_agent` is not running.
@@ -643,4 +675,4 @@ Both had been built and tested, and neither had ever finished a round by itself.
 - Measure next: how many discoveries are marked Useful, and whether the explorer finishes a whole round (question, specialist, answer, interest learned) unattended.
 - What agents read (files, terminal output) goes to the model provider as it is, credentials included. Scrubbing it needs care: an agent that writes a file back would
   write the placeholder over the real value.
-- The proof check does not catch a wrong count of its own list ("15 services" above a table of 13) or a wrong name without a number. A review costs 2 to 8 more model calls.
+- The proof check does not catch a wrong count of its own list ("15 services" above a table of 13) or a wrong name without a number. A review costs 3 to 11 more model calls.
