@@ -59,6 +59,7 @@
         <a href="#/knowledge" data-route="knowledge"><svg><use href="#i-db"/></svg>Knowledge</a>
         <a href="#/boards" data-route="boards"><svg><use href="#i-board"/></svg>AI Boards<span class="nav-count" id="navBoardCount" hidden></span></a>
         <a href="#/tools" data-route="tools"><svg><use href="#i-plug"/></svg>Tools &amp; Integrations</a>
+        <a href="#/models" data-route="models"><svg><use href="#i-spark"/></svg>Models</a>
         <a href="#/briefings" data-route="briefings"><svg><use href="#i-inbox"/></svg>Briefings<span class="nav-badge" id="navBriefBadge" hidden>0</span></a>
         <a href="#/overseer" data-route="overseer"><svg><use href="#i-pulse"/></svg>Observability<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
         <a href="#/profile" data-route="profile"><svg><use href="#i-brain"/></svg>Profile</a>
@@ -188,6 +189,39 @@
           <div id="dbRoot"><p class="empty-note">Loading…</p></div>
         </section>
 
+        <section class="page" data-page="models" id="modelsSection" data-title="Models" data-subtitle="Which AI model does each job, and where it runs." hidden>
+          <article class="card" id="modelsCard">
+            <header class="card-head"><div><h3>Model registry</h3><p>Add any provider and any model, then choose which model does each job. Switching takes effect within seconds, without restarts. API keys stay in .env: a provider only names the variable that holds its key.</p></div><span class="pill" id="regMain">—</span></header>
+            <h4 class="reg-h">Roles</h4>
+            <div class="table-wrap"><table class="data-table reg-table"><thead><tr><th>Role</th><th>What it does</th><th>Model</th><th></th></tr></thead><tbody id="regRoles"><tr><td colspan="4" class="empty-note">Loading…</td></tr></tbody></table></div>
+            <h4 class="reg-h">Providers</h4>
+            <div class="table-wrap"><table class="data-table reg-table"><thead><tr><th>Provider</th><th>Adapter</th><th>Base URL</th><th>API key</th><th>Requests / min</th><th>Status</th><th></th></tr></thead><tbody id="regProviders"></tbody></table></div>
+            <details class="reg-add"><summary>Add or change a provider</summary>
+              <div class="form-grid">
+                <label class="field">Name<input id="regPid" placeholder="nvidia"></label>
+                <label class="field">Adapter<select id="regAdapter"><option value="openai">OpenAI-compatible (NVIDIA, llama.cpp, vLLM, cloud APIs)</option><option value="ollama">Ollama</option></select></label>
+                <label class="field">Base URL<input id="regBase" placeholder="https://integrate.api.nvidia.com/v1"></label>
+                <label class="field">API key variable in .env<input id="regKeyEnv" placeholder="NVIDIA_API_KEY"></label>
+                <label class="field">Requests per minute (0 = no limit)<input id="regRpm" type="number" min="0" value="0"></label>
+                <label class="field">Parallel agent steps (0 = automatic)<input id="regPar" type="number" min="0" value="0"></label>
+              </div>
+              <div class="row-end"><p id="regProvMsg" class="form-message"></p><button id="regSaveProv" class="button primary small" type="button">Save provider</button></div>
+            </details>
+            <h4 class="reg-h">Models</h4>
+            <div class="table-wrap"><table class="data-table reg-table"><thead><tr><th>Model</th><th>Provider</th><th>Can do</th><th>Context</th><th></th></tr></thead><tbody id="regModels"></tbody></table></div>
+            <details class="reg-add"><summary>Add a model</summary>
+              <div class="form-grid">
+                <label class="field">Provider<select id="regMProv"></select></label>
+                <label class="field">Model id<input id="regMName" list="regMList" placeholder="pick from the provider's list or type"><datalist id="regMList"></datalist></label>
+                <label class="field">Context tokens (0 = default)<input id="regMCtx" type="number" min="0" value="0"></label>
+                <label class="field">Extra request fields (JSON, optional)<input id="regMExtra" placeholder='{"reasoning_budget": 4096}'></label>
+              </div>
+              <div id="regMKinds" class="reg-kinds"></div>
+              <div class="row-end"><p id="regModelMsg" class="form-message"></p><button id="regLoadList" class="button ghost small" type="button">Load provider's models</button><button id="regSaveModel" class="button primary small" type="button">Add model</button></div>
+            </details>
+          </article>
+        </section>
+
         <section class="page" data-page="overview" id="overview" data-title="Overview" data-subtitle="Platform health and activity at a glance." hidden>
           <div class="metric-grid" aria-label="Platform metrics">
             <article class="metric-card c-blue"><span class="metric-label">Total agents</span><strong id="totalAgents">—</strong><small id="activeAgentsSub">registered definitions</small></article>
@@ -217,35 +251,8 @@
             <div id="healthRows" class="health-list"><div class="health-row"><span>PostgreSQL</span><b class="health-value good">Checking</b><div class="health-track"><i style="width:100%"></i></div></div></div>
             <div class="health-foot"><span>Queue depth</span><strong id="queueDepth">—</strong></div>
           </article>
-          <article class="card wide" id="modelsCard">
-            <header class="card-head"><div><h3>Model registry</h3><p>Add any provider and any model, then choose which model does each job. Switching takes effect within seconds, without restarts. API keys stay in .env: a provider only names the variable that holds its key.</p></div><span class="pill" id="regMain">—</span></header>
-            <h4 class="reg-h">Roles</h4>
-            <div class="table-wrap"><table class="data-table reg-table"><thead><tr><th>Role</th><th>What it does</th><th>Model</th><th></th></tr></thead><tbody id="regRoles"><tr><td colspan="4" class="empty-note">Loading…</td></tr></tbody></table></div>
-            <h4 class="reg-h">Providers</h4>
-            <div class="table-wrap"><table class="data-table reg-table"><thead><tr><th>Provider</th><th>Adapter</th><th>Base URL</th><th>API key</th><th>Requests / min</th><th>Status</th><th></th></tr></thead><tbody id="regProviders"></tbody></table></div>
-            <details class="reg-add"><summary>Add or change a provider</summary>
-              <div class="form-grid">
-                <label class="field">Name<input id="regPid" placeholder="nvidia"></label>
-                <label class="field">Adapter<select id="regAdapter"><option value="openai">OpenAI-compatible (NVIDIA, llama.cpp, vLLM, cloud APIs)</option><option value="ollama">Ollama</option></select></label>
-                <label class="field">Base URL<input id="regBase" placeholder="https://integrate.api.nvidia.com/v1"></label>
-                <label class="field">API key variable in .env<input id="regKeyEnv" placeholder="NVIDIA_API_KEY"></label>
-                <label class="field">Requests per minute (0 = no limit)<input id="regRpm" type="number" min="0" value="0"></label>
-                <label class="field">Parallel agent steps (0 = automatic)<input id="regPar" type="number" min="0" value="0"></label>
-              </div>
-              <div class="row-end"><p id="regProvMsg" class="form-message"></p><button id="regSaveProv" class="button primary small" type="button">Save provider</button></div>
-            </details>
-            <h4 class="reg-h">Models</h4>
-            <div class="table-wrap"><table class="data-table reg-table"><thead><tr><th>Model</th><th>Provider</th><th>Can do</th><th>Context</th><th></th></tr></thead><tbody id="regModels"></tbody></table></div>
-            <details class="reg-add"><summary>Add a model</summary>
-              <div class="form-grid">
-                <label class="field">Provider<select id="regMProv"></select></label>
-                <label class="field">Model id<input id="regMName" list="regMList" placeholder="pick from the provider's list or type"><datalist id="regMList"></datalist></label>
-                <label class="field">Context tokens (0 = default)<input id="regMCtx" type="number" min="0" value="0"></label>
-                <label class="field">Extra request fields (JSON, optional)<input id="regMExtra" placeholder='{"reasoning_budget": 4096}'></label>
-              </div>
-              <div id="regMKinds" class="reg-kinds"></div>
-              <div class="row-end"><p id="regModelMsg" class="form-message"></p><button id="regLoadList" class="button ghost small" type="button">Load provider's models</button><button id="regSaveModel" class="button primary small" type="button">Add model</button></div>
-            </details>
+          <article class="card">
+            <header class="card-head"><div><h3>Decision test &amp; system</h3><p>See how a request would be routed, and live use of this computer.</p></div></header>
             <div class="decision-test"><input id="decisionTestPrompt" placeholder="Try a request, e.g. “Every morning collect AI news and save it”"><button id="decisionTestBtn" class="button ghost small" type="button">Test decision</button></div>
             <div id="decisionTestOut" class="decision-out"></div>
             <div id="systemMetrics" class="sys-metrics"></div>
@@ -504,10 +511,10 @@
   <script src="/static/memory.js?v=3"></script>
   <script src="/static/plugins.js?v=14"></script>
   <script src="/static/capabilities.js?v=1"></script>
-  <script src="/static/models.js?v=1"></script>
+  <script src="/static/models.js?v=2"></script>
   <script src="/static/websearch.js?v=1"></script>
   <script src="/static/access.js?v=1"></script>
-  <script src="/static/dashboard.js?v=3"></script>
+  <script src="/static/dashboard.js?v=m3"></script>
   <script src="/static/jobs.js?v=2"></script>
   <script src="/static/approvals.js?v=6"></script>
   <script src="/static/settings.js?v=93"></script>

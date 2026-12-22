@@ -272,6 +272,18 @@ def usage(data: dict[str, Any] | None = None) -> dict[str, list[str]]:
     return used
 
 
+def describe() -> str:
+    """One true sentence about which model runs the platform and where, for prompts and status texts."""
+    from agentoodle.config import get_settings
+    data = load()
+    name = get_settings().ollama_model
+    target = target_for(name)
+    if target is None or (provider(target.provider, data) or {}).get("local"):
+        return f"The AI model is {target.model if target else name}, running on this computer."
+    return (f"The AI model is {target.model}, served by the provider '{target.provider}' over the internet: text sent to the "
+            "model leaves this computer. Data, memory, tools and approvals are kept on this computer.")
+
+
 # --------------------------------------------------------------------------- shared requests-per-minute budget
 _SHARE = {"high": 1.0, "normal": 0.85, "low": 0.6}
 _local: dict[str, deque] = {}

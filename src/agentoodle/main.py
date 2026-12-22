@@ -75,7 +75,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="Agentoodle API",
-    description="A lightweight, PostgreSQL-first agent operating system powered by local Ollama models.",
+    description="A lightweight, PostgreSQL-first agent operating system with a Model registry (local or remote models).",
     version=__version__,
     lifespan=lifespan,
 )

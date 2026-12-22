@@ -12,7 +12,7 @@
 - SECOND OPINION: an important conclusion is re-checked by a DIFFERENT local model, against the sources it cites.
   OVERSEER_SECOND_OPINION_MODEL (default qwen2.5:3b, else the main model with an adversarial prompt).
 
-All of it runs on the local model; nothing leaves the machine.
+It uses the model chosen in the Model registry (with a remote provider, the text it checks is sent there).
 """
 from __future__ import annotations
 

@@ -227,7 +227,7 @@
   const PAGES = [['Overview', 'dashboard'], ['Chat', 'home'], ['Agents', 'agents'], ['Memory', 'memory'], ['Lineage', 'lineage'], ['Jobs', 'jobs'],
     ['Deliveries', 'deliveries'], ['Run history', 'executions'], ['Job designer', 'workflows'], ['Reminders', 'schedules'], ['Knowledge', 'knowledge'],
     ['AI Boards', 'boards'], ['MCP & tools', 'tools'], ['Integrations', 'integrations'], ['Overseer', 'overseer'], ['Live Intelligence', 'overseer-live'],
-    ['Metrics', 'overview'], ['Profile', 'profile'], ['Access', 'approvals']];
+    ['Metrics', 'overview'], ['Models', 'models'], ['Profile', 'profile'], ['Access', 'approvals']];
   function searchWire(root) {
     const inp = root.querySelector('#dbSearch'), list = root.querySelector('#dbSearchList');
     if (!inp) return;

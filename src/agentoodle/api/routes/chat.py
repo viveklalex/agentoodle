@@ -26,6 +26,7 @@ from agentoodle.services.execution_events import add_execution_event
 
 _PROFILE_TASKS: set[asyncio.Task] = set()   # background profile learning (kept referenced until done)
 from agentoodle.api.routes.apps import _serialize as serialize_app
+from agentoodle.llm import registry
 from agentoodle.llm.decider import decide_intent
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Agentoodle Chat"], dependencies=[Depends(require_api_key)])
@@ -333,7 +334,7 @@ def _platform_context(db: Session) -> str:
     jobs = db.scalar(select(func.count()).select_from(Task)) or 0
     boards = db.scalar(select(func.count()).select_from(GeneratedApp).where(GeneratedApp.status != "deleted")) or 0
     return (f"Connected MCP servers: {', '.join(servers) or 'none'}. Agents: {agents}. Jobs run so far: {jobs}. "
-            f"AI Boards: {boards}.")
+            f"AI Boards: {boards}. {registry.describe()}")
 
 
 async def _direct_answer(prompt: str, history: list[dict[str, str]], context: str = "") -> dict | None:
@@ -343,7 +344,7 @@ async def _direct_answer(prompt: str, history: list[dict[str, str]], context: st
     schema = {"type": "object", "properties": {"mode": {"type": "string", "enum": ["answer", "job"]},
                                                "reply": {"type": "string"}}, "required": ["mode"]}
     system = ("You are the Main Orchestrator of Agentoodle, a self-hosted agent operating system running on the user's "
-              "computer with a local Ollama model. You turn requests into JOBS: you assign a Job Leader, who creates "
+              "computer. You turn requests into JOBS: you assign a Job Leader, who creates "
               "assistant and sub-assistant agents, requests tools (Playwright browser, Filesystem, desktop control via "
               "MCP) that the user must approve, runs them sequentially or in parallel, remembers results, schedules "
               "recurring work and generates live AI Boards (dashboards and small apps with their own storage). "

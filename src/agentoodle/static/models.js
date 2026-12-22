@@ -110,5 +110,6 @@
     catch (e) { setMessage('regModelMsg', e.message, 'error'); }
   });
 
+  window.addEventListener('hashchange', () => { if (location.hash.startsWith('#/models')) load(); });
   load();
 })();
