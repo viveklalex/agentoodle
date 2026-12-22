@@ -188,15 +188,17 @@ def poll_event_driven(db: Session) -> int:
 
 
 # ------------------------------------------------------------------------------------------------ sub-jobs
-def stopped_above(db: Session, task: Task | None) -> bool:
-    """Was a job this one works for stopped? Then its answer has nobody left to go to."""
+def stopped_above(db: Session, trigger: dict[str, Any] | None) -> bool:
+    """Was a job this one works for stopped? Then its answer has nobody left to go to. Asked before every step of every agent: never load a job
+    as a whole for it (the plan of a thousand agents, five times per agent)."""
     for _ in range(20):
-        up = (task.trigger_json or {}).get("parent_task_id") if task is not None else None
-        task = db.get(Task, uuid.UUID(str(up))) if up else None
-        if task is None:
+        up = (trigger or {}).get("parent_task_id")
+        above = db.execute(select(Task.status, Task.trigger_json).where(Task.id == uuid.UUID(str(up)))).first() if up else None
+        if above is None:
             return False
-        if task.status in {"cancel_requested", "cancelled"}:
+        if above.status in {"cancel_requested", "cancelled"}:
             return True
+        trigger = above.trigger_json
     return False
 
 

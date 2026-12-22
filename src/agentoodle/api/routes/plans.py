@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.db import get_db
+from agentoodle.db import get_db, released
 from agentoodle.models import ApprovalRequest, Task
 from agentoodle.planning.service import plan_submission_service
 from agentoodle.schemas import PromptPlanCreate
@@ -53,10 +53,10 @@ async def create_plan(payload: PromptPlanCreate, request: Request, db: Session =
     trigger = {"type": "workflow", "by": request.headers.get("x-agentoodle-user") or "user", "client": client,
                "user_agent": (request.headers.get("user-agent") or "")[:120]}
     try:
-        task = await plan_submission_service.submit(
+        task = await released(plan_submission_service.submit(
             db, payload.prompt, timezone_name=payload.timezone,
             run_now=payload.run_now, retain_memory=payload.retain_memory, trigger=trigger,
-        )
+        ), db)
     except Exception as exc:
         db.rollback()
         raise HTTPException(status_code=422, detail=f"Could not create a valid plan: {exc}") from exc

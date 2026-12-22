@@ -705,6 +705,19 @@ Looked at as an attacker would, and measured on the real record of this computer
   without a copy; undo covers it now. `tools.gateway.what_is_written` is the one place that knows path and text (tool, protection, undo).
 - **A step is judged by its own part**, the last one by the whole request (a step that read version 17 was sent back for leaving out 18); the same rule as in the desktop loop. `find` says which words
   are nowhere on the page, and the same result under other arguments is no step ahead any more (21 searches for one word).
+- **Many agents at once, measured** (`scripts/measure_scale.py`: a database of its own, a model with fixed answers, so only the platform is measured). Every waiting agent held a database connection;
+  12 at once used 13 of 15, 30 at once stopped the whole process for good (the next agent waits for a connection and blocks those that would give theirs back). `db.released(work, db)` is the one
+  rule: whenever the work waits, its connection goes back, unless something is unsaved or locked (agents, jobs, the chat, planning). Now 2 to 3 connections, also with 200 at once. One job with 1,000
+  agents: 1,000 of 1,000 results right, 226 MB more memory, 133 s; planning them 7 s instead of 188 (skill triggers were matched by pattern against every text; the question "was this stopped?"
+  loaded the whole plan five times per agent). What limits real jobs is the model: 44 calls a minute, about 6 calls per agent, so 1,000 agents need over two hours. Not measured: thousands with
+  real tools, several workers. 200 agents that start in the same moment block the loop for up to 19 s.
+- **An answer names the place where the file really is** (`proof.real_places`): a folder written from memory pointed to an older file of the same name.
+- **What was saved is checked like the answer** (seen live: the answer was put right, the file kept a module that does not exist). `proof.saved_texts` gives every text an agent saved; names and
+  addresses in it that nothing showed send the agent back, and the file has to be written again (`owed` in `critic.review`), not only the answer. When the person says no to the new text, that is
+  told with the answer and not asked again. Limit: only names in code marks and addresses; a plain wrong sentence in a file is not found.
+- **A note about a saved file no longer hides the saving:** the check took the agent's own memory note for the closest call and reported the file as never saved (6 of 6 replays of a real job, now
+  0 of 6; 21 of 21 cases right). It looks once more without the calls that left nothing.
+- **`web` tells that it can look for words on a page** (`find`, `start`): it could, its description did not say so, and an agent leafed through one page 15 times.
 - **Tried and dropped:** asking the model to sort the parts of a request into "to give", "background" and "way to work" gave more false alarms (2 instead of 1 of 16 real reports) and found fewer cut-off
   reports (4 instead of 5).
 - **Simpler:** 16 copies of small helpers (time, number settings, vector comparison, addresses) are one each now, 75 unused imports are gone; the same 83 tables and 403 routes as before. The Guardian and

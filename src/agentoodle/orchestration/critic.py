@@ -123,9 +123,10 @@ async def _none() -> list[str]:
 
 
 async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]], model: str | None = None,
-                 had_tools: bool = True, again: bool = False, part: str = "") -> dict[str, Any]:
+                 had_tools: bool = True, again: bool = False, part: str = "", owed: dict[str, int] | None = None) -> dict[str, Any]:
     """Return {"verdict": "pass"|"revise"|"unchecked", "problems": [...], "fix": str}. When the critic itself errors the
     verdict is "unchecked": the work goes on, but the answer is labelled as not verified instead of passing as checked.
+    `owed`: saved files that an earlier review found wrong -> how many calls there were then; they have to be written again.
     `part`: what a step of a bigger job has to do itself; it is judged by that (a step that read version 17 was sent back for leaving out 18)."""
     refused = [str(item.get("name")) for item in used_tools
                if isinstance(item.get("result"), dict) and item["result"].get("blocked_by") in {"owner", "overseer"}]
@@ -180,22 +181,49 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
             data["fix"] = (("Do what no tool call did yet, now, with the tool for it; when you have none, say plainly that it was not done. " if idle else "") +
                            "Write the whole answer again with this put right. Read again only what you need for it, and do not repeat actions that "
                            "are already done. If something cannot be found, say so and why.")
-    from agentoodle.orchestration.proof import other_page, outdated, unseen
+    from agentoodle.orchestration.proof import other_page, outdated, saved_texts, unseen
 
-    made_up, elsewhere = unseen(answer, given, used_tools), other_page(answer, used_tools)
+    # What was saved is what the person keeps: it is checked like the answer (seen live: the answer was put right, and the file kept the module
+    # that does not exist).
+    saved = saved_texts(used_tools)
+    texts = [answer, *(t for _, t in saved.values())]
+    made_up = list(dict.fromkeys(x for t in texts for x in unseen(t, given, used_tools)))[:8]
+    elsewhere = list(dict.fromkeys(x for t in texts for x in other_page(t, used_tools)))[:6]
+    wrong_in = {p: len(used_tools) for p, (_, t) in saved.items() if unseen(t, given, used_tools) or other_page(t, used_tools)}
+    late = [p for p, n in (owed or {}).items() if p in saved and saved[p][0] <= n]
+    denied = refused_files(used_tools)                      # the person said no to the new text: said with the answer, not asked for again
+    left_as_is, late = [p for p in late if _tail(p) in denied], [p for p in late if _tail(p) not in denied]
     if (made_up or elsewhere) and not again:                # asked about once; what then still stands is marked as remembered (from_memory_note)
         data["verdict"] = "revise"
         data["problems"] = [*(f"\"{x}\" stands on nothing you looked up" for x in made_up), *elsewhere, *(data.get("problems") or [])]
         data["fix"] = ("Look these up: read further in the page (start) or for these words (find), and correct what you wrote about them. Leave out what you "
                        "cannot find, and tell each finding under the page it stands on. ") + str(data.get("fix") or "Then give the whole answer again.")
+        if wrong_in:
+            data["fix"] = f"It also stands in what you saved: {', '.join(wrong_in)}. Look it up first, then save the corrected text there again (same path, overwrite: true). " + data["fix"]
+    if late:
+        data["verdict"] = "revise"
+        data["fix"] = "Save the corrected text at the same path now (overwrite: true): the file still has what you corrected in your answer. Then give the whole answer again."
     old = [f"\"{x}\" is from the previous run, not from what was looked up in this run" for x in outdated(answer, whole, used_tools)]
     if old:
         data["fix"] = "Put today's values from this run's tool results in place of the old ones. " + str(data.get("fix") or "Then give the whole answer again.")
     verdict = "revise" if (str(data.get("verdict")).lower() == "revise" or undone or old) else "pass"
-    problems = [*old, *(str(p)[:400] for p in (data.get("problems") or []) if str(p).strip())][:8]
+    kept = [f"The saved file {p} still has the text from before the correction" for p in late]
+    problems = [*old, *kept, *(str(p)[:400] for p in (data.get("problems") or []) if str(p).strip())][:8]
     problems += [f"Not done yet: {u}" for u in undone if not any(u[:40].lower() in p.lower() for p in problems)]
-    return {"verdict": verdict, "problems": problems[:10], "old_values": old, "from_memory": made_up, "elsewhere": elsewhere, "fix": str(data.get("fix") or "")[:800],
+    return {"verdict": verdict, "problems": problems[:10], "old_values": [*old, *kept], "wrong_in": wrong_in if not again else {}, "left_as_is": left_as_is, "from_memory": made_up, "elsewhere": elsewhere, "fix": str(data.get("fix") or "")[:800],
             "parts": [{k: str(p.get(k) or "")[:200] for k in ("part", "evidence", "status")} for p in parts]}
+
+
+def _tail(path: str) -> str:
+    return re.split(r"[\\/]", str(path))[-1].lower()
+
+
+def refused_files(used_tools: list[dict[str, Any]]) -> set[str]:
+    """Names of the files a person did not let the agent write."""
+    from agentoodle.tools.gateway import what_is_written
+
+    return {_tail(what_is_written(str(u["name"]), u.get("arguments") or {})[0]) for u in used_tools
+            if u.get("name") in {"document_write", "workspace_write"} and isinstance(u.get("result"), dict) and u["result"].get("blocked_by")}
 
 
 _DONE_CLAIM = re.compile(r"\b(I|we)\s+(have\s+)?(created|saved|wrote|written|deleted|moved|renamed|installed|sent|updated|modified)\b", re.I)
@@ -235,7 +263,8 @@ def from_memory_note(result: dict[str, Any] | None) -> str:
     """Names and addresses that stayed in the answer although nothing that was looked up shows them."""
     names, moved = (result or {}).get("from_memory") or [], (result or {}).get("elsewhere") or []
     return (("\n\n---\n*Not found in anything that was looked up, so from the model's memory: " + ", ".join(n if n.startswith("http") else f"`{n}`" for n in names) + ".*") if names else "") + (
-        "\n\n---\n*Credited to the wrong page: " + "; ".join(moved) + ".*" if moved else "")
+        "\n\n---\n*Credited to the wrong page: " + "; ".join(moved) + ".*" if moved else "") + (
+        "\n\n---\n*Still with the text from before the last correction (you did not allow the new one): " + ", ".join(kept) + ".*" if (kept := (result or {}).get("left_as_is")) else "")
 
 
 def feedback(result: dict[str, Any], attempt: int, limit: int) -> str:

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from agentoodle.apps.meaning import NeedsAnswer
 from agentoodle.chatcaps.boards import ask as ask_about_board, change_board
 from agentoodle.apps.service import app_creation_service
-from agentoodle.db import get_db
+from agentoodle.db import get_db, released
 from agentoodle.models import Agent, DataSource, GeneratedApp, AppLineage, ApprovalRequest, ChatAttachment, ChatMessage, ChatSession
 from agentoodle.planning.service import plan_submission_service
 from agentoodle.schemas import ChatRequest, ChatSessionUpdate
@@ -127,6 +127,10 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
     Plain questions are answered directly; tasks become jobs (agent workflows) or AI Boards.
     Every turn is stored so conversations can be reopened like chat threads.
     """
+    return await released(_chat(payload, db), db)
+
+
+async def _chat(payload: ChatRequest, db: Session) -> dict:
     prompt = said = payload.prompt.strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="Enter a request.")

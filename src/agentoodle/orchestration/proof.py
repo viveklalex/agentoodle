@@ -114,6 +114,42 @@ def unseen(text: str, request: str, used_tools: list[dict[str, Any]]) -> list[st
     return list(dict.fromkeys(gone))[:8]
 
 
+def saved_texts(used_tools: list[dict[str, Any]]) -> dict[str, tuple[int, str]]:
+    """Every text file this agent saved: its place -> (number of the call that wrote it last, what stands in it)."""
+    from agentoodle.tools.gateway import what_is_written
+
+    out: dict[str, tuple[int, str]] = {}
+    for n, u in enumerate(used_tools, 1):
+        r, args = u.get("result"), u.get("arguments")
+        if isinstance(r, dict) and r.get("ok") and isinstance(args, dict) and u.get("name") in {"document_write", "workspace_write"}:
+            path, text = what_is_written(str(u["name"]), args)
+            if re.search(r"\.(md|txt|html?)$", path, re.I):
+                out[str(r.get("path_on_computer") or path)] = (n, text)
+    return out
+
+
+def real_places(text: str, request: str, used_tools: list[dict[str, Any]]) -> str:
+    """The answer with the place where a file really is. A small model writes a folder from memory ("…/Agentoodle/outputs/report.md" for a file in
+    "…/Agentoodle"), and the person looks in vain, or finds an older file of that name. Only a full path with the name of exactly one file saved
+    by this agent is put right, and not when the person or a tool call that worked named that very place. Code only."""
+    saved: dict[str, set[str]] = {}
+    known = [request]
+    for u in used_tools:
+        r = u.get("result")
+        if isinstance(r, dict) and r.get("ok", True):
+            known.append(json.dumps(u.get("arguments") or {}, ensure_ascii=False))
+            if place := str(r.get("path_on_computer") or "").replace("\\", "/"):
+                saved.setdefault(place.rsplit("/", 1)[-1].lower(), set()).add(place)
+    named = " ".join(known).replace("\\\\", "/").replace("\\", "/").lower()
+
+    def put_right(m: re.Match) -> str:
+        said = m.group().replace("\\", "/")
+        places = saved.get(said.rsplit("/", 1)[-1].lower()) or set()
+        return m.group() if len(places) != 1 or said.lower() in named or said.lower() == next(iter(places)).lower() else next(iter(places))
+
+    return re.sub(r"(?<![\w/])(?:[A-Za-z]:[\\/]|/(?:home|Users|app)/)[^\n\"'`*<>|?]*?\.\w{1,5}\b", put_right, text) if saved else text
+
+
 def other_page(text: str, used_tools: list[dict[str, Any]]) -> list[str]:
     """Names in code marks that a part of the answer credits to one page while only another page that was read has them (seen live: a setting of
     version 18 told as new in 17, with the address of 17 beside it). A part is what stands under one heading. It names its page by the address, or, for
@@ -205,6 +241,7 @@ async def not_carried_out(client: Any, model: str | None, request: str, used_too
     which was to be sent is not proof that it was sent."""
     ask, asked = _asker(client, model), set(plain(request).split())
     found = await ask(_ACTS, f"REQUEST:\n{request[:4000]}", _ACTS_SHAPE, 900)
+    kind_of = {str(s.get("step"))[:200]: s.get("kind") for s in found.get("steps") or []}
     steps = [str(s["step"])[:200] for s in found.get("steps") or [] if s.get("wanted") == "do_it" and s.get("kind") in {"deliver", "change"}
              and (w := plain(s.get("step")).split()) and sum(x in asked for x in w) >= 0.6 * len(w)][:5]
     if not steps or not used_tools:
@@ -212,18 +249,28 @@ async def not_carried_out(client: Any, model: str | None, request: str, used_too
     # Labels to copy: numbers were counted from 0 or from 1 as it liked. Which call failed is known here and not asked.
     calls = {f"C{n}": f"{u.get('name')}({json.dumps(u.get('arguments') or {}, ensure_ascii=False, default=str)[:200]})" for n, u in enumerate(used_tools, 1)}
     ended_well = {c: not isinstance(r := u.get("result"), dict) or r.get("ok", True) for c, u in zip(calls, used_tools)}
-    shape = _shape(would_need=_TEXT, closest={"type": "string", "enum": [*calls]}, closest_does=_TEXT)
-    listed = "\n".join(f"{c}: {x}" for c, x in calls.items())
+    whole = lambda c: f"{(u := used_tools[int(c[1:]) - 1]).get('name')}({json.dumps(u.get('arguments') or {}, ensure_ascii=False, default=str)[:1200]})"  # noqa: E731
+    leaves: dict[str, Any] = {}
 
-    looks = await asyncio.gather(*[ask(_CALL, f"STEP: {x}\n\nCALLS:\n{listed[-12000:]}", shape, 200) for x in steps])
-    near = {x: c for x, look in zip(steps, looks) if ended_well.get(c := look.get("closest"))}
-    # What was found is right far more often than a "yes, that was it": so what the call was is asked without the step, and compared here.
-    whole = {c: f"{used_tools[int(c[1:]) - 1].get('name')}({json.dumps(used_tools[int(c[1:]) - 1].get('arguments') or {}, ensure_ascii=False, default=str)[:1200]})" for c in set(near.values())}
-    kinds = dict(zip(whole, await asyncio.gather(*[ask(_KIND, f"CALL: {x}", _KIND_SHAPE, 150) for x in whole.values()])))
-    near = {x: c for x, c in near.items() if kinds[c].get("leaves") != "find_out"}
+    async def look_for(some: list[str], among: list[str]) -> dict[str, str]:
+        listed = "\n".join(f"{c}: {calls[c]}" for c in among)
+        shape = _shape(would_need=_TEXT, closest={"type": "string", "enum": among}, closest_does=_TEXT)
+        looks = await asyncio.gather(*[ask(_CALL, f"STEP: {x}\n\nCALLS:\n{listed[-12000:]}", shape, 200) for x in some])
+        got = {x: c for x, look in zip(some, looks) if ended_well.get(c := look.get("closest"))}
+        # What was found is right far more often than a "yes, that was it": so what the call was is asked without the step, and compared here.
+        new = [c for c in dict.fromkeys(got.values()) if c not in leaves]
+        leaves.update(zip(new, [k.get("leaves") for k in await asyncio.gather(*[ask(_KIND, f"CALL: {whole(c)}", _KIND_SHAPE, 150) for c in new])]))
+        return got
+
+    first = await look_for(steps, [*calls])
+    near = {x: c for x, c in first.items() if leaves[c] != "find_out"}
+    # The note an agent makes about a file it saved is closest in words, and saves nothing: the saving stood right before it (seen live, 6 of 6
+    # times). So once more without the calls that left nothing; then only a call that leaves just what the step wants.
+    if (again := [x for x in first if x not in near]) and (rest := [c for c in calls if leaves.get(c) != "find_out"]):
+        near |= {x: c for x, c in (await look_for(again, rest)).items() if leaves[c] == kind_of[x]}
     for c in {c for c in near.values() if sum(c == other for other in near.values()) > 1}:      # one call named for several steps: which of them did it do?
         mine = {f"S{n}": x for n, x in enumerate((x for x in near if near[x] == c), 1)}
-        said = await ask(_WHICH, f"CALL: {whole[c]}\n\nSTEPS:\n" + "\n".join(f"{k}: {x}" for k, x in mine.items()),
+        said = await ask(_WHICH, f"CALL: {whole(c)}\n\nSTEPS:\n" + "\n".join(f"{k}: {x}" for k, x in mine.items()),
                          _shape(does=_TEXT, steps={"type": "array", "maxItems": 5, "items": {"type": "string", "enum": [*mine]}}), 150)
         if said.get("steps"):
             near = {x: d for x, d in near.items() if d != c or x in {mine[k] for k in said["steps"]}}

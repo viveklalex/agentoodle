@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.config import get_settings
-from agentoodle.db import SessionLocal
+from agentoodle.db import SessionLocal, released
 from agentoodle.communication.gateway import communication_gateway
 from agentoodle.llm.ollama import OllamaClient
 from agentoodle.memory.manager import memory_manager
@@ -87,12 +87,11 @@ class Orchestrator:
     @staticmethod
     def _check_cancel_requested(task_id: UUID, agent_id: UUID | None = None) -> None:
         with SessionLocal() as check_db:
-            status = check_db.scalar(select(Task.status).where(Task.id == task_id))
-            why = check_db.scalar(select(Task.error).where(Task.id == task_id))
+            status, why, trigger = check_db.execute(select(Task.status, Task.error, Task.trigger_json).where(Task.id == task_id)).first() or (None, None, None)
             agent_status = check_db.scalar(select(Agent.status).where(Agent.id == agent_id)) if agent_id else "active"
             from agentoodle.jobs.service import stopped_above
 
-            above = stopped_above(check_db, check_db.get(Task, task_id))
+            above = stopped_above(check_db, trigger)
         if status in {"cancel_requested", "cancelled"}:
             raise WorkflowCancelled(stop_reason(why))
         if above:
@@ -104,7 +103,7 @@ class Orchestrator:
         from agentoodle.orchestration import desktop_lease
 
         try:
-            return await self._execute_task(db, task)
+            return await released(self._execute_task(db, task), db)
         finally:
             desktop_lease.release(task.id)            # a finished job never keeps the desktop
 
@@ -347,7 +346,7 @@ class Orchestrator:
 
         with span("agent.run", **{"agentoodle.agent": agent.name, "agentoodle.role": agent.role,
                                   "agentoodle.task_id": str(task.id)}):
-            return await self._run_agent_inner(db, task, agent, user_input, previous_output, model_override, strict_output)
+            return await released(self._run_agent_inner(db, task, agent, user_input, previous_output, model_override, strict_output), db)
 
     async def _run_agent_inner(
         self,
@@ -486,6 +485,7 @@ class Orchestrator:
         every = max(1, int(self.settings.max_tool_rounds))
         most = max(every, int(getattr(self.settings, "max_tool_rounds_total", 0) or 0))
         seen_calls: set[tuple[str, str]] = set()
+        owed: dict[str, int] = {}       # files the critic found wrong: they are written again, not only the answer
         for attempt in range(0 if direct else critic_limit + 1):
             idle = 0                    # steps in a row that brought nothing new
             for step in range(1, most + 2):
@@ -724,7 +724,8 @@ class Orchestrator:
             from agentoodle.llm.roles import role_model
 
             verdict = await critic.review(self.ollama, user_input, answer, used_tools, model=role_model("critic", default=model),
-                                          had_tools=bool(tool_specs), again=attempt > 0, part=_own_part(user_input) if _hands_on(task, agent) else "")
+                                          had_tools=bool(tool_specs), again=attempt > 0, part=_own_part(user_input) if _hands_on(task, agent) else "", owed=owed)
+            owed |= verdict.get("wrong_in") or {}
             last_verdict = verdict
             add_execution_event(db, 'critic.' + verdict['verdict'],
                                 f"Critic: {verdict['verdict']}" + (f" — {'; '.join(verdict['problems'])[:400]}" if verdict['problems'] else ''),
@@ -766,6 +767,9 @@ class Orchestrator:
             raise InvalidOutput("The model returned no final text response")
         if not answer:
             answer = "The model did not return a final text response."
+        from agentoodle.orchestration.proof import real_places
+
+        answer = real_places(answer, f"{task.prompt}\n{user_input}" if solo else task.prompt, used_tools)
         answer = await self._review_output(db, task, agent, answer, hitl_cfg, cancel_check)
 
         auto_ltm = bool((task.plan_json or {}).get("auto_memory", True))

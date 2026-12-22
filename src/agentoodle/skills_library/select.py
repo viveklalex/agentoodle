@@ -20,7 +20,7 @@ def score(skill: dict, text: str, tools: set[str]) -> int:
     hits = 0
     for trig in skill.get("triggers") or []:
         t = trig.lower().strip()
-        if t and re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?:s|es)?(?![a-z0-9])", text):
+        if t and t in text and re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?:s|es)?(?![a-z0-9])", text):
             hits += 4 if " " in t else 3
             if t.replace(" ", "-") in str(skill.get("name") or ""):     # names the skill itself (notion → notion-desktop)
                 hits += 3

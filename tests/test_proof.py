@@ -49,6 +49,69 @@ def test_a_part_whose_place_is_not_in_the_report_is_left_out():
     assert asyncio.run(proof.left_out(invented, None, REQUEST, REPORT)) == [] and len(invented.calls) == 1
 
 
+def test_the_note_about_a_saved_file_does_not_hide_the_saving():
+    save = {"step": "save the file", "wanted": "do_it", "kind": "change"}
+
+    class Two(Reader):
+        """Names the note first; asked again without it, the call that saved."""
+        async def chat(self, messages, **kw):
+            said, props = messages[-1]["content"], (kw.get("response_format") or {}).get("properties", {})
+            if "closest" in props:
+                return {"content": json.dumps({"would_need": "", "closest": props["closest"]["enum"][-1], "closest_does": ""})}
+            if "leaves" in props:
+                return {"content": json.dumps({"does": "", "leaves": "find_out" if "note" in said or "read" in said else self.kind})}
+            return await super().chat(messages, **kw)
+
+    def check(calls, kind="change"):
+        reader = Two([], steps=[save])
+        reader.kind = kind
+        return asyncio.run(proof.not_carried_out(reader, None, GOAL, calls))
+
+    assert check([call("read"), call("files"), call("note")]) == []
+    assert check([call("read"), call("note")]) == ["save the file"]                              # a note alone saves nothing
+    assert check([call("mail"), call("note")], kind="deliver") == ["save the file"]              # asked again, only the right kind counts
+
+
+def test_a_wrong_name_in_the_saved_file_is_found_and_the_file_is_written_again(monkeypatch):
+    class Model:
+        async def chat(self, messages, **kw):
+            return {"content": json.dumps({"parts": [], "verdict": "pass", "problems": [], "fix": ""})}
+
+    async def nothing(*_a, **_k):
+        return []
+
+    for name in ("left_out", "not_carried_out", "contradicted"):
+        monkeypatch.setattr(proof, name, nothing)
+    write = lambda text, **r: {"name": "document_write", "arguments": {"title": "r", "markdown": text}, "result": {"ok": True, "path_on_computer": "C:/a/r.md", **r}}  # noqa: E731
+    review = lambda calls, **k: asyncio.run(critic.review(Model(), "what is new?", "It is `string.templatelib`, saved in C:/a/r.md.", calls, **k))  # noqa: E731
+    calls = [*PAGE, write("It is the `$strings` module.")]
+    first = review(calls)
+    assert first["verdict"] == "revise" and first["wrong_in"] == {"C:/a/r.md": 2} and "C:/a/r.md" in first["fix"] and "overwrite" in first["fix"]
+    second = review(calls, again=True, owed=first["wrong_in"])                                    # only the answer was put right
+    assert second["verdict"] == "revise" and "still has the text" in second["problems"][0] and "still has the text" in critic.unverified_note(second)
+    assert review([*calls, write("It is `string.templatelib`.")], again=True, owed=first["wrong_in"])["verdict"] == "pass"
+    no = write("It is `string.templatelib`.", ok=False, blocked_by="owner")
+    refused = review([*calls, no], again=True, owed=first["wrong_in"])
+    assert refused["verdict"] == "pass" and "C:/a/r.md" in critic.from_memory_note(refused)       # not asked again after a no
+    assert review([*PAGE, write("It is `string.templatelib`.")])["wrong_in"] == {}
+
+
+def test_the_web_tool_says_how_to_look_for_words_on_a_page():
+    from agentoodle.tools.gateway import tool_gateway
+
+    assert {"find", "start"} <= set(tool_gateway._schemas["web"]["function"]["parameters"]["properties"])
+
+
+def test_an_answer_names_the_place_where_the_file_really_is():
+    place = "C:/Users/a/Documents/Agentoodle/report.md"
+    used = [{"name": "document_write", "arguments": {"title": "report"}, "result": {"ok": True, "path_on_computer": place}}]
+    said = "Saved to: C:/Users/a/Documents/Agentoodle/outputs/report.md*\nAlso `C:\\Users\\a\\outputs\\report.md`, see C:/other/notes.md."
+    assert proof.real_places(said, "write a report", used) == f"Saved to: {place}*\nAlso `{place}`, see C:/other/notes.md."
+    assert proof.real_places(said, "compare it with C:/Users/a/Documents/Agentoodle/outputs/report.md", used).startswith("Saved to: C:/Users/a/Documents/Agentoodle/outputs/")
+    two = [*used, {"name": "document_write", "arguments": {}, "result": {"ok": True, "path_on_computer": "C:/x/report.md"}}]
+    assert proof.real_places(said, "", two) == said and proof.real_places(said, "", []) == said
+
+
 def test_the_whole_request_is_not_a_part_that_is_missing():
     request = "Read the release notes of version 17 and of version 18 and write a comparison with three changes each and the two addresses"
     assert asyncio.run(proof.left_out(Reader([part(request, "nowhere", "nothing")]), None, request, "a report")) == []

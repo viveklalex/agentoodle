@@ -197,9 +197,9 @@ def open_work_text(db, limit: int = 6) -> str:
     from agentoodle.models import AgentSchedule, Task
 
     try:
-        open_tasks = list(db.scalars(select(Task).where(Task.status.in_(("queued", "running", "awaiting_approval", "needs_configuration")))
+        open_tasks = list(db.execute(select(Task.status, Task.prompt).where(Task.status.in_(("queued", "running", "awaiting_approval", "needs_configuration")))
                                      .order_by(Task.created_at.desc()).limit(limit)))
-        schedules = list(db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True)).limit(limit)))
+        schedules = list(db.execute(select(AgentSchedule.name, AgentSchedule.cron_expression).where(AgentSchedule.enabled.is_(True)).limit(limit)))
     except Exception:  # noqa: BLE001
         return ""
     lines = [f"- job ({t.status.replace('_', ' ')}): {t.prompt[:120]}" for t in open_tasks]

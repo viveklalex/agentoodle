@@ -251,11 +251,14 @@ class ToolGateway:
                                 "in parallel (a real browser for pages that block plain fetching) and return numbered sources "
                                 "with excerpts to cite. 'news': choose this for anything current — news, latest or recent "
                                 "events, what happened today/this week, live scores, today's prices — it adds news feeds and "
-                                "sorts newest first. 'search': result links only. 'fetch': read one URL. 'crawl': read up to max_pages pages of "
+                                "sorts newest first. 'search': result links only. 'fetch': read one URL (a long page comes in parts: give find the "
+                                "words you look for and get the parts about them, or read on with start). 'crawl': read up to max_pages pages of "
                                 "one site. Answer only from what it returns and cite [n] sources."),
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["research", "news", "search", "fetch", "crawl"]},
                     "query": {"type": "string"}, "url": {"type": "string"},
+                    "find": {"type": "string", "description": "with fetch: words to look for in the whole page"},
+                    "start": {"type": "integer", "description": "with fetch: read on from here (next_start of the last call)"},
                     "max_items": {"type": "integer", "description": "how many sources (default 10, up to 25)"},
                     "site": {"type": "string", "description": "optional domain to restrict to"},
                     "max_pages": {"type": "integer"}}, "required": []}}},
@@ -998,7 +1001,7 @@ class ToolGateway:
                 return await rs.research(query, n, news=action == "news", site=args.get("site"))   # the model's choice
         if action == "search":
             return await web.web_search(query, max_results=min(max(n, 5), 20), site=args.get("site"))
-        if action == "fetch":
+        if action == "fetch" or url and action == "find":
             page = await web.web_fetch(url, int(args.get("max_chars") or 8000), start=int(args.get("start") or 0), find=str(args.get("find") or ""))
             if (not page.get("ok") or (len(str(page.get("text") or "")) < 400 and not page.get("page_chars"))) and url:
                 text = await rs.browser_text(url)

@@ -1,8 +1,9 @@
-from collections.abc import Generator
+from collections.abc import Coroutine, Generator
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.sql.elements import TextClause
 
 from agentoodle.config import get_settings
 
@@ -20,6 +21,56 @@ if _settings.database_url.startswith("sqlite"):
 
 engine = create_engine(_settings.database_url, **_engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session)
+
+
+@event.listens_for(Session, "after_flush")
+def _has_written(session, _context) -> None:
+    session.info["holds"] = True
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _has_changed_or_locked(state) -> None:
+    said = state.statement
+    if isinstance(said, TextClause):
+        words = said.text.lstrip().lower()
+        reads = words.startswith("select") and "lock" not in words and "for update" not in words
+    else:
+        reads = state.is_select and getattr(said, "_for_update_arg", None) is None
+    if not reads:
+        state.session.info["holds"] = True
+
+
+@event.listens_for(Session, "after_commit")
+@event.listens_for(Session, "after_rollback")
+def _is_done(session) -> None:
+    session.info.pop("holds", None)
+
+
+class released:
+    """`await released(work(db), db)`: whenever the work has to wait (for the model, a tool, a person), its database connection goes back to the
+    pool, unless something is unsaved or locked. A connection per waiting agent used up all 15 of them, and the next agent then stopped the whole
+    process: also the agents that would have given theirs back (measured: 30 agents at once stood still for good)."""
+
+    def __init__(self, work: Coroutine, db: Session) -> None:
+        self.work, self.db = work, db
+
+    def __await__(self):
+        steps, trouble = self.work.__await__(), None
+        while True:
+            try:
+                waits_for = steps.send(None) if trouble is None else steps.throw(trouble)
+            except StopIteration as done:
+                return done.value
+            trouble, db = None, self.db
+            if db.in_transaction() and not (db.info.get("holds") or db.new or db.dirty or db.deleted):
+                db.commit()                      # only reads: nothing is saved here, and what was loaded stays as it is
+            try:
+                yield waits_for
+            except GeneratorExit:
+                self.work.close()
+                raise
+            except BaseException as exc:  # noqa: BLE001 - handed on to the work itself (a stop, a timeout)
+                trouble = exc
 
 
 def _without_nul(value):
