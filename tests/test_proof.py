@@ -106,3 +106,41 @@ def test_one_call_named_for_two_steps_counts_for_the_one_it_did():
 def test_the_critic_sends_back_what_no_call_did():
     verdict = asyncio.run(critic.review(Reader([SERVICES, PORTS], steps=[SEND]), GOAL, REPORT, EVIDENCE))
     assert verdict["verdict"] == "revise" and "No tool call did this: Send the owner" in verdict["problems"][0] and "not done" in verdict["fix"]
+
+
+PAGE = [{"name": "web_fetch", "arguments": {"url": "https://docs.example/3.14.html"},
+         "result": {"ok": True, "text": "Template strings use t\"...\" and\nlive in string.templatelib", "links": [{"url": "https://docs.example/pep-750/"}]}}]
+
+
+def test_a_name_or_address_nothing_showed_is_found():
+    from agentoodle.orchestration.proof import unseen
+
+    good = "`string.templatelib` and `t\"...\"`, see https://docs.example/pep-750 and https://docs.example/3.14.html."
+    assert unseen(good, "what is new?", PAGE) == []
+    assert unseen("`$name` in `template`, see https://docs.example/made-up", "what is new?", PAGE) == ["https://docs.example/made-up", "`$name`"[1:-1]]
+    assert unseen("A `t` prefix (`string.templatelib`) that returns a ``t``", "", PAGE) == []           # one letter does not shift the marks
+    assert unseen("Use `pip` as you asked", "how does `pip` do it?", PAGE) == []
+    assert unseen("```\npip install x\n```", "", PAGE) == []                                    # an example the answer gives, no finding
+    assert unseen("`$name`", "", [{"name": "workspace_read", "arguments": {}, "result": {"ok": True}}]) == []    # nothing was looked up outside
+
+
+def test_a_name_from_memory_is_sent_back_once_and_then_marked(monkeypatch):
+    import asyncio
+    import json
+
+    from agentoodle.orchestration import critic, proof
+
+    class Model:
+        async def chat(self, *_a, **_k):
+            return {"content": json.dumps({"verdict": "pass", "problems": [], "fix": "", "parts": []})}
+
+    async def nothing(*_a, **_k):
+        return []
+
+    for name in ("left_out", "not_carried_out", "contradicted"):
+        monkeypatch.setattr(proof, name, nothing)
+    first = asyncio.run(critic.review(Model(), "what is new?", "It uses `$name`.", PAGE))
+    assert first["verdict"] == "revise" and "$name" in first["problems"][0]
+    second = asyncio.run(critic.review(Model(), "what is new?", "It uses `$name`.", PAGE, again=True))
+    assert second["verdict"] == "pass" and "`$name`" in critic.from_memory_note(second)
+    assert critic.from_memory_note(asyncio.run(critic.review(Model(), "what is new?", "It uses `string.templatelib`.", PAGE))) == ""

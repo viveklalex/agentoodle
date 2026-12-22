@@ -479,7 +479,30 @@ async def _allowed(client: httpx.AsyncClient, url: str) -> bool:
     return cached[1].can_fetch(BOT_UA, url) if cached[1] else True
 
 
-def _page(url: str, body: str, max_chars: int) -> dict[str, Any]:
+def _part(text: str, max_chars: int, start: int = 0, find: str = "") -> dict[str, Any]:
+    """The piece of a page that was asked for, and how to get the rest: a long page used to end where the first piece did, and what stood
+    further down was filled in from memory."""
+    words = [w for w in re.findall(r"[\w.]+", find.lower()) if len(w) > 2]
+    if words:
+        low, size = text.lower(), 1200
+        hits = [(sum(w in low[i:i + size] for w in words), -i) for i in range(0, max(1, len(low)), size // 2)]
+        best = sorted(-i for n, i in sorted(hits, reverse=True)[:max(1, max_chars // size)] if n)
+        spans: list[list[int]] = []
+        for i in best:
+            if spans and i <= spans[-1][1]:
+                spans[-1][1] = i + size
+            else:
+                spans.append([i, i + size])
+        if spans:
+            return {"text": "\n[...]\n".join(text[a:b] for a, b in spans), "truncated": True, "page_chars": len(text)}
+        return {"text": "", "note": f"None of these words is on the page: {find[:100]}", "truncated": True, "page_chars": len(text)}
+    start = max(0, start)
+    end = start + max_chars
+    return {"text": text[start:end], "truncated": len(text) > end,
+            **({"page_chars": len(text), "next_start": end, "note": "This is only a part of the page. Read on with start, or give find the words you look for."} if len(text) > end else {})}
+
+
+def _page(url: str, body: str, max_chars: int, start: int = 0, find: str = "") -> dict[str, Any]:
     title = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.S | re.I)
     main = re.search(r"<main[^>]*>(.*?)</main>", body, flags=re.S | re.I)
     articles = re.findall(r"<article[^>]*>(.*?)</article>", body, flags=re.S | re.I)
@@ -491,28 +514,27 @@ def _page(url: str, body: str, max_chars: int) -> dict[str, Any]:
         full = urljoin(url, htmllib.unescape(href))
         if full.startswith("http"):
             links.append({"url": full, "text": _text(label)[:80]})
-    return {"url": url, "title": _text(title.group(1)) if title else url, "text": text[:max_chars],
-            "truncated": len(text) > max_chars, "links": links}
+    return {"url": url, "title": _text(title.group(1)) if title else url, **_part(text, max_chars, start, find), "links": links}
 
 
-async def web_fetch(url: str, max_chars: int = 6000, reader: bool = False) -> dict[str, Any]:
+async def web_fetch(url: str, max_chars: int = 6000, reader: bool = False, start: int = 0, find: str = "") -> dict[str, Any]:
     if not re.match(r"^https?://", url or ""):
         return {"ok": False, "error": "url must start with http:// or https://"}
     max_chars = max(500, min(int(max_chars or 6000), 20000))
     cfg = load_config()
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, event_hooks={"request": [_outside_only(cfg)]}) as client:
-            return await _fetch(client, url, max_chars, reader, cfg)
+            return await _fetch(client, url, max_chars, reader, cfg, start, find)
     except Internal as exc:
         return {"ok": False, "error": str(exc), "url": url}
 
 
-async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int, reader: bool, cfg: dict[str, Any]) -> dict[str, Any]:
+async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int, reader: bool, cfg: dict[str, Any], start: int = 0, find: str = "") -> dict[str, Any]:
     if reader or cfg["enabled"].get("jina_reader"):
         try:
             r = await client.get(f"https://r.jina.ai/{url}")
             if r.status_code == 200:
-                return {"ok": True, "url": url, "via": "jina_reader", "text": r.text[:max_chars], "truncated": len(r.text) > max_chars}
+                return {"ok": True, "url": url, "via": "jina_reader", **_part(r.text, max_chars, start, find)}
         except httpx.HTTPError:
             pass
     if not await _allowed(client, url):
@@ -524,7 +546,7 @@ async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int, reader: bo
         return {"ok": False, "error": f"HTTP {r.status_code}", "url": url}
     if "json" in r.headers.get("content-type", ""):
         return {"ok": True, "url": str(r.url), "json": r.text[:max_chars]}
-    page = _page(str(r.url), r.text, max_chars)
+    page = _page(str(r.url), r.text, max_chars, start, find)
     page["links"] = page["links"][:40]
     return {"ok": True, **page}
 

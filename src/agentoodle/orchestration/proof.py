@@ -7,6 +7,7 @@ this line), one thing at a time, and code draws the conclusion.
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import re
 from typing import Any
@@ -89,6 +90,27 @@ async def left_out(client: Any, model: str | None, request: str, report: str) ->
         no = {x.get("n") for x in pairs.get("pairs") or [] if x.get("answers") == "no"}
         doubtful = [d for n, d in enumerate(doubtful, 1) if n in no]
     return doubtful
+
+
+def unseen(text: str, request: str, used_tools: list[dict[str, Any]]) -> list[str]:
+    """Web addresses and names in code marks that nothing showed, in an answer made from looking things up outside: they were filled in from
+    what the model remembers, or made up. Code only."""
+    from agentoodle.taint import is_untrusted_source
+
+    ok = [u for u in used_tools if not isinstance(u.get("result"), dict) or u["result"].get("ok", True)]
+    if not any(is_untrusted_source(str(u.get("name")), u.get("arguments") if isinstance(u.get("arguments"), dict) else None) for u in ok):
+        return []
+
+    def flat(x: Any) -> str:
+        return re.sub(r"[\s\\\"'“”‘’]+", " ", html.unescape(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, default=str)).replace("\\n", " ").lower())
+
+    shown = flat(request) + " " + " ".join(flat(u.get("arguments")) + " " + flat(u.get("result")) for u in ok)
+    prose = re.sub(r"```.*?```", " ", text, flags=re.S)
+    links = [u.rstrip(".,;:/*_") for u in re.findall(r"https?://[^\s\"'<>\)\]|`]+", text)]
+    names = [n for n in re.findall(r"`+([^`\n]+)`+", prose) if 1 < len(n) <= 80 and not n.startswith("http")]
+    gone = [u for u in links if re.sub(r"^https?://(www\.)?", "", u.lower()) not in shown]
+    gone += [n for n in names if not re.search(rf"(?<!\w){re.escape(flat(n).strip())}(?!\w)", shown)]
+    return list(dict.fromkeys(gone))[:8]
 
 
 def outdated(text: str, request: str, used_tools: list[dict[str, Any]]) -> list[str]:

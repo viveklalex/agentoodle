@@ -83,3 +83,16 @@ def test_the_open_index_is_read_and_a_long_search_without_results_says_how_to_as
     _engines(monkeypatch)
     assert "Fewer words were tried" in asyncio.run(web.web_search("platform workflow orchestration competitor Dify"))["try_instead"]
     assert "try_instead" not in asyncio.run(web.web_search("Dify"))
+
+
+def test_a_long_page_can_be_read_to_the_end_and_searched():
+    from agentoodle.web import service
+
+    body = "<title>T</title><main>" + "intro words " * 900 + "Template strings use t-quotes. " + "outro words " * 900 + "</main>"
+    first = service._page("https://a.test/", body, 6000)
+    assert first["truncated"] and first["next_start"] == 6000 and "Template" not in first["text"]
+    assert service._page("https://a.test/", body, 6000, start=first["next_start"])["text"] == service._page("https://a.test/", body, 12000)["text"][6000:]
+    found = service._page("https://a.test/", body, 2400, find="template strings")
+    assert "Template strings use t-quotes" in found["text"] and len(found["text"]) < 4000
+    assert "None of these words" in service._page("https://a.test/", body, 2400, find="zebra")["note"]
+    assert "next_start" not in service._page("https://a.test/", "<main>short</main>", 6000)

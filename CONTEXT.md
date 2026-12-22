@@ -679,6 +679,10 @@ Looked at as an attacker would, and measured on the real record of this computer
 - **Lessons** were drawn from every failed job: 19 of 34 had been stopped by the owner, the overseer, a restart or an unreachable model server, and "the owner refused" became "check the
   permission and try again". Such a job teaches nothing and counts for nothing now (`learning.taught_nothing`). A kept lesson was kept for ever; it is withdrawn when it goes with more
   failures than successes. 8 of the 14 stored lessons came from such jobs; 7 were withdrawn (text kept under `gate.rejected`), one had helped 8 of 8 jobs and stays.
+- **Answers from looking things up** (seen live: "template strings use `$name`", which stood on no page, and the reviewer passed it). `web_fetch`/`web` always gave the start of a long page only,
+  and an agent could not read on; now `start` reads on, `find` gives the parts about some words, and the result says that it is a part. `proof.unseen` (code only) finds web addresses and names
+  in code marks that nothing showed: sent back once, and what still stands is marked "from the model's memory" under the answer. The same question asked again: the agent read on by itself
+  and all three changes were right.
 - Already right when looked at: the same message is not sent twice and messages per job are limited; the request stays at the top of a long conversation when it is shortened.
 
 ### 14.12 Open

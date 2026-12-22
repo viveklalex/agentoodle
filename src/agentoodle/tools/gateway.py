@@ -345,8 +345,8 @@ class ToolGateway:
                 "description": "Install a capability from the catalog (id from capability_search) and wait until it is verified. The person approves every install. Python libraries go into the Python sandbox; apps go onto the computer.",
                 "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}},
             "web_fetch": {"type": "function", "function": {
-                "name": "web_fetch", "description": "Download one web page and return its readable text, title and links (respects robots.txt).",
-                "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "max_chars": {"type": "integer"}}, "required": ["url"]}}},
+                "name": "web_fetch", "description": "Download one web page and return its readable text, title and links (respects robots.txt). A long page comes in parts: read on with start, or give find.",
+                "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "max_chars": {"type": "integer"}, "start": {"type": "integer", "description": "read on from here (next_start of the last call)"}, "find": {"type": "string", "description": "words you look for: the parts of the page about them"}}, "required": ["url"]}}},
             "web_crawl": {"type": "function", "function": {
                 "name": "web_crawl", "description": "Crawl a website from a start URL (same domain, polite, robots.txt) and return the text of up to max_pages pages.",
                 "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "max_pages": {"type": "integer"},
@@ -999,8 +999,8 @@ class ToolGateway:
         if action == "search":
             return await web.web_search(query, max_results=min(max(n, 5), 20), site=args.get("site"))
         if action == "fetch":
-            page = await web.web_fetch(url, int(args.get("max_chars") or 8000))
-            if (not page.get("ok") or len(str(page.get("text") or "")) < 400) and url:
+            page = await web.web_fetch(url, int(args.get("max_chars") or 8000), start=int(args.get("start") or 0), find=str(args.get("find") or ""))
+            if (not page.get("ok") or (len(str(page.get("text") or "")) < 400 and not page.get("page_chars"))) and url:
                 text = await rs.browser_text(url)
                 if text:
                     return {"ok": True, "url": url, "via": "browser", "text": text[:8000]}
@@ -1175,7 +1175,7 @@ class ToolGateway:
     async def _web_fetch(self, args: dict[str, Any]) -> dict[str, Any]:
         from agentoodle.web import service as web
 
-        return await web.web_fetch(str(args.get("url") or ""), int(args.get("max_chars") or 6000))
+        return await web.web_fetch(str(args.get("url") or ""), int(args.get("max_chars") or 6000), start=int(args.get("start") or 0), find=str(args.get("find") or ""))
 
     async def _web_crawl(self, args: dict[str, Any]) -> dict[str, Any]:
         from agentoodle.web import service as web

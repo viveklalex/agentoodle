@@ -712,7 +712,7 @@ class Orchestrator:
             from agentoodle.llm.roles import role_model
 
             verdict = await critic.review(self.ollama, user_input, answer, used_tools, model=role_model("critic", default=model),
-                                          had_tools=bool(tool_specs))
+                                          had_tools=bool(tool_specs), again=attempt > 0)
             last_verdict = verdict
             add_execution_event(db, 'critic.' + verdict['verdict'],
                                 f"Critic: {verdict['verdict']}" + (f" — {'; '.join(verdict['problems'])[:400]}" if verdict['problems'] else ''),
@@ -731,6 +731,8 @@ class Orchestrator:
             answer = ''
         answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S).strip()
         unverified: list[str] = []
+        if answer:
+            answer += critic.from_memory_note(last_verdict)
         if answer and last_verdict and last_verdict.get("verdict") in {"revise", "unchecked"}:
             # Retries ran out (or the check itself broke): say what is unproven, never hide it. A planned step with
             # attempts left is re-planned by the execution manager on this signal.
