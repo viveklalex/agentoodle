@@ -176,3 +176,14 @@ def test_kernel_step_runs_without_a_model(tmp_path: Path, monkeypatch):
         st = kernel.status(db)
         assert st["watched"] == [str(tmp_path)] and st["memory"]
         assert db.scalars(select(Suggestion)).first() is not None         # the broken file became a suggestion
+
+
+def test_a_folder_inside_another_watched_folder_does_not_break_the_scan(tmp_path: Path):
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    (inner / "a.py").write_text("x = 1\n", encoding="utf-8")
+    with SessionLocal() as db:
+        perception.scan(db, str(tmp_path))
+        db.commit()
+        perception.scan(db, str(inner))      # same file seen through the second root
+        db.commit()

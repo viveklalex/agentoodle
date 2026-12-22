@@ -31,8 +31,15 @@ def cosine(a: list[float] | None, b: list[float] | None) -> float:
 
 @lru_cache
 def embedding_model() -> str | None:
-    """No hard-coded model: OVERSEER_EMBED_MODEL if set, else the first embedding model installed in Ollama."""
+    """No hard-coded model: the Model registry's embedding role, else OVERSEER_EMBED_MODEL, else the first embedding
+    model installed in Ollama."""
     import httpx
+    from agentoodle.llm import registry
+    chosen = registry.role_target("embedding")
+    if chosen is not None:
+        return chosen.model
+    if not registry.local_default_allowed():
+        return None
     configured = os.environ.get("OVERSEER_EMBED_MODEL")
     if configured:
         return configured
@@ -52,6 +59,10 @@ def _ollama() -> str:
 
 def embed(text: str) -> list[float] | None:
     import httpx
+    from agentoodle.llm import embeddings, registry
+    if registry.role_target("embedding") is not None:          # the Model registry's embedding model
+        vecs = embeddings.embed_many([text[:4000]]) if text.strip() else None
+        return vecs[0] if vecs else None
     model = embedding_model()
     if not model or not text.strip():
         return None

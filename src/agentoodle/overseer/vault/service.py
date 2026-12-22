@@ -90,6 +90,12 @@ def _embed(text: str) -> list[float] | None:
     import os
 
     import httpx
+    from agentoodle.llm import embeddings, registry
+    if registry.role_target("embedding") is not None:          # the Model registry's embedding model
+        vecs = embeddings.embed_many([text]) if text.strip() else None
+        return vecs[0] if vecs else None
+    if not registry.local_default_allowed():
+        return None
     url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
     model = os.environ.get("OVERSEER_EMBED_MODEL", "nomic-embed-text")
     try:

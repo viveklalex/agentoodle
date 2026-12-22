@@ -18,7 +18,11 @@ if (-not $Model) { $Model = "qwen2.5:3b" }
 # LLM_BACKEND=ollama. (Image reading still uses an Ollama vision model when one is available.)
 $Backend = (Get-EnvValue "LLM_BACKEND"); if (-not $Backend) { $Backend = "llamacpp" }
 $env:LLM_BACKEND = $Backend
-if ($Backend -eq "llamacpp") {
+# LOCAL_CHAT_SERVER=off in .env: chat models run at a provider chosen in the Model registry, so the big local model is
+# not loaded; only the small embedding server starts (EMBED_MODEL_PATH).
+$LocalChat = (Get-EnvValue "LOCAL_CHAT_SERVER") -ne "off"
+if (Get-EnvValue "EMBED_MODEL_PATH") { & (Join-Path $PSScriptRoot "embed-server.ps1") }
+if ($Backend -eq "llamacpp" -and $LocalChat) {
     $up = $false
     try { $up = (Invoke-RestMethod -Uri "http://127.0.0.1:18081/status" -TimeoutSec 3).upstream_ok } catch {}
     if (-not $up) {

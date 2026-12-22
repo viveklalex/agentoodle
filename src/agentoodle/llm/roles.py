@@ -38,6 +38,9 @@ def _installed() -> set[str] | None:
 def _usable(name: str | None) -> bool:
     if not name:
         return False
+    from agentoodle.llm import registry
+    if registry.target_for(name) is not None:     # chosen in the Model registry: its provider serves it
+        return True
     names = _installed()
     if names is None:                     # cannot check: trust the configuration
         return True
@@ -45,6 +48,8 @@ def _usable(name: str | None) -> bool:
 
 
 def role_model(role: str, default: str | None = None) -> str:
+    from agentoodle.llm import registry
+    registry.load()
     settings = get_settings()
     base = default or settings.ollama_model
     if role == "decision":
@@ -52,6 +57,9 @@ def role_model(role: str, default: str | None = None) -> str:
         wanted = configured_decision_model()
     elif role == "plan":
         wanted = settings.plan_model or ""
+    elif role == "coding":
+        chosen = registry.role_target("coding")
+        wanted = chosen.model if chosen is not None else ""
     elif role == "critic":
         wanted = settings.critic_model or settings.decision_model or ""
     else:

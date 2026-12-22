@@ -25,14 +25,20 @@ def wants_llamacpp(settings, payload: dict[str, Any]) -> bool:
     return not any(m.get("images") for m in payload.get("messages") or [])
 
 
-def to_openai(payload: dict[str, Any]) -> dict[str, Any]:
+def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
+    """target: a registry Target (any OpenAI-compatible provider); None = the local llama.cpp gateway."""
     options = payload.get("options") or {}
     messages = []
     from agentoodle.config import get_settings
     from agentoodle.llm.context import fit
-    ctx = int(getattr(get_settings(), "llamacpp_ctx_tokens", 0) or 8192)
+    ctx = int((target.ctx if target else 0) or (32768 if target and target.provider != "llamacpp" else 0)
+              or getattr(get_settings(), "llamacpp_ctx_tokens", 0) or 8192)
     for m in fit(list(payload.get("messages") or []), ctx, reserve_tokens=int(options.get("num_predict") or 1024) + (int(ctx * 0.35) if payload.get("tools") else 0)):
         item: dict[str, Any] = {"role": m.get("role", "user"), "content": m.get("content") or ""}
+        if m.get("images"):              # Ollama-style base64 images -> OpenAI content parts
+            item["content"] = [{"type": "text", "text": m.get("content") or ""}] + [
+                {"type": "image_url", "image_url": {"url": img if str(img).startswith("data:") else f"data:image/png;base64,{img}"}}
+                for img in m["images"]]
         if m.get("tool_calls"):
             item["tool_calls"] = [{
                 "id": c.get("id") or f"call_{i}", "type": "function",
@@ -49,7 +55,10 @@ def to_openai(payload: dict[str, Any]) -> dict[str, Any]:
         "max_tokens": options.get("num_predict"),
         "stream": bool(payload.get("stream")),
     }
-    for key in ("repeat_penalty", "seed"):
+    remote = target is not None and target.provider != "llamacpp"
+    if remote and payload.get("think") and body["max_tokens"]:
+        body["max_tokens"] += 4096           # reasoning counts against the budget: leave the answer its own room
+    for key in ("seed",) if remote else ("repeat_penalty", "seed"):      # repeat_penalty exists only in llama.cpp
         if key in options:
             body[key] = options[key]
     if payload.get("tools"):
@@ -64,6 +73,8 @@ def to_openai(payload: dict[str, Any]) -> dict[str, Any]:
     body["chat_template_kwargs"] = {"enable_thinking": bool(payload.get("think"))}
     if body["stream"]:
         body["stream_options"] = {"include_usage": True}
+    if target and target.extra:
+        body.update(target.extra)        # provider-specific fields, set on the model in the registry
     return body
 
 
@@ -108,20 +119,31 @@ def headers() -> dict[str, str]:
     return h
 
 
-async def request(client: httpx.AsyncClient, base_url: str, payload: dict[str, Any], on_text=None) -> dict[str, Any]:
+def _schema_in_prompt(body: dict[str, Any]) -> dict[str, Any]:
+    """For a provider that rejects response_format: ask for the JSON in words instead (same answer shape)."""
+    fmt = body.pop("response_format", None) or {}
+    schema = (fmt.get("json_schema") or {}).get("schema")
+    rule = "Reply with only one JSON object" + (f" matching this JSON schema: {json.dumps(schema)[:6000]}" if schema else "") + ". No other text."
+    return {**body, "messages": [*body["messages"], {"role": "system", "content": rule}]}
+
+
+async def request(client: httpx.AsyncClient, base_url: str, payload: dict[str, Any], on_text=None, target=None) -> dict[str, Any]:
     """One chat call. Raises httpx errors (ConnectError, HTTPStatusError, TimeoutException) like the Ollama path,
-    so the caller's retry rules apply unchanged. HTTP 429 means the gateway queue is full."""
-    url = base_url.rstrip("/") + "/v1/chat/completions"
+    so the caller's retry rules apply unchanged. HTTP 429 means the gateway queue (or a provider's rate limit) is full."""
+    url = target.url("chat/completions") if target else base_url.rstrip("/") + "/v1/chat/completions"
+    hdrs = target.headers() if target else headers()
     streaming = on_text is not None and not payload.get("tools")
-    body = to_openai({**payload, "stream": streaming})
+    body = to_openai({**payload, "stream": streaming}, target)
     if not streaming:
-        response = await client.post(url, json=body, headers=headers())
+        response = await client.post(url, json=body, headers=hdrs)
+        if response.status_code in (400, 422) and "response_format" in body and target is not None:
+            response = await client.post(url, json=_schema_in_prompt(body), headers=hdrs)
         response.raise_for_status()
         return from_openai(response.json(), payload.get("model"))
     content: list[str] = []
     calls: list[dict[str, Any]] = []
     finish, usage, model = None, {}, payload.get("model")
-    async with client.stream("POST", url, json=body, headers=headers()) as response:
+    async with client.stream("POST", url, json=body, headers=hdrs) as response:
         if response.status_code >= 400:
             await response.aread()
             response.raise_for_status()
@@ -151,8 +173,9 @@ async def request(client: httpx.AsyncClient, base_url: str, payload: dict[str, A
                                      "finish_reason": finish}], "usage": usage, "model": model}, model)
 
 
-async def list_models(base_url: str) -> list[dict[str, Any]]:
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.get(base_url.rstrip("/") + "/v1/models", headers=headers())
+async def list_models(base_url: str, target=None) -> list[dict[str, Any]]:
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.get(target.url("models") if target else base_url.rstrip("/") + "/v1/models",
+                                    headers=target.headers() if target else headers())
         response.raise_for_status()
         return [{"name": m.get("id")} for m in response.json().get("data") or []]

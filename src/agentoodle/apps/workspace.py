@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.llm.roles import role_model
 from agentoodle.llm.ollama import OllamaClient
 from agentoodle.models import DataSource, WorkspaceDataset, WorkspaceRecord
 
@@ -104,7 +105,7 @@ class WorkspaceManager:
         )
         try:
             result = await self.ollama.chat(
-                [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                model=role_model("coding"), messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                 temperature=0.1, response_format="json",
             )
             raw = (result.get("content") or "").strip()

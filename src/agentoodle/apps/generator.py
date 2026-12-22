@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from agentoodle.apps.connectors import DataConnectorManager, DataSourceError
+from agentoodle.llm.roles import role_model
 from agentoodle.llm.ollama import OllamaClient
 from agentoodle.models import DataSource, GeneratedApp
 
@@ -231,7 +232,7 @@ class AppGenerator:
                                          "sql": "SELECT SUM(amount) AS value FROM orders", "value_field": "value"}]}}
         try:
             response = await self.ollama.chat(
-                [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}],
+                model=role_model("coding"), messages=[{"role": "system", "content": system}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}],
                 temperature=0.1, response_format="json",
             )
             spec = self._keep_valid_widgets(self._parse_json(response.get("content") or ""), sources)
@@ -259,7 +260,7 @@ class AppGenerator:
         source_context = [{"id": str(source.id), "name": source.name, "kind": source.kind, "schema": source.schema_json or {}}
                          for source in sources]
         response = await self.ollama.chat(
-            [
+            model=role_model("coding"), messages=[
                 {"role": "system", "content": "Modify the supplied AI Board JSON specification based on the user's change request. Preserve valid existing widgets unless asked to change them. Use only supplied source IDs and schema fields. SQL must be one read-only SELECT. Workspace and json_file sources use query operations list/count/sum/avg/min/max/group_by; filesystem sources use list_files/count_files/group_by. Return JSON only with title, description, refresh_seconds, widgets."},
                 {"role": "user", "content": json.dumps({"change_request": prompt, "current_spec": app.app_spec,
                                                             "available_sources": source_context}, ensure_ascii=False)},

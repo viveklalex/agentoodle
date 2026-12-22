@@ -257,12 +257,24 @@ SCREEN = ("Describe in ONE short sentence what kind of work is on this screen: t
 
 
 def describe_screen(image_b64: str) -> str:
-    model = os.environ.get("OVERSEER_VISION_MODEL", "qwen2.5vl:3b")
-    base = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
-    r = httpx.post(f"{base}/api/chat", json={"model": model, "stream": False, "messages": [
-        {"role": "user", "content": SCREEN, "images": [image_b64]}], "options": {"temperature": 0.1, "num_predict": 60}}, timeout=180)
-    r.raise_for_status()
-    text = str(((r.json() or {}).get("message") or {}).get("content") or "").strip().split("\n")[0][:200]
+    from agentoodle.llm import llamacpp, registry
+    target = registry.role_target("vision")
+    if target is None and not registry.local_default_allowed():
+        raise RuntimeError("No vision model is chosen in the Model registry")
+    payload = {"messages": [{"role": "user", "content": SCREEN, "images": [image_b64]}], "stream": False,
+               "options": {"temperature": 0.1, "num_predict": 60}}
+    if target is not None and target.adapter == "openai":       # the Model registry's vision model
+        registry.take_sync(target)
+        r = httpx.post(target.url("chat/completions"), headers=target.headers(), timeout=180,
+                       json=llamacpp.to_openai({**payload, "model": target.model}, target))
+        r.raise_for_status()
+        text = str(llamacpp.from_openai(r.json(), target.model)["message"]["content"]).strip().split("\n")[0][:200]
+    else:
+        model = target.model if target is not None else os.environ.get("OVERSEER_VISION_MODEL", "qwen2.5vl:3b")
+        base = (target.base_url if target is not None else os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")).rstrip("/")
+        r = httpx.post(f"{base}/api/chat", json={**payload, "model": model}, timeout=180)
+        r.raise_for_status()
+        text = str(((r.json() or {}).get("message") or {}).get("content") or "").strip().split("\n")[0][:200]
     # last line of defence: drop anything that looks like an address, number or handle
     return re.sub(r"\S+@\S+|\b\d[\d ,.:/-]{3,}\b|@\w+", "…", text)
 

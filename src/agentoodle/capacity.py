@@ -23,6 +23,13 @@ def _inference() -> dict[str, Any]:
     from agentoodle.config import get_settings
 
     s = get_settings()
+    from agentoodle.llm import registry
+    main = registry.target_for(s.ollama_model)
+    if main is not None and main.provider not in ("llamacpp", "ollama"):
+        # A remote provider: its per-minute budget is the limit (an agent step makes a call every few seconds).
+        p = registry.provider(main.provider) or {}
+        active = int(p.get("max_parallel") or (max(2, main.rpm // 8) if main.rpm else 8))
+        return {"max_active": active, "max_waiting": active * 2, "waiting": 0, "provider": main.provider}
     if (s.llm_backend or "").lower() != "llamacpp":
         return {}
     try:

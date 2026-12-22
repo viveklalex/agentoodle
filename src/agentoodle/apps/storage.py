@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.apps.connectors import DataConnectorManager, DataSourceError, _decrypt, _encrypt
 from agentoodle.config import get_settings
+from agentoodle.llm.roles import role_model
 from agentoodle.llm.ollama import OllamaClient
 from agentoodle.models import AppLineage, DataSource, GeneratedApp
 
@@ -84,7 +85,7 @@ class StoragePlanner:
         strong_files = any(re.search(pattern, prompt.casefold()) for pattern in self.FILE_PATTERNS)
         try:
             response = await self.ollama.chat(
-                [
+                model=role_model("coding"), messages=[
                     {"role": "system", "content": (
                         "You are a storage planner for a local-first app generator. Choose exactly one backend: "
                         "managed_mysql for durable structured apps with records that agents/users add or update; "

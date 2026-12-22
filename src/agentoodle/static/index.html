@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/style.css?v=54">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/static/overseer.css?v=8">
-  <link rel="stylesheet" href="/static/theme.css?v=8">
+  <link rel="stylesheet" href="/static/theme.css?v=9">
   <script src="/static/ambient.js?v=3"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
   <link rel="stylesheet" href="/static/premium.css?v=8">
@@ -217,13 +217,35 @@
             <div id="healthRows" class="health-list"><div class="health-row"><span>PostgreSQL</span><b class="health-value good">Checking</b><div class="health-track"><i style="width:100%"></i></div></div></div>
             <div class="health-foot"><span>Queue depth</span><strong id="queueDepth">—</strong></div>
           </article>
-          <article class="card" id="modelsCard">
-            <header class="card-head"><div><h3>Models</h3><p>The main model plans and runs agents. The decision model makes fast routing decisions (answer, job, board) with a recorded reason.</p></div></header>
-            <div class="form-grid">
-              <label class="field">Main model (OLLAMA_MODEL in .env)<input id="mainModel" disabled></label>
-              <label class="field">Decision model<select id="decisionModel"></select></label>
-            </div>
-            <div class="row-end"><p id="decisionMsg" class="form-message"></p><button id="saveDecisionModel" class="button primary small" type="button">Save</button></div>
+          <article class="card wide" id="modelsCard">
+            <header class="card-head"><div><h3>Model registry</h3><p>Add any provider and any model, then choose which model does each job. Switching takes effect within seconds, without restarts. API keys stay in .env: a provider only names the variable that holds its key.</p></div><span class="pill" id="regMain">—</span></header>
+            <h4 class="reg-h">Roles</h4>
+            <div class="table-wrap"><table class="data-table reg-table"><thead><tr><th>Role</th><th>What it does</th><th>Model</th><th></th></tr></thead><tbody id="regRoles"><tr><td colspan="4" class="empty-note">Loading…</td></tr></tbody></table></div>
+            <h4 class="reg-h">Providers</h4>
+            <div class="table-wrap"><table class="data-table reg-table"><thead><tr><th>Provider</th><th>Adapter</th><th>Base URL</th><th>API key</th><th>Requests / min</th><th>Status</th><th></th></tr></thead><tbody id="regProviders"></tbody></table></div>
+            <details class="reg-add"><summary>Add or change a provider</summary>
+              <div class="form-grid">
+                <label class="field">Name<input id="regPid" placeholder="nvidia"></label>
+                <label class="field">Adapter<select id="regAdapter"><option value="openai">OpenAI-compatible (NVIDIA, llama.cpp, vLLM, cloud APIs)</option><option value="ollama">Ollama</option></select></label>
+                <label class="field">Base URL<input id="regBase" placeholder="https://integrate.api.nvidia.com/v1"></label>
+                <label class="field">API key variable in .env<input id="regKeyEnv" placeholder="NVIDIA_API_KEY"></label>
+                <label class="field">Requests per minute (0 = no limit)<input id="regRpm" type="number" min="0" value="0"></label>
+                <label class="field">Parallel agent steps (0 = automatic)<input id="regPar" type="number" min="0" value="0"></label>
+              </div>
+              <div class="row-end"><p id="regProvMsg" class="form-message"></p><button id="regSaveProv" class="button primary small" type="button">Save provider</button></div>
+            </details>
+            <h4 class="reg-h">Models</h4>
+            <div class="table-wrap"><table class="data-table reg-table"><thead><tr><th>Model</th><th>Provider</th><th>Can do</th><th>Context</th><th></th></tr></thead><tbody id="regModels"></tbody></table></div>
+            <details class="reg-add"><summary>Add a model</summary>
+              <div class="form-grid">
+                <label class="field">Provider<select id="regMProv"></select></label>
+                <label class="field">Model id<input id="regMName" list="regMList" placeholder="pick from the provider's list or type"><datalist id="regMList"></datalist></label>
+                <label class="field">Context tokens (0 = default)<input id="regMCtx" type="number" min="0" value="0"></label>
+                <label class="field">Extra request fields (JSON, optional)<input id="regMExtra" placeholder='{"reasoning_budget": 4096}'></label>
+              </div>
+              <div id="regMKinds" class="reg-kinds"></div>
+              <div class="row-end"><p id="regModelMsg" class="form-message"></p><button id="regLoadList" class="button ghost small" type="button">Load provider's models</button><button id="regSaveModel" class="button primary small" type="button">Add model</button></div>
+            </details>
             <div class="decision-test"><input id="decisionTestPrompt" placeholder="Try a request, e.g. “Every morning collect AI news and save it”"><button id="decisionTestBtn" class="button ghost small" type="button">Test decision</button></div>
             <div id="decisionTestOut" class="decision-out"></div>
             <div id="systemMetrics" class="sys-metrics"></div>
@@ -474,7 +496,7 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=15"></script>
+  <script src="/static/app.js?v=16"></script>
   <script src="/static/chat.js?v=11"></script>
   <script src="/static/viz.js?v=4"></script>
   <script src="/static/knowledge.js?v=4"></script>
@@ -482,12 +504,13 @@
   <script src="/static/memory.js?v=3"></script>
   <script src="/static/plugins.js?v=14"></script>
   <script src="/static/capabilities.js?v=1"></script>
+  <script src="/static/models.js?v=1"></script>
   <script src="/static/websearch.js?v=1"></script>
   <script src="/static/access.js?v=1"></script>
   <script src="/static/dashboard.js?v=3"></script>
   <script src="/static/jobs.js?v=2"></script>
   <script src="/static/approvals.js?v=6"></script>
-  <script src="/static/settings.js?v=92"></script>
+  <script src="/static/settings.js?v=93"></script>
   <script src="/static/executions.js?v=3"></script>
   <script src="/static/integrations.js?v=9"></script>
   <script src="/static/deliveries.js?v=3x"></script>

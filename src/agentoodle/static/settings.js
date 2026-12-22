@@ -1,18 +1,7 @@
-// Overview → Models card (decision model) and live system metrics (psutil, tracing).
+// Overview → decision test and live system metrics (the Model registry is models.js) (psutil, tracing).
 (() => {
   const byId = id => document.getElementById(id);
   const esc = v => escapeHtml(v);
-  async function loadModels() {
-    try {
-      const m = await api('/api/v1/settings/models');
-      byId('mainModel').value = m.main_model;
-      const names = m.installed.map(x => x.name);
-      byId('decisionModel').innerHTML = `<option value="">Same as main model (${esc(m.main_model)})</option>` +
-        m.installed.map(x => `<option value="${esc(x.name)}" ${x.name === m.decision_model && m.decision_model_source !== 'main_model' ? 'selected' : ''}>${esc(x.name)}${x.parameters ? ` · ${esc(x.parameters)}` : ''} · ${x.size_gb} GB</option>`).join('');
-      if (m.decision_model_source !== 'main_model' && !names.includes(m.decision_model)) byId('decisionModel').insertAdjacentHTML('beforeend', `<option selected>${esc(m.decision_model)}</option>`);
-      setMessage('decisionMsg', `Using ${m.decision_model} (${m.decision_model_source === 'ui' ? 'set here' : m.decision_model_source === 'env' ? 'from DECISION_MODEL' : 'main model'}).`);
-    } catch (error) { setMessage('decisionMsg', error.message, 'error'); }
-  }
   async function loadMetrics() {
     if (byId('systemMetrics').closest('.page')?.hidden) return;
     try {
@@ -27,10 +16,6 @@
         `<p class="muted small">API process ${s.process?.rss_mb} MB · ${s.process?.threads} threads · OpenTelemetry ${t.enabled ? `on${t.otlp_endpoint ? ` → ${esc(t.otlp_endpoint)}` : ' (set OTEL_EXPORTER_OTLP_ENDPOINT to export)'}` : 'off'}</p>`;
     } catch { /* overview keeps showing the last values */ }
   }
-  byId('saveDecisionModel').addEventListener('click', async () => {
-    try { await api('/api/v1/settings/decision-model', { method: 'PUT', body: JSON.stringify({ model: byId('decisionModel').value || null }) }); await loadModels(); setMessage('decisionMsg', 'Saved.', 'good'); }
-    catch (error) { setMessage('decisionMsg', error.message, 'error'); }
-  });
   byId('decisionTestBtn').addEventListener('click', async () => {
     const prompt = byId('decisionTestPrompt').value.trim();
     if (!prompt) return;
@@ -68,7 +53,7 @@
     } catch (e) { body.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; }
   }
   loadProfile();
-  loadModels();
+
   loadMetrics();
   setInterval(loadMetrics, 5000);
 })();

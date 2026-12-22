@@ -85,7 +85,8 @@ function renderOllama() {
   const badge = $('ollamaBadge');
   const dot = $('ollamaDot');
   const model = ollamaStatus?.configured_model || snapshot?.health?.ollama_model || 'local model';
-  const backend = ollamaStatus?.backend === 'llamacpp' ? 'llama.cpp' : 'Ollama';
+  const served = ollamaStatus?.backend || 'model server';
+  const backend = { llamacpp: 'llama.cpp', ollama: 'Ollama', nvidia: 'NVIDIA' }[served] || served;
   $('connectedModel').textContent = model;
   const label = document.querySelector('#ollamaDot + span');
   if (label) label.textContent = backend;

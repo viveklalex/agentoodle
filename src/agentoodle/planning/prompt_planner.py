@@ -529,6 +529,9 @@ class PromptPlanner:
                    resource_context: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         _PLAN_RESOURCES.set(list(resource_context or []))
         timezone_name = timezone_name or self.settings.default_timezone
+        from agentoodle.integrations.mcp_bridge import mcp_bridge
+
+        await mcp_bridge.reconnect_failed()          # a server that is still reconnecting is not "switched off"
         catalog = self._tool_catalog()
         # Small local models get lost in a 50+ tool catalog with full JSON schemas.
         # The planner only needs exact names and a one-line purpose for each tool.

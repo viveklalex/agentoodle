@@ -108,7 +108,11 @@ class Decision:
 
 
 def configured_decision_model(db=None) -> str:
+    from agentoodle.llm import registry
     settings = get_settings()
+    chosen = registry.role_target("decision")
+    if chosen is not None:                 # the Model registry's choice wins over the older single setting
+        return chosen.model
     if db is not None:
         try:
             from agentoodle.models import PlatformSetting

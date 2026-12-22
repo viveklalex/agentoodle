@@ -136,6 +136,8 @@ def _apply(db: Session, root: str, rec: dict[str, Any], fs: FileState | None) ->
                 mem.assert_fact(db, e, f"version_in_{rec['project_name']}"[:80], value=p["version"], source=f"manifest:{manifest}")
     _mark_dirty(db, rec["parent"], rec["project"])
     if fs is None:
+        fs = db.get(FileState, path)         # already known through another watched folder that contains this one
+    if fs is None:
         fs = FileState(path=path, root=str(root))
         db.add(fs)
     fs.size, fs.mtime, fs.content_hash, fs.modality = rec["size"], rec["mtime"], rec["digest"], mod

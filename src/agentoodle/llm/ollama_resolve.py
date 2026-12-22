@@ -51,6 +51,10 @@ def _pull(url: str, model: str) -> None:
 def resolve_ollama(pull: bool | None = None) -> str | None:
     """Point the settings at the best Ollama and return its URL (None if no Ollama is reachable)."""
     settings = get_settings()
+    from agentoodle.llm import registry
+    registry.load(fresh=True)
+    if not registry.local_default_allowed():
+        return None                        # the chosen provider serves everything: do not look for or pull into Ollama
     extra = [u.strip() for u in settings.ollama_fallback_urls.split(",") if u.strip()] if settings.ollama_fallback_urls else list(DEFAULT_CANDIDATES)
     candidates = list(dict.fromkeys([settings.ollama_base_url, *extra]))
     needed = [m for m in dict.fromkeys([settings.ollama_model, settings.decision_model]) if m]

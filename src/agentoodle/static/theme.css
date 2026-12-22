@@ -261,3 +261,14 @@ html[data-tone="light"] input::placeholder, html[data-tone="light"] textarea::pl
 @media (max-width: 1100px) { .db-card.sz-l { grid-column: 1 / -1; } .db-pins { grid-template-columns: 1fr; } }
 html[data-theme] { --bg-2: var(--surface-2); --panel-2: var(--surface-2); }
 html[data-theme] .card-head, html[data-theme] .sidebar { color: var(--text); }
+
+/* Model registry */
+.card.wide { grid-column: 1 / -1; }
+.reg-h { margin: 16px 0 6px; font-size: .9rem; }
+.reg-table select { min-width: 260px; max-width: 100%; }
+.reg-table td { vertical-align: top; }
+.reg-add { margin: 8px 0 4px; }
+.reg-add summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
+.reg-kinds { display: flex; gap: 14px; flex-wrap: wrap; margin: 8px 0; }
+.reg-table .good { color: var(--green, #16a34a); }
+.reg-table .bad { color: var(--red, #dc2626); }
