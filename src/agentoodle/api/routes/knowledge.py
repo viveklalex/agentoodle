@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import SessionLocal, get_db
-from agentoodle.knowledge import service
+from agentoodle.knowledge import semantics, service
 from agentoodle.knowledge.connectors import category_of, run_sql, DuckStore
 from agentoodle.knowledge.planner import engine, serialize
 from agentoodle.models import (ConceptMapping, DatasetRelationship, KnowledgeDataset, KnowledgeQuery, KnowledgeSource, OntologyConcept,
@@ -25,7 +25,7 @@ def _source(s: KnowledgeSource, db: Session) -> dict[str, Any]:
     return {"id": str(s.id), "name": s.name, "kind": s.kind, "path": (s.config or {}).get("path"),
             "reused_from": (s.config or {}).get("reused_from"), "status": s.status, "error": s.error,
             "stats": s.stats or {}, "last_scan_at": s.last_scan_at,
-            "tables": sum(1 for d in datasets if d.kind == "table"), "documents": sum(1 for d in datasets if d.kind == "document"),
+            "tables": sum(1 for d in datasets if d.kind in {"table", "db_table"}), "documents": sum(1 for d in datasets if d.kind == "document"),
             "files": sum(1 for d in datasets if d.kind == "file")}
 
 
@@ -152,8 +152,9 @@ class AskIn(BaseModel):
 def prepare(db: Session) -> None:
     """First use: register reusable folders and scan anything never scanned."""
     service.ensure_default_sources(db)
-    for source in list(db.scalars(select(KnowledgeSource).where(KnowledgeSource.status == "new"))):
+    for source in list(db.scalars(select(KnowledgeSource).where(KnowledgeSource.status.in_(["new", "error"]), KnowledgeSource.kind != semantics.KIND))):
         service.scan(db, source)
+    semantics.sync(db)
 
 
 @router.post("/ask")
@@ -245,7 +246,7 @@ def edit_dataset(dataset_id: UUID, payload: DatasetEdit, db: Session = Depends(g
     rebuild = False
     if payload.entity is not None:
         meta["entity"] = payload.entity.strip()[:120] or None
-        rebuild = d.kind == "table"
+        rebuild = d.kind in {"table", "db_table"}
     d.meta = meta
     db.commit()
     if rebuild:
@@ -257,12 +258,13 @@ class ColumnEdit(BaseModel):
     semantic: str | None = None      # "" = back to automatic
     concept: str | None = None       # "" = back to automatic
     description: str | None = None
+    words: list[str] | None = None   # other words people use for it
 
 
 @router.patch("/datasets/{dataset_id}/columns/{column}")
 def edit_column(dataset_id: UUID, column: str, payload: ColumnEdit, db: Session = Depends(get_db)):
     d = db.get(KnowledgeDataset, dataset_id)
-    if not d or d.kind != "table":
+    if not d or d.kind not in {"table", "db_table"}:
         raise HTTPException(404, "Table not found")
     cols = [dict(c) for c in d.columns or []]
     col = next((c for c in cols if c.get("name") == column), None)
@@ -276,6 +278,8 @@ def edit_column(dataset_id: UUID, column: str, payload: ColumnEdit, db: Session 
         col["concept_user"] = payload.concept.strip()[:140] or None
     if payload.description is not None:
         col["description"] = payload.description.strip()[:1000] or None
+    if payload.words is not None:
+        col["words_user"] = list(dict.fromkeys(w.strip().lower()[:60] for w in payload.words if w.strip()))[:20] or None
     d.columns = [{k: v for k, v in c.items() if v is not None} for c in cols]
     db.commit()
     service.rebuild_ontology(db)
@@ -291,7 +295,7 @@ class JoinIn(BaseModel):
 @router.post("/datasets/{dataset_id}/joins", status_code=201)
 def add_join(dataset_id: UUID, payload: JoinIn, db: Session = Depends(get_db)):
     left, right = db.get(KnowledgeDataset, dataset_id), db.get(KnowledgeDataset, payload.right_dataset_id)
-    if not left or not right or left.kind != "table" or right.kind != "table":
+    if not left or not right or left.kind != right.kind or left.kind not in {"table", "db_table"}:
         raise HTTPException(404, "Both sides of a join must be tables")
     for table, col in ((left, payload.left_column), (right, payload.right_column)):
         if col not in {c.get("name") for c in table.columns or []}:

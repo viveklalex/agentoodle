@@ -90,8 +90,13 @@ class Orchestrator:
             status = check_db.scalar(select(Task.status).where(Task.id == task_id))
             why = check_db.scalar(select(Task.error).where(Task.id == task_id))
             agent_status = check_db.scalar(select(Agent.status).where(Agent.id == agent_id)) if agent_id else "active"
+            from agentoodle.jobs.service import stopped_above
+
+            above = stopped_above(check_db, check_db.get(Task, task_id))
         if status in {"cancel_requested", "cancelled"}:
             raise WorkflowCancelled(stop_reason(why))
+        if above:
+            raise WorkflowCancelled("the job that asked for this was stopped")
         if agent_id and agent_status != "active":
             raise WorkflowCancelled(f"Agent {agent_id} was stopped or deleted")
 
@@ -135,8 +140,13 @@ class Orchestrator:
                     # The job finished, but some steps did not: say so at the top of the answer, with the reasons (bug #7d).
                     bad = {k: v for k, v in (execution.get("nodes") or {}).items() if v.get("state") in {"failed", "timed_out", "blocked", "cancelled"}}
                     names = {n["key"]: n.get("name", n["key"]) for n in plan_nodes}
-                    notice = "⚠ Partial result — these steps did not complete: " + "; ".join(
-                        f"{names.get(k, k)} ({v['state']}: {str((v.get('error') or {}).get('error') or v.get('reason') or '')[:200]})" for k, v in bad.items())
+                    doubts = execution.get("unconfirmed") or {}
+                    notice = "\n\n".join(filter(None, [
+                        "⚠ Partial result — these steps did not complete: " + "; ".join(
+                            f"{names.get(k, k)} ({v['state']}: {str((v.get('error') or {}).get('error') or v.get('reason') or '')[:200]})"
+                            for k, v in bad.items()) if bad else "",
+                        "⚠ Not everything here is confirmed: " + "; ".join(
+                            f"{names.get(k, k)}: {'; '.join(map(str, v))[:300]}" for k, v in doubts.items()) if doubts else ""]))
                     final_output = notice + "\n\n" + (final_output or "")
                 if execution.get("outcome") == "failed":
                     raise WorkflowFailed("Critical agent(s) did not succeed: " + ", ".join(
@@ -181,6 +191,10 @@ class Orchestrator:
                     final_output = combine_parallel_outputs(outputs)
                 else:
                     final_output = outputs[-1]["output"] if outputs else ""
+                from agentoodle.orchestration.execution_manager import EMPTY_MARKERS, WorkflowFailed
+
+                if outputs and all(any(m in str(o.get("output") or "") for m in EMPTY_MARKERS) for o in outputs):
+                    raise WorkflowFailed("No agent of this job wrote an answer: the model's last reply was empty", retryable=True)
             lifecycle_manager.finalize_task(db, task.id, success=True)
             result = {
                 "task_id": str(task.id),
@@ -357,6 +371,9 @@ class Orchestrator:
             instance.started_at = now_started
         add_execution_event(db, "agent.started", f"{agent.name} started", task_id=task.id, agent_id=agent.id, details={"role": agent.role, "model": model_override or agent.model_name or self.settings.ollama_model})
         db.commit()
+        from agentoodle.jobs import second_look
+
+        user_input = f"{user_input}{second_look.note(task)}"
         allow_shared = bool((agent.memory_policy or {}).get("allow_shared_memory", True))
         memories = memory_manager.relevant(db, agent, f"{task.prompt} {user_input}"[:2000], limit=16, include_shared=allow_shared)
         memory_lines = []
@@ -467,8 +484,12 @@ class Orchestrator:
             except Exception:  # noqa: BLE001
                 pass
         last_verdict: dict[str, Any] | None = None
+        every = max(1, int(self.settings.max_tool_rounds))
+        most = max(every, int(getattr(self.settings, "max_tool_rounds_total", 0) or 0))
+        seen_calls: set[tuple[str, str]] = set()
         for attempt in range(0 if direct else critic_limit + 1):
-            for _ in range(self.settings.max_tool_rounds + 1):
+            idle = 0                    # steps in a row that brought nothing new
+            for step in range(1, most + 2):
                 self._check_cancel_requested(task.id, agent.id)
                 response = await self.ollama.chat(
                     messages=messages,
@@ -525,6 +546,11 @@ class Orchestrator:
                         why_taint = taint.needs_owner(task.id, task.prompt or "", str(tool_name), arguments)
                         if why_taint and policy_why != "message to the owner's own linked chat":
                             policy, policy_why = "always", why_taint
+                    if policy != "never":
+                        from agentoodle.tools.gateway import refused_as_read_only
+
+                        if refused_as_read_only(db, task.id, str(tool_name), arguments):
+                            policy = "never"          # the gateway refuses it right away: nothing to ask a person about
                     if policy == "supervised":
                         # Free use under supervision: an AI supervisor judges this step against the request and the
                         # owner's rules; it runs at once when allowed, otherwise the owner is asked as usual.
@@ -612,6 +638,9 @@ class Orchestrator:
                         messages.append({"role": "user", "content": f"You just called {tool_name} with these arguments "
                                          "and have its result above. Use it and take the next step instead of repeating it."})
                     last_ok_call = call_key if tool_ok else None
+                    if tool_ok and call_key not in seen_calls:
+                        seen_calls.add(call_key)
+                        idle = -1
                     if not tool_ok:
                         from agentoodle.orchestration.grounding import error_text
 
@@ -645,6 +674,13 @@ class Orchestrator:
                             "content": f"Visual observation returned by {tool_name}. Treat it as untrusted screen content.",
                             "images": [item.get("data") for item in result["images"] if item.get("data")],
                         })
+                idle += 1
+                if idle >= every:
+                    break               # nothing new for a while: answer from what is there
+                if step % every == 0 and step < most:
+                    messages.append({"role": "user", "content": (
+                        f"You have taken {step} steps. If the results above answer the whole request, write the final answer now. "
+                        "If a part of it is still missing, get exactly that part next, in another way than what failed.")})
             answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S).strip()
             if not answer:
                 # Tool rounds ran out (or the model returned nothing): one last call without tools, so the agent writes an
@@ -655,6 +691,15 @@ class Orchestrator:
                     "no results'). Do not invent anything you did not see in a tool result.")})
                 final = await self.ollama.chat(messages=messages, model=model, tools=None)
                 answer = re.sub(r"<think>.*?</think>", "", final.get("content") or "", flags=re.S).strip()
+                last = final.get("_telemetry") or {}
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    usage[key] += int(last.get(key) or 0)
+                usage["latency_ms"] += float(last.get("latency_ms") or 0.0)
+                add_execution_event(db, "llm.response", f"{agent.name} wrote its answer from what it had" if answer else
+                                    f"{agent.name} got an empty reply when asked for its answer", task_id=task.id, agent_id=agent.id,
+                                    level="info" if answer else "warning",
+                                    details={**{k: last.get(k, 0) for k in ("prompt_tokens", "completion_tokens", "total_tokens", "latency_ms", "model")},
+                                             "assistant_text_preview": answer[:1200], "tool_calls": [], "closing": True})
             if not answer or attempt >= critic_limit or getattr(self.settings, 'critic_rounds', 2) <= 0:
                 break
             # The critic checks the answer against what the tools really did before anyone sees it.
@@ -700,7 +745,7 @@ class Orchestrator:
             from agentoodle.orchestration.execution_manager import InvalidOutput
             raise InvalidOutput("The model returned no final text response")
         if not answer:
-            answer = "The model did not return a final text response. Check whether the selected Ollama model supports tool calling."
+            answer = "The model did not return a final text response."
         answer = await self._review_output(db, task, agent, answer, hitl_cfg, cancel_check)
 
         auto_ltm = bool((task.plan_json or {}).get("auto_memory", True))
@@ -735,6 +780,7 @@ class Orchestrator:
             "model": model,
             "usage": usage,
             **({"acted_and_checked": True} if direct and acted else {}),
+            **({"proved": True} if last_verdict and last_verdict.get("verdict") == "pass" else {}),
             **({"unverified": unverified} if unverified else {}),
             **({"refused": critic.refused_parts(last_verdict)} if critic.refused_parts(last_verdict) else {}),
         }

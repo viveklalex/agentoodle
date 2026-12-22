@@ -538,7 +538,7 @@
   function schedule() {
     if (state.timer) clearInterval(state.timer);
     state.timer = setInterval(() => {
-      if (document.hidden || byId('lineageSection').hidden) return;
+      if (document.hidden || byId('lineageSection').hidden || byId('lnClassic')?.hidden) return;
       const live = state.selected === 'all'
         ? state.jobs.some(job => ['running', 'queued', 'planning'].includes(job.status))
         : state.graph && !FINAL.has(state.graph.job?.status);
@@ -549,7 +549,7 @@
       try {
         state.stream = new EventSource('/api/v1/events/stream');
         state.stream.addEventListener('execution', () => {
-          if (!byId('lineageSection').hidden && !document.hidden) {
+          if (!byId('lineageSection').hidden && !byId('lnClassic')?.hidden && !document.hidden) {
             clearTimeout(state.sseTimer);
             state.sseTimer = setTimeout(() => refresh(true).catch(console.warn), 400);
           }

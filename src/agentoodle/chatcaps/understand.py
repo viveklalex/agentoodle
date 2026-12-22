@@ -27,6 +27,7 @@ class Request:
     agent: str = ""                   # one of the person's own agents that MESSAGE gives work to
     full_text: str = ""               # with the list of attached files, for work that is handed on
     data_from: str = "no_data"
+    elsewhere: str = ""               # "files" (on the computer) or "web": not in connected data, somebody has to go and look
     source: Any = None                # the connected database (models.DataSource) the facts are in
     about_numbers: bool = False
     changes_records: bool = False     # rows of the stored data are to be added, edited or deleted
@@ -132,17 +133,26 @@ _KEPT = """MESSAGE asks for something to be made. What is it? JSON "made":
 "something_else": anything else"""
 
 
-async def _kept(text: str, model: str | None) -> str:
-    """"" when it could not be asked: the first reading then stands."""
+_WHERE = """BOARD is a board that exists already. MESSAGE asks for something to be made. Where does it go? JSON "made":
+"new_board": MESSAGE asks for a board of its own (create a board, build a tracker), whatever it is about
+"on_this_board": MESSAGE names BOARD, or points at it (this board, it), as the place that gets a new part"""
+
+
+async def _which(system: str, text: str, answers: list[str], model: str | None) -> str:
+    """One question about what is to be made. "" when it could not be asked: the first reading then stands."""
     try:
         reply = await asyncio.wait_for(OllamaClient().chat(
-            [{"role": "system", "content": _KEPT}, {"role": "user", "content": f"MESSAGE: {text[:1500]}"}], model=model, temperature=0.0, max_tokens=40,
+            [{"role": "system", "content": system}, {"role": "user", "content": text}], model=model, temperature=0.0, max_tokens=40,
             response_format={"type": "object", "additionalProperties": False, "required": ["made"],
-                             "properties": {"made": {"type": "string", "enum": ["tool", "agent", "file_or_text", "something_else"]}}}), 9)
+                             "properties": {"made": {"type": "string", "enum": answers}}}), 9)
         return str(json.loads(reply.get("content") or "{}").get("made") or "")
     except Exception as exc:  # noqa: BLE001
         logger.warning("what is to be made was not understood: %s", type(exc).__name__)
         return ""
+
+
+async def _kept(text: str, model: str | None) -> str:
+    return await _which(_KEPT, f"MESSAGE: {text[:1500]}", ["tool", "agent", "file_or_text", "something_else"], model)
 
 
 def _named(name: str, text: str) -> bool:
@@ -205,11 +215,20 @@ async def understand(db, text: str, history: list[dict[str, str]], session_id=No
     r.chart_kind = str(got.get("chart_kind") or "unspecified")
     r.board_id = names.get(str(got.get("board") or ""), "")
     r.operation = str(got.get("operation") or "none")
-    if r.board_id and r.operation in {"change", "delete"} and r.show_as in {"words", "work"}:
-        r.thing = "board"                                     # an existing board is named and something is to happen to it
+    name = str(got.get("board") or "")
+    meant = r.board_id == last_board or _named(name, text)
+    if r.board_id and r.show_as != "picture" and (r.operation == "create" or r.operation == "change" and not meant):
+        # Something is made, or a board is changed that nobody mentioned. Made without naming a board: a new one. Else: a new one, or a part of that one? Asked on its own.
+        if r.operation == "create" and not meant or await _which(_WHERE, f"BOARD: {name}{' (talked about just now)' if r.board_id == last_board else ''}\nMESSAGE: {text[:1500]}",
+                        ["new_board", "on_this_board"], model) != "on_this_board":
+            r.board_id, r.operation = "", "create"
+    if r.board_id and r.operation in {"create", "change", "delete"} and r.show_as != "picture" and r.thing in {"nothing", "board"}:
+        r.thing = "board"                                     # an existing board is named and something is to happen to it:
+        r.operation = "change" if r.operation == "create" else r.operation      # "add a line chart to Sales" changes Sales
     if r.thing == "nothing":
         r.operation = "none"
     r.data_from, r.about_numbers = str(got.get("data_from") or "no_data"), bool(got.get("about_numbers"))
+    r.elsewhere = {"my_other_files": "files", "the_web": "web"}.get(r.data_from, "")
     r.changes_records = bool(got.get("changes_records")) and r.show_as in {"words", "work"}
     r.later = got.get("when") == "later_or_repeatedly"
     r.also = str(got.get("also") or "") if re.search(r"\w", str(got.get("also") or "")) else ""

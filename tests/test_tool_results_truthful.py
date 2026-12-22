@@ -89,7 +89,7 @@ def test_answer_stopped_by_length_is_continued():
     assert out["content"] == "The answer starts and ends here." and out["_telemetry"]["continuations"] == 1
     json_reply = Fake()
     asyncio.run(json_reply.chat([{"role": "user", "content": "q"}], response_format="json"))
-    assert json_reply.calls == 1
+    assert json_reply.calls == 2          # asked for once more with room to finish, never glued together
 
 
 def test_discovery_matches_whole_words_and_joined_names():

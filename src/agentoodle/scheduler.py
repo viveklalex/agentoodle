@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.interval import IntervalTrigger
-from apscheduler.triggers.cron import CronTrigger
+from agentoodle.scheduling.cron import trigger as cron_trigger
 from sqlalchemy import select
 
 from agentoodle.config import get_settings
@@ -27,8 +27,8 @@ def _advance(schedule: AgentSchedule) -> None:
         schedule.enabled = False
         return
     try:
-        tz = ZoneInfo(schedule.timezone)
-        trigger = CronTrigger.from_crontab(schedule.cron_expression, timezone=tz)
+        tz = ZoneInfo(schedule.timezone or "UTC")      # not stored yet: the default is set on saving
+        trigger = cron_trigger(schedule.cron_expression, timezone=tz)
         next_fire = trigger.get_next_fire_time(None, datetime.now(tz))
         schedule.next_run_at = next_fire.astimezone(timezone.utc) if next_fire else schedule.next_run_at
     except (ValueError, ZoneInfoNotFoundError):
@@ -93,8 +93,8 @@ def poll_due_schedules() -> int:
                 created += 1
                 continue
             try:
-                tz = ZoneInfo(schedule.timezone)
-                trigger = CronTrigger.from_crontab(schedule.cron_expression, timezone=tz)
+                tz = ZoneInfo(schedule.timezone or "UTC")      # not stored yet: the default is set on saving
+                trigger = cron_trigger(schedule.cron_expression, timezone=tz)
                 previous_local = previous_fire.replace(tzinfo=timezone.utc).astimezone(tz)
                 next_fire = trigger.get_next_fire_time(previous_local, datetime.now(tz))
                 if next_fire is None:

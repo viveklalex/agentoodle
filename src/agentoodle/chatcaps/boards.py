@@ -21,8 +21,11 @@ async def change_board(db, app, prompt: str, platform_data: bool = False) -> dic
         from agentoodle.apps.service import platform_source
 
         sources.append(platform_source(db))
+    from agentoodle.apps import meaning
+
+    meant = await meaning.check(db, prompt, sources)
     before = {w["id"]: w for w in (app.app_spec or {}).get("widgets") or []}
-    spec = await app_generator.update(prompt, app, sources, db=db)
+    spec = await app_generator.update(prompt + meaning.told(meant, prompt), app, sources, db=db)
     spec["storage"] = (app.app_spec or {}).get("storage", {})
     db.add(AppVersion(app_id=app.id, version=app.spec_version, prompt=app.prompt, app_spec=app.app_spec))
     app.spec_version += 1
@@ -41,6 +44,11 @@ async def change_board(db, app, prompt: str, platform_data: bool = False) -> dic
             "app": _serialize(app)}
 
 
+def ask(exc, request: str, board: str | None = None, schedule: bool = False) -> dict[str, Any]:
+    """The question about a word, answered with a click or in words (preferences.answered). The answer goes on with this board, or a new one."""
+    return {"kind": "answer", "message": exc.choose["question"], "choose": {**exc.choose, "request": request, "goes_on": {"board": board, "schedule": schedule}}}
+
+
 async def edit(db, r: Request) -> dict[str, Any] | None:
     from agentoodle.llm import progress
     from agentoodle.models import GeneratedApp
@@ -53,8 +61,13 @@ async def edit(db, r: Request) -> dict[str, Any] | None:
         return {"kind": "confirm", "message": question,
                 "confirm": {"question": question, "action": "delete_board", "app_id": str(app.id), "name": app.name, "yes": "Delete the board", "no": "Keep it"}}
     progress.phase(f"Changing {app.name}")
+    from agentoodle.apps.meaning import NeedsAnswer
+
     try:
         return await change_board(db, app, r.text, platform_data=r.data_from == "this_platform")
+    except NeedsAnswer as exc:
+        db.rollback()
+        return ask(exc, r.text, board=str(app.id))
     except ValueError as exc:
         db.rollback()
         return {"kind": "answer", "message": f"I left **{app.name}** as it was: {str(exc)[:400]}"}

@@ -51,14 +51,14 @@ def scan(db: Session, source: KnowledgeSource, store: DuckStore | None = None) -
         items = connector.discover()
         existing = {(ds.path, ds.sheet): ds for ds in db.scalars(select(KnowledgeDataset).where(KnowledgeDataset.source_id == source.id))}
         taken = {ds.name for ds in db.scalars(select(KnowledgeDataset).where(KnowledgeDataset.kind == "table"))}
-        seen = set()
+        seen, loaded = set(), store.names()
         for item in items:
             meta = connector.get_metadata(item)
             key = (str(item.path), item.sheet)
             seen.add(key)
             ds = existing.get(key)
             stats[{"table": "tables", "document": "documents"}.get(item.kind, "files")] += 1
-            if ds and ds.fingerprint == meta["fingerprint"] and ds.status == "ready":
+            if ds and ds.fingerprint == meta["fingerprint"] and ds.status == "ready" and (ds.kind != "table" or ds.name in loaded):
                 stats["unchanged"] += 1
                 continue
             stem = Path(meta["relative"]).with_suffix("").as_posix().replace("/", "_") + (f"_{item.sheet}" if item.sheet and item.sheet.lower() not in {"sheet1", "sheet"} else "")
@@ -89,8 +89,11 @@ def scan(db: Session, source: KnowledgeSource, store: DuckStore | None = None) -
                 db.delete(ds)
                 stats["removed"] += 1
         db.commit()
-        graph = rebuild_ontology(db, store)
-        stats.update({"concepts": graph["concepts"], "relationships": graph["relationships"]})
+        if stats["profiled"] or stats["removed"] or not source.last_scan_at:
+            graph = rebuild_ontology(db, store)
+            stats.update({"concepts": graph["concepts"], "relationships": graph["relationships"]})
+        else:                                                  # nothing changed: the graph stays as it is
+            stats.update({k: v for k, v in (source.stats or {}).items() if k in {"concepts", "relationships"}})
         source.status, source.stats, source.last_scan_at = "ready", stats, datetime.now(timezone.utc)
     except Exception as exc:  # noqa: BLE001
         db.rollback()
@@ -103,7 +106,7 @@ def scan(db: Session, source: KnowledgeSource, store: DuckStore | None = None) -
     return stats
 
 
-USER_COLUMN_KEYS = ("semantic_user", "concept_user", "description")
+USER_COLUMN_KEYS = ("semantic_user", "concept_user", "description", "words_user", "holds", "called", "also")      # also the dictionary, see semantics.py
 
 
 def merge_user_columns(old: list[dict[str, Any]] | None, new: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -116,14 +119,14 @@ def rebuild_ontology(db: Session, store: DuckStore | None = None) -> dict[str, i
     store = store or DuckStore()
     datasets = list(db.scalars(select(KnowledgeDataset).where(KnowledgeDataset.status == "ready")))
     tables = [{"id": ds.id, "name": ds.name, "row_count": ds.row_count, "columns": [dict(c) for c in ds.columns or []],
-               "entity": (ds.meta or {}).get("entity")} for ds in datasets if ds.kind == "table"]
+               "entity": (ds.meta or {}).get("entity"), "row": (ds.meta or {}).get("row"), "own": ds.sheet if ds.kind == "db_table" else ""} for ds in datasets if ds.kind in {"table", "db_table"}]
     documents = [{"id": ds.id, "name": ds.name} for ds in datasets if ds.kind == "document"]
     graph = ontology.build(store, tables, documents)
     by_name = {ds.name: ds for ds in datasets}
     for table in tables:  # store the semantic types on the dataset profile
         ds = by_name[table["name"]]
         ds.columns = table["columns"]
-        ds.entity = (ds.meta or {}).get("entity") or ontology.entity_of(ds.name)
+        ds.entity = ontology.entity_for(table)
     db.execute(delete(ConceptMapping))
     db.execute(delete(DatasetRelationship))
     db.execute(delete(OntologyConcept).where(OntologyConcept.origin == "auto"))
@@ -158,6 +161,14 @@ def rebuild_ontology(db: Session, store: DuckStore | None = None) -> dict[str, i
         db.add(DatasetRelationship(left_dataset_id=by_name[r["left"]].id, left_column=r["left_column"],
                                    right_dataset_id=by_name[r["right"]].id, right_column=r["right_column"],
                                    overlap=r["overlap"], confidence=r["confidence"]))
+    own = {(ds.source_id, ds.sheet): ds for ds in datasets if ds.kind == "db_table"}
+    for ds in own.values():  # links inside a connected database (semantics.py)
+        for j in (ds.meta or {}).get("links", []):
+            right = own.get((ds.source_id, j["right"]))
+            if right is None or (ds.name, j["left_column"], right.name, j["right_column"]) in hidden_joins:
+                continue
+            have.add(frozenset({(ds.name, j["left_column"]), (right.name, j["right_column"])}))
+            db.add(DatasetRelationship(left_dataset_id=ds.id, left_column=j["left_column"], right_dataset_id=right.id, right_column=j["right_column"], overlap=1.0, confidence=0.95))
     for ds in datasets:  # joins a person declared (e.g. different column names the inference cannot pair)
         for j in (ds.meta or {}).get("joins", []):
             right = by_name.get(j.get("right"))

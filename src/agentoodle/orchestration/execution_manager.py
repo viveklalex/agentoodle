@@ -686,9 +686,15 @@ class AgentExecutionManager:
         report would type, click or open everything a second time."""
         if result.get("acted_and_checked"):
             return result
+        from agentoodle.llm.roles import role_model
+        from agentoodle.orchestration import critic
+
         spec = policy.refine or {}
+        if result.get("proved") and spec.get("reviewer", "").lower() in {"", "self", "itself"}:
+            return result                                     # the same check has just been made; a reviewer with a view of its own still looks
         for round_no in range(1, spec.get("max_rounds", 3) + 1):
-            passed, feedback = await judge(node, str(result.get("output") or ""), spec)
+            seen = critic.evidence(result["tools_used"], **critic.room(role_model("critic"))) if result.get("tools_used") else ""
+            passed, feedback = await judge(node, str(result.get("output") or ""), {**spec, "evidence": seen})
             with SessionLocal() as db:
                 add_execution_event(db, "node.reviewed", f"{node.get('name', key)} review {round_no}: "
                                     f"{'passed' if passed else 'needs work'}" + (f" — {feedback[:200]}" if feedback else ""),

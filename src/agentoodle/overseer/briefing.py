@@ -49,14 +49,23 @@ def facts(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
         "digest": [m.text[:240] for m in db.scalars(select(OverseerMessage).where(
             OverseerMessage.thread == "digest", OverseerMessage.created_at >= start, OverseerMessage.created_at <= end)
             .order_by(OverseerMessage.created_at.desc()).limit(15))],
+        "found": _found(db),
         **_more_facts(db, start, end),
         "serious_alerts": len(list(db.scalars(select(OverseerEvent.seq).where(OverseerEvent.ts >= start, OverseerEvent.ts <= end,
                                                                                OverseerEvent.severity >= 4)))),
     }
 
 
+def _found(db: Session, limit: int = 5) -> list[dict[str, Any]]:
+    """What it found out on its own and kept for a briefing instead of interrupting."""
+    from agentoodle.cognition.models import Suggestion
+
+    rows = db.scalars(select(Suggestion).where(Suggestion.status == "open", Suggestion.delivery == "briefing").order_by(Suggestion.score.desc()).limit(limit))
+    return [{"id": str(s.id), "title": s.title, "text": s.body[:500]} for s in rows]
+
+
 def template(f: dict[str, Any], kind: str) -> str:
-    greet = "Good morning. I monitored your workspace overnight." if kind == "morning" else "Here is what happened."
+    greet = {"morning": "Good morning. I monitored your workspace overnight.", "evening": "Good evening. This was your day."}.get(kind, "Here is what happened.")
     lines = [greet, "",
              f"- {len(f['completed'])} job(s) completed, {len(f['failed'])} failed.",
              f"- Agents suspended: {', '.join(f['suspended_agents']) or 'none'}.",
@@ -64,6 +73,8 @@ def template(f: dict[str, Any], kind: str) -> str:
              f"- Blocked jobs: {len(f['blocked'])}." + (" " + "; ".join(b['prompt'][:50] for b in f['blocked'][:3]) if f['blocked'] else ""),
              f"- Relevant outside developments: {len(f['world'])}." + ("".join(f"\n  • {w['title']} ({w['source']})" for w in f['world'][:3])),
              f"- Decisions waiting for you: {f['pending_approvals']}."]
+    if f.get("found"):
+        lines += ["", "What I found for you:"] + [f"  • {x['title']}" for x in f["found"]]
     if f["noticed"]:
         lines += ["", f"What I noticed ({len(f['noticed'])}):"] + [f"  • [{n['trigger']}] {n['what']} → {n['did'] or 'no action'}" for n in f["noticed"][:5]]
     if f.get("upcoming"):
@@ -92,6 +103,11 @@ async def generate(db: Session, kind: str = "adhoc", hours: int = 12, brain=None
             text = render_composed(composed, kind) + "\n\n— — —\nThe record (exact numbers):\n" + text
     b = OverseerBriefing(kind=kind, period_start=start, period_end=end, text=text, facts=f)
     db.add(b)
+    if kind != "adhoc":                                       # told now: the next briefing brings new ones
+        from agentoodle.cognition.models import Suggestion
+
+        for x in f.get("found") or []:
+            db.get(Suggestion, __import__("uuid").UUID(x["id"])).delivery = "told"
     db.commit()
     return b
 
@@ -104,7 +120,7 @@ def briefing_settings(db: Session) -> dict[str, Any]:
     from agentoodle.models import PlatformSetting
 
     s = get_overseer_settings()
-    out = {"enabled": True, "hour": s.briefing_hour_local, "timezone": s.timezone}
+    out = {"enabled": True, "hour": s.briefing_hour_local, "evening_hour": 19, "timezone": s.timezone}
     row = db.get(PlatformSetting, SETTINGS_KEY)
     if row and isinstance(row.value, dict):
         out.update({k: v for k, v in row.value.items() if k in out and v is not None})
@@ -124,6 +140,8 @@ def save_briefing_settings(db: Session, patch: dict[str, Any]) -> dict[str, Any]
         if not 0 <= hour <= 23:
             raise ValueError("hour must be 0-23")
         clean["hour"] = hour
+    if "evening_hour" in patch:                               # 24 = no evening summary
+        clean["evening_hour"] = max(0, min(24, int(patch["evening_hour"])))
     if patch.get("timezone"):
         ZoneInfo(str(patch["timezone"]))  # raises for an unknown zone
         clean["timezone"] = str(patch["timezone"])
@@ -149,11 +167,17 @@ async def maybe_briefing(db: Session, brain) -> None:
     if not due(cfg, now_local):
         return
     day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
-    if db.scalar(select(OverseerBriefing.id).where(OverseerBriefing.kind == "morning", OverseerBriefing.created_at >= day_start).limit(1)):
+    sent = set(db.scalars(select(OverseerBriefing.kind).where(OverseerBriefing.created_at >= day_start)))
+    kind = "evening" if now_local.hour >= int(cfg.get("evening_hour", 19)) else "morning"
+    if kind in sent:
         return
-    b = await generate(db, "morning", 12, brain)
-    clients.propose_and_execute(action="notify_owner", params={"title": "Overseer morning briefing", "message": b.text,
-                                                               "thread": "briefings"}, reason="morning briefing")
+    if kind == "evening":                                     # a day on which nothing happened needs no summary
+        f = facts(db, day_start, datetime.now(timezone.utc))
+        if not (f["completed"] or f["failed"] or f["blocked"] or f["found"]):
+            return
+    b = await generate(db, kind, 12, brain)
+    clients.propose_and_execute(action="notify_owner", params={"title": f"Overseer {kind} briefing", "message": b.text,
+                                                               "thread": "briefings"}, reason=f"{kind} briefing")
 
 
 
@@ -296,6 +320,8 @@ def _sources(f: dict[str, Any]) -> list[dict[str, str]]:
         add(f"waiting on you ({x['kind']})", f"{x['what']} — for {x['age']}")
     for x in f.get("waiting_on_others", []):
         add(f"waiting on others ({x['kind']})", f"{x['who']}: {x['what']} — for {x['age']}")
+    for x in f.get("found", []):
+        add("found out on its own for the owner", f"{x['title']}: {x['text']}")
     for w in f.get("world", []):
         add("news", f"{w['title']} ({w['source']})")
     grouped: dict[str, list[str]] = {}

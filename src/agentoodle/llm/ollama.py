@@ -39,12 +39,21 @@ class OllamaError(RuntimeError):
     pass
 
 
+def _is_json(text: Any) -> bool:
+    try:
+        json.loads(text or "")
+        return True
+    except ValueError:
+        return False
+
+
 class OllamaClient:
     def __init__(self) -> None:
         self.settings = get_settings()
         registry.load()                     # role choices made in the Model registry apply to every call
 
     MAX_CONTINUATIONS = 6
+    MIN_JSON_ROOM = 2400                    # tokens for the second try of a JSON reply that did not fit
 
     async def chat(
         self,
@@ -60,8 +69,15 @@ class OllamaClient:
     ) -> dict[str, Any]:
         """One model reply. A free-text reply that stops only because it reached its token budget is continued
         where it stopped (like "continue" in ChatGPT/Claude), so long answers are complete instead of cut off.
-        Structured (JSON) and tool replies are bounded by their budget as before."""
+        A JSON reply cut off by its budget is worthless, so it is asked for once more with room to finish."""
         message = await self._chat_once(messages, model, tools, temperature, response_format, max_tokens, think, on_text, attempts)
+        if response_format is not None and not tools and message.get("_done_reason") == "length" and not _is_json(message.get("content")):
+            first = message.get("_telemetry") or {}
+            message = await self._chat_once(messages, model, None, temperature, response_format,
+                                            max(self.MIN_JSON_ROOM, 4 * int(max_tokens or 0)), think, on_text, attempts)
+            again = message.get("_telemetry") or {}
+            message["_telemetry"] = {**again, **{k: round(again.get(k, 0) + first.get(k, 0), 2)
+                                                 for k in ("prompt_tokens", "completion_tokens", "total_tokens", "latency_ms")}}
         if tools or response_format is not None:
             return message
         text = message.get("content") or ""
@@ -94,7 +110,7 @@ class OllamaClient:
         options["num_predict"] = int(max_tokens or self.settings.ollama_max_output_tokens)
         payload: dict[str, Any] = {
             "model": target.model if target is not None else (model or self.settings.ollama_model),
-            "messages": fit_context(list(messages), num_ctx, reserve_tokens=options["num_predict"] + (int(num_ctx * 0.35) if tools else 0)),
+            "messages": fit_context(list(messages), num_ctx, reserve_tokens=options["num_predict"] + (int(num_ctx * 0.35) if tools else 0), local=not remote),
             "stream": False,
             "options": options,
         }

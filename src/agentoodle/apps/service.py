@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.apps import meaning
 from agentoodle.apps.generator import app_generator
 from agentoodle.apps.storage import AppStorageError, StorageDecision, app_storage_manager, storage_planner
 from agentoodle.apps.workspace import workspace_manager
@@ -24,25 +25,35 @@ def _title_from_prompt(prompt: str) -> str:
     return " ".join(w if w.isupper() else w[:1].upper() + w[1:] for w in title.split())[:80]
 
 
-async def _about_platform(prompt: str) -> bool:
-    """Whether the board is about what this platform itself did (jobs, agents, tools, models...): those rows exist already.
-    Without this a board of "my agents' performance" got an invented, empty table."""
+async def _existing_source(prompt: str, db: Session) -> DataSource | None:
+    """Where the rows of the board are already: the platform's own activity, or a database or API the person connected. None: it needs a store
+    of its own. Without this a board of "my agents' performance", or of a connected shop, got an invented, empty table."""
     import json
 
-    from agentoodle.chatcaps.tables import PLATFORM
+    from agentoodle.chatcaps.tables import PLATFORM, SQL_KINDS, outline
     from agentoodle.llm.ollama import OllamaClient
 
-    schema = {"type": "object", "properties": {"rows": {"type": "string"}, "rows_come_from": {"type": "string", "enum": [
-        "this_app_already_has_them", "people_or_agents_enter_them", "another_place"]}}, "required": ["rows", "rows_come_from"]}
-    system = ("A person wants a board in this app, which runs AI agents and jobs. rows: what one row of the board's data is, max 8 words. rows_come_from: "
-              f"\"this_app_already_has_them\" only when the board shows this app's own activity: {', '.join(PLATFORM)}. \"people_or_agents_enter_them\": anything the "
-              "person keeps or agents collect (tasks, expenses, leads, news, findings). \"another_place\": a database, a file or a website. JSON only.")
+    own = [s for s in db.scalars(select(DataSource).where(DataSource.status == "active", DataSource.kind.in_([*SQL_KINDS, "rest"]))
+                                         .order_by(DataSource.created_at).limit(40)) if not (s.config_json or {}).get("managed_app_data")]
+    connected = {f"connected_{n}": s for n, s in enumerate(own, 1)}
+    places = {"own_activity": f"what this app itself did: {', '.join(PLATFORM)}", "entered_from_now_on": "rows that do not exist yet: the person will type them in or agents will collect them "
+              "(expenses, tasks, applications, leads, news, findings)", **{k: f"what the person connected, {outline(s)}" for k, s in connected.items()},
+              "somewhere_else": "a file, a website or a database that is not listed here"}
+    schema = {"type": "object", "additionalProperties": False, "required": ["one_row_is", "place"], "properties": {
+        "one_row_is": {"type": "string"}, "place": {"type": "string", "enum": list(places)}}}
+    system = ("A person wants a board in an app that runs AI agents and jobs. Where are the rows it shows? JSON\none_row_is: what one row stands for, max 6 words\nplace: exactly one of\n"
+              + "\n".join(f"- {k}: {v}" for k, v in places.items())
+              + ("\nA connected database only when the person names it, or when the board is about the very things it already holds; "
+                 "keeping or tracking something new is entered_from_now_on." if own else ""))
     try:
         reply = await OllamaClient().chat([{"role": "system", "content": system}, {"role": "user", "content": prompt[:2000]}],
                                           temperature=0.0, response_format=schema, max_tokens=80)
-        return json.loads(reply.get("content") or "{}").get("rows_come_from") == "this_app_already_has_them"
+        place = str(json.loads(reply.get("content") or "{}").get("place") or "")
     except Exception:  # noqa: BLE001 - unanswered: a table of its own, as before
-        return False
+        return None
+    if place == "own_activity":
+        return platform_source(db)
+    return connected.get(place)
 
 
 def platform_source(db: Session) -> DataSource:
@@ -78,8 +89,8 @@ class AppCreationService:
             raise ValueError("Creating task not found.")
 
         sources: list[DataSource] = []
-        if not source_ids and await _about_platform(prompt):
-            source_ids = [platform_source(db).id]
+        if not source_ids and (there := await _existing_source(prompt, db)) is not None:
+            source_ids = [there.id]
         decision = await storage_planner.decide(prompt, has_external_sources=bool(source_ids))
         if source_ids:
             sources = list(db.scalars(select(DataSource).where(
@@ -116,7 +127,8 @@ class AppCreationService:
                     provisioned_source = app_storage_manager.plan_and_create_source(db, app, blueprint or {}, decision)
                 sources = [provisioned_source]
 
-            spec = await app_generator.generate(prompt, sources, db=db)
+            meant = await meaning.check(db, prompt, sources)      # asks the person where only they can say what a word means
+            spec = await app_generator.generate(prompt + meaning.told(meant, prompt), sources, db=db)
             spec["storage"] = {
                 **decision.as_dict(),
                 "source_id": str(sources[0].id) if len(sources) == 1 else None,

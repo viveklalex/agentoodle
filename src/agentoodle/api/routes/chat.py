@@ -13,7 +13,8 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.chatcaps.boards import change_board
+from agentoodle.apps.meaning import NeedsAnswer
+from agentoodle.chatcaps.boards import ask as ask_about_board, change_board
 from agentoodle.apps.service import app_creation_service
 from agentoodle.db import get_db
 from agentoodle.llm.ollama import OllamaClient
@@ -153,6 +154,19 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
                        payload=jsonable_encoder({"attachments": [_attachment_out(a) for a in attachments]}) if attachments else {}))
     db.commit()
     session_id = session.id
+    from agentoodle.chatcaps import preferences
+
+    goes_on = None
+    asked_before = preferences.open_question(db, session_id)
+    if asked_before:                                         # the reply to "how would you like it?" carries the request it was about
+        with_choice = await preferences.answered(asked_before, prompt, configured_decision_model(db))
+        if with_choice and asked_before.get("meaning"):      # what a word means in their data is remembered for the next board
+            from agentoodle.apps import meaning
+
+            meaning.learn(db, asked_before, prompt)
+        prompt = said = payload.prompt = with_choice or prompt
+        goes_on = asked_before.get("goes_on") if with_choice else None        # the work the question interrupted, not a new request to interpret
+        asked_before = with_choice
     if attachments:
         from agentoodle.files.ingest import describe_for_prompt
 
@@ -163,7 +177,7 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
 
     question = prompt  # the user's own words; data matching and analysis use only these
     understood = None
-    if not payload.context and not payload.source_ids:       # stated at the same time as the checks below, so it adds no waiting
+    if not payload.context and not payload.source_ids and not goes_on:       # stated at the same time as the checks below, so it adds no waiting
         from agentoodle import chatcaps
 
         understood = asyncio.create_task(chatcaps.understand(db, said, history, session_id, attachments,
@@ -174,7 +188,10 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
     try:
         result = None
         decision = None
-        if not payload.app_id and not attachments and not payload.context:
+        if goes_on:
+            payload.app_id, payload.session_id = UUID(goes_on["board"]) if goes_on.get("board") else None, session_id
+            result = await _run_request(payload, db, board_override=True, automation_override=bool(goes_on.get("schedule")))
+        if result is None and not payload.app_id and not attachments and not payload.context:
             # The orchestrator reuses a saved workflow when the request names it ("run the Daily jobs digest workflow").
             from agentoodle.workflow import templates as workflow_templates
 
@@ -206,6 +223,7 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
                 result = {"kind": "answer", "message": fact,
                           "decision": {"intent": "answer", "confidence": 1.0, "model": "facts", "source": "facts",
                                        "reason": "Answered from the clock, this chat, or the plugin catalog (no guessing)."}}
+        request = None
         if result is None and understood is not None:
             progress.phase("Understanding what you want")
             request = await understood
@@ -256,12 +274,25 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
             needs_tools = any(a.category in {"structured", "binary"} or len((a.profile or {}).get("text_preview") or "") >= 2900 for a in attachments)
             if decision.intent == "answer" and needs_tools:
                 decision.intent, decision.reason = "job", decision.reason + " (attached files need tools to read fully)"
+            if decision.intent == "answer" and request is not None and request.elsewhere == "files":
+                decision.intent, decision.reason = "job", decision.reason + " (the file has to be opened: an agent does that)"
             if decision.intent == "answer" and not payload.source_ids:
                 result = {"kind": "answer", "message": decision.reply.strip()}
             elif decision.intent == "analyze":
                 result = await kg_analysis.analyze(db, question)
+                if request is not None and request.elsewhere and _nothing_found(result):
+                    # The tables were never where the facts are: an agent opens the file (or the page) instead of "no record of it".
+                    result, decision.intent = None, "job"
+                    decision.reason += " (not in the connected data: looked up where the facts are)"
             elif decision.intent == "dashboard":
                 result = await kg_analysis.dashboard(db, question)
+        if (result is None and decision is not None and decision.intent == "job" and payload.request_id and not asked_before
+                and not payload.source_ids and not attachments and not payload.context):
+            from agentoodle.agents.fundamentals import load_profile, profile_text
+
+            choice = await preferences.question(said, history, profile_text(load_profile(db)), configured_decision_model(db))
+            if choice:                                       # a person is waiting (request_id) and only they can say
+                result = {"kind": "answer", "message": f"Before I start: {choice['question']}", "choose": {**choice, "request": prompt}}
         if result is None:
             board = decision.intent in {"board", "board_and_job"} if decision else None
             schedule = decision.intent == "board_and_job" if decision else None
@@ -286,7 +317,7 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
             from agentoodle.memory.manager import memory_manager
 
             memory_manager.remember_shared(
-                db, f"Chat: {question[:200]}", {"user": question[:2000], "assistant": str(result.get("message") or "")[:2000]},
+                db, f"Chat: {question[:200]}", {"user": question[:2000], "assistant": _said(result.get("message"), result)[:2000]},
                 node_type="conversation", memory_type="wm", days=90,
                 provenance={"source": "chat", "session_id": str(session_id), "at": datetime.now(timezone.utc).isoformat()})
         except Exception:
@@ -310,6 +341,16 @@ def _chat_trigger(payload: ChatRequest, **extra) -> dict:
             "timezone": payload.timezone, **extra}
 
 
+def _said(message: str | None, payload: dict | None) -> str:
+    """What the assistant said, for later answers to build on. "Job started…" is a notice of the platform, not something to say: repeated from
+    memory it told people about jobs that did not exist."""
+    return "(the platform started a job for this request)" if (payload or {}).get("task") else str(message or "")
+
+
+def _nothing_found(result: dict | None) -> bool:
+    return bool(result) and (result.get("analysis") or result).get("status") == "no_data"
+
+
 def _session_title(prompt: str) -> str:
     title = re.sub(r"\s+", " ", prompt).strip()
     return (title[:57] + "…") if len(title) > 58 else title or "New chat"
@@ -318,7 +359,8 @@ def _session_title(prompt: str) -> str:
 def _history(db: Session, session_id: UUID, limit: int = 20) -> list[dict[str, str]]:
     rows = list(db.scalars(select(ChatMessage).where(ChatMessage.session_id == session_id)
                            .order_by(ChatMessage.created_at.desc()).limit(limit)))
-    return [{"role": row.role, "content": row.content[:2000]} for row in reversed(rows) if row.content]
+    return [{"role": row.role, "content": _said(row.content, row.payload if row.role == "assistant" else None)[:2000]}
+            for row in reversed(rows) if row.content]
 
 
 _ACTION_WORDS = re.compile(r"\b(send|email|e-mail|post|notify|save (it|this|that|the)|write (a|an|the)? ?file|export|upload|"
@@ -449,6 +491,9 @@ async def _run_request(payload: ChatRequest, db: Session, board_override: bool |
             raise HTTPException(status_code=409, detail="This AI Board has been deleted")
         try:
             return await change_board(db, app, prompt)
+        except NeedsAnswer as exc:
+            db.rollback()
+            return ask_about_board(exc, prompt, board=str(app.id))
         except Exception as exc:
             db.rollback()
             raise HTTPException(status_code=422, detail=f"Could not update AI Board: {str(exc)[:700]}") from exc
@@ -461,6 +506,9 @@ async def _run_request(payload: ChatRequest, db: Session, board_override: bool |
             )
             db.commit()
             db.refresh(app)
+        except NeedsAnswer as exc:
+            db.rollback()
+            return ask_about_board(exc, prompt, schedule=automation_requested)
         except Exception as exc:
             db.rollback()
             raise HTTPException(status_code=422, detail=f"Could not create AI Board: {str(exc)[:700]}") from exc

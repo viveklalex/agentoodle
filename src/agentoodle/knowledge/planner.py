@@ -152,7 +152,7 @@ class QueryEngine:
         """Documents whose file name the question mentions (all distinctive name words, or one plus its type)."""
         out = []
         for d in datasets:
-            if d.kind == "table":
+            if d.kind in {"table", "db_table"}:
                 continue
             base = d.name.replace("\\", "/").rsplit("/", 1)[-1]
             stem, _, ext = base.rpartition(".") if "." in base else (base, "", "")

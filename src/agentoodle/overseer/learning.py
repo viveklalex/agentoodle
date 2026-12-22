@@ -361,6 +361,7 @@ def write_learned_skill(db: Session, kind: str, lesson: str | None = None) -> No
     elif sk.source != "learned":
         return                                              # never overwrite a skill the owner wrote
     sk.description, sk.instructions = f"Self-learned skill for: {kind}"[:500], "\n\n".join(parts)[:20000]
+    db.flush()                                              # the next lesson of this round must find it, not write a second one
 
 
 def lessons_for(db: Session, prompt: str, v: list[float] | None = None, min_sim: float = 0.6, task_id: str | None = None) -> str:

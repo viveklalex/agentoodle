@@ -1,6 +1,8 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from agentoodle.db import SessionLocal
 from agentoodle.jobs import service as jobs
 from agentoodle.models import AgentSchedule, Task
@@ -95,6 +97,34 @@ def test_event_driven_jobs_stay_out_of_cron_poll():
         job = jobs.define(db, name="m", prompt="p", kind="manual")
         assert job.next_run_at.year == 9999 and job.cron_expression == "@manual"
         assert isinstance(job, AgentSchedule)
+
+
+def test_a_subjob_may_do_no_more_than_its_parent_and_stops_with_it(monkeypatch):
+    from agentoodle import capacity
+    from agentoodle.models import Agent
+    from agentoodle.orchestration.engine import Orchestrator, WorkflowCancelled
+    from agentoodle.planning.service import plan_submission_service
+
+    async def submit(db, goal, run_now, trigger):
+        t = Task(prompt=goal, status="running", trigger_json=trigger)
+        db.add(t)
+        db.commit()
+        return t
+    monkeypatch.setattr(plan_submission_service, "submit", submit)
+    monkeypatch.setattr(capacity, "can_start_more", lambda: True)
+    with SessionLocal() as db:
+        agent = Agent(name="Reader", role="researcher", system_prompt=".")
+        top = Task(prompt="look into it", status="running", trigger_json={"read_only": True})
+        db.add_all([agent, top])
+        db.commit()
+        out = asyncio.run(jobs.create_subjob(db, agent=agent, parent_task_id=str(top.id), goal="run the tests"))
+        child = db.get(Task, __import__("uuid").UUID(out["job_id"]))
+        assert child.trigger_json["read_only"] is True
+        Orchestrator._check_cancel_requested(child.id)
+        top.status = "cancelled"
+        db.commit()
+        with pytest.raises(WorkflowCancelled):
+            Orchestrator._check_cancel_requested(child.id)
 
 
 def test_subjob_loop_is_refused_not_depth():

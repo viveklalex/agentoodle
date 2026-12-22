@@ -252,6 +252,7 @@
       <p>${esc(payload.agent.instructions)}</p>${payload.agent.tools?.length ? `<small>${esc(payload.agent.tools.join(', '))}</small>` : ''}</details>`;
     if (payload.confirm && message === state.messages[state.messages.length - 1]) html += `<div class="chat-card-actions"><button class="small-button ${/^delete/.test(payload.confirm.action) ? 'danger' : ''}" data-chat-reply="Yes, ${esc(payload.confirm.yes.toLowerCase())}">${esc(payload.confirm.yes)}</button>
       <button class="small-button" data-chat-reply="No, ${esc(payload.confirm.no.toLowerCase())}">${esc(payload.confirm.no)}</button></div>`;
+    if (payload.choose && message === state.messages[state.messages.length - 1]) html += `<div class="chat-card-actions">${payload.choose.options.map(o => `<button class="small-button" data-chat-reply="${esc(o)}">${esc(o)}</button>`).join('')}</div>`;
     if (viz && payload.kind === 'dashboard' && payload.dashboard) html += viz.dashboard(payload.dashboard);
     if (payload.planning_error) html += `<div class="chat-error">Workflow planning needs attention: ${esc(payload.planning_error)}</div>`;
     jobIdsOf(message).forEach(id => { html += `<div class="chat-card job-card" data-job-card="${esc(id)}">${jobCardHtml(id)}</div>`; });

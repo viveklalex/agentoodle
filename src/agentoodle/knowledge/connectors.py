@@ -107,6 +107,9 @@ class DuckStore:
     def read(self):
         import duckdb
 
+        if not self.path.exists():                             # nothing loaded yet is an empty store, not an error
+            with self._lock:
+                duckdb.connect(str(self.path)).close()
         con = duckdb.connect(str(self.path), read_only=True, config={"enable_external_access": False})
         return con
 
@@ -114,6 +117,10 @@ class DuckStore:
         source = self._source_expr(item)
         with self._lock, self.write() as con:
             con.execute(f'CREATE OR REPLACE TABLE "{name}" AS SELECT * FROM {source}')
+
+    def names(self) -> set[str]:
+        with self.read() as con:
+            return {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
 
     def drop(self, name: str) -> None:
         with self._lock, self.write() as con:
@@ -305,7 +312,10 @@ class LocalFilesConnector:
         if not self.root.is_dir():
             raise ValueError(f"Folder not found: {self.root}")
         items: list[Item] = []
+        stores = get_settings().workspace_dir.resolve() / "apps"       # what boards keep for themselves is not the person's data
         for path in sorted(self.root.rglob("*")):
+            if stores in path.parents:
+                continue
             if any(part in SKIP_DIRS or part.startswith(".") for part in path.relative_to(self.root).parts[:-1]):
                 continue
             if not path.is_file() or path.name.startswith(("~$", ".")) or path.stat().st_size > self.max_bytes:
@@ -331,7 +341,7 @@ class LocalFilesConnector:
                 items.append(Item(path, "file", (ext.lstrip(".") or "bin")[:16]))
             if len(items) >= 2000:
                 break
-        return items
+        return _once(items)
 
     def get_metadata(self, item: Item) -> dict[str, Any]:
         stat = item.path.stat()
@@ -357,6 +367,22 @@ class LocalFilesConnector:
         return bm25(query, chunks, k)
 
 
+def _once(items: list[Item]) -> list[Item]:
+    """The same file saved or uploaded again is the same data: only its first copy counts. Only files of equal size are compared."""
+    sized: dict[tuple[str, int], list[Path]] = {}
+    for i in items:
+        if i.kind != "file" and i.path not in (same := sized.setdefault((i.format, i.path.stat().st_size), [])):
+            same.append(i.path)
+    again: set[Path] = set()
+    for paths in sized.values():
+        seen: set[str] = set()
+        for p in sorted(paths, key=lambda p: p.stat().st_mtime) if len(paths) > 1 else []:
+            digest = hashlib.sha1(p.read_bytes()).hexdigest()
+            (again if digest in seen else set()).add(p)
+            seen.add(digest)
+    return [i for i in items if i.path not in again]
+
+
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"}
 MEDIA_EXT = {"mp3", "wav", "m4a", "flac", "ogg", "mp4", "mov", "avi", "mkv", "webm"}
 ARCHIVE_EXT = {"zip", "tar", "gz", "tgz", "7z", "rar"}
@@ -366,7 +392,9 @@ def category_of(kind: str, fmt: str) -> str:
     """structured (tables), semi_structured (JSON/XML/YAML/email…), unstructured (documents), binary (other files)."""
     if fmt in {"json", "jsonl", "xml", "yaml", "eml", "html"}:
         return "semi_structured"
-    if kind == "table":
+    if fmt == "rest":
+        return "semi_structured"
+    if kind in {"table", "db_table"}:
         return "structured"
     if kind == "document":
         return "unstructured"

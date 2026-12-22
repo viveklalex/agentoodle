@@ -22,6 +22,7 @@ import html
 import json
 import os
 import re
+import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,7 @@ from typing import Any
 MAX_READ_CHARS = 40_000
 TEXT_SUFFIXES = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".xml", ".log", ".ini", ".cfg", ".toml",
                  ".py", ".js", ".ts", ".java", ".sql", ".sh", ".ps1", ".bat", ".css", ".tex", ".rtf", ".eml", ".env.example"}
+SKIP = {"node_modules", "__pycache__", "venv", ".venv", "dist", "build", "$RECYCLE.BIN"}      # generated: never what was meant
 CONFIG = Path(os.environ.get("AGENTOODLE_ALLOWED_FOLDERS", "data/allowed_folders.json"))
 
 
@@ -164,10 +166,38 @@ def tool_list_allowed_folders(config: Path | None = None) -> dict[str, Any]:
                     "No folders are shared yet. The user adds them under MCP & tools → Built-in tools."}
 
 
+def not_there(path: Path, what: str, config: Path | None = None) -> dict[str, Any]:
+    """A wrong path answered with where the thing is, so the next step is the right one and nobody reports it as missing."""
+    out: dict[str, Any] = {"ok": False, "error": f"No such {what}: {path}"}
+    near = next((p for p in path.parents if p.is_dir()), None)
+    try:
+        if near is None or near == Path(near.anchor) or resolve(str(near), config=config) != near.resolve():
+            return out
+    except (Denied, OSError):
+        return out                                          # outside what may be read: say nothing about it
+    names, found = [], []
+    try:
+        names = sorted(e.name + ("/" if e.is_dir() else "") for e in os.scandir(near))[:60]
+        until, wanted = time.monotonic() + 0.5, path.name.lower()
+        for root, dirs, files in os.walk(near):
+            if time.monotonic() > until or len(found) >= 5:
+                break
+            found += [str(Path(root) / n) for n in [*dirs, *files] if n.lower() == wanted]
+            dirs[:] = [] if len(Path(root).relative_to(near).parts) >= 3 else [d for d in dirs if d not in SKIP and not d.startswith(".")]
+    except OSError:
+        pass
+    if found:
+        out["error"] += ". It is here: " + "; ".join(found[:5])
+        out["found_at"] = found[:5]
+    elif names:
+        out["error"] += f". {near} exists and holds: " + ", ".join(names)
+    return out
+
+
 def tool_list_directory(path: str = "", depth: int = 1, include_hidden: bool = False, config: Path | None = None) -> dict[str, Any]:
     folder = resolve(path or ".", config=config)
     if not folder.exists():
-        return {"ok": False, "error": f"No such folder: {folder}"}
+        return not_there(folder, "folder", config)
     if not folder.is_dir():
         return {"ok": False, "error": f"{folder} is a file, not a folder; use read_file."}
     depth = max(1, min(int(depth or 1), 4))
@@ -206,22 +236,79 @@ def tool_list_directory(path: str = "", depth: int = 1, include_hidden: bool = F
                         "and files_directly_inside for counts, or list a subfolder / search with a pattern."} if truncated else {})}
 
 
-def tool_read_file(path: str, max_chars: int = 20_000, config: Path | None = None, offset: int = 0) -> dict[str, Any]:
+HUGE = 30_000_000                                              # above this a text file is never loaded whole
+
+
+def _huge(file: Path, limit: int, start: int, contains: str) -> dict[str, Any]:
+    """A part of a text file of any size, read from the disk where it is. Offsets are bytes here."""
+    size = file.stat().st_size
+    with file.open("rb") as f:
+        if contains:
+            found, needle, at, used = [], contains.lower().encode("utf-8"), start, 0
+            f.seek(start)
+            for line in f:
+                if needle in line.lower():
+                    text = line.decode("utf-8", errors="replace").rstrip()[:600]
+                    found.append({"offset": at, "text": text})
+                    used += len(text)
+                    if len(found) >= 40 or used > limit:
+                        return {"passages": found, "next_offset": at + len(line), "total_bytes": size}
+                at += len(line)
+            return {"passages": found, "total_bytes": size}
+        f.seek(min(start, size))
+        raw = f.read(limit)
+        if start + len(raw) < size and b"\n" in raw[len(raw) // 2:]:      # end at a line, never in the middle of a word
+            raw = raw[:raw.rindex(b"\n") + 1]
+    end = start + len(raw)
+    return {"text": raw.decode("utf-8", errors="replace"), "offset": start, "total_bytes": size, "truncated": end < size, **({"next_offset": end} if end < size else {})}
+
+
+def passages(text: str, contains: str, limit: int, start: int = 0) -> tuple[list[dict[str, Any]], int | None]:
+    """The places where a text speaks of something, each with the lines around it."""
+    low, needle, out, at, used = text.lower(), contains.lower(), [], start, 0
+    while (at := low.find(needle, at)) >= 0:
+        a, b = text.rfind("\n", 0, max(0, at - 200)) + 1, text.find("\n", at + len(needle) + 200)
+        b = min(len(text) if b < 0 else b, at + 900)
+        a = max(a, at - 600)
+        out.append({"offset": a, "text": text[a:b].strip()})
+        used += b - a
+        at = max(b, at + len(needle))
+        if len(out) >= 40 or used > limit:
+            return out, at if low.find(needle, at) >= 0 else None
+    return out, None
+
+
+def tool_read_file(path: str, max_chars: int = 20_000, config: Path | None = None, offset: int = 0, contains: str = "") -> dict[str, Any]:
     file = resolve(path, config=config)
+    return read_part(file, max_chars, offset, contains) if file.exists() else not_there(file, "file", config)
+
+
+def read_part(file: Path, max_chars: int = 20_000, offset: int = 0, contains: str = "") -> dict[str, Any]:
+    """One part of a file of any size, or only the passages about something."""
     if not file.exists():
         return {"ok": False, "error": f"No such file: {file}"}
     if file.is_dir():
         return {"ok": False, "error": f"{file} is a folder; use list_directory."}
+    limit, start, contains = max(500, min(int(max_chars or 20_000), MAX_READ_CHARS)), max(0, int(offset or 0)), str(contains or "").strip()
+    info = _entry(file)
     try:
+        if (info["size"] or 0) > HUGE and file.suffix.lower() not in {".docx", ".pdf", ".html", ".htm"}:
+            with file.open("rb") as f:
+                if b"\x00" not in f.read(4096):
+                    part = _huge(file, limit, start, contains)
+                    more = f"continue with offset={part['next_offset']}, or " if part.get("next_offset") else ""
+                    return {"ok": True, "path": str(file), "kind": "text", "size": info["size"], "modified": info["modified"], **part,
+                            "note": f"A very large file, read in parts: {more}give contains=... to get only the lines about something. A table is better asked with SQL."}
         text, how = read_text(file)
     except (OSError, zipfile.BadZipFile, KeyError, ValueError) as exc:
         return {"ok": False, "error": f"Could not read {file}: {exc}"}
-    info = _entry(file)
     if text is None:
         return {"ok": True, "path": str(file), "kind": how, "size": info["size"], "text": None,
                 "note": "This file has no readable text here."}
-    limit = max(500, min(int(max_chars or 20_000), MAX_READ_CHARS))
-    start = max(0, int(offset or 0))
+    if contains:
+        found, more = passages(text, contains, limit, start)
+        return {"ok": True, "path": str(file), "kind": how, "size": info["size"], "total_chars": len(text), "passages": found, **({"next_offset": more} if more else {}),
+                **({} if found else {"note": f"“{contains}” is not in this file. Read it from the start, or look for another word."})}
     page = text[start:start + limit]
     end = start + len(page)
     out = {"ok": True, "path": str(file), "kind": how, "size": info["size"], "modified": info["modified"],
@@ -229,7 +316,7 @@ def tool_read_file(path: str, max_chars: int = 20_000, config: Path | None = Non
     if end < len(text):
         out["next_offset"] = end
         out["note"] = (f"Showing characters {start:,}-{end:,} of {len(text):,}. Read the rest with action=read, "
-                       f"offset={end} (repeat until there is no next_offset).")
+                       f"offset={end} (repeat until there is no next_offset), or only the passages about something with contains=...")
     return out
 
 
@@ -237,7 +324,7 @@ def tool_search_files(path: str = "", pattern: str = "*", contains: str = "", ma
                       config: Path | None = None) -> dict[str, Any]:
     folder = resolve(path or ".", config=config)
     if not folder.is_dir():
-        return {"ok": False, "error": f"No such folder: {folder}"}
+        return not_there(folder, "folder", config)
     needle = contains.lower().strip()
     hits: list[dict[str, Any]] = []
     for current, dirs, files in os.walk(folder):
@@ -403,7 +490,7 @@ def files_action(action: str, path: str = "", destination: str = "", content: st
     calls = {
         "info": lambda: tool_list_allowed_folders(config=config),
         "list": lambda: tool_list_directory(path, depth=depth, include_hidden=include_hidden, config=config),
-        "read": lambda: tool_read_file(path, max_chars=max_chars, config=config, offset=offset),
+        "read": lambda: tool_read_file(path, max_chars=max_chars, config=config, offset=offset, contains=contains),
         "view": lambda: tool_view_image(path, config=config),
         "search": lambda: tool_search_files(path, pattern=pattern, contains=contains, max_results=max_results, config=config),
         "write": lambda: tool_write_text_file(path, content, overwrite=overwrite, config=config),
@@ -438,7 +525,7 @@ def build_server():
         """Everything with files and folders on the user's computer, in one tool. Pick an action:
         - info: where agents may work (whole computer or chosen folders), the home folder, whether writing is allowed.
         - list: the contents of folder `path` (depth 1-4). - read: the text of file `path` (txt, md, csv, json, html,
-          docx, pdf...); a long file comes in parts: read again with `offset` = next_offset for the rest. - search: files under `path` whose name matches `pattern` (glob such as *.pdf) and/or whose text
+          docx, pdf...); a long file comes in parts: read again with `offset` = next_offset for the rest, or give `contains` to get only the passages about something. - search: files under `path` whose name matches `pattern` (glob such as *.pdf) and/or whose text
           contains `contains`. - view: look at image `path` (png, jpg, webp…); you receive the picture itself.
         - write: create file `path` with `content` (overwrite=true to replace). - append: add `content` to file `path`.
         - mkdir: create folder `path`. - copy / move: `path` to `destination` (move also renames).

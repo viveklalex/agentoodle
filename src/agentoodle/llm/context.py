@@ -26,8 +26,28 @@ def _size(m: dict[str, Any]) -> int:
     return len(json.dumps(str(m.get("content") or ""))) + 40 * len(m.get("tool_calls") or []) + 20
 
 
-def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1024) -> list[dict[str, Any]]:
-    budget = min(int(max(1024, max_tokens - reserve_tokens) * CHARS_PER_TOKEN), char_cap())
+def window(model: str | None) -> tuple[int, bool]:
+    """(context in tokens, does it run at a provider) of the model a call for this name goes to."""
+    from agentoodle.config import get_settings
+    from agentoodle.llm import registry
+
+    s = get_settings()
+    target = registry.target_for(model or s.ollama_model)
+    remote = target is not None and target.provider not in ("llamacpp", "ollama")
+    return int((target.ctx if target is not None else 0) or (32768 if remote else s.ollama_num_ctx)), remote
+
+
+def result_chars(model: str | None) -> int:
+    """How much of one tool result this model gets: about a seventh of what it can read, so several fit side by side."""
+    tokens, remote = window(model)
+    room = int(tokens * CHARS_PER_TOKEN)
+    return max(6000, (room if remote else min(room, char_cap())) // 7)
+
+
+def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1024, local: bool = True) -> list[dict[str, Any]]:
+    budget = int(max(1024, max_tokens - reserve_tokens) * CHARS_PER_TOKEN)
+    if local:                                               # the local gateway refuses longer prompts; a provider does not know that limit
+        budget = min(budget, char_cap())
     if sum(_size(m) for m in messages) <= budget:
         return messages
     first_user = next((i for i, m in enumerate(messages) if m.get("role") == "user"), None)

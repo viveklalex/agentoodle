@@ -178,10 +178,12 @@ class AppGenerate(BaseModel):
     source_ids: list[uuid.UUID] = Field(default_factory=list)
     created_by_agent_id: uuid.UUID | None = None
     created_by_task_id: uuid.UUID | None = None
+    answered: dict[str, Any] | None = None      # the reply to a question about a word: {"question", "answer", "meaning"}
 
 
 class AppUpdate(BaseModel):
     prompt: str = Field(min_length=3, max_length=12000)
+    answered: dict[str, Any] | None = None
 
 
 class AppRecordWrite(BaseModel):

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from apscheduler.triggers.cron import CronTrigger
+from agentoodle.scheduling.cron import trigger as cron_trigger
 
 
 # A one-time schedule: runs at next_run_at once, then switches itself off.
@@ -63,10 +63,10 @@ class NaturalLanguageScheduler:
         cron = f"{minute} {hour} * * {day}"
         try:
             tz = ZoneInfo(timezone_name)
-            CronTrigger.from_crontab(cron, timezone=tz)
+            cron_trigger(cron, timezone=tz)
         except Exception:
             timezone_name = "Asia/Kolkata"
-            CronTrigger.from_crontab(cron, timezone=ZoneInfo(timezone_name))
+            cron_trigger(cron, timezone=ZoneInfo(timezone_name))
         return ParsedSchedule(cron, timezone_name, f"{description} at {hour:02d}:{minute:02d} ({timezone_name})")
 
     @staticmethod
@@ -90,7 +90,7 @@ class NaturalLanguageScheduler:
                 return None
             cron = "0 * * * *" if count == 1 else f"0 */{count} * * *"
         try:
-            CronTrigger.from_crontab(cron, timezone=ZoneInfo(timezone_name))
+            cron_trigger(cron, timezone=ZoneInfo(timezone_name))
         except Exception:
             timezone_name = "UTC"
         return ParsedSchedule(cron, timezone_name, f"Every {count} {unit}{'s' if count > 1 else ''}")
@@ -127,7 +127,7 @@ class NaturalLanguageScheduler:
             when = datetime.fromisoformat(str(run_at))
             when = when.replace(tzinfo=tz) if when.tzinfo is None else when
             return max(when.astimezone(timezone.utc), datetime.now(timezone.utc))
-        trigger = CronTrigger.from_crontab(cron_expression, timezone=tz)
+        trigger = cron_trigger(cron_expression, timezone=tz)
         next_fire = trigger.get_next_fire_time(None, datetime.now(tz))
         if next_fire is None:
             raise ValueError("Could not calculate the next scheduled run")

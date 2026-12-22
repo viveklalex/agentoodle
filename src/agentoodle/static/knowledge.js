@@ -93,7 +93,7 @@
     const sources = Object.fromEntries(state.layer.sources.map(s => [s.id, s.name]));
     list.innerHTML = items.length ? items.map(i => `<button type="button" class="kl-item ${state.selected === i.id ? 'active' : ''}" data-id="${esc(i.id)}">
         <span class="kg-ico c-${esc(i.category)}">${ICON[i.category] || '◧'}</span>
-        <span><b>${esc(i.name)}</b><small>${esc(catLabel(i.category))} · ${esc(i.format)} · ${i.kind === 'table' ? `${Number(i.row_count).toLocaleString()} rows` : size(i.size_bytes)} · ${esc(sources[i.source_id] || '')}${i.status !== 'ready' ? ` · <span class="kl-err">${esc(i.status)}</span>` : ''}</small>
+        <span><b>${esc(i.name)}</b><small>${esc(catLabel(i.category))} · ${esc(i.format)} · ${isTable(i) ? `${Number(i.row_count).toLocaleString()} rows` : size(i.size_bytes)} · ${esc(sources[i.source_id] || '')}${i.status !== 'ready' ? ` · <span class="kl-err">${esc(i.status)}</span>` : ''}</small>
         ${(i.meta?.tags || []).length ? `<small>${i.meta.tags.map(t => `<span class="viz-chip">${esc(t)}</span>`).join('')}</small>` : ''}</span></button>`).join('')
       : `<p class="empty-note">${state.q ? 'Nothing matches your search.' : 'No files in this category yet — add a folder.'}</p>`;
     list.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { state.selected = b.dataset.id; list.querySelectorAll('.kl-item').forEach(x => x.classList.toggle('active', x === b)); renderDetail(); });
@@ -120,6 +120,8 @@
     };
   }
 
+  const isTable = i => i.kind === 'table' || i.kind === 'db_table';     // a file read as a table, or a table of a connected database
+
   async function renderDetail() {
     const box = byId('klDetail');
     if (!box || state.cat === 'databases') return;
@@ -128,12 +130,12 @@
     let d;
     try { d = await call(`/datasets/${state.selected}`); } catch (e) { box.innerHTML = `<p class="empty-note">${esc(e.message)}</p>`; return; }
     const L = state.layer, meta = d.meta || {};
-    const tables = L.items.filter(i => i.kind === 'table');
+    const tables = L.items.filter(i => i.kind === d.kind && isTable(i));
     const myJoins = L.joins.filter(j => j.left_id === d.id || j.right_id === d.id);
     const conceptNames = L.concepts.map(c => c.name);
-    const facts = [['Category', catLabel(d.category)], ['Format', d.format + (d.sheet ? ` › sheet ${d.sheet}` : '')], ['Size', size(d.size_bytes)],
-      d.kind === 'table' ? ['Rows', Number(d.row_count).toLocaleString()] : d.kind === 'document' ? ['Chunks indexed', d.row_count] : null,
-      d.kind === 'table' ? ['Columns', (d.columns || []).length] : null, ['Updated', ago(d.updated_at)], ['Status', d.status]].filter(Boolean);
+    const facts = [['Category', catLabel(d.category)], ['Format', d.format + (d.sheet ? ` › sheet ${d.sheet}` : '')], d.kind === 'db_table' ? null : ['Size', size(d.size_bytes)],
+      isTable(d) ? ['Rows', Number(d.row_count).toLocaleString()] : d.kind === 'document' ? ['Chunks indexed', d.row_count] : null,
+      isTable(d) ? ['Columns', (d.columns || []).length] : null, ['Updated', ago(d.updated_at)], ['Status', d.status]].filter(Boolean);
     box.innerHTML = `
       <header class="kl-head"><span class="kg-ico c-${esc(d.category)}">${ICON[d.category] || '◧'}</span><div><h3>${esc(d.name)}</h3><small class="mono muted">${esc(d.path)}</small></div></header>
       <dl class="kl-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
@@ -142,15 +144,16 @@
       <form class="kl-meta" id="klMeta">
         <label>Description<textarea id="klDesc" rows="2" placeholder="What is this file? Who owns it? Anything agents should know.">${esc(meta.description || '')}</textarea></label>
         <div class="kl-meta-row"><label>Tags<input id="klTags" value="${esc((meta.tags || []).join(', '))}" placeholder="finance, monthly"></label>
-          ${d.kind === 'table' ? `<label>Entity (what one row is)<input id="klEntity" value="${esc(meta.entity || '')}" placeholder="${esc(d.entity || 'auto')}"></label>` : ''}
+          ${isTable(d) ? `<label>Entity (what one row is)<input id="klEntity" value="${esc(meta.entity || '')}" placeholder="${esc(d.entity || 'auto')}"></label>` : ''}
           <button class="button primary">Save</button><span class="small" id="klMetaMsg"></span></div></form>
-      ${d.kind === 'table' ? `<h5 class="kg-h5">Columns — semantic type & concept (edit to correct the auto-ontology)</h5>
-        <div class="viz-table-wrap"><table class="viz-table kl-cols"><thead><tr><th>column</th><th>semantic type</th><th>concept</th><th>description</th><th>distinct</th><th>nulls</th><th>samples</th></tr></thead><tbody>
+      ${isTable(d) ? `<h5 class="kg-h5">Columns — semantic type & concept (edit to correct the auto-ontology)</h5>
+        <div class="viz-table-wrap"><table class="viz-table kl-cols"><thead><tr><th>column</th><th>semantic type</th><th>concept</th><th>description</th><th>also called</th><th>distinct</th><th>nulls</th><th>samples</th></tr></thead><tbody>
         ${(d.columns || []).map(c => { const mapped = (d.concepts || []).find(m => m.column === c.name); return `<tr data-col="${esc(c.name)}">
           <td class="mono">${esc(c.name)}</td>
           <td><select data-f="semantic"><option value="">auto (${esc(c.semantic_user ? '…' : c.semantic || '—')})</option>${L.semantic_types.map(t => `<option ${c.semantic_user === t ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
           <td><input data-f="concept" list="klConcepts" value="${esc(c.concept_user || '')}" placeholder="${esc(mapped?.concept || 'auto')}"></td>
-          <td><input data-f="description" value="${esc(c.description || '')}" placeholder="—"></td>
+          <td><input data-f="description" value="${esc(c.description || '')}" placeholder="${esc(c.holds || '—')}" title="${esc(c.holds || '')}"></td>
+          <td><input data-f="words" value="${esc((c.words_user || []).join(', '))}" placeholder="${esc((c.also || []).join(', ') || '—')}" title="Words people use for this, separated by commas. Yours count before the ones read from the data."></td>
           <td class="num">${c.distinct ?? ''}</td><td class="num">${c.nulls ?? ''}</td><td class="small muted">${esc((c.samples || []).slice(0, 3).map(v => String(v).slice(0, 22)).join(' · '))}</td></tr>`; }).join('')}
         </tbody></table><datalist id="klConcepts">${conceptNames.map(n => `<option value="${esc(n)}">`).join('')}</datalist></div>
         <h5 class="kg-h5">Joins</h5>
@@ -170,7 +173,7 @@
     box.querySelectorAll('tr[data-col] [data-f]').forEach(input => input.onchange = async () => {
       const col = input.closest('tr').dataset.col;
       input.disabled = true;
-      try { await call(`/datasets/${d.id}/columns/${encodeURIComponent(col)}`, 'PATCH', { [input.dataset.f]: input.value }); input.classList.add('kl-saved'); await load(); }
+      try { await call(`/datasets/${d.id}/columns/${encodeURIComponent(col)}`, 'PATCH', { [input.dataset.f]: input.dataset.f === 'words' ? input.value.split(',').map(w => w.trim()).filter(Boolean) : input.value }); input.classList.add('kl-saved'); await load(); }
       catch (err) { alert(err.message); }
       input.disabled = false;
     });

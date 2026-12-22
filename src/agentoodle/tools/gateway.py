@@ -136,7 +136,15 @@ def _changes_things(name: str, arguments: dict[str, Any] | None) -> bool:
 
     if name in {"workspace_write", "tool_create", "skill_run", "reminder", "capability_install"}:
         return True
-    return is_high_risk(name, arguments or {})
+    from agentoodle import fsguard
+
+    # The file guard knows what a call would create, change or run, whatever the tool is called.
+    return is_high_risk(name, arguments or {}) or bool(fsguard.effects(name, dict(arguments or {})))
+
+
+def refused_as_read_only(db: Session, task_id, name: str, arguments: dict[str, Any] | None) -> bool:
+    """A job that may only read: this call is refused at once, so nobody is asked to allow it first."""
+    return bool(task_id and _read_only_task(db, task_id) and _changes_things(name, arguments))
 
 
 class ToolGateway:
@@ -374,8 +382,9 @@ class ToolGateway:
             },
             "workspace_read": {
                 "type": "function", "function": {
-                    "name": "workspace_read", "description": "Read a UTF-8 text file inside the Agentoodle workspace.",
-                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+                    "name": "workspace_read", "description": "Read a file inside the Agentoodle workspace: text, code, csv, json, html, docx or pdf, of any size. A long file comes in parts: "
+                    "read again with offset = next_offset. contains = only the passages about something. For questions about a table use workspace_query.",
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}, "contains": {"type": "string"}}, "required": ["path"]},
                 },
             },
             "workspace_write": {
@@ -574,9 +583,9 @@ class ToolGateway:
                     "error": f"{agent.name} holds no active grant for '{name}' (never given, revoked, or its parent "
                              "lost it). Use request_tool to ask for it, or continue without it. The owner manages "
                              "grants in Access."}
-        if task_id and _read_only_task(db, task_id) and _changes_things(name, arguments):
+        if refused_as_read_only(db, task_id, name, arguments):
             return {"ok": False, "error": "This job is a read-only investigation: it may analyse and report, not change "
-                                          "anything. Put the change you recommend in your findings instead."}
+                                          "anything. Your answer itself is the report: write the result there, with any change you recommend."}
         # Strict filesystem protection (fsguard.py): anything that would create, change, move or delete a file or
         # folder, run a command that is not provably read-only, control the desktop or install software needs the
         # owner's permission for that exact operation first; refusals bind the target for every route.
@@ -740,7 +749,6 @@ class ToolGateway:
     # ------------------------------------------------------------------
     # MCP calls: argument hygiene and result shaping for small local models
     # ------------------------------------------------------------------
-    _MCP_TEXT_LIMIT = 6000
     _FS_PATH_KEYS = ("path", "source", "destination")
 
     @staticmethod
@@ -755,13 +763,17 @@ class ToolGateway:
                 return candidate.resolve()
         return None
 
-    def _clip(self, result: dict[str, Any]) -> dict[str, Any]:
+    def _clip(self, result: dict[str, Any], model: str | None = None) -> dict[str, Any]:
+        from agentoodle.llm.context import result_chars
+
+        limit = result_chars(model)
         if isinstance(result, dict) and isinstance(result.get("content"), list):
             clipped = []
             for part in result["content"]:
                 text = str(part)
-                if len(text) > self._MCP_TEXT_LIMIT:
-                    text = text[: self._MCP_TEXT_LIMIT] + f"\n…[truncated {len(text) - self._MCP_TEXT_LIMIT} characters]"
+                if len(text) > limit:
+                    text = (text[:limit] + f"\n…[cut here: {len(text) - limit} more characters exist. Call this tool again for the part you "
+                                           "need (a next offset, a smaller range, a search word) before saying anything about it.]")
                 clipped.append(text)
             result["content"] = clipped
         return result
@@ -797,7 +809,7 @@ class ToolGateway:
                 page = await mcp_bridge.call(snapshot_tool, {})
                 if page.get("ok"):
                     result["content"] = [*result.get("content", []), *page.get("content", [])]
-        return self._clip(result)
+        return self._clip(result, getattr(agent, "model_name", None))
 
     async def _reminder(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID
@@ -1150,8 +1162,8 @@ class ToolGateway:
         from agentoodle.models import KnowledgeDataset, OntologyConcept
 
         with SessionLocal() as db:
-            datasets = [{"name": d.name, "kind": d.kind, "file": d.path, "rows": d.row_count, "entity": d.entity,
-                         "columns": [f"{c['name']} ({c.get('semantic') or c.get('type')})" for c in (d.columns or [])][:40]}
+            datasets = [{"name": d.name, **({"ask_with": "a query on this connected database"} if d.kind == "db_table" else {}), "kind": d.kind, "file": d.path, "rows": d.row_count, "entity": d.entity,
+                         "columns": [f"{c['name']} ({c.get('semantic') or c.get('type')})" + (f": {c['holds']}" if c.get("holds") else "") for c in (d.columns or [])][:40]}
                         for d in db.scalars(_select(KnowledgeDataset).where(KnowledgeDataset.status == "ready"))]
             concepts = [c.name for c in db.scalars(_select(OntologyConcept))][:200]
         return {"ok": True, "datasets": datasets, "concepts": concepts}
@@ -1220,13 +1232,19 @@ class ToolGateway:
         try:
             _map_computer_path(str(args.get("path", "")))
         except ComputerPath as cp:
-            return await _on_computer("read", str(cp), **{})
+            return await _on_computer("read", str(cp), **{k: args[k] for k in ("offset", "contains") if args.get(k)})
         path = self._safe_path(str(args.get("path", "")))
         if not path.is_file():
             raise ValueError("File not found")
-        if path.stat().st_size > 1_000_000:
-            raise ValueError("File exceeds the 1 MB read limit")
-        return {"ok": True, "path": str(path.relative_to(self.workspace)), "content": path.read_text(encoding="utf-8")}
+        import asyncio as _asyncio
+
+        from agentoodle.mcp_servers.local_files import read_part
+
+        out = await _asyncio.to_thread(read_part, path, int(args.get("max_chars") or 40_000), int(args.get("offset") or 0), str(args.get("contains") or ""))
+        out["path"] = str(path.relative_to(self.workspace))
+        if "text" in out:
+            out["content"] = out.pop("text")
+        return out
 
     async def _workspace_write(self, args: dict[str, Any]) -> dict[str, Any]:
         try:

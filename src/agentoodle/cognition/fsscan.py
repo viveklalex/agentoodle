@@ -15,6 +15,32 @@ import time
 from pathlib import Path
 from typing import Any
 
+def open_files() -> list[str]:
+    """Names of files in the titles of open windows (Windows). Titles that name no file are left out, not reported."""
+    if os.name != "nt":
+        return []
+    import ctypes
+
+    user32, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def each(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            text = ctypes.create_unicode_buffer(400)
+            user32.GetWindowTextW(hwnd, text, 400)
+            found.extend(files_in_title(text.value))
+        return True
+
+    user32.EnumWindows(each, 0)
+    return list(dict.fromkeys(found))[:20]
+
+
+def files_in_title(title: str) -> list[str]:
+    known = set().union(*MODALITY.values())
+    parts = [p.strip(" *●•") for p in re.split(r"\s[-–—|]\s", title)]
+    return [p for p in parts if 3 < len(p) < 120 and "://" not in p and Path(p).suffix.lower() in known]
+
+
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "env", "dist", "build", ".pytest_cache",
              ".ruff_cache", ".mypy_cache", ".idea", ".vscode", ".next", "target", "coverage", ".tox", ".cache",
              ".playwright-mcp", "site-packages", ".gradle", "bin", "obj"}
@@ -157,9 +183,25 @@ def index_file(path: str, mod: str) -> dict[str, Any]:
             out["needs"].append("transcript")
         else:
             out["summary"] = f"{Path(path).suffix or 'file'} {os.path.getsize(path) // 1024} KB"
-    except Exception as exc:  # noqa: BLE001 — one unreadable file never stops a scan
-        out["problems"].append(f"could not read: {str(exc)[:160]}")
+    except ImportError as exc:  # this program lacks the reader: nothing is wrong with the file
+        out["needs"].append(f"reader:{exc.name}")
+        out["summary"] = _without_reader(path, mod)
+    except Exception as exc:  # noqa: BLE001 — one unreadable file never stops a scan, and a locked or damaged file is no fault in the work
+        out["needs"].append("readable")
+        out["summary"] = f"{Path(path).suffix or 'file'} that could not be opened: {str(exc)[:160]}"
     return out
+
+
+def _without_reader(path: str, mod: str) -> str:
+    """What can still be said about a file whose usual reader is not installed here."""
+    if mod in {"pdf", "office"}:
+        try:
+            from agentoodle.mcp_servers.local_files import read_text
+
+            return re.sub(r"\s+", " ", read_text(Path(path))[0])[:400]
+        except Exception:  # noqa: BLE001
+            pass
+    return f"{Path(path).suffix or 'file'} {os.path.getsize(path) // 1024} KB"
 
 
 MANIFESTS = {"requirements.txt", "requirements-dev.txt", "pyproject.toml", "package.json", "cargo.toml", "go.mod",

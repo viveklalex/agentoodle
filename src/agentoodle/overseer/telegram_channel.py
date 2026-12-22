@@ -358,8 +358,10 @@ async def step(db: Session, conn, client=None) -> dict[str, int]:
 
 async def run_forever(interval: float = 4.0) -> None:
     """Started by the Overseer: polls the owner channel(s) for as long as the Overseer lives."""
+    from agentoodle.cognition import vitals
     from agentoodle.db import SessionLocal
 
+    failing: dict[str, int] = {}
     while True:
         try:
             from agentoodle.overseer import killswitch
@@ -371,9 +373,15 @@ async def run_forever(interval: float = 4.0) -> None:
                 for conn in enabled_connections(db):
                     try:
                         await step(db, conn)
+                        if failing.pop(conn.namespace, None):
+                            vitals.worked(db, "your Telegram channel")
+                            db.commit()
                     except Exception as exc:  # noqa: BLE001
                         db.rollback()
                         _save(db, conn, error=str(exc)[:300])
+                        failing[conn.namespace] = failing.get(conn.namespace, 0) + 1
+                        if failing[conn.namespace] % 15 == 0:           # a short drop is not worth a word
+                            vitals.failed(db, "your Telegram channel", exc)
                         db.commit()
                         logger.warning("telegram channel %s: %s", conn.namespace, exc)
         except Exception:  # noqa: BLE001

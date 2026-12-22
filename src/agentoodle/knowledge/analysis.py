@@ -26,7 +26,7 @@ def catalog_text(db: Session, limit: int = 12) -> str:
         if d.kind == "table":
             cols = ", ".join(f"{c['name']}:{c.get('semantic') or ''}" for c in (d.columns or [])[:14])
             rows.append(f"- table {d.name} ({d.row_count} rows): {cols}")
-        else:
+        elif d.kind != "db_table":                              # connected databases are listed with the data sources
             rows.append(f"- document {d.name}")
     return "\n".join(rows) or "(no data sources scanned yet)"
 

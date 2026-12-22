@@ -1,6 +1,8 @@
 """Reminders are ordinary jobs: a one-time schedule fires once and switches off; agents notify through one tool."""
 from __future__ import annotations
 
+import pytest
+
 import asyncio
 from datetime import datetime, timedelta, timezone
 
@@ -105,3 +107,23 @@ def test_files_view_returns_the_picture(tmp_path):
     out = lf.files_action("view", path=str(png), config=cfg)
     assert out["ok"] and out["_image"][:4] == b"\x89PNG"
     assert "not an image" in lf.files_action("view", path=str(cfg), config=cfg)["error"]
+
+
+def test_weekday_numbers_mean_what_everybody_means():
+    from datetime import datetime, timedelta, timezone
+
+    from agentoodle.scheduling.cron import trigger
+
+    def days(expression):
+        t, now, out = trigger(expression, timezone.utc), datetime(2026, 12, 20, tzinfo=timezone.utc), []      # a Sunday, 00:00
+        while (fire := t.get_next_fire_time(None, now)) and fire < datetime(2026, 12, 27, tzinfo=timezone.utc):
+            out.append(fire.strftime("%a"))
+            now = fire + timedelta(minutes=1)
+        return " ".join(out)
+
+    assert days("0 9 * * 1") == "Mon" and days("0 9 * * 0") == days("0 9 * * 7") == "Sun"
+    assert days("0 9 * * 1-5") == days("0 9 * * mon-fri") == "Mon Tue Wed Thu Fri"
+    assert days("0 9 * * 5-1") == "Sun Mon Fri Sat" and days("0 9 * * 2,4") == "Tue Thu" and days("0 9 * * */3") == "Sun Wed Sat"
+    assert len(days("0 9 * * *").split()) == 7
+    with pytest.raises(ValueError):
+        trigger("0 9 * * 9", timezone.utc)

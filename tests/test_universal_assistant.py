@@ -38,21 +38,30 @@ def test_profile_learns_what_the_user_says():
 
     from agentoodle.agents.fundamentals import extract_profile, save_profile
 
-    async def model_says(reply):
+    def model_says(*said, says="yes"):
         async def chat(messages, schema):
-            return {"content": json.dumps(reply)}
+            if "said" in schema["properties"]:
+                return {"content": json.dumps({"said": list(said)})}
+            return {"content": json.dumps({"who": "the writer", "says": says})}
         return chat
+
+    def note(words, kind, value, about="the writer", holds="always"):
+        return {"words": words, "about": about, "kind": kind, "value": value, "holds": holds}
+
+    def learned(text, *said, **k):
+        return asyncio.run(extract_profile(text, model_says(*said, **k)))
 
     with SessionLocal() as db:
         reply = learn_from_message(db, "remember that I prefer short answers with bullet points")
         # Anything else about the person is understood by the model, not by word patterns.
         assert learn_from_message(db, "my name is Vivek") is None
-        patch = asyncio.run(extract_profile("my name is Vivek", asyncio.run(model_says(
-            {"name": "Vivek", "profession": "", "location": "", "preferences": [], "facts": []}))))
+        patch = learned("my name is Vivek", note("my name is Vivek", "name", "Vivek"))
         assert patch == {"name": "Vivek"}
-        # A passing state is not a profession: the model leaves it empty, so nothing is saved.
-        assert asyncio.run(extract_profile("I'm a little tired.", asyncio.run(model_says(
-            {"name": "", "profession": "", "location": "", "preferences": [], "facts": []})))) == {}
+        # A passing state, a name given to a thing, what the message does not say, and what a second look denies: nothing is saved.
+        assert learned("I'm a little tired.", note("I'm a little tired", "fact", "tired", holds="now")) == {}
+        assert learned("Create a board called Shop earnings", note("called Shop earnings", "name", "Shop earnings", "a thing or a task")) == {}
+        assert learned("What is the newest Python?", note("newest Python is 3.13", "fact", "Python 3.13 is the newest")) == {}
+        assert learned("Ravi lives in Berlin", note("lives in Berlin", "location", "Berlin"), says="no") == {}
         save_profile(db, patch)
         db.commit()
         profile = load_profile(db)

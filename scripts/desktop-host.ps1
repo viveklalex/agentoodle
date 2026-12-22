@@ -19,7 +19,7 @@ if (-not (Test-Path $Python)) {
     & $Python -m pip install --quiet --upgrade pip
 }
 # Already-installed packages are skipped, so this is quick after the first run and picks up new ones after an update.
-& $Python -m pip install --quiet --disable-pip-version-check 'mcp>=1.12,<2.0' 'starlette' 'uvicorn>=0.30,<1.0' 'anyio' 'pypdf'
+& $Python -m pip install --quiet --disable-pip-version-check 'mcp>=1.12,<2.0' 'starlette' 'uvicorn>=0.30,<1.0' 'anyio' 'pypdf' 'openpyxl>=3.1,<4.0' 'pillow'
 $env:PYTHONPATH = Join-Path $ProjectRoot 'src'
 Write-Host "Desktop host helper on port $Port. Keep this window open; agents use this desktop through it." -ForegroundColor Green
 & $Python -m agentoodle.desktop_host --port $Port

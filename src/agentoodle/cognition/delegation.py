@@ -137,6 +137,8 @@ def prompt_for(inv: Investigation) -> str:
         where += "\nFocus on: " + ", ".join(sc["paths"][:10])
     if sc.get("context"):
         where += f"\nWhat triggered this: {str(sc['context'])[:1500]}"
+    if sc.get("why"):
+        where += f"\nWhy the person may care: {sc['why']}\nWhat they are doing: {sc.get('signal') or ''}"
     rule = ("You may only read, search and analyse. Changing files, running commands that change things or sending "
             "anything is refused for this job: put every change you recommend in your findings."
             if inv.capability == "read" else
@@ -146,7 +148,7 @@ def prompt_for(inv: Investigation) -> str:
             f"Objective: {inv.objective}{where}\nResponsibilities:\n{resp}\n"
             f"Rules: {rule} First use world_recall and history_search to learn what is already known (project summaries, "
             "files, earlier coding-agent sessions and decisions) and build on it instead of starting over. Base every "
-            "finding on evidence you actually saw (file and line, tool output, or session).\n"
+            "finding on evidence you actually saw (file and line, tool output, session, or the address of a page you opened).\n"
             "End your answer with this JSON block:\n```json\n"
             '{"summary": "...", "findings": [{"title": "...", "severity": 1, "evidence": "...", "recommendation": "..."}], '
             '"follow_ups": [{"specialty": "...", "objective": "...", "why": "...", "capability": "read"}], '
@@ -172,9 +174,13 @@ def dispatch(db: Session) -> int:
     running = db.scalar(select(func.count()).select_from(Investigation).where(
         Investigation.status.in_(["running", "awaiting_approval"]), Investigation.recurring.is_(None))) or 0
     day = utcnow() - timedelta(days=1)
-    today = db.scalar(select(func.count()).select_from(Investigation).where(
-        Investigation.proposal_id.is_not(None), Investigation.created_at > day)) or 0
-    slots = min(_env("COGNITION_MAX_INVESTIGATIONS", 2) - running, _env("COGNITION_INVESTIGATIONS_PER_DAY", 8) - today)
+    # What was refused, stopped or broke down did not use the day up (but three times the budget is a limit for tries too).
+    tried = list(db.scalars(select(Investigation.status).where(Investigation.proposal_id.is_not(None), Investigation.created_at > day)))
+    per_day = _env("COGNITION_INVESTIGATIONS_PER_DAY", 8)
+    today = max(sum(s in {"running", "awaiting_approval", "done", "timeout"} for s in tried), len(tried) - 2 * per_day)
+    for old in db.scalars(select(Investigation).where(Investigation.status == "waiting", Investigation.created_at < utcnow() - timedelta(days=14))):
+        old.status, old.finished_at, old.outcome = "cancelled", utcnow(), "waited two weeks: what triggered it is no longer current"
+    slots = min(_env("COGNITION_MAX_INVESTIGATIONS", 2) - running, per_day - today)
     if slots <= 0:
         return 0
     waiting = sorted(db.scalars(select(Investigation).where(Investigation.status == "waiting")),
@@ -207,6 +213,10 @@ def dispatch(db: Session) -> int:
 
 def parse_report(text: str) -> dict[str, Any]:
     """The JSON block at the end of a specialist's answer (tolerant: last parseable object with findings)."""
+    return {"summary": (text or "")[:1500], "findings": [], "follow_ups": [], **_block(text)}
+
+
+def _block(text: str) -> dict[str, Any]:
     blocks = re.findall(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", text or "")
     candidates = blocks[::-1] + [m.group(0) for m in re.finditer(r"\{[\s\S]*\}", text or "")][-1:]
     for c in candidates:
@@ -214,14 +224,64 @@ def parse_report(text: str) -> dict[str, Any]:
             d = json.loads(c)
         except json.JSONDecodeError:
             continue
-        if isinstance(d, dict) and ("findings" in d or "summary" in d):
+        if isinstance(d, dict) and ({"findings", "summary", "follow_ups"} & set(d)):
             return d
-    return {"summary": (text or "")[:1500], "findings": [], "follow_ups": []}
+    return {}
+
+
+_FINDINGS = """REPORT is what a specialist wrote after an investigation. Copy its results into JSON, adding nothing.
+"summary": what was learned, 1 to 3 sentences
+"findings": every separate thing the person should know (a risk, a fault, a gap, something new or useful); the five that matter most, none when REPORT names none
+ "title": it in one short sentence, "severity": 1 (nice to know) to 5 (critical), "evidence": the file, line, address or number REPORT gives for it, "" when it gives none, "recommendation": what REPORT says to do, "" when nothing
+A step that did not work for the specialist (a path not found, a tool refused) is not a finding about the subject."""
+_FINDINGS_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["summary", "findings"], "properties": {
+    "summary": {"type": "string"}, "findings": {"type": "array", "maxItems": 5, "items": {
+        "type": "object", "additionalProperties": False, "required": ["title", "severity", "evidence", "recommendation"], "properties": {
+            "title": {"type": "string"}, "severity": {"type": "integer"}, "evidence": {"type": "string"}, "recommendation": {"type": "string"}}}}}}
+
+
+def _unread(t) -> bool:
+    """A finished report without the asked block that nobody has read yet (after two hours it is taken as it is)."""
+    result = t.result or {}
+    text = str(result.get("final_output") or "")
+    return (t.status == "completed" and len(text) >= 200 and "read_report" not in result and "findings" not in _block(text)
+            and (t.finished_at is None or _aware(t.finished_at) > utcnow() - timedelta(hours=2)))
+
+
+async def read_reports(db: Session, chat, limit: int = 3) -> int:
+    """A specialist that wrote a good report without the asked JSON block still found something: read it, so nothing it found is lost."""
+    from agentoodle.models import Task
+
+    done = 0
+    for inv in db.scalars(select(Investigation).where(Investigation.status == "running", Investigation.task_id.is_not(None))):
+        t = db.get(Task, uuid.UUID(inv.task_id))
+        if t is None or not _unread(t):
+            continue
+        text = str(t.result["final_output"])
+        if done >= limit:
+            break
+        done += 1
+        reply = await chat("decision", [{"role": "system", "content": _FINDINGS}, {"role": "user", "content": json.dumps(
+            {"OBJECTIVE": inv.objective[:600], "REPORT": text[:14000]}, ensure_ascii=False)}], _FINDINGS_SCHEMA)
+        try:
+            got = json.loads(reply.get("content") or "{}")
+        except json.JSONDecodeError:
+            got = {}
+        t.result = {**t.result, "read_report": {**_block(text), **(got if isinstance(got, dict) else {})}}
+        db.flush()
+    return done
+
+
+def _report(t) -> dict[str, Any]:
+    result = t.result or {}
+    return result.get("read_report") or parse_report(str(result.get("final_output") or t.error or ""))
 
 
 def _finish(db: Session, inv: Investigation, report: dict[str, Any], ok: bool, task_ref: str | None) -> None:
     from agentoodle.cognition import autonomy, reasoning
+    from agentoodle.cognition.scrub import scrub_all
 
+    report = scrub_all(report)                              # a finding may be about a password in a file; the password itself stays there
     findings = [f for f in report.get("findings") or [] if isinstance(f, dict) and f.get("title")][:20]
     proj = ("project", (inv.scope or {}).get("project")) if (inv.scope or {}).get("project") else None
     for f in findings:
@@ -283,7 +343,7 @@ def monitor(db: Session) -> dict[str, int]:
                                                    Task.status.in_(list(TERMINAL)))):
                 if str(t.id) in done:
                     continue
-                _finish(db, inv, parse_report(str((t.result or {}).get("final_output") or "")), _ok(t), str(t.id))
+                _finish(db, inv, _report(t), _ok(t), str(t.id))
                 inv.progress = list(inv.progress or []) + [{"at": utcnow().isoformat(), "event": f"run {t.status}", "task": str(t.id)}]
                 out["finished"] += 1
             continue
@@ -291,8 +351,10 @@ def monitor(db: Session) -> dict[str, int]:
         if t is None:
             continue
         if t.status in TERMINAL:
+            if _unread(t):
+                continue                                    # its turn to be read comes with the next step
             ok = _ok(t)
-            _finish(db, inv, parse_report(str((t.result or {}).get("final_output") or t.error or "")), ok, str(t.id))
+            _finish(db, inv, _report(t), ok, str(t.id))
             inv.status, inv.finished_at = ("done" if t.status == "completed" else "cancelled" if t.status == "cancelled" else "failed"), utcnow()
             inv.progress = list(inv.progress or []) + [{"at": utcnow().isoformat(), "event": f"job {t.status}"}]
             out["finished"] += 1
@@ -417,7 +479,7 @@ def detect(db: Session, workspace: list[tuple[Episode, dict[str, float]]]) -> in
                 break                                               # at most one research topic per step
     # 5. recurring failures -> monitoring
     fails = list(db.scalars(select(Episode).where(Episode.kind == "job.finished", Episode.ts > since)))
-    failed = [e for e in fails if (e.data or {}).get("ok") is False]
+    failed = [e for e in fails if (e.data or {}).get("ok") is False and (e.data or {}).get("status") != "cancelled"]
     if len(failed) >= 3:
         if spawn(db, "monitoring", "Several jobs failed this week. Find the common cause and what should be monitored: "
                                    + " | ".join(e.summary[:150] for e in failed[:6]),

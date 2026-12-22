@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, Index, Integer, JSON, String, Text, Uuid
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, Index, Integer, JSON, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from agentoodle.db import Base
@@ -182,7 +182,7 @@ class FileState(Base):
 
     path: Mapped[str] = mapped_column(String(1000), primary_key=True)
     root: Mapped[str] = mapped_column(String(1000), index=True)
-    size: Mapped[int] = mapped_column(Integer, default=0)
+    size: Mapped[int] = mapped_column(BigInteger, default=0)          # files over 2 GB exist
     mtime: Mapped[float] = mapped_column(Float, default=0.0)
     content_hash: Mapped[str] = mapped_column(String(64), default="")
     modality: Mapped[str] = mapped_column(String(20), default="other")

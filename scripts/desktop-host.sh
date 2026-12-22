@@ -11,6 +11,6 @@ if [ ! -x "$venv/bin/python" ]; then
   python3 -m venv "$venv"
   "$venv/bin/python" -m pip install --quiet --upgrade pip
 fi
-"$venv/bin/python" -m pip install --quiet --disable-pip-version-check 'mcp>=1.12,<2.0' starlette 'uvicorn>=0.30,<1.0' anyio pypdf
+"$venv/bin/python" -m pip install --quiet --disable-pip-version-check 'mcp>=1.12,<2.0' starlette 'uvicorn>=0.30,<1.0' anyio pypdf 'openpyxl>=3.1,<4.0' pillow
 echo "Desktop host helper on port ${port:-8765}. Keep this terminal open."
 DESKTOP_HOST_TOKEN="$token" PYTHONPATH="$root/src" exec "$venv/bin/python" -m agentoodle.desktop_host --port "${port:-8765}"

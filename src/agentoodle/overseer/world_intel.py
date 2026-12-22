@@ -99,6 +99,7 @@ async def derive_topics(db: Session, vdb: Session) -> dict[str, Any]:
                        "area": _match(t.get("area"), ctx["areas"]) or str(t.get("area") or "")[:60],
                        "level": str(t.get("level") or "L8")[:3], "why": str(t.get("why") or "")[:200]})
     if not wanted:   # no answer (model busy or down) is not "nothing matters to the owner": keep what is followed now
+        heal_topics(db)
         return {"topics": [], "note": "No usable topics were proposed this time; the current ones are kept."}
     existing = {t.topic.lower(): t for t in db.scalars(select(WatchTopic))}
     keep = set()
@@ -118,6 +119,18 @@ async def derive_topics(db: Session, vdb: Session) -> dict[str, Any]:
         emit(db, source="overseer", kind="world.topics", stream="thinking", actor="Overseer",
              message="Following the news on: " + "; ".join(w["topic"] for w in wanted))
     return {"topics": wanted}
+
+
+def heal_topics(db: Session, keep: int = 8) -> str:
+    """Following nothing at all is never what was decided: when every topic is off, the latest ones it chose go on again.
+    Topics of the owner's own stay as the owner left them."""
+    if db.scalar(select(WatchTopic.id).where(WatchTopic.enabled.is_(True)).limit(1)):
+        return ""
+    rows = [t for t in db.scalars(select(WatchTopic).order_by(WatchTopic.created_at.desc())) if (t.project or "").startswith(AUTO)][:keep]
+    for t in rows:
+        t.enabled = True
+    db.commit()
+    return ("Every news topic was switched off; I switched these on again: " + ", ".join(t.topic for t in rows) + ".") if rows else ""
 
 
 # ----------------------------------------------------------------------------- 2. the daily world digest

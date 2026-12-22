@@ -675,12 +675,6 @@ async function refreshAiBoardCatalog(force = false) {
     window.AgentoodleChat?.syncBoards();
     renderAiApps();
     renderSchedules(schedules);
-    const previousAgent = $('lineageAgentSelect').value;
-    $('lineageAgentSelect').innerHTML = `<option value="">Connect an agent…</option>${agents.map(agent => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agent.name)}</option>`).join('')}`;
-    if (previousAgent) $('lineageAgentSelect').value = previousAgent;
-    const previousSource = $('lineageSourceSelect').value;
-    $('lineageSourceSelect').innerHTML = `<option value="">Connect a data source…</option>${sources.filter(source => source.status === 'active').map(source => `<option value="${escapeHtml(source.id)}">${escapeHtml(source.name)}</option>`).join('')}`;
-    if (previousSource) $('lineageSourceSelect').value = previousSource;
     lastAiCatalogRefresh = Date.now();
     if (activeAiApp) {
       const refreshed = apps.find(app => app.id === activeAiApp.id);
@@ -761,7 +755,7 @@ async function sourceAction(id, action) {
 }
 async function deleteSource(id) {
   if (!confirm('Delete this data source and remove its saved connection credentials? Linked AI Boards will be stopped.')) return;
-  try { await api(`/api/v1/data-sources/${id}`, { method: 'DELETE' }); await refreshAiBoardCatalog(true); if (activeAiApp) await loadBoardLineage(); }
+  try { await api(`/api/v1/data-sources/${id}`, { method: 'DELETE' }); await refreshAiBoardCatalog(true); if (activeAiApp) await loadBoardSources(); }
   catch (error) { alert(error.message); }
 }
 
@@ -816,7 +810,7 @@ async function openAiBoard(id) {
     $('activeBoardTitle').textContent = activeAiApp.name;
     $('activeBoardDescription').textContent = activeAiApp.description || '';
     $('activeBoardPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    await loadBoardLineage();
+    await loadBoardSources();
     if (activeAiApp.status === 'active') await refreshBoardData();
     else $('boardWidgets').innerHTML = '<p class="empty-note">This AI Board is stopped. Resume it to load data.</p>';
     renderAiApps();
@@ -902,44 +896,34 @@ async function refreshBoardData() {
   }
 }
 
-async function loadBoardLineage() {
-  if (!activeAiApp) return;
-  try {
-    const lineage = await api(`/api/v1/apps/${activeAiApp.id}/lineage`);
-    $('boardLineage').innerHTML = lineage.nodes.map(node => `<span class="lineage-node ${escapeHtml(node.type)}">${node.type === 'app' ? '▦' : node.type === 'agent' ? '♙' : node.type === 'task' ? '▷' : '▤'} ${escapeHtml(node.label)}</span>`).join('<span class="lineage-edge">↔</span>') || '<p class="empty-note">No lineage links.</p>';
-    if (lineage.edges.length) $('boardLineage').insertAdjacentHTML('beforeend', `<div class="lineage-edges-text">${lineage.edges.map(edge => `<span><small>${escapeHtml(edge.from.split(':')[0])} → ${escapeHtml(edge.to.split(':')[0])}: ${escapeHtml(edge.label)}</small> <button class="small-button danger" data-lineage-delete="${escapeHtml(edge.id)}">×</button></span>`).join(' ')}</div>`);
-    $('boardLineage').querySelectorAll('[data-lineage-delete]').forEach(button => button.addEventListener('click', async () => { if (!confirm('Remove this lineage connection?')) return; try { await api(`/api/v1/apps/${activeAiApp.id}/lineage/${button.dataset.lineageDelete}`, { method: 'DELETE' }); await loadBoardLineage(); } catch (error) { alert(error.message); } }));
-  } catch (error) { $('boardLineage').textContent = error.message; }
+async function loadBoardSources() {
+  if (activeAiApp) await window.AgentoodleBoardSources?.show(activeAiApp, $('boardSources'));
 }
 
-async function updateActiveBoard() {
+async function updateActiveBoard(answered = null) {
   if (!activeAiApp) return;
   const prompt = $('appChangePrompt').value.trim();
+  document.getElementById('boardAsk')?.remove();
   if (!prompt) { alert('Describe the change you want to make.'); return; }
   $('updateBoardBtn').disabled = true;
   try {
-    activeAiApp = await api(`/api/v1/apps/${activeAiApp.id}/update`, { method: 'POST', body: JSON.stringify({ prompt }) });
+    const got = await api(`/api/v1/apps/${activeAiApp.id}/update`, { method: 'POST', body: JSON.stringify({ prompt, ...(answered ? { answered } : {}) }) });
+    if (got.needs_answer) {                  // a word of the request is not in the data, or fits two columns: only the person can say
+      const ask = got.needs_answer, box = Object.assign(document.createElement('div'), { id: 'boardAsk', className: 'board-ask' });
+      box.append(Object.assign(document.createElement('p'), { textContent: ask.question }));
+      ask.options.forEach(o => { const b = Object.assign(document.createElement('button'), { type: 'button', className: 'small-button', textContent: o }); b.onclick = () => updateActiveBoard({ question: ask.question, answer: o, meaning: ask.meaning }); box.append(b); });
+      $('appChangePrompt').parentElement.after(box);
+      return;
+    }
+    activeAiApp = got;
     $('appChangePrompt').value = '';
     $('activeBoardTitle').textContent = activeAiApp.name;
     $('activeBoardDescription').textContent = activeAiApp.description || '';
     await refreshAiBoardCatalog(true);
-    await loadBoardLineage();
+    await loadBoardSources();
     await refreshBoardData();
   } catch (error) { alert(error.message); }
   finally { $('updateBoardBtn').disabled = false; }
-}
-
-async function connectLineage(type) {
-  if (!activeAiApp) return;
-  const value = type === 'agent' ? $('lineageAgentSelect').value : $('lineageSourceSelect').value;
-  if (!value) { alert(`Select a ${type} first.`); return; }
-  const payload = type === 'agent' ? { agent_id: value, relation_type: 'connected_to' } : { source_id: value, relation_type: 'reads_from' };
-  try {
-    await api(`/api/v1/apps/${activeAiApp.id}/lineage`, { method: 'POST', body: JSON.stringify(payload) });
-    if (type === 'source' && !activeAiApp.source_ids.includes(value)) activeAiApp.source_ids.push(value);
-    await loadBoardLineage();
-    await refreshAiBoardCatalog(true);
-  } catch (error) { alert(error.message); }
 }
 
 async function scheduleAction(id, action) {
@@ -1030,8 +1014,7 @@ async function refreshMemoryInventory(force = false) {
 $('refreshLineageBtn').addEventListener('click', () => refreshGlobalLineage(true));
 $('generateBoardBtn').addEventListener('click', generateAiBoard);
 $('refreshBoardBtn').addEventListener('click', () => refreshBoardData());
-$('updateBoardBtn').addEventListener('click', updateActiveBoard);
-$('connectAgentToBoardBtn').addEventListener('click', () => connectLineage('agent'));
+$('updateBoardBtn').addEventListener('click', () => updateActiveBoard());
 refreshAiBoardCatalog(true).catch(console.warn);
 refreshGlobalLineage(true).catch(console.warn);
 refreshMemoryInventory(true).catch(console.warn);

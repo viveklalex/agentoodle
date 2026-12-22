@@ -339,6 +339,8 @@ def build_app(token: str) -> Starlette:
             if op == "dirs":
                 paths = [str(x) for x in body.get("paths") or [] if _in_scope(str(x))]
                 return JSONResponse({"dirs": await anyio.to_thread.run_sync(fsscan.usable_dirs, paths)})
+            if op == "open":                                  # names of files in window titles, nothing else of the titles
+                return JSONResponse({"files": await anyio.to_thread.run_sync(fsscan.open_files)})
             root = str(body.get("root") or "")
             if not root or not _in_scope(root):
                 return JSONResponse({"error": "outside the computer-files scope set in MCP & tools"}, status_code=403)

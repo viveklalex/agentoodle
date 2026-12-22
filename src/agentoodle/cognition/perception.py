@@ -190,6 +190,8 @@ def scan_git(db: Session, root: str, limit: int = 20) -> int:
 
 def perceive(db: Session, max_index: int = 300) -> dict[str, Any]:
     """Scan every watched folder once (the kernel calls this on its perception cadence)."""
+    from agentoodle.cognition import vitals
+
     report: dict[str, Any] = {}
     watched = roots(db)
     db.commit()
@@ -197,10 +199,13 @@ def perceive(db: Session, max_index: int = 300) -> dict[str, Any]:
         try:
             c = scan(db, r, max_index=max_index)
             c["commits"] = scan_git(db, r)
+            vitals.worked(db, f"watching {r}")
             db.commit()
             report[r] = c
         except Exception as exc:  # noqa: BLE001 - one folder that cannot be read never stops the others
             db.rollback()
             logger.warning("watching %s failed: %s", r, str(exc)[:300])
             report[r] = {"error": str(exc)[:200]}
+            vitals.failed(db, f"watching {r}", getattr(exc, "orig", None) or exc)
+            db.commit()
     return report

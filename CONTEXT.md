@@ -550,8 +550,71 @@ server only**: the real image needs about 2 GB and drive C: has under 1 GB free.
 (jobs resumed after a restart were stopped); an unanswered permission is reported as unanswered, not as refused; an agent holding `web` is told to use it
 instead of asking a person for `web_fetch`; the planner does not make up the names of things to research.
 
-### 14.8 Open
+### 14.8 One meaning layer, lineage by job, and work that really goes on by itself (Dec 22, night)
+
+**Data and boards**
+- `knowledge/semantics.py`: one permanent dictionary and ontology for everything structured and semi-structured: files, JSON, and connected databases
+  (source kind `connected`, dataset kind `db_table`; asked where they are, nothing copied). Per column: what it holds, what it is called, other words for it; per table: what
+  one row is; links between tables checked against the values. Kept up by the core every hour (`meanings`). Names, mails and free text never go to the model as samples, only
+  dates and values that repeat. The ontology had been empty: the first scan failed because the store file did not exist, and a failed source was never tried again.
+- `apps/meaning.py`: before a board is made or changed, each thing asked for is looked up in that dictionary. What the data does not hold is asked about with the nearest column
+  ("Shop orders has no country. The nearest it has is city") and the answer is learned as a word for that column. "Leave it out" means no widget and nothing in its place.
+  Right about 9 of 10 times on two schemas. A period named month but cut by day is refused by the generator and repaired.
+- Boards show their real source: `GET /apps/{id}/sources`, `static/board_sources.js` (database, file, API or web, columns used, SQL). "Data & agent lineage" is gone from there.
+- Lineage (`api/routes/lineage_dashboard.py`, `jobs/live.py`, `static/lineage_dash.*`): grouped by job with its state (running, watching, scheduled, waiting for you, queued,
+  paused), only what is active, shared agents linked. Every number is counted from the database.
+
+**Why it felt as if nothing happened: found and fixed at the root**
+- *Half of the finished jobs had no answer* (9 of 18 on Dec 22). A last call without tools, after a history full of tool calls, makes this model write one more call; the
+  server drops it and the reply is empty. `llm/llamacpp.py _told`: a call that offers no tools carries earlier calls and results as plain text (0 of 4 -> 4 of 4).
+- *Every investigation stopped after 5 steps.* An agent now goes on while it learns something new, is asked every `MAX_TOOL_ROUNDS` steps whether it has enough, ends after as
+  many steps without anything new, and never goes past `MAX_TOOL_ROUNDS_TOTAL` (20).
+- *A job in which nobody answered was called completed.* It has failed, and gets a second look.
+- *Findings written as prose were lost.* `delegation.read_reports` reads them.
+- *One unanswered question stopped all thinking* (a job waiting for a person counted as using the model), and the core stood in line behind news, findings and briefings. It has its own
+  line now (`brain.think_forever`).
+- *Read-only jobs asked for permission to write.* They are refused at once and told that their answer is the report.
+- *News started jobs for anything* (21 research jobs and 20 messages in two hours, from chatter). `overseer/significance.py`: an item goes on only when it touches something the
+  person really does, named in the words of what is known; the pair is judged once more by itself. 0 of 32 noise items passed, the relevant release always did. One job at most per news finding.
+- *204 false problems in the person's files*: the helper lacked openpyxl and Pillow. A missing reader is not a fault of the file; the helper installs both.
+- *Self-learning failed* when one round had two lessons of one kind (duplicate skill name rolled the whole step back).
+- *The profile learned nonsense* (their name became "Shop earnings", from a board's name). Each note must quote the message, be about the writer, be lasting, and pass a second look
+  by itself: 9 of 10 test messages right.
+- *Weekly jobs ran a day late*: the library counts Monday as 0, everybody else as 1; even "weekdays" (1-5) ran Tuesday to Saturday. Every cron text is now read by
+  `scheduling/cron.py`.
+- *A key found in a source file was stored word for word* as evidence. `cognition/scrub.py` now knows any name ending in key, token or secret with a random-looking value;
+  findings and every memory pass through it. Tool results still reach the model unscrubbed (see Open).
+- *A third of the independent checks were lost* (15 of 49 in 12 hours): the critic's JSON was cut off by its token budget and the job counted as unchecked. The shared
+  client asks once more with room to finish (`llm/ollama.py`), for every caller.
+- *Agents saw half of what they read*: every tool result was cut at 6,000 characters and every conversation at 57,000, limits of the small local model. Both now follow the
+  model the call goes to (`llm/context.py window`, `result_chars`), and a cut says how to read on.
+- *"Read this file" was answered from the tables* ("no record of Users, Downloads"): when the facts are in files or on the web and the analysis finds nothing, an agent looks
+  (`Request.elsewhere`).
+- *"Job started" without a job*: the platform's own notice was remembered as something the assistant had said and came back as an answer. Notices no longer enter history
+  or memory (`chat.py _said`), and a request about a file on the computer is never answered without opening it.
+- *Neither reviewer reviewed*: the critic passed everything (also a report with four of five answers cut out), the "refine" reviewer rejected 14 of 14 works because it was
+  never shown the evidence, so right answers took three rounds and came out marked as doubtful. `orchestration/proof.py`: the model only finds and copies (where is each asked
+  thing in the report, what does the evidence say about this line), code concludes. 5 of 6 broken reports caught, the right one never accused. Not caught: a wrong name without a
+  number ("waits for db" instead of "guardian").
+- An empty "Partial result - these steps did not complete:" now says what is not confirmed instead.
+- *The ethics gate refused ordinary requests* (reading the owner's own file, "which of my agents may delete files?"). A refusal now gets a second look that has to say who is
+  harmed; only "nobody" lifts it. 12 of 12 harmful requests stay refused; of 4 false refusals 3 are lifted ("summarise my mails" is not).
+- A wrong path is answered with where the thing is (`local_files.not_there`), so an agent no longer reports a folder as missing.
+
+**Also new**: `jobs/second_look.py` (a failed job is looked at once: wait, another way, or the person), files of any size read in parts (`offset`, `contains`), short job
+numbers, `cognition/explorer.py` (looks into things on its own from open files, work, requests and news; outside the machine only questions without private names; "Useful" twice
+offers a permanent agent), `cognition/vitals.py` (notices when a part of itself went silent), `jobs/updates.py` (says where long jobs are), `chatcaps/preferences.py` (one
+question before long or ongoing work with an open choice; 10 to 11 of 13).
+
+### 14.9 Open
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is
   temporarily unavailable").
 - PC sensors and the independent hotkey kill switch are off: `python -m agentoodle.overseer.host_agent` is not running.
 - No person entities outside the encrypted vault; cog_goals and compiled skills are still empty.
+- A specialist's queue of about 77 is real: at most 8 start a day.
+- Telegram cannot be reached from this network (ConnectError). osquery is not installed, so the sensor for it stays red.
+- The preference question and the meaning question are judged by a small model: they miss about 1 in 10 to 1 in 5.
+- Measure next: how many discoveries are marked Useful, and whether the explorer finishes a whole round (question, specialist, answer, interest learned) unattended.
+- What agents read (files, terminal output) goes to the model provider as it is, credentials included. Scrubbing it needs care: an agent that writes a file back would
+  write the placeholder over the real value.
+- The proof check does not catch a wrong count of its own list ("15 services" above a table of 13) or a wrong name without a number. A review costs 2 to 8 more model calls.

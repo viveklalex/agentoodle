@@ -67,40 +67,75 @@ def learn_from_message(db, text: str) -> str | None:
     return f"Noted — I'll remember: “{m.group(1).strip().rstrip('.')}”. You can see and edit this under Settings → Profile."
 
 
-_PROFILE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        **{k: {"type": "string"} for k in ("name", "profession", "location", "timezone", "language", "working_style")},
-        "preferences": {"type": "array", "items": {"type": "string"}},
-        "facts": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["name", "profession", "location", "preferences", "facts"],
-}
-_PROFILE_SYSTEM = """Extract what the person explicitly says about THEMSELVES in this one message, for their profile.
-Fill a field only when the message clearly states it as true about the speaker ("I'm a data engineer", "call me Vee",
-"I live in Pune", "I prefer short answers"); otherwise leave it "" (or [] for lists). Passing states ("I'm tired",
-"I'm a bit busy"), questions, hypotheticals, quotes and things about other people are NOT profile facts.
-"preferences": how they want to be answered or worked with. "facts": other lasting facts about them. Reply JSON only."""
+_ONE = ("name", "profession", "location", "timezone", "language", "working_style")      # one value each; the rest are lists
+_PROFILE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["said"], "properties": {"said": {"type": "array", "maxItems": 5, "items": {
+    "type": "object", "additionalProperties": False, "required": ["words", "about", "kind", "value", "holds"], "properties": {
+        "words": {"type": "string"}, "about": {"type": "string", "enum": ["the writer", "a thing or a task", "somebody else"]},
+        "kind": {"type": "string", "enum": [*_ONE, "preference", "fact"]}, "value": {"type": "string"}, "holds": {"type": "string", "enum": ["always", "now"]}}}}}}
+_PROFILE_SYSTEM = """MESSAGE was written by a person to their assistant. List what the person says about THEMSELVES that JSON "said", one entry for each separate thing (work and place in one sentence are two entries):
+"words": the exact words of MESSAGE that say it
+"about": whom or what those words describe: "the writer" only when the person speaks of themselves (I, me, my); a name given to a file, a board, an agent or a job describes "a thing or a task"
+"kind": name (what they are called), profession (what they work as), location (where they live or work), timezone, language, working_style, "preference" (how they want to be answered or worked with, always) or "fact" (anything else lasting)
+"value": it in a few words, without "I" or "my"
+"holds": "always" when it will still be true next month, "now" for a mood, a state or a plan of today
+A request, a question and something you know yourself are not in the list. Most messages say nothing about the writer: "said" is then []."""
+
+
+_SAYS = {"name": "The writer is called {}.", "profession": "The writer works as {}.", "location": "The writer lives or works in {}.",
+         "timezone": "The writer's timezone is {}.", "language": "The writer's language is {}.", "working_style": "The writer works like this: {}."}
+_WHOSE = """MESSAGE was written by a person (the writer) to their assistant. Does MESSAGE itself say STATEMENT? JSON
+"who": whom or what the matching words of MESSAGE are about
+"says": "yes" when MESSAGE says it of the writer, "no" when it says it of another person or of a thing to be made, or does not say it"""
+
+
+def _flat(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
 
 
 async def extract_profile(text: str, chat) -> dict[str, Any]:
-    """The profile patch the model finds in one message ({} when nothing). `chat(messages, schema)` returns a reply."""
+    """The profile patch the model finds in one message ({} when nothing). `chat(messages, schema)` returns a reply.
+    Only what the message itself says counts: the words must be in it, and a name or place must be spelled there."""
     if not text or len(text) > 2000:
         return {}
     try:
-        reply = await chat([{"role": "system", "content": _PROFILE_SYSTEM}, {"role": "user", "content": text}], _PROFILE_SCHEMA)
+        reply = await chat([{"role": "system", "content": _PROFILE_SYSTEM}, {"role": "user", "content": f"MESSAGE: {text}"}], _PROFILE_SCHEMA)
         import json as _json
 
-        data = _json.loads(reply.get("content") or "{}")
+        said = _json.loads(reply.get("content") or "{}").get("said") or []
     except Exception:  # noqa: BLE001 — profile learning is best effort
         return {}
-    patch: dict[str, Any] = {k: str(data[k]).strip()[:120] for k in ("name", "profession", "location", "timezone", "language",
-                                                                     "working_style") if str(data.get(k) or "").strip()}
-    facts = [f"Prefers {str(p).strip()[:200]}" for p in data.get("preferences") or [] if str(p).strip()]
-    facts += [str(f).strip()[:300] for f in data.get("facts") or [] if str(f).strip()]
+    patch: dict[str, Any] = {}
+    facts: list[str] = []
+    whole = f" {_flat(text)} "
+    for item in said:
+        words, value = _flat(str(item.get("words") or "")), " ".join(str(item.get("value") or "").split())
+        if item.get("about") != "the writer" or item.get("holds") == "now" or not words or not value or f" {words} " not in whole:
+            continue
+        kind = item.get("kind")
+        if kind in ("name", "location") and f" {_flat(value)} " not in whole:
+            continue
+        if kind in _ONE:
+            patch[kind] = value[:120]
+        else:
+            facts.append(f"Prefers {re.sub(r'^prefers? ', '', value, flags=re.I)[:200]}" if kind == "preference" else value[:300])
     if facts:
         patch["facts"] = facts[:5]
-    return patch
+    if not patch:
+        return {}
+    # What is kept about a person is kept for long and read by every agent: each note is looked at once more, by itself.
+    async def true(statement: str) -> bool:
+        try:
+            reply = await chat([{"role": "system", "content": _WHOSE}, {"role": "user", "content": _json.dumps({"MESSAGE": text, "STATEMENT": statement}, ensure_ascii=False)}],
+                               {"type": "object", "additionalProperties": False, "required": ["who", "says"], "properties": {
+                                   "who": {"type": "string"}, "says": {"type": "string", "enum": ["yes", "no"]}}})
+            return _json.loads(reply.get("content") or "{}").get("says") == "yes"
+        except Exception:  # noqa: BLE001
+            return False
+
+    kept = {k: v for k, v in patch.items() if k != "facts" and await true(_SAYS[k].format(v))}
+    facts = [f for f in patch.get("facts", []) if await true(
+        f"The writer wants every answer, whatever it is about, like this: {f[8:]}." if f.startswith("Prefers ") else f"About the writer: {f}.")]
+    return {**kept, **({"facts": facts} if facts else {})}
 
 
 async def learn_profile(text: str) -> dict[str, Any]:
@@ -112,7 +147,7 @@ async def learn_profile(text: str) -> dict[str, Any]:
 
         async def chat(messages, schema):
             return await OllamaClient().chat(messages, model=role_model("decision"), temperature=0.0,
-                                             response_format=schema, max_tokens=300)
+                                             response_format=schema, max_tokens=400)
 
         patch = await extract_profile(text, chat)
         if patch:

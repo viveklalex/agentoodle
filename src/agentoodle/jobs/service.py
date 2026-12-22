@@ -18,6 +18,7 @@ members jobs can reuse instead of creating new agents.
 """
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -181,6 +182,18 @@ def poll_event_driven(db: Session) -> int:
 
 
 # ------------------------------------------------------------------------------------------------ sub-jobs
+def stopped_above(db: Session, task: Task | None) -> bool:
+    """Was a job this one works for stopped? Then its answer has nobody left to go to."""
+    for _ in range(20):
+        up = (task.trigger_json or {}).get("parent_task_id") if task is not None else None
+        task = db.get(Task, uuid.UUID(str(up))) if up else None
+        if task is None:
+            return False
+        if task.status in {"cancel_requested", "cancelled"}:
+            return True
+    return False
+
+
 def _depth(db: Session, task: Task | None) -> int:
     d = 0
     while task is not None and (task.trigger_json or {}).get("parent_task_id") and d < 10:
@@ -216,7 +229,8 @@ async def create_subjob(db: Session, *, agent: Agent, parent_task_id: str | None
     try:
         task = await planning_service.submit(db, goal, run_now=True, trigger={
             "type": "subjob", "by": f"agent:{agent.name}", "parent_task_id": str(parent.id),
-            "parent_agent_id": str(agent.id), "depth": _depth(db, parent) + 1})
+            "parent_agent_id": str(agent.id), "depth": _depth(db, parent) + 1,
+            **({"read_only": True} if (parent.trigger_json or {}).get("read_only") else {})})      # what may only read cannot hand on more than reading
     except EthicsRefusal as exc:
         db.rollback()
         add_execution_event(db, "ethics.refused", f"{agent.name}'s sub-job was refused: {exc}", task_id=parent.id,
@@ -231,13 +245,25 @@ async def create_subjob(db: Session, *, agent: Agent, parent_task_id: str | None
             "note": "The sub-job runs on its own. Check it with job_status(job_id); its agents only have tools you hold."}
 
 
-def job_status(db: Session, job_id: str) -> dict[str, Any]:
+def find(db: Session, number: str) -> Task | None:
+    """A job by its number, whole or the short form the platform shows (7b5d26b4), when only one job begins that way."""
+    said = str(number or "").strip().lstrip("#").lower()
     try:
-        task = db.get(Task, uuid.UUID(str(job_id)))
+        return db.get(Task, uuid.UUID(said))
     except ValueError:
-        task = None
+        pass
+    if not re.fullmatch(r"[0-9a-f][0-9a-f-]{5,35}", said):
+        return None
+    hits = [i for i in db.scalars(select(Task.id).order_by(Task.created_at.desc()).limit(5000)) if str(i).startswith(said)]
+    return db.get(Task, hits[0]) if len(hits) == 1 else None
+
+
+def job_status(db: Session, job_id: str) -> dict[str, Any]:
+    task = find(db, job_id)
     if task is None:
-        return {"ok": False, "error": "no such job"}
+        recent = [{"job_id": str(t.id), "status": t.status, "about": " ".join((t.prompt or "").split())[:100]}
+                  for t in db.scalars(select(Task).order_by(Task.created_at.desc()).limit(8))]
+        return {"ok": False, "error": f"There is no job with the number {str(job_id)[:60]}.", "latest_jobs": recent}
     result = task.result or {}
     return {"ok": True, "job_id": str(task.id), "status": task.status,
             "result": str(result.get("final_output") or "")[:6000] if task.status not in ACTIVE else None,

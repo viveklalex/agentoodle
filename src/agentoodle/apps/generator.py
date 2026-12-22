@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from decimal import Decimal
 from typing import Any
 
 from agentoodle.apps.connectors import DataConnectorManager, DataSourceError
@@ -12,6 +13,10 @@ from agentoodle.models import DataSource, GeneratedApp
 
 class AppGenerationError(ValueError):
     pass
+
+
+_UNITS = {"hour", "day", "week", "month", "quarter", "year"}
+_CUT = re.compile(r"""date_trunc\s*\(\s*'(\w+)'(?:[^()]|\([^()]*\))*\)(?:::\w+)?\s+as\s+["`]?(\w+)""", re.I)
 
 
 class AppGenerator:
@@ -222,14 +227,14 @@ class AppGenerator:
     _RULES = (
         "Use only the supplied source IDs and discovered tables/columns. Never invent tables, fields or numbers. "
         "For SQL sources use only read-only SELECT statements; never use INSERT, UPDATE, DELETE, DDL, procedures or multiple statements. "
-        "Write SQL in the dialect of the source: kind platform is DuckDB (date_trunc('day', col), now() - INTERVAL 7 DAY, COUNT(*) FILTER (WHERE ...)). "
+        "Write SQL in the dialect of the source: kind platform is DuckDB (date_trunc(unit, col) with the unit the request names: 'month' per month, 'week' per week, 'day' per day; now() - INTERVAL 7 DAY, COUNT(*) FILTER (WHERE ...)). "
         "Supported widget types: metric (one number), bar, line (over time), pie (up to 8 shares), scatter (columns: a name, then two numbers under their own names such as total_tokens, latency_ms), network (columns: source, target, weight), table, text. "
         "For REST sources, use query.path and query.params instead of SQL. "
         "For workspace and json_file sources, use query operations list, count, sum, avg, min, max or group_by with only supplied schema fields. "
         "For filesystem sources, use list_files, count_files or group_by by extension. "
         "Each non-text widget must have source_id. SQL widgets need sql; metric widgets need value_field; "
         "bar/line/pie widgets need category_field and value_field, named exactly like the columns the query returns; table widgets can have columns. "
-        "A title says what is counted, with its unit. "
+        "A title says what is counted, with its unit, and names what the column really holds: a column of cities is titled city, never country. "
     )
 
     async def _ask(self, system: str, user: dict[str, Any]) -> dict[str, Any]:
@@ -248,6 +253,9 @@ class AppGenerator:
         source = next((x for x in sources if str(x.id) == widget.get("source_id")), None)
         if db is None or source is None or not widget.get("sql"):
             return widget
+        for unit, name in _CUT.findall(widget["sql"]):          # one row per day under the name "month" is another figure
+            if name.lower().rstrip("s") in _UNITS and name.lower().rstrip("s") != unit.lower():
+                raise AppGenerationError(f"Widget {widget['title']}: the query cuts time by {unit} but calls it {name}. Cut by the unit the request names.")
         if source.kind == "platform":
             from agentoodle.chatcaps.tables import platform_live
 
@@ -257,7 +265,7 @@ class AppGenerator:
             rows = self.connectors.query_sql(source, widget["sql"])[:50]
         if rows:
             columns = list(rows[0])
-            numbers = [c for c in columns if any(isinstance(r[c], (int, float)) and not isinstance(r[c], bool) for r in rows)]
+            numbers = [c for c in columns if any(isinstance(r[c], (int, float, Decimal)) and not isinstance(r[c], bool) for r in rows)]
             if widget["type"] not in {"table", "text"} and not numbers and widget["type"] != "network":
                 raise AppGenerationError(f"Widget {widget['title']}: the query returns no number to show (columns: {', '.join(columns)}).")
             if widget["type"] != "table" and widget.get("value_field") not in columns and numbers:

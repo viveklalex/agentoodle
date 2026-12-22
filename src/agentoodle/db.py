@@ -117,3 +117,7 @@ def _ensure_compat_columns() -> None:
             for column_name, definition in columns.items():
                 if column_name not in existing:
                     connection.execute(text(f'ALTER TABLE "{table_name}" ADD COLUMN "{column_name}" {definition}'))
+        if engine.dialect.name == "postgresql" and "cog_file_states" in tables:      # sizes over 2 GB did not fit
+            size = next(c for c in inspector.get_columns("cog_file_states") if c["name"] == "size")
+            if str(size["type"]).upper() == "INTEGER":
+                connection.execute(text('ALTER TABLE "cog_file_states" ALTER COLUMN "size" TYPE BIGINT'))

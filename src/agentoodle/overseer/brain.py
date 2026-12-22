@@ -50,6 +50,7 @@ Reply with JSON only:
 Action params: query_osquery {"sql": "SELECT ... FROM processes ..."}; notify_owner {"title": "...", "message": "..."};
 ask_agent / agent_message {"message": "..."}; create_report {"title": "...", "content": "..."}; change_priority {"priority": 1-10}."""
 
+ONCE = {"web_research", "create_internal_task", "create_report", "notify_owner"}
 SAME_WORK = """Two jobs of one person are compared. Attached data may be the same in both: look at what is asked to be done with it.
 JSON: {"job_1_result": what the person holds in the end, "job_2_result": the same for job 2,
 "different": true when anything in the results differs (another chart, question, subject, format, period, place or action), false only when
@@ -89,7 +90,6 @@ class Brain:
         self.llm_calls: list[float] = []
         self.last_heartbeat = 0.0
         self.last_world = 0.0
-        self.last_kernel = 0.0
 
     # ------------------------------------------------------------------ LLM helpers
     def _budget_ok(self) -> bool:
@@ -97,13 +97,14 @@ class Brain:
         self.llm_calls = [t for t in self.llm_calls if now - t < 3600]
         return len(self.llm_calls) < self.s.llm_calls_per_hour
 
-    async def llm_json(self, system: str, user: str, max_tokens: int = 700, model: str | None = None) -> dict[str, Any] | None:
+    async def llm_json(self, system: str, user: str, max_tokens: int = 700, model: str | None = None,
+                       schema: dict[str, Any] | None = None) -> dict[str, Any] | None:
         if not self._budget_ok():
             return None
         self.llm_calls.append(time.time())
         try:
             msg = await self.llm.chat([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                                      model=model or self.s.model, response_format="json", max_tokens=max_tokens, temperature=0.1)
+                                      model=model or self.s.model, response_format=schema or "json", max_tokens=max_tokens, temperature=0.1)
             return json.loads(msg.get("content") or "{}")
         except Exception as exc:  # noqa: BLE001
             logger.warning("overseer LLM call failed: %s", exc)
@@ -151,6 +152,20 @@ class Brain:
             emit(db, source="overseer", kind="action.none", stream="action", actor="Overseer",
                  message="These jobs share words but ask for different results. Both go on.", correlation_id=corr)
             return
+        if f.detector == "world_change":
+            from agentoodle.overseer import significance
+
+            async def ask(system: str, user: str, schema: dict[str, Any]) -> dict[str, Any] | None:
+                return await self.llm_json(system, user, max_tokens=400, schema=schema)
+
+            seen = f.data.get("items") or []
+            kept = await significance.touching(seen, significance.owner(db), ask)
+            if not kept:
+                emit(db, source="overseer", kind="action.none", stream="action", actor="Overseer",
+                     message=f"Read {len(seen)} new item(s) about '{f.subject_id}': nothing that changes anything for you.", correlation_id=corr)
+                return
+            f.data["items"] = kept
+            f.summary = f"News about '{f.subject_id}' that touches the owner's work: " + "; ".join(f"{i['title']} (touches {i['touches']}: {i['changes']})" for i in kept)
         plan: dict[str, Any] | None = None
         if book.get("think", True):
             emit(db, source="overseer", kind="thinking", stream="thinking", actor="Overseer",
@@ -180,6 +195,11 @@ class Brain:
             plan = {"assessment": f.summary, "thinking_summary": "Used the playbook default (no model reasoning available).",
                     "options": [x["action"] for x in actions], "confidence": 0.5, "expected_result": "",
                     "no_action_reason": "" if actions else "playbook has no default action"}
+        once: set[str] = set()                                # one finding, one job of a kind and one message: never three searches for one item
+        actions = [a for a in actions if a["action"] not in ONCE or not (a["action"] in once or once.add(a["action"]))]
+        if f.detector == "world_change":                      # news is worth one job at most, whatever it is called
+            job = next((a for a in actions if a["action"] in ONCE - {"notify_owner"}), None)
+            actions = [a for a in actions if a is job or a["action"] not in ONCE - {"notify_owner"}]
         if f.detector in {"policy_violation", "security_alert"}:
             for a in actions:
                 a["params"] = {**a["params"], "trigger": f.detector}
@@ -399,6 +419,14 @@ class Brain:
                 db.rollback()
             findings = detectors.run_all(db, detectors.recent_events(db))
             now = time.time()
+            if now - getattr(self, "last_updates", 0.0) > 60:
+                self.last_updates = now
+                try:
+                    from agentoodle.jobs.updates import tell
+                    tell(db)
+                except Exception:  # noqa: BLE001
+                    db.rollback()
+                    logger.exception("job updates failed")
             self.seen = {k: t for k, t in self.seen.items() if now - t < 1800}
             for f in findings:
                 if f.key in self.seen:
@@ -423,11 +451,6 @@ class Brain:
                     await asyncio.to_thread(poll_all)
                 except Exception:  # noqa: BLE001
                     logger.exception("world poll failed")
-            if now - self.last_kernel > float(os.environ.get("COGNITION_TICK_SECONDS", "60") or 60):
-                self.last_kernel = now
-                # Cognitive core (sense -> attend -> think -> act -> consolidate); own session, never raises.
-                from agentoodle.cognition.kernel import tick as cognition_tick
-                await cognition_tick()
 
     async def run(self) -> None:
         set_llm_priority("low")  # background loop: never ahead of a person waiting
@@ -438,6 +461,7 @@ class Brain:
         from agentoodle.cognition.sources import run_forever as live_history
 
         self._history = asyncio.create_task(live_history())     # coding-agent history live sync, every minute
+        self._core = asyncio.create_task(think_forever())       # the cognitive core, never behind news, findings or a briefing
         while True:
             try:
                 await self.tick()
@@ -446,6 +470,19 @@ class Brain:
                     raise
                 await _dormant()
             await asyncio.sleep(self.s.observe_seconds)
+
+
+async def think_forever() -> None:
+    """Cognitive core (sense -> attend -> think -> act -> consolidate) in its own line; own session, never raises."""
+    from agentoodle.cognition.kernel import tick as cognition_tick
+
+    while True:
+        try:
+            if not killswitch.is_engaged():
+                await cognition_tick()
+        except Exception:  # noqa: BLE001
+            logger.exception("cognitive core tick failed")
+        await asyncio.sleep(max(5.0, float(os.environ.get("COGNITION_TICK_SECONDS", "60") or 60)))
 
 
 async def _dormant() -> None:

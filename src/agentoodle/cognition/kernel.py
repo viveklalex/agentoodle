@@ -26,7 +26,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from agentoodle.cognition import attention, consolidation, goals, memory as mem, perception, proactive, reasoning, skills, undo
+from agentoodle.cognition import attention, consolidation, explorer, goals, memory as mem, perception, proactive, reasoning, skills, undo, vitals
 from agentoodle.cognition.models import Cursor, Episode, utcnow
 
 logger = logging.getLogger("agentoodle.cognition")
@@ -97,10 +97,12 @@ class Kernel:
         c.data = {**(c.data or {}), key: time.time()}
 
     def _llm_ok(self, db: Session, c: Cursor) -> bool:
-        """The GPU belongs to the person's jobs first; background thinking has an hourly budget."""
-        from agentoodle.models import Task
+        """The model belongs to the person's jobs first; background thinking has an hourly budget. A job that waits for the
+        person uses no model: one unanswered question must not stop all thinking."""
+        from agentoodle.models import ApprovalRequest, Task
 
-        if db.scalar(select(func.count()).select_from(Task).where(Task.status == "running")):
+        waits = select(ApprovalRequest.task_id).where(ApprovalRequest.status == "pending")
+        if db.scalar(select(func.count()).select_from(Task).where(Task.status == "running", Task.id.not_in(waits))):
             return False
         window = [t for t in (c.data or {}).get("llm_calls", []) if time.time() - t < 3600]
         return len(window) < int(_env("COGNITION_LLM_CALLS_PER_HOUR", 6))
@@ -181,12 +183,64 @@ class Kernel:
             from agentoodle.cognition import delegation
 
             report["discovered"] = delegation.auto_discover(db)
+            await delegation.read_reports(db, self._chat)
             report["investigations"] = {"spawned": delegation.detect(db, workspace), **delegation.monitor(db),
                                         "dispatched": delegation.dispatch(db)}
             db.commit()
         except Exception as exc:  # noqa: BLE001
             db.rollback()                                 # never leave the session in a failed transaction
             logger.warning("delegation step failed: %s", exc)
+            vitals.failed(db, "sending specialists", exc)
+        if not (c.data or {}).get("failed_since"):            # jobs that failed before this existed are left as they are
+            self._mark(c, "failed_since")
+        elif self._due(c, "failures", _env("COGNITION_SECOND_LOOK_MINUTES", 5)) and self._llm_ok(db, c):
+            self._mark(c, "failures")
+            try:
+                from datetime import datetime, timedelta, timezone
+
+                from agentoodle.jobs import second_look
+
+                since = max(datetime.fromtimestamp(float(c.data["failed_since"]), timezone.utc), datetime.now(timezone.utc) - timedelta(days=1))
+                if looked := await second_look.run(db, self._chat, since):
+                    self._spend(c)
+                    report["second_look"] = looked
+                    logger.info("second look at failed jobs: %s", looked)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                logger.warning("second look at failed jobs did not work: %s", exc)
+        if self._due(c, "meanings", _env("COGNITION_MEANINGS_MINUTES", 60)):      # the ontology follows the files and databases by itself
+            self._mark(c, "meanings")
+            try:
+                from agentoodle.knowledge import semantics
+
+                if n := await semantics.keep(db, self._llm_ok(db, c)):
+                    self._spend(c)
+                    report["meanings"] = n
+                db.commit()
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                logger.warning("the ontology was not refreshed: %s", exc)
+        if self._due(c, "vitals", _env("COGNITION_VITALS_MINUTES", 60)):
+            self._mark(c, "vitals")
+            try:
+                report["vitals"] = vitals.check(db)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                logger.warning("self-check failed: %s", exc)
+        if explorer.due(db, c.data or {}) and self._llm_ok(db, c):
+            self._spend(c)
+            self._mark(c, "explore")
+            try:
+                report["explore"] = await explorer.step(db, self._chat)
+                logger.info("explorer: %s", report["explore"])
+                vitals.worked(db, "exploring on my own")
+                db.commit()
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                logger.warning("exploring skipped: %s", exc)
+                vitals.failed(db, "exploring on my own", exc)
         if workspace and self._llm_ok(db, c):
             self._spend(c)
             try:

@@ -67,6 +67,12 @@ def entity_of(table: str) -> str:
     return title(ws[-2:] if len(ws) > 2 else ws) or "Record"
 
 
+def entity_for(table: dict[str, Any]) -> str:
+    """What one row is: the person's word, else the one read from the data, else the table's name."""
+    read = " ".join(str(table.get("row") or "").split())
+    return (table.get("entity") or (title(words(read)) if read else "") or entity_of(table.get("own") or table["name"]))[:120]
+
+
 def semantic_type(col: dict[str, Any], rows: int) -> str:
     ws = set(words(col["name"]))
     t = (col.get("type") or "").upper()
@@ -101,8 +107,11 @@ def concept_for(col: dict[str, Any], sem: str, entity: str) -> tuple[str, str, l
     """(concept name, concept kind, synonyms, confidence) for one column."""
     ws = [w for w in words(col["name"]) if w not in {"the", "of", "in"}]
     wset = set(ws)
+    if col.get("called") and sem != "identifier":              # the name read from the data (semantics.py), not from a list of words
+        kind = {"time": "time", "money": "measure", "measure": "measure", "percentage": "measure", "dimension": "dimension", "geo": "dimension"}.get(sem, "attribute")
+        return title(words(col["called"])) or col["name"], kind, [*(col.get("words_user") or []), *(col.get("also") or [])], 0.85
     if sem == "identifier":
-        owner = [w for w in ws if w != "id"]
+        owner = [w for w in ws if w not in {"id", "number", "key", "uuid", "guid"}]
         base = singular(owner[-1]) if owner else singular(words(entity)[-1] if words(entity) else "record")
         for concept, syns in LEXICON.items():
             if base in syns:
@@ -174,8 +183,8 @@ def build(store: DuckStore, tables: list[dict[str, Any]], documents: list[dict[s
             c["description"] = description
 
     for table in tables:
-        entity = table.get("entity") or entity_of(table["name"])  # a person may have renamed the entity
-        concept(entity, "entity", [table["name"], singular(table["name"])], f"Records in {table['name']} ({table['row_count']:,} rows)")
+        entity = entity_for(table)
+        concept(entity, "entity", [table.get("own") or table["name"], singular(table.get("own") or table["name"])], f"Records in {table['name']} ({table['row_count']:,} rows)")
         mappings.append({"concept": entity, "dataset_id": table["id"], "column": "", "confidence": 0.85, "method": "table_name"})
         semantics[table["name"]] = {}
         for col in table["columns"]:
@@ -183,16 +192,16 @@ def build(store: DuckStore, tables: list[dict[str, Any]], documents: list[dict[s
             col["semantic"] = sem
             semantics[table["name"]][col["name"]] = sem
             name, kind, syns, conf = concept_for(col, sem, entity)
-            method = "lexicon" if conf >= 0.8 else "name"
+            method = "read" if conf == 0.85 else "lexicon" if conf >= 0.8 else "name"
             if col.get("concept_user"):
                 name, conf, method, syns = col["concept_user"], 1.0, "user", []
-            concept(name, kind, syns + [col["name"]], col.get("description") or "")
+            concept(name, kind, syns + [col["name"]], col.get("description") or col.get("holds") or "")
             mappings.append({"concept": name, "dataset_id": table["id"], "column": col["name"], "confidence": conf,
                              "method": method})
     for doc in documents:
         entity = "Document"
         concept(entity, "entity", ["document", "policy", "notes"], "Unstructured documents (retrieval index)")
         mappings.append({"concept": entity, "dataset_id": doc["id"], "column": "", "confidence": 0.6, "method": "document"})
-    relationships = infer_relationships(store, tables)
+    relationships = infer_relationships(store, [t for t in tables if not t.get("own")])       # connected databases know their own links
     return {"concepts": [{**c, "synonyms": sorted(c["synonyms"])[:20]} for c in concepts.values()],
             "mappings": mappings, "relationships": relationships, "semantics": semantics}

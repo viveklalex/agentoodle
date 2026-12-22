@@ -51,3 +51,47 @@ def test_followup_routing(monkeypatch, question, judgements, model_intent, expec
 ])
 def test_route_from_judgements(judgements, facts, expected):
     assert decider.route(judgements, facts)[0] == expected
+
+
+@pytest.mark.parametrize("elsewhere,intent,status,becomes", [
+    ("files", "analyze", "no_data", "job"), ("", "analyze", "no_data", "analysis"), ("files", "analyze", "answered", "analysis"),
+    ("files", "answer", "", "job"), ("", "answer", "", "answer"), ("web", "answer", "", "answer")])
+def test_a_file_that_is_not_connected_data_is_opened_by_an_agent(monkeypatch, elsewhere, intent, status, becomes):
+    from fastapi.testclient import TestClient
+
+    from agentoodle import chatcaps
+    from agentoodle.api.routes import chat
+    from agentoodle.chatcaps.understand import Request
+    from agentoodle.knowledge import analysis
+    from agentoodle.main import app
+
+    async def understand(db, text, *a, **k):
+        return Request(text=text, elsewhere=elsewhere)
+
+    async def nothing(*a, **k):
+        return None
+
+    async def decide(*a, **k):
+        return decider.Decision(intent=intent, confidence=1.0, reason="own data", reply="From memory.", model="fake", source="model")
+
+    async def analyze(db, question):
+        return {"kind": "analysis", "message": "from the tables", "analysis": {"status": status}}
+
+    async def run_request(*a, **k):
+        return {"kind": "job", "message": "an agent looks"}
+
+    monkeypatch.setattr(chatcaps, "understand", understand)
+    monkeypatch.setattr(chatcaps, "run", nothing)
+    monkeypatch.setattr(chat, "decide_intent", decide)
+    monkeypatch.setattr(chat, "_run_request", run_request)
+    monkeypatch.setattr(analysis, "analyze", analyze)
+    with TestClient(app) as client:
+        r = client.post("/api/v1/chat", json={"prompt": "Read notes/plan.yml and list its services"})
+    assert r.status_code == 200 and r.json()["kind"] == becomes, r.text[:300]
+
+
+def test_a_job_notice_is_not_something_the_assistant_said():
+    from agentoodle.api.routes.chat import _said
+
+    assert "Job started" not in _said("Job started. Follow it in Executions", {"kind": "workflow", "task": {"id": "1"}})
+    assert _said("Paris.", {"kind": "answer"}) == "Paris." and _said("hi", None) == "hi"

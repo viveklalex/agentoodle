@@ -1,0 +1,74 @@
+"""A report is judged by what is found in it, never by the model's own verdict."""
+from __future__ import annotations
+
+import asyncio
+import json
+
+from agentoodle.orchestration import critic, patterns, proof
+
+REPORT = "1) Services\napi, db\n\n2) Ports\napi listens on 9999"
+REQUEST = "Read the compose file and tell me which services it starts, which ports are open and which volumes keep data"
+EVIDENCE = [{"name": "files", "arguments": {}, "result": {"ok": True, "content": ["api ports 8001, volume pgdata"]}}]
+
+
+class Reader:
+    """Says "pass" to everything, like the real model, but finds and copies correctly."""
+
+    def __init__(self, found, looked="nothing", answers="no", line=None):
+        self.found, self.looked, self.answers, self.line, self.calls = found, looked, answers, line or {"evidence": "", "verdict": "not_there"}, []
+
+    async def chat(self, messages, response_format=None, **kw):
+        props = response_format["properties"]
+        self.calls.append(sorted(props))
+        got = ({"parts": self.found} if "parts" in props and "verdict" not in props else
+               {"pairs": [{"n": 1, "reply_is_about": "x", "answers": self.answers}]} if "pairs" in props else
+               {"where": "nowhere", "tells": self.looked} if "tells" in props else
+               {"about": "port", **self.line} if "about" in props else
+               {"parts": [{"part": "all", "evidence": "", "status": "done"}], "verdict": "pass", "problems": [], "fix": ""})
+        return {"content": json.dumps(got)}
+
+
+def part(asked, place, tells="something"):
+    return {"asked": asked, "place": place, "tells": tells}
+
+
+SERVICES, PORTS = part("which services it starts", "1) Services"), part("which ports are open", "2) Ports")
+
+
+def test_a_part_whose_place_is_not_in_the_report_is_left_out():
+    reader = Reader([SERVICES, PORTS, part("which volumes keep data", "3) Volumes", "pgdata")])     # a heading nobody wrote
+    assert asyncio.run(proof.left_out(reader, None, REQUEST, REPORT)) == ["which volumes keep data"]
+    found_after_all = Reader([SERVICES, part("which ports are open", "Open ports")], looked="api listens on 9999", answers="yes")
+    assert asyncio.run(proof.left_out(found_after_all, None, REQUEST, REPORT)) == []
+    invented = Reader([part("redis_data and staticfiles", "nowhere", "nothing")])                    # nobody asked for that
+    assert asyncio.run(proof.left_out(invented, None, REQUEST, REPORT)) == [] and len(invented.calls) == 1
+
+
+def test_a_value_counts_as_wrong_only_when_the_evidence_shows_another():
+    said = "api ports 8001"
+    check = lambda line: asyncio.run(proof.contradicted(Reader([], line=line), None, REPORT, said))  # noqa: E731
+    assert len(check({"evidence": "ports 8001", "verdict": "different"})) == 1
+    assert check({"evidence": "ports 7000", "verdict": "different"}) == []                           # a quote that is not in the evidence
+    assert check({"evidence": "api ports", "verdict": "different"}) == []                            # no other value shown
+    assert check({"evidence": "ports 8001", "verdict": "worked_out"}) == []
+
+
+def test_the_critics_pass_is_believed_only_when_proved():
+    bad = Reader([SERVICES, part("which volumes keep data", "nowhere", "nothing")], line={"evidence": "ports 8001", "verdict": "different"})
+    verdict = asyncio.run(critic.review(bad, REQUEST, REPORT, EVIDENCE))
+    assert verdict["verdict"] == "revise" and "volumes" in verdict["problems"][0] and "8001" in verdict["problems"][1] and "do not repeat actions" in verdict["fix"]
+    assert asyncio.run(critic.review(Reader([SERVICES, PORTS]), REQUEST, REPORT, EVIDENCE))["verdict"] == "pass"
+
+
+def test_a_reviewer_says_what_is_missing_instead_of_a_bare_no():
+    node = {"task": REQUEST, "name": "Reader"}
+    assert asyncio.run(patterns.judge(node, REPORT, {"until": ""}, Reader([SERVICES, PORTS]))) == (True, "")
+    ok, why = asyncio.run(patterns.judge(node, REPORT, {"until": ""}, Reader([part("which volumes keep data", "nowhere", "nothing")])))
+    assert not ok and why == "Missing: which volumes keep data"
+
+
+def test_a_big_model_sees_whole_files_as_evidence(monkeypatch):
+    from agentoodle.llm import context
+
+    monkeypatch.setattr(context, "window", lambda model: (65536, True) if model == "big" else (8192, False))
+    assert critic.room("small") == {} and critic.room("big")["per_call"] > 14_000

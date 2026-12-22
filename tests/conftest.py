@@ -5,6 +5,7 @@ from pathlib import Path
 # exported in the shell. Point TEST_DATABASE_URL at a throwaway database to test against PostgreSQL.
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "sqlite+pysqlite:///:memory:")
 os.environ.setdefault("WORKSPACE_DIR", str(Path("/tmp/agentoodle-test-workspace")))
+os.environ["KNOWLEDGE_DIR"] = str(Path("/tmp/agentoodle-test-knowledge"))  # never the running platform's own store
 os.environ.setdefault("ENVIRONMENT", "test")
 os.environ.setdefault("API_KEY", "")
 # Tests must not depend on the developer's .env (e.g. launching real MCP servers).

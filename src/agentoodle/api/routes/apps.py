@@ -4,9 +4,11 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from agentoodle.apps import meaning
 from agentoodle.apps.generator import AppGenerationError
 from agentoodle.apps.service import app_creation_service
 from agentoodle.apps.storage import AppStorageError, app_storage_manager
@@ -58,17 +60,30 @@ def list_apps(db: Session = Depends(get_db)):
     return [_serialize(app) for app in db.scalars(select(GeneratedApp).order_by(GeneratedApp.updated_at.desc()).limit(100))]
 
 
+def _with_answer(db: Session, payload: AppGenerate | AppUpdate) -> str:
+    """The request, with the reply to what was asked about one of its words."""
+    said = payload.answered or {}
+    if not said.get("answer"):
+        return payload.prompt
+    meaning.learn(db, said, str(said["answer"]))
+    return f"{payload.prompt}\n\n{said.get('question')} {said['answer']}"
+
+
 @router.post("/generate", status_code=201)
 async def generate_app(payload: AppGenerate, db: Session = Depends(get_db)):
+    prompt = _with_answer(db, payload)
     try:
         app = await app_creation_service.create(
-            db, prompt=payload.prompt, source_ids=payload.source_ids,
+            db, prompt=prompt, source_ids=payload.source_ids,
             created_by_agent_id=payload.created_by_agent_id,
             created_by_task_id=payload.created_by_task_id,
         )
         db.commit()
         db.refresh(app)
         return _serialize(app)
+    except meaning.NeedsAnswer as exc:                         # not an error: the page shows the answers as buttons and sends the request again
+        db.rollback()
+        return JSONResponse({"needs_answer": exc.choose}, status_code=200)
     except Exception as exc:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -104,7 +119,10 @@ async def update_app(app_id: UUID, payload: AppUpdate, db: Session = Depends(get
     from agentoodle.chatcaps.boards import change_board
 
     try:
-        return (await change_board(db, app, payload.prompt))["app"]
+        return (await change_board(db, app, _with_answer(db, payload)))["app"]
+    except meaning.NeedsAnswer as exc:
+        db.rollback()
+        return {"needs_answer": exc.choose}
     except Exception as exc:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -239,6 +257,17 @@ def delete_app_record(app_id: UUID, record_id: str, db: Session = Depends(get_db
     except AppStorageError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/{app_id}/sources")
+def board_sources(app_id: UUID, db: Session = Depends(get_db)):
+    """Where every number of the board comes from: source, tables, columns, query, pages read on the web."""
+    from agentoodle.apps.sources import describe
+
+    app = db.get(GeneratedApp, app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="AI Board not found")
+    return describe(db, app)
 
 
 @router.get("/{app_id}/lineage")

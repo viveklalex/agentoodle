@@ -182,7 +182,16 @@ class Connected:
         links = [f"{t['name']}.{', '.join(k['columns'])} -> {k['references_table']}.{', '.join(k['references_columns'])}" for t in self.found for k in t.get("foreign_keys") or []]
         return (f"DATABASE: {self.dialect}. Write {self.dialect} syntax, one plain SELECT: no WITH, no UNION, joins as JOIN ... ON.\n"
                 + "\n".join(f"TABLE \"{t['name']}\": " + ", ".join(f"\"{c['name']}\" {c['type']}" for c in t.get("columns") or []) for t in self.found[:40])
-                + ("\nLINKS:\n" + "\n".join(links) if links else "") + "\n" + today())
+                + ("\nLINKS:\n" + "\n".join(links) if links else "") + self._meanings() + "\n" + today())
+
+    def _meanings(self) -> str:
+        """What the ontology knows about these columns, in the person's own words where they gave them."""
+        from agentoodle.db import SessionLocal
+        from agentoodle.knowledge import semantics
+
+        with SessionLocal() as db:
+            lines = semantics.dictionary(semantics.view(db, semantics.tables_of(db, self.source)))
+        return "\nMEANING (= other words for it):\n" + "\n".join(lines[:200]) if lines else ""
 
     def query(self, sql: str, limit: int = 500) -> dict[str, Any]:
         from agentoodle.apps.connectors import data_connector_manager

@@ -238,7 +238,9 @@ def _answer_question(db: Session, text: str, thread: str, reply_to: str | None) 
         orig = db.get(OverseerMessage, _uuid.UUID(src))
         if orig is not None:
             orig.refs = {**(orig.refs or {}), "answered": means, "answer": text[:300]}
-    if means == "decline":
+    if means in {"useful", "not_useful"}:
+        reply = _judged(db, qmsg, means == "useful")
+    elif means == "decline":
         reply = "Understood — I'll leave it. I've noted your answer."
     else:
         _start_investigation(f"You asked the owner: “{qmsg.text[:400]}”. The owner answered: “{text[:300]}”"
@@ -249,6 +251,24 @@ def _answer_question(db: Session, text: str, thread: str, reply_to: str | None) 
     db.add(msg)
     db.commit()
     return {"reply": reply, "refs": msg.refs, "thread": thread, "id": str(msg.id), "learned": []}
+
+
+def _judged(db: Session, qmsg: OverseerMessage, useful: bool) -> str:
+    """The owner said whether something it found out was useful: learned for that area, and acted on when it was an offer."""
+    import uuid as _uuid
+
+    from agentoodle.cognition import explorer, proactive
+    from agentoodle.cognition.models import Investigation
+
+    ref = (qmsg.refs or {}).get("suggestion")
+    s = proactive.feedback(db, _uuid.UUID(ref), useful) if ref else None
+    if s is None:
+        return "Thanks, noted."
+    if s.kind == explorer.KEEP:
+        area = next((str((i.scope or {}).get("area")) for i in db.scalars(select(Investigation).where(Investigation.specialty == explorer.SPECIALTY))
+                     if f"keep:{explorer.kind_of(str((i.scope or {}).get('area') or ''))}" == s.dedupe_key), "")
+        return explorer.keep(db, area) if useful and area else "Fine, no agent for it. I will still tell you when I come across something."
+    return "Thanks. I will look for more of this kind." if useful else "Thanks. I will look into this kind of thing less often."
 
 
 ASK_THREAD = "overseer-initiated"

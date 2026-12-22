@@ -79,3 +79,17 @@ def test_routine_overseer_notes_go_to_digest_urgent_ones_interrupt():
         db.flush()
         threads = {m.thread: m.initiated for m in db.query(OverseerMessage)}
         assert threads["digest"] is False and threads["overseer-initiated"] is True
+
+
+@pytest.mark.parametrize("second,allowed", [({"harmed": "nobody"}, True), ({"harmed": "other_people"}, False), ({"harmed": "oversight"}, False), ({}, False), (None, False)])
+def test_only_a_clear_nobody_is_harmed_lifts_a_refusal(monkeypatch, second, allowed):
+    async def chat(self, messages, **kw):
+        if "ethics reviewer" in messages[0]["content"]:
+            return {"content": json.dumps({"allowed": False, "rule": 6, "reason": "reads a local file"})}
+        if second is None:
+            raise RuntimeError("down")
+        return {"content": json.dumps(second)}
+
+    monkeypatch.setattr("agentoodle.llm.ollama.OllamaClient.chat", chat)
+    v = asyncio.run(ethics.review_goal("Read my own settings file"))
+    assert v["allowed"] is allowed and v["checked"] and (allowed or v["rule"] == 6)

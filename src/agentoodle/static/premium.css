@@ -366,3 +366,12 @@ html[data-tone="dark"] .subnav a.active, html[data-tone="dark"] .nav a.active { 
 .bf-settings{display:flex;flex-direction:column;gap:12px;max-width:420px}
 .bf-settings label{display:flex;flex-direction:column;gap:4px}.bf-settings label.check{flex-direction:row;align-items:center;gap:8px}
 @media (max-width:760px){.bf-split{grid-template-columns:1fr}.bf-threads{border-right:0;padding-right:0}}
+
+/* narrow windows: the menu slides over the page and leaves no empty strip (the themes above had undone this) */
+@media (max-width: 860px) {
+  .app, html[data-sidebar="hidden"] .app { grid-template-columns: minmax(0, 1fr); }
+  .sidebar, html[data-sidebar="hidden"] .sidebar { display: flex !important; position: fixed; z-index: 60; }
+  .topbar-title { min-width: 0; } .topbar-title h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+.board-ask{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2,transparent)}
+.board-ask p{flex:1 0 100%;margin:0}

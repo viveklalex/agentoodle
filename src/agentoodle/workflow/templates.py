@@ -22,11 +22,11 @@ from agentoodle.services.execution_events import add_execution_event
 
 
 def validate_cron(expr: str, tz: str) -> str:
-    from apscheduler.triggers.cron import CronTrigger
+    from agentoodle.scheduling.cron import trigger as cron_trigger
 
     expr = " ".join((expr or "").split())
     try:
-        CronTrigger.from_crontab(expr, timezone=ZoneInfo(tz))
+        cron_trigger(expr, timezone=ZoneInfo(tz))
     except (ValueError, ZoneInfoNotFoundError) as exc:
         raise HTTPException(400, f"Invalid schedule '{expr}' ({tz}): {exc}") from None
     return expr

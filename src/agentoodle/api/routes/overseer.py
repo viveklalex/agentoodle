@@ -80,7 +80,8 @@ def status(db: Session = Depends(get_db)):
                     for r in db.scalars(select(SensorStatus))],
         "pending_approvals": db.scalar(select(func.count()).select_from(OverseerProposal).where(OverseerProposal.status == "awaiting_approval")) or 0,
         "unread_overseer_messages": db.scalar(select(func.count()).select_from(OverseerMessage).where(
-            OverseerMessage.initiated.is_(True), OverseerMessage.read.is_(False))) or 0,
+            OverseerMessage.initiated.is_(True), OverseerMessage.read.is_(False),
+            OverseerMessage.created_at > datetime.now(timezone.utc) - timedelta(days=7))) or 0,                  # older ones are history, not news
         "owner_passphrase_set": owner_auth.passphrase_set(),
     }
 
@@ -1280,7 +1281,7 @@ def chat_from_notification(event_id: uuid.UUID, db: Session = Depends(get_db)):
         if dec is not None:
             lines += ["", f"**What I observed:** {dec.situation[:500]}", f"**My assessment:** {dec.justification[:500]}"]
             refs["decisions"] = [str(dec.id)]
-        refs.update({k: v for k, v in (q.refs or {}).items() if k in ("answers", "answered", "answer")})
+        refs.update({k: v for k, v in (q.refs or {}).items() if k in ("answers", "answered", "answer", "suggestion")})
         refs["source_question"] = str(q.id)
     if task is not None:
         lines += ["", f"**Job:** {task.prompt[:300]}", f"**Status:** {task.status}"]

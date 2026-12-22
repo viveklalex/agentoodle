@@ -6,9 +6,13 @@ instructions and no stake in the answer; it sees the goal, the answer and a comp
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
 from typing import Any
+
+logger = logging.getLogger("agentoodle.critic")
 
 SCHEMA = {
     "type": "object",
@@ -67,6 +71,14 @@ def _short(value: Any, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + f"… [{len(text) - limit} more chars]"
 
 
+def room(model: str | None) -> dict[str, int]:
+    """How much evidence the judging model gets to see: a small local model little, a large one whole files."""
+    from agentoodle.llm.context import result_chars
+
+    most = result_chars(model)
+    return {"per_call": max(900, most // 2), "total": max(9000, most)} if most > 9000 else {}
+
+
 def evidence(used_tools: list[dict[str, Any]], per_call: int = 900, total: int = 9000) -> str:
     """A compact, honest record of every tool call: name, arguments, success, error and the start of the result."""
     lines: list[str] = []
@@ -88,6 +100,10 @@ def evidence(used_tools: list[dict[str, Any]], per_call: int = 900, total: int =
     return text if len(text) <= total else text[:total] + "\n… (earlier evidence above; later calls omitted)"
 
 
+async def _none() -> list[str]:
+    return []
+
+
 async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]], model: str | None = None,
                  had_tools: bool = True) -> dict[str, Any]:
     """Return {"verdict": "pass"|"revise"|"unchecked", "problems": [...], "fix": str}. When the critic itself errors the
@@ -95,7 +111,7 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
     refused = [str(item.get("name")) for item in used_tools
                if isinstance(item.get("result"), dict) and item["result"].get("blocked_by") in {"owner", "overseer"}]
     prompt = (f"GOAL (what the person asked):\n{goal[:3000]}\n\nAGENT'S FINAL ANSWER:\n{answer[:4000]}\n\n"
-              f"TOOL EVIDENCE (what really happened, in order):\n{evidence(used_tools)}")
+              f"TOOL EVIDENCE (what really happened, in order):\n{evidence(used_tools, **room(model))}")
     if refused:
         prompt += ("\n\nTHE OWNER REFUSED: " + ", ".join(dict.fromkeys(refused)) + ". Every part of the goal that needs a "
                    "refused action is \"cannot_be_done\" — the owner's decision, not the agent's failure. Never ask the agent "
@@ -122,6 +138,19 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
         # look for another route, which the policy forbids. Revise only if the answer pretends the work was done.
         undone, data["verdict"] = [], "pass"
         data["problems"], data["fix"] = [], ""
+    if not refused and not undone and str(data.get("verdict")).lower() != "revise":
+        # Its "pass" is only believed when the parts are really there and no value differs from what the tools returned.
+        from agentoodle.orchestration import proof
+        try:
+            gone, wrong = await asyncio.gather(proof.left_out(ollama, model, goal, answer),
+                                               proof.contradicted(ollama, model, answer, evidence(used_tools, **room(model))) if used_tools else _none())
+        except Exception as exc:  # noqa: BLE001 - the verdict above stands
+            logger.warning("proof of an answer not done: %s", type(exc).__name__)
+            gone, wrong = [], []
+        if gone or wrong:
+            data["verdict"], data["problems"] = "revise", [*(f"The answer leaves out: {g}" for g in gone), *(f"Wrong value: {w}" for w in wrong)]
+            data["fix"] = ("Write the whole answer again with this put right. Read again only what you need for it, and do not repeat actions that "
+                           "are already done. If something cannot be found, say so and why.")
     verdict = "revise" if (str(data.get("verdict")).lower() == "revise" or undone) else "pass"
     problems = [str(p)[:400] for p in (data.get("problems") or []) if str(p).strip()][:8]
     problems += [f"Not done yet: {u}" for u in undone if not any(u[:40].lower() in p.lower() for p in problems)]

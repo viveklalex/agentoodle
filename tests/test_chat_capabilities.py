@@ -65,6 +65,22 @@ def test_a_file_sent_with_the_message_is_its_source_and_a_named_board_is_the_one
     assert (r.thing, r.operation) == ("board", "delete") and r.board_id
 
 
+@pytest.mark.parametrize("operation, text, where, want", [
+    ("create", "Add a line chart to Sales", "on_this_board", ("board", "change", True)), ("create", "Create a board from the shop database", None, ("board", "create", False)),
+    ("change", "I want a tracker for my travels", "new_board", ("board", "create", False)), ("change", "Rename Sales to Income", None, ("board", "change", True))])
+def test_an_existing_board_is_changed_only_when_the_message_is_about_it(db, monkeypatch, operation, text, where, want):
+    db.add(GeneratedApp(name="Sales", description="", prompt="", app_spec={}, status="active"))
+    db.commit()
+    says(monkeypatch, facts(gets="board", operation=operation, board="Sales"))
+
+    async def which(system, asked, answers, model):
+        assert where, "asked although the board is named"
+        return where
+    monkeypatch.setattr(understand, "_which", which)
+    r = asyncio.run(understand.understand(db, text, []))
+    assert (r.thing, r.operation, bool(r.board_id)) == want
+
+
 def test_an_unanswered_model_leaves_the_chat_as_it_was(db, monkeypatch):
     says(monkeypatch, "no json")
     assert chatcaps.pick(asyncio.run(understand.understand(db, "show a chart", []))) is None

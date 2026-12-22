@@ -103,8 +103,14 @@ def _tool_server(tool_name: str) -> str:
     return "built-in"
 
 
-def _job_summary(task: Task, agents_by_id: dict[str, Agent]) -> dict:
+def plan_of(task: Task) -> dict:
+    """The plan a job was drawn with. One started without a plan (a specialist, a self-check) has the agents it was given to."""
     plan = task.plan_json or {}
+    return plan if plan.get("agents") else {**plan, "agents": [{"key": str(a), "agent_id": str(a)} for a in task.agent_ids or []]}
+
+
+def _job_summary(task: Task, agents_by_id: dict[str, Agent]) -> dict:
+    plan = plan_of(task)
     nodes = plan.get("agents") or []
     leader_key = (plan.get("job") or {}).get("leader_key") or next((n.get("key") for n in nodes if not n.get("parent_key")), None)
     leader = next((n for n in nodes if n.get("key") == leader_key), None)
@@ -135,8 +141,8 @@ def _schedule_info(task: Task) -> dict | None:
 
 @router.get("/jobs")
 def list_jobs(limit: int = 40, db: Session = Depends(get_db)):
-    """Every job (planned workflow) the orchestrator has created, newest first."""
-    tasks = list(db.scalars(select(Task).where(Task.plan_json.is_not(None))
+    """Every job, newest first."""
+    tasks = list(db.scalars(select(Task)
                             .order_by(Task.created_at.desc()).limit(min(max(limit, 1), 200))))
     orchestrator = db.scalar(select(Agent).where(Agent.is_system.is_(True)))
     return {
@@ -150,13 +156,14 @@ def list_jobs(limit: int = 40, db: Session = Depends(get_db)):
 def job_graph(task_id: UUID, db: Session = Depends(get_db)):
     """Full live graph for one job, including what each agent is doing right now."""
     task = db.get(Task, task_id)
-    if not task or not task.plan_json:
+    if not task:
         raise HTTPException(status_code=404, detail="Job not found")
-    plan = task.plan_json or {}
+    plan = plan_of(task)
     plan_nodes = plan.get("agents") or []
     id_map = plan.get("agent_id_map") or {}
     agent_ids = [str(n.get("agent_id") or id_map.get(n.get("key"), "")) for n in plan_nodes]
     agents = {str(a.id): a for a in db.scalars(select(Agent).where(Agent.id.in_([UUID(x) for x in agent_ids if x])))}
+    plan_nodes = [n if n.get("name") or a not in agents else {**n, "name": agents[a].name, "role": agents[a].role} for n, a in zip(plan_nodes, agent_ids)]
     events = list(db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task.id)
                              .order_by(ExecutionEvent.created_at.asc()).limit(3000)))
     approvals = list(db.scalars(select(ApprovalRequest).where(ApprovalRequest.task_id == task.id)))

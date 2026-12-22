@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from apscheduler.triggers.cron import CronTrigger
+from agentoodle.scheduling.cron import trigger as cron_trigger
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/v1/schedules", tags=["schedules"], dependencies=
 def _next_run(cron_expression: str, timezone_name: str) -> datetime:
     try:
         tz = ZoneInfo(timezone_name)
-        trigger = CronTrigger.from_crontab(cron_expression, timezone=tz)
+        trigger = cron_trigger(cron_expression, timezone=tz)
     except (ValueError, ZoneInfoNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid cron expression or timezone: {exc}") from exc
     now = datetime.now(tz)
