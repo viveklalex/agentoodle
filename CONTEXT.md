@@ -1,8 +1,8 @@
 # CONTEXT.md — Agentoodle: where things stand (read this first in a new session)
 
-Last updated: 2026-12-18 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
+Last updated: 2026-12-22 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
 
-> **Newest status is §13 at the bottom (2026-12-18). Update this file with every change.** Older: §11 (2026-12-15): what changed, what was found, and the agreed to-do list in order.**
+> **Newest status is §14 at the bottom (2026-12-22). Update this file with every change.** Older: §11 (2026-12-15): what changed, what was found, and the agreed to-do list in order.**
 > §§5–10 are history from 2026-12-09/10 and may be out of date.
 
 ## 1. What Agentoodle is
@@ -27,7 +27,7 @@ LLM APIs, no tenants (single user).
 4. **Reminders/to-dos** follow the person's 12-step workflow: understand → capability discovery → reuse/create tools →
    store the task with an ID → reminder linked to the task ID → **the scheduler fires it without an LLM** → checks the
    task status → notifies → updates the status → confirms → reusable.
-5. **Local models only.** Small model downloads (vision/speech/audio) are fine; **ask before GB-sized downloads**.
+5. **Models: any provider through the Model registry (since 2026-12-22, §14).** Main model NVIDIA Nemotron (hosted); embeddings stay local. Before that: local models only. Small model downloads (vision/speech/audio) are fine; **ask before GB-sized downloads**.
 6. **Test through the UI** (browser pane) so the person can watch; the unattended runner uses the same chat API.
 7. **Never approve in-app approvals on the person's behalf.** Risky actions wait for approval at run time.
 8. **Don't fix bugs mid-benchmark:** run every test, log bugs with root causes, then fix them all in one round (the
@@ -444,3 +444,86 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
 - Next target: the intent decision itself (89 s); give it a smaller/faster decision model or reuse the planner's
   understanding, measured on the same request.
 
+## 14. Status 2026-12-22 (newest: start here)
+
+### 14.1 Models
+- **Model registry** (page Models; platform_settings["model_registry"]): any provider and model, adapters `openai` and
+  `ollama`, one choice per role (main, plan, coding, decision, critic, vision, embedding). The key is given by the NAME of an env
+  variable, never by value. Main model for every text role: `nvidia/nemotron-3.5-lightning-30b-a3b` (44 calls/minute, shared
+  budget). Embeddings: small local llama.cpp server on 127.0.0.1:18082. Prompts, files read and memories used by a
+  job therefore go to NVIDIA.
+- Vision on NVIDIA answered 503 on their side: vision is optional, a failing vision model never fails a job.
+- Speed measured from this PC: about 0.5 s for a short reply, 2.6 s with reasoning, 4.7 s for 400 tokens. Reply length and
+  reasoning cost time, prompt length hardly does. One kept-open connection per event loop (saves about a third of a
+  short call); shorter first retry.
+- **Every agent that used a tool failed on NVIDIA at its next call** (HTTP 400, missing tool_call_id): no job completed
+  since the switch. llamacpp.to_openai now always pairs results with calls (tests/test_tool_call_ids.py).
+
+### 14.2 Desktop control rebuilt the way CUA is meant to be used (desktop_loop.py)
+- Works in the background on one exact element (element_token) and uses the driver's read-back as proof; foreground only
+  when the driver says background_unavailable. Page text comes from the accessibility tree, so no vision is needed.
+- launch(): finds the window by comparing the window list before and after (the pid a launch returns is often wrong).
+- The model may plan up to 5 actions per reply; the plan stops at the first step that does not work.
+- The person's own windows (open before the job) are protected: may_change() asks the model for facts, code decides.
+- The completion check: split() lists the request's parts once in the request's own words, _cover() makes sure no word is
+  lost, judge() must cite a log line that worked (or a quote really on screen) for every part. Measured on 15 cases
+  x 2: 29/30 right, no wrong "yes" (before: 11/16 with 4 wrong "yes").
+- Notepad + browser job, direct run of the loop: 236 s -> 48-59 s, verified 3 of 3 after the last fixes.
+
+### 14.3 Honest answers
+- A direct answer never reports work that did not happen (decider._only_real_claims).
+- Asked to look something up, the chat used to invent the answer and the link. New judgement needs_lookup: the chat
+  searches, reads pages now, answers from them and cites only them; an answer with a link nobody opened triggers the
+  same; nothing found -> a job, never a guess (tests/test_lookup_answers.py).
+
+### 14.4 Self-improvement (memory, skills, code, model, evals)
+- Memory: working (facts, episodes, lessons, profile). Skills: procedures and learned-* skills are written from jobs.
+- **Eval gate (new):** a rewritten lesson is on trial for 3 jobs and is kept only when they do at least as well as with
+  the version before (first version: as without a lesson), else taken back with its skill (learning.gate_lesson;
+  shown under Overseer > intelligence). Procedures already had trusted/retired.
+- Code: agents can propose tools (tool_create, owner approves); the platform does not rewrite its own source, on purpose.
+- Model: not trained; a hosted model cannot be, and 4 GB GPU memory is too small for it here.
+- No procedure is "trusted" yet: needs 3 successes of the same steps, and no job could finish since the switch.
+
+### 14.5 Other fixes
+- NUL characters in a scanned file stopped the Overseer's learning step every minute (db._without_nul; binaries are skipped).
+- An empty model answer paused all 25 world-watch topics (derive_topics keeps them now); GDELT/Bluesky show "idle".
+
+### 14.6 Harness checked end to end in the app (Dec 22, afternoon)
+**Desktop and browser loop (desktop_loop.py, browser_loop.py)**
+- Plans use a strict reply shape built from the action list (plan_schema). A step that failed twice in the same window is not run again.
+- Finished work is protected: in windows this job wrote in, a step that would close, discard, save or send is refused unless the
+  request asks for that (would_undo). Work that was done and checked is final: a reviewer cannot make it run twice.
+- Completion check (judge): the request is cut into parts from its own words (_cut), every part has its own required answer slot
+  (judge_schema). "Tell me" parts need words that answer them; an address, a robot check or the question itself is no answer.
+  Switching to a window proves one part at most. Measured on 38 cases: false "done" 10 -> 0; 36 right, the 2 misses only cost another look.
+- **Research no longer drives a browser.** The planner gives researchers open-a-page + read-it as a fallback; wants() took that for a
+  browser job, so every research question went through a search engine's page and its robot check.
+- A page a site puts in front of the one asked for (robot check, sign-in, consent) is a wall: the loop never acts on it, it uses
+  `search` (new action = platform web_search) or another site. Recognised by the address asked for being carried inside the new one.
+
+**Answers in the chat (llm/decider.py, llm/arithmetic.py)**
+- A fact that changes over time is looked up even when the model or a memory "knows" it (_changes_over_time). Links in memories or in
+  the assistant's earlier answers are no proof. One simple web fact is answered in the chat (wants = one_fact), anything more is a job.
+- **Web answers are proven** (_from_page): every page is read on its own, in parallel; the model must first quote the passage that states
+  the answer, code finds the quote in the page and refuses any figure that is in no quote. Not proven = a job, never a guess. The
+  official page the model names is opened directly, so many facts need no search engine.
+- **Search (web/service.py):** keyed engines first (Brave, Tavily, Exa: Web search page), else all free sources at once (own SearXNG in
+  docker-compose, DuckDuckGo, Bing, Marginalia, Wikipedia by subject, Bing News feed), filtered for relevance. A source that refuses
+  or hangs rests 15 minutes and is never worked around. No Google anywhere except in a real browser on request (owner's rule).
+  Free sources alone are weak for broad research: one free API key is the real fix. web_fetch/web_crawl refuse internal addresses.
+- Sums are calculated, not guessed: the model lists the formulas from the question alone (shown an answer it bends them to fit), the
+  platform calculates (AST, plain arithmetic only), the answer is written with the exact results. 29 of 30 measured.
+
+**Helpers and platform**
+- Each MCP connection lives in its own task with time limits; a stuck desktop driver is restarted by the helper (desktop_host.py).
+- No console windows flash up during jobs (quiet.py: CREATE_NO_WINDOW for every child process of the platform). 14 per job -> 0.
+- Pop-ups: one at a time, gone after 2 seconds, the newest replaces the old one; the bell keeps them all. Open pages reload
+  themselves after an update when hidden and idle (a page opened before this version needs one F5).
+
+**Learning:** two runs of one job are the same procedure when the request is the same by meaning and the tools mostly the same
+(learning.same_procedure); compared step for step every run was new and none ever became trusted.
+
+### 14.7 Open
+- PC sensors and the independent hotkey kill switch are off: `python -m agentoodle.overseer.host_agent` is not running.
+- No person entities outside the encrypted vault; cog_goals and compiled skills are still empty.

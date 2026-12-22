@@ -28,12 +28,16 @@ def wants_llamacpp(settings, payload: dict[str, Any]) -> bool:
 def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
     """target: a registry Target (any OpenAI-compatible provider); None = the local llama.cpp gateway."""
     options = payload.get("options") or {}
-    messages = []
+    messages: list[dict[str, Any]] = []
+    waiting: list[str] = []         # ids of tool calls whose results have not come yet
     from agentoodle.config import get_settings
     from agentoodle.llm.context import fit
     ctx = int((target.ctx if target else 0) or (32768 if target and target.provider != "llamacpp" else 0)
               or getattr(get_settings(), "llamacpp_ctx_tokens", 0) or 8192)
     for m in fit(list(payload.get("messages") or []), ctx, reserve_tokens=int(options.get("num_predict") or 1024) + (int(ctx * 0.35) if payload.get("tools") else 0)):
+        if m.get("role") != "tool":     # the conversation moved on: calls that never got a result must still be closed
+            messages += [{"role": "tool", "tool_call_id": w, "content": "(no result: this call was not run)"} for w in waiting]
+            waiting = []
         item: dict[str, Any] = {"role": m.get("role", "user"), "content": m.get("content") or ""}
         if m.get("images"):              # Ollama-style base64 images -> OpenAI content parts
             item["content"] = [{"type": "text", "text": m.get("content") or ""}] + [
@@ -41,13 +45,23 @@ def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
                 for img in m["images"]]
         if m.get("tool_calls"):
             item["tool_calls"] = [{
-                "id": c.get("id") or f"call_{i}", "type": "function",
+                "id": c.get("id") or f"call_{len(messages)}_{i}", "type": "function",
                 "function": {"name": (c.get("function") or {}).get("name"),
                              "arguments": json.dumps((c.get("function") or {}).get("arguments") or {})}}
                 for i, c in enumerate(m["tool_calls"])]
-        if m.get("role") == "tool" and m.get("tool_call_id"):
-            item["tool_call_id"] = m["tool_call_id"]
+            waiting = [c["id"] for c in item["tool_calls"]]
+        if m.get("role") == "tool":
+            # This protocol needs every result to name the call it answers. The agent loop keeps results in call order,
+            # so a result without an id belongs to the first call still waiting; one with no call left (its call was cut
+            # to fit the context) is passed on as plain text.
+            call = m.get("tool_call_id") or (waiting[0] if waiting else None)
+            if call is None:
+                item = {"role": "user", "content": f"Result of {m.get('tool_name') or 'a tool'}:\n{item['content']}"}
+            else:
+                item["tool_call_id"] = call
+                waiting = [w for w in waiting if w != call]
         messages.append(item)
+    messages += [{"role": "tool", "tool_call_id": w, "content": "(no result: this call was not run)"} for w in waiting]
     body: dict[str, Any] = {
         "model": payload.get("model") or "default",
         "messages": messages,

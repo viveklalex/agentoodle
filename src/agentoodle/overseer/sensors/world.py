@@ -172,9 +172,9 @@ def _feed(entry: Any) -> dict[str, Any]:
     return entry if isinstance(entry, dict) else {"url": str(entry)}
 
 
-def _status(db: Session, name: str, ok: bool, detail: str) -> None:
+def _status(db: Session, name: str, ok: bool | None, detail: str) -> None:
     row = db.get(SensorStatus, name) or SensorStatus(name=name, enabled=name in DEFAULT_ON)
-    row.healthy, row.last_seen, row.detail = ok, datetime.now(timezone.utc), detail[:500]
+    row.healthy, row.last_seen, row.detail = bool(ok), datetime.now(timezone.utc), detail[:500]
     db.add(row)
 
 
@@ -184,6 +184,10 @@ def poll_all() -> dict[str, int]:
         enabled = {r.name: r for r in db.scalars(select(SensorStatus))}
         on = lambda n: (enabled[n].enabled if n in enabled else n in DEFAULT_ON)  # noqa: E731
         topics = list(db.scalars(select(WatchTopic).where(WatchTopic.enabled.is_(True))))
+        for name in ("gdelt", "bluesky"):   # they search by topic: without one they are idle, not broken
+            if on(name) and not any(name in (t.sources or []) for t in topics):
+                _status(db, name, None, "idle: no watch topic is switched on for this source")
+        db.commit()
         last_gdelt = 0.0
         for t in topics:
             for name, fn in (("gdelt", gdelt), ("bluesky", bluesky)):

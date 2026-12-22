@@ -436,10 +436,11 @@ class Orchestrator:
                 add_execution_event(db, kind, message, task_id=task.id, agent_id=agent.id, details=details)
                 db.commit()
 
-            async def _chat(msgs: list[dict[str, Any]], json_mode: bool = False) -> dict[str, Any]:
+            async def _chat(msgs: list[dict[str, Any]], json_mode: bool = False, schema: dict[str, Any] | None = None,
+                            think: bool = False) -> dict[str, Any]:
                 self._check_cancel_requested(task.id, agent.id)
-                return await self.ollama.chat(messages=msgs, model=model, tools=None, think=False,
-                                              response_format="json" if json_mode else None)
+                return await self.ollama.chat(messages=msgs, model=model, tools=None, think=think,
+                                              response_format=schema or ("json" if json_mode else None))
 
             async def _read(images: list[str]) -> str | None:
                 return await self.ollama.read_images(images, hint="a window on the person's desktop")
@@ -455,6 +456,7 @@ class Orchestrator:
                        + skills_prompt(db, agent) + _owner_expectations(task))
             direct = await loop.run(goal, context)
             answer, used_tools = direct["output"], direct["tools_used"]
+            acted = any(a.split(" ", 1)[0] in {*loop.CHANGES, "launch_app"} for a in loop.actions)
             if not direct["verified"]:
                 raise ToolsFailed(direct["output"])
             try:   # learn: the next similar request starts from what worked
@@ -732,6 +734,7 @@ class Orchestrator:
             "tools_used": used_tools,
             "model": model,
             "usage": usage,
+            **({"acted_and_checked": True} if direct and acted else {}),
             **({"unverified": unverified} if unverified else {}),
             **({"refused": critic.refused_parts(last_verdict)} if critic.refused_parts(last_verdict) else {}),
         }

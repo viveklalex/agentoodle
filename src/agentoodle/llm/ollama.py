@@ -3,6 +3,8 @@ import json
 import logging
 import re
 import time
+import weakref
+from contextlib import asynccontextmanager
 from typing import Any
 from time import perf_counter
 
@@ -15,6 +17,22 @@ from agentoodle.llm import llamacpp, registry
 
 
 logger = logging.getLogger("agentoodle.llm")
+_CLIENTS: "weakref.WeakKeyDictionary[Any, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def _client(timeout: httpx.Timeout, remote: bool):
+    """A remote provider is reached over one kept-open connection per event loop: opening a new encrypted connection for
+    every call cost about a third of a short call. Local servers need no such care."""
+    if not remote:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            yield client
+        return
+    loop = asyncio.get_running_loop()
+    client = _CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = _CLIENTS[loop] = httpx.AsyncClient(timeout=timeout, limits=httpx.Limits(keepalive_expiry=50))
+    yield client
 
 
 class OllamaError(RuntimeError):
@@ -102,7 +120,7 @@ class OllamaClient:
         for attempt in range(1, attempts + 1):
             try:
                 await registry.take(target)    # the provider's shared requests-per-minute budget
-                async with httpx.AsyncClient(timeout=timeout) as client:
+                async with _client(timeout, remote) as client:
                     if use_llamacpp:
                         try:
                             data = await llamacpp.request(client, self.settings.llamacpp_url, payload, on_text, target=target)
@@ -143,11 +161,17 @@ class OllamaClient:
                     continue
                 if (exc.response.status_code >= 500 or exc.response.status_code == 429) and attempt < attempts:
                     retry_after = exc.response.headers.get("retry-after", "")
-                    pause = float(retry_after) if retry_after.replace(".", "", 1).isdigit() else (8 * attempt if remote else 2 * attempt)
+                    pause = float(retry_after) if retry_after.replace(".", "", 1).isdigit() else (
+                        2 * attempt if not remote else (8 * attempt if exc.response.status_code == 429 else (1, 4, 12, 30)[min(attempt, 4) - 1]))
                     await asyncio.sleep(min(pause, 60))
                     continue
                 server = target.provider if target is not None else ('llama.cpp' if str(self.settings.llm_backend).lower() == 'llamacpp' else 'Ollama')
                 raise OllamaError(f"The model server ({server}) returned HTTP {exc.response.status_code}: {exc.response.text[:500]}") from exc
+            except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError) as exc:   # a kept connection was closed
+                if attempt < attempts:
+                    await asyncio.sleep(0.2 * attempt)
+                    continue
+                raise OllamaError(f"The connection to the model server broke: {type(exc).__name__}") from exc
             except httpx.TimeoutException as exc:
                 # httpx timeouts have an empty message: say what happened (bug #6c).
                 raise OllamaError(f"The model ({payload.get('model')}) did not answer within {self.settings.ollama_timeout_seconds} s "

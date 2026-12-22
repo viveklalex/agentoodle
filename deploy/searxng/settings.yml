@@ -1,0 +1,26 @@
+# SearXNG for Agentoodle: a search service of your own, reachable only from this computer and the platform's containers.
+# Google is left out on purpose (also engines that resell its results): the owner allows it only in a real browser.
+# Left out as well: Bing (answers automated questions with unrelated pages; the platform reads its public news feed instead) and
+# Brave's result page (it does not want automated visitors: use its free API key on the Web search page).
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo
+      - wikipedia
+      - github
+      - stackoverflow
+      - arxiv
+general:
+  instance_name: Agentoodle search
+search:
+  safe_search: 1
+  formats: [html, json]
+  suspended_times:        # seconds an engine is left alone after it says no
+    SearxEngineAccessDenied: 3600
+    SearxEngineCaptcha: 3600
+    SearxEngineTooManyRequests: 1800
+server:
+  limiter: false          # only this computer can reach it
+  image_proxy: false
+outgoing:
+  request_timeout: 5.0

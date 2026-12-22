@@ -59,6 +59,7 @@ services:
     command: ["uvicorn", "agentoodle.main:app", "--host", "0.0.0.0", "--port", "8000"]
     env_file: .env
     environment:
+      SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
       OVERSEER_GUARDIAN_URL: http://guardian:8010
       OVERSEER_GATEWAY_URL: http://gateway:8020
       OVERSEER_OPA_URL: http://opa:8181
@@ -102,6 +103,7 @@ services:
     command: ["python", "-m", "agentoodle.worker"]
     env_file: .env
     environment:
+      SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
       OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
       WORKSPACE_DIR: /app/workspace
@@ -135,6 +137,7 @@ services:
     command: ["python", "-m", "agentoodle.scheduler"]
     env_file: .env
     environment:
+      SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
     depends_on:
       api:
@@ -151,6 +154,7 @@ services:
     command: ["python", "-m", "agentoodle.overseer.guardian"]
     env_file: .env
     environment:
+      SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
       OVERSEER_ROLE: guardian
       OVERSEER_OPA_URL: ${OVERSEER_OPA_URL:-http://opa:8181}
@@ -176,6 +180,7 @@ services:
     command: ["python", "-m", "agentoodle.overseer.gateway"]
     env_file: .env
     environment:
+      SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
       OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
       WORKSPACE_DIR: /app/workspace
@@ -204,6 +209,7 @@ services:
     command: ["python", "-m", "agentoodle.overseer"]
     env_file: .env
     environment:
+      SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
       # Optional: a restricted DB role (deploy/overseer/roles.sql) so the Brain cannot write policy tables at all.
       DATABASE_URL: ${OVERSEER_BRAIN_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}}
       OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
@@ -226,6 +232,19 @@ services:
     command: ["run", "--server", "--addr", "0.0.0.0:8181", "--watch", "/policies"]
     volumes:
       - ./deploy/opa:/policies:ro
+    restart: unless-stopped
+
+  # Your own search service (no key, no account). Google is left out, see deploy/searxng/settings.yml.
+  searxng:
+    image: searxng/searxng:2026.12.22-3d7dbb6a3
+    container_name: agentoodle-searxng
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-agentoodle_local_only}
+    volumes:
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    ports:
+      - "127.0.0.1:${SEARXNG_PORT:-8088}:8080"
+    mem_limit: 512m
     restart: unless-stopped
 
   # Optional egress filter for agent containers (profile "egress"): set HTTP(S)_PROXY=http://egress:3128 on the

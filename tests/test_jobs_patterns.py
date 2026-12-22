@@ -53,6 +53,9 @@ def test_refine_loop_reruns_until_judge_passes(monkeypatch):
     node = {"key": "a", "name": "A"}
     out = asyncio.run(em.AgentExecutionManager._refine(Mgr(), "a", node, pol, {"output": "v1"}, {}, [], None))
     assert out["output"] == "v2 with sources" and len(calls) == 1 and "add sources" in calls[0]
+    # work on the computer that was already checked is never done a second time for a reviewer
+    done = {"output": "typed the line", "acted_and_checked": True}
+    assert asyncio.run(em.AgentExecutionManager._refine(Mgr(), "a", node, pol, done, {}, [], None)) is done and len(calls) == 1
 
 
 def test_continuous_job_restarts_after_gap():

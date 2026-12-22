@@ -8,7 +8,8 @@ After every finished job the Overseer:
    PROCEDURE (OverseerProcedure); the same shape of steps solving the same kind again adds a success to it.
 
 Before a job runs, `hints_for(task)` gives the agents what worked for similar requests (the steps of the best
-matching procedure) and what to avoid (tools that keep failing for that kind of task). The hint is advice: agents still
+matching procedure) and what to avoid (tools that keep failing for that kind of task). Whatever was offered is judged by
+the job's result: procedures are trusted or retired, and a rewritten lesson is kept or taken back (gate_lesson). The hint is advice: agents still
 decide, and the critic still checks the answer. Built only from the platform's job records; it holds no owner-vault data.
 """
 from __future__ import annotations
@@ -108,6 +109,27 @@ def task_succeeded(t: Task) -> bool:
     return not any(isinstance(o, dict) and o.get("unverified") for o in result.get("outputs") or [])
 
 
+def same_procedure(db: Session, sig: str, goal: str, shape: list[tuple[str, str]]) -> OverseerProcedure | None:
+    """The stored procedure this run repeats. Two runs of one job are never step for step alike (one more look at the screen, one
+    extra key) and may get another kind label; compared exactly, every run was new and nothing could ever become trusted.
+    Same = the same request (by meaning) done with mostly the same tools."""
+    exact = db.scalar(select(OverseerProcedure).where(OverseerProcedure.signature == sig))
+    if exact is not None:
+        return exact
+    tools, vec, text = {tuple(s) for s in shape}, _embed(goal[:1500]), " ".join(goal[:600].lower().split())
+    best, best_score = None, 0.0
+    for p in db.scalars(select(OverseerProcedure).where(OverseerProcedure.status != "retired")):
+        used = {(s.get("tool"), s.get("action")) for s in p.steps or []}
+        overlap = len(tools & used) / max(1, len(tools | used))
+        alike = 1.0 if " ".join(str(p.goal or "").lower().split()) == text else _cos(vec, p.embedding)
+        if overlap >= SAME_TOOLS and alike >= SAME_GOAL and alike + overlap > best_score:
+            best, best_score = p, alike + overlap
+    return best
+
+
+SAME_GOAL, SAME_TOOLS = 0.92, 0.6
+
+
 def standing(p: OverseerProcedure) -> str:
     """candidate -> trusted when it keeps working (also when offered to new jobs); retired when it stops working."""
     helped, hurt = int(p.helped or 0), int(p.hurt or 0)
@@ -119,9 +141,55 @@ def standing(p: OverseerProcedure) -> str:
     return "candidate"
 
 
-def _judge_hints(db: Session, t: Task, ok: bool) -> int:
-    """Close the loop: every procedure offered to this job learns whether the job then worked."""
+TRIAL_RUNS = 3      # jobs a rewritten lesson is offered to before it is kept or taken back
+
+
+def _rate(helped: int, hurt: int) -> float:
+    return helped / (helped + hurt) if helped + hurt else 0.0
+
+
+def gate_lesson(content: dict[str, Any], baseline: float | None = None) -> tuple[dict[str, Any], str]:
+    """Keep or revert: a rewritten lesson is on trial until it was offered to TRIAL_RUNS jobs. It stays only when those
+    jobs did at least as well as with the version before it (for the first version: as well as this kind of task did
+    without any lesson). Returns the content to store and "trial", "kept" or "reverted"."""
+    helped, hurt = int(content.get("helped") or 0), int(content.get("hurt") or 0)
+    if content.get("standing") == "kept" or helped + hurt < TRIAL_RUNS:
+        return content, str(content.get("standing") or "trial")
+    prev = content.get("previous") or None
+    seen = int((prev or {}).get("helped") or 0) + int((prev or {}).get("hurt") or 0)
+    before = _rate(int(prev.get("helped") or 0), int(prev.get("hurt") or 0)) if prev and seen else baseline
+    record = {"version": content.get("version") or 1, "helped": helped, "hurt": hurt, "before": before}
+    if before is None or _rate(helped, hurt) >= before:
+        return {**content, "standing": "kept", "previous": None, "gate": {**record, "result": "kept"}}, "kept"
+    back = {k: v for k, v in content.items() if k not in {"previous", "hinted"}}
+    back.update({"lesson": (prev or {}).get("lesson") or "", "helped": int((prev or {}).get("helped") or 0),
+                 "hurt": int((prev or {}).get("hurt") or 0), "standing": "kept", "previous": None, "hinted": [],
+                 "gate": {**record, "result": "reverted", "rejected": content.get("lesson")}})
+    return back, "reverted"
+
+
+def _judge_lessons(db: Session, t: Task, ok: bool) -> int:
+    """Every lesson offered to this job learns whether the job then worked; a version that did worse is taken back."""
+    from agentoodle.models import MemoryNode
     judged = 0
+    for n in db.scalars(select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == "lesson")):
+        c = dict(n.content or {})
+        if str(t.id) not in (c.get("hinted") or []):
+            continue
+        c["hinted"] = [x for x in c["hinted"] if x != str(t.id)]
+        c["helped" if ok else "hurt"] = int(c.get("helped" if ok else "hurt") or 0) + 1
+        c, result = gate_lesson(c, c.get("baseline"))
+        n.content = c
+        if result == "reverted":
+            logger.info("lesson for %s: version %s did worse (%s) and was taken back", c.get("kind"), c["gate"]["version"], c["gate"])
+            write_learned_skill(db, str(c.get("kind") or ""), lesson=c.get("lesson") or "")
+        judged += 1
+    return judged
+
+
+def _judge_hints(db: Session, t: Task, ok: bool) -> int:
+    """Close the loop: every procedure and lesson offered to this job learns whether the job then worked."""
+    judged = _judge_lessons(db, t, ok)
     for p in db.scalars(select(OverseerProcedure).where(OverseerProcedure.hinted.is_not(None))):
         pending = list(p.hinted or [])
         if str(t.id) not in pending:
@@ -174,7 +242,7 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
         if good:
             shape = [(s["tool"], s["action"]) for s in good]
             sig = hashlib.sha1(json.dumps([kind, shape]).encode()).hexdigest()[:32]
-            p = db.scalar(select(OverseerProcedure).where(OverseerProcedure.signature == sig))
+            p = same_procedure(db, sig, t.prompt or "", shape)
             if p is None:
                 p = OverseerProcedure(kind=kind, signature=sig, goal=(t.prompt or "")[:600], steps=good, pitfalls=[], successes=0,
                                       failures=0, uses=0, embedding=_embed((t.prompt or "")[:1500]), task_ids=[])
@@ -182,6 +250,8 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
                 procs += 1
             if ok:
                 p.successes += 1
+                if len(good) < len(p.steps or []):
+                    p.steps = good                  # keep the shortest way that worked
             else:
                 p.failures += 1
             p.pitfalls = (list(p.pitfalls or []) + pitfalls)[-12:]
@@ -233,9 +303,21 @@ async def reflect(db: Session, t: Task, kind: str, steps: list[dict[str, Any]], 
         return None
     if not lesson:
         return None
+    was = dict(old.content or {}) if old else {}
+    if old and prior and int(was.get("helped") or 0) + int(was.get("hurt") or 0) == 0 and was.get("previous"):
+        previous = was["previous"]                      # the last version was never tried: the one before stays the yardstick
+    else:
+        previous = {k: was.get(k) for k in ("lesson", "helped", "hurt", "version")} if prior else None
+    modes = list(db.scalars(select(OverseerOutcomeStat).where(OverseerOutcomeStat.kind == kind,
+                                                              OverseerOutcomeStat.approach_type == "mode")))
+    runs = sum(r.runs for r in modes)
+    baseline = was.get("baseline") if was else (round(sum(r.succeeded for r in modes) / runs, 3) if runs else None)
+    version = int(was.get("version") or (1 if prior else 0)) + 1
     write_learned_skill(db, kind, lesson=lesson)
     memory_manager.remember_shared(db, label, {"kind": kind, "lesson": lesson, "from_task": str(t.id),
                                                "embedding": _embed(f"{kind}. {t.prompt or ''}"[:1500]),
+                                               "version": version, "standing": "trial", "helped": 0, "hurt": 0, "hinted": [],
+                                               "previous": previous, "baseline": baseline, "gate": was.get("gate"),
                                                "failures_seen": int(((old.content or {}).get("failures_seen") or 0) if old else 0) + 1},
                                    node_type="lesson", provenance={"source": "overseer.learning.reflect"})
     return lesson
@@ -268,9 +350,11 @@ def write_learned_skill(db: Session, kind: str, lesson: str | None = None) -> No
             parts.append("## Pitfalls seen\n" + "\n".join(f"- {x}" for x in b.pitfalls[-5:]))
     if lesson:
         parts.append("## Rules learned from failures\n" + lesson)
-    if len(parts) == 2:
-        return
     sk = db.scalar(select(Skill).where(Skill.name == name))
+    if len(parts) == 2:                                     # nothing left that is known to help
+        if sk is not None and sk.source == "learned":
+            db.delete(sk)
+        return
     if sk is None:
         sk = Skill(name=name, title=f"Learned: {kind}"[:160], source="learned", created_by="overseer.learning")
         db.add(sk)
@@ -279,8 +363,8 @@ def write_learned_skill(db: Session, kind: str, lesson: str | None = None) -> No
     sk.description, sk.instructions = f"Self-learned skill for: {kind}"[:500], "\n\n".join(parts)[:20000]
 
 
-def lessons_for(db: Session, prompt: str, v: list[float] | None = None, min_sim: float = 0.6) -> str:
-    """Rules learned from failed jobs similar to this request."""
+def lessons_for(db: Session, prompt: str, v: list[float] | None = None, min_sim: float = 0.6, task_id: str | None = None) -> str:
+    """Rules learned from failed jobs similar to this request. The job is remembered, so its result judges the lesson."""
     from agentoodle.models import MemoryNode
     v = v or _embed((prompt or "")[:1500])
     if not v:
@@ -288,8 +372,12 @@ def lessons_for(db: Session, prompt: str, v: list[float] | None = None, min_sim:
     best = max(((_cos(v, (n.content or {}).get("embedding")), n) for n in
                 db.scalars(select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == "lesson"))),
                key=lambda x: x[0], default=(0.0, None))
-    if best[1] is None or best[0] < min_sim:
+    if best[1] is None or best[0] < min_sim or not (best[1].content or {}).get("lesson"):
         return ""
+    c = dict(best[1].content)
+    if task_id and task_id not in (c.get("hinted") or []):
+        best[1].content = {**c, "hinted": (list(c.get("hinted") or []) + [task_id])[-50:]}
+        db.commit()
     return f"LESSONS FROM EARLIER FAILURES (kind: {best[1].content.get('kind')}):\n{best[1].content.get('lesson')}"
 
 
@@ -300,7 +388,7 @@ def hints_for(db: Session, prompt: str, min_sim: float = 0.62, task_id: str | No
     v = _embed((prompt or "")[:1500])
     if not v:
         return ""
-    lessons = lessons_for(db, prompt, v)
+    lessons = lessons_for(db, prompt, v, task_id=task_id)
     scored = []
     for p in db.scalars(select(OverseerProcedure).where(OverseerProcedure.successes > OverseerProcedure.failures,
                                                         OverseerProcedure.status != "retired")):
@@ -363,4 +451,7 @@ def report(db: Session) -> dict[str, Any]:
               "failures": p.failures, "uses": p.uses, "pitfalls": p.pitfalls[-3:], "status": p.status,
               "helped": p.helped, "hurt": p.hurt}
              for p in db.scalars(select(OverseerProcedure).order_by(OverseerProcedure.successes.desc()).limit(60))]
-    return {"kinds": sorted(kinds.values(), key=lambda k: -k["runs"]), "procedures": procs}
+    from agentoodle.models import MemoryNode
+    lessons = [{k: (n.content or {}).get(k) for k in ("kind", "lesson", "version", "standing", "helped", "hurt", "baseline", "gate")}
+               for n in db.scalars(select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == "lesson"))]
+    return {"kinds": sorted(kinds.values(), key=lambda k: -k["runs"]), "procedures": procs, "lessons": lessons}

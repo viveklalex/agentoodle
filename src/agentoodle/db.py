@@ -1,6 +1,6 @@
 from collections.abc import Generator
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -20,6 +20,30 @@ if _settings.database_url.startswith("sqlite"):
 
 engine = create_engine(_settings.database_url, **_engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session)
+
+
+def _without_nul(value):
+    """PostgreSQL text cannot hold NUL characters. They come from binary files and tool output, never from meaning."""
+    if isinstance(value, str):
+        return value.replace("\x00", "") if "\x00" in value else value
+    if isinstance(value, dict):
+        return {_without_nul(k): _without_nul(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_without_nul(v) for v in value) if type(value) in (list, tuple) else value
+    return value
+
+
+@event.listens_for(Session, "before_flush")
+def _clean_text(session, _context, _instances) -> None:
+    """One unreadable character must not fail a whole transaction (and everything else saved in it)."""
+    for obj in [*session.new, *session.dirty]:
+        state = obj.__dict__
+        for column in inspect(obj).mapper.column_attrs:
+            value = state.get(column.key)
+            if isinstance(value, (str, dict, list, tuple)):
+                clean = _without_nul(value)
+                if clean != value:
+                    setattr(obj, column.key, clean)
 
 
 def get_db() -> Generator[Session, None, None]:

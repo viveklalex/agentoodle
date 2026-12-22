@@ -9,6 +9,7 @@ Watched folders: COGNITION_WATCH_PATHS (separated by ';' or ',') plus folders ad
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
@@ -21,6 +22,8 @@ from agentoodle.cognition import memory as mem
 from agentoodle.cognition.fsscan import (MANIFESTS, MAX_READ, MODALITY, PROJECT_MARKERS, SECRET_NAMES, SKIP_DIRS,  # noqa: F401
                                          find_routes, index_code, index_file, index_python, modality, parse_manifest)
 from agentoodle.cognition import fsscan
+
+logger = logging.getLogger("agentoodle.cognition")
 from agentoodle.cognition.models import Cursor, FileState, utcnow
 
 
@@ -188,11 +191,16 @@ def scan_git(db: Session, root: str, limit: int = 20) -> int:
 def perceive(db: Session, max_index: int = 300) -> dict[str, Any]:
     """Scan every watched folder once (the kernel calls this on its perception cadence)."""
     report: dict[str, Any] = {}
-    for r in roots(db):
+    watched = roots(db)
+    db.commit()
+    for r in watched:
         try:
             c = scan(db, r, max_index=max_index)
             c["commits"] = scan_git(db, r)
+            db.commit()
             report[r] = c
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - one folder that cannot be read never stops the others
+            db.rollback()
+            logger.warning("watching %s failed: %s", r, str(exc)[:300])
             report[r] = {"error": str(exc)[:200]}
     return report

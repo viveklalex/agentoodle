@@ -45,6 +45,8 @@ def modality(path: str) -> str:
 def _read_text(path: str, limit: int = MAX_READ) -> str:
     with open(path, "rb") as fh:
         raw = fh.read(limit)
+    if b"\x00" in raw[:8192] and raw[:2] not in (b"\xff\xfe", b"\xfe\xff"):
+        return ""                            # binary (not UTF-16 text): there is nothing to read in it
     for enc in ("utf-8", "utf-16", "latin-1"):
         try:
             return raw.decode(enc)

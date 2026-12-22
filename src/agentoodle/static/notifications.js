@@ -30,18 +30,26 @@
     const a = ev.target.closest('[data-notif-open]') || ev.target.closest('li')?.querySelector('[data-notif-open]');
     if (a) { ev.preventDefault(); openTarget(a.dataset.notifOpen); }
   });
+  // One pop-up at a time, for two seconds: a new one takes the place of the old one. Everything stays in the bell list.
+  const POPUP_MS = 2000;
+  let shown = null;
   function popup(n) {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     try {
-      const note = new Notification(n.title, { body: n.body, tag: n.id, requireInteraction: !!n.urgent });
-      note.onclick = () => { window.focus(); openTarget(n.id); note.close(); };
+      shown?.close();
+      const note = shown = new Notification(n.title, { body: n.body, tag: 'agentoodle', renotify: true });
+      const vanish = () => { note.close(); if (shown === note) shown = null; };
+      note.onclick = () => { window.focus(); openTarget(n.id); vanish(); };
+      note.onshow = () => setTimeout(vanish, POPUP_MS);
+      setTimeout(vanish, POPUP_MS * 2);          // also when the browser never reports it as shown
     } catch { /* some browsers only allow notifications from a service worker */ }
   }
   async function poll() {
     try {
       const r = await api(`/api/v1/notifications?since=${encodeURIComponent(since)}`);
       const fresh = r.items.filter(n => !seen.has(n.id)).reverse();
-      for (const n of fresh) { seen.add(n.id); items.unshift(n); popup(n); }
+      for (const n of fresh) { seen.add(n.id); items.unshift(n); }
+      if (fresh.length) popup(fresh[fresh.length - 1]);      // several at once: only the newest pops up
       if (fresh.length) { unread += fresh.length; count.textContent = unread; count.hidden = false; render(); }
       since = r.now; localStorage.setItem(KEY, since);
     } catch { /* keep the last list */ }
@@ -53,6 +61,19 @@
       render();
     } catch { /* the live poll still runs */ }
   }
+  // An open page keeps running the code it was loaded with. When the app was updated, load it again, but never while the
+  // person is looking at it or has something typed that would be lost.
+  let build = null;
+  async function refreshWhenUpdated() {
+    try {
+      const now = (await fetch('/', { cache: 'no-cache' })).headers.get('etag');
+      build ??= now;
+      const typed = [...document.querySelectorAll('textarea, input')].some(f =>
+        !['checkbox', 'radio', 'hidden', 'button', 'submit', 'range'].includes(f.type) && f.value !== f.defaultValue);
+      if (now && now !== build && document.hidden && !typed && !document.querySelector('dialog[open]')) location.reload();
+    } catch { /* the app is restarting: look again later */ }
+  }
+  refreshWhenUpdated(); setInterval(refreshWhenUpdated, 60000);
   render(); syncAllow();
   history().then(poll); setInterval(poll, 10000);
 })();

@@ -41,6 +41,9 @@ WORKSPACE = Path(os.environ.get("DESKTOP_HOST_WORKSPACE") or Path(__file__).reso
 job = InstallJob(DATA / "cua-install.log")
 
 
+ANSWER_SECONDS = 10.0          # how long a server may stay silent when asked for its tool list
+
+
 class Upstream:
     """One long-lived ``cua-driver mcp`` session, opened on first use and reopened after it dies."""
 
@@ -83,6 +86,23 @@ class Upstream:
     def reset(self) -> None:
         self.closed.set()
 
+    async def tools(self) -> types.ListToolsResult:
+        """The tool list, which any healthy server gives at once. One that stays silent (its process died or hangs) is
+        started again and asked once more, so the helper heals itself instead of leaving every caller waiting."""
+        for last in (False, True):
+            session = await self.get()
+            try:
+                with anyio.fail_after(ANSWER_SECONDS):
+                    return await session.list_tools()
+            except Exception:
+                self.reset()
+                with anyio.move_on_after(ANSWER_SECONDS):
+                    while self.session is session:
+                        await anyio.sleep(0.05)
+                if last:
+                    raise
+        raise RuntimeError("the MCP server does not answer")
+
 
 def cua_params() -> StdioServerParameters:
     driver = locate_driver()
@@ -103,7 +123,7 @@ def make_proxy(name: str, upstream: Upstream) -> Server:
 
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
-        return (await (await upstream.get()).list_tools()).tools
+        return (await upstream.tools()).tools
 
     @server.call_tool(validate_input=False)
     async def call_tool(tool: str, arguments: dict[str, Any]) -> Any:

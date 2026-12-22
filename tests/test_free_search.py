@@ -1,0 +1,74 @@
+"""Search without any key: all free sources at once; one that refuses is left alone; nothing inside the computer is read."""
+import asyncio
+import time
+
+import pytest
+
+from agentoodle.web import service as web
+
+CFG = {"enabled": {p["id"]: p["default"] for p in web.PROVIDERS}, "searxng_url": "", "nutch_url": "", "sites": [], "secrets": {}}
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    monkeypatch.setattr(web, "load_config", lambda db=None: CFG)
+    monkeypatch.setattr(web, "GOOD_ENOUGH_SECONDS", 0.3)
+    web._resting.clear()
+    web._slow.clear()
+
+
+def _engines(monkeypatch, **engines):
+    async def nothing(*a):
+        return []
+    monkeypatch.setattr(web, "ENGINES", {**{k: nothing for k in web.ENGINES}, **engines})
+
+
+def _found(url, title="Widget news"):
+    async def engine(client, q, n, cfg):
+        return [{"title": title, "url": url, "snippet": ""}]
+    return engine
+
+
+def test_sources_are_asked_together_and_one_that_refuses_or_hangs_is_left_alone(monkeypatch):
+    asked = []
+
+    async def refuses(*a):
+        asked.append("refused")
+        raise web.Refused("HTTP 202 (bot check)")
+
+    async def hangs(*a):
+        asked.append("hung")
+        await asyncio.sleep(30)
+
+    _engines(monkeypatch, duckduckgo=refuses, marginalia=hangs, wikipedia=_found("https://a.test/x"), news=_found("https://b.test/y"),
+             bing=_found("https://c.test/z", "Something else"))
+    t = time.monotonic()
+    r = asyncio.run(web.web_search("widget"))
+    assert time.monotonic() - t < 3 and r["engine"] == "wikipedia+news"
+    assert [x["url"] for x in r["results"]] == ["https://a.test/x", "https://b.test/y"]
+    asyncio.run(web.web_search("widget"))
+    asyncio.run(web.web_search("widget"))
+    assert asked == ["refused", "hung", "hung"]             # refused: once; slow: twice in a row, then left alone
+
+
+def test_slow_sources_are_waited_for_when_nobody_else_answers(monkeypatch):
+    async def slow(client, q, n, cfg):
+        await asyncio.sleep(0.6)
+        return [{"title": "widget", "url": "https://a.test/x", "snippet": ""}]
+    _engines(monkeypatch, marginalia=slow)
+    assert asyncio.run(web.web_search("widget"))["ok"]
+
+
+def test_everything_down_says_why(monkeypatch):
+    async def refuses(*a):
+        raise web.Refused("no")
+    _engines(monkeypatch, **{k: refuses for k in web.FREE})
+    assert not asyncio.run(web.web_search("widget"))["ok"]
+    r = asyncio.run(web.web_search("widget"))
+    assert not r["ok"] and all("resting" in a for a in r["attempts"])
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8001/api/v1/tasks", "http://localhost:8765/", "http://[::1]/", "http://192.168.1.1/", "http://169.254.169.254/latest"])
+def test_a_page_or_a_model_cannot_make_us_read_internal_addresses(url):
+    r = asyncio.run(web.web_fetch(url))
+    assert not r["ok"] and "internal address" in r["error"]

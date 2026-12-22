@@ -98,6 +98,8 @@ async def derive_topics(db: Session, vdb: Session) -> dict[str, Any]:
         wanted.append({"topic": str(t["topic"]).strip()[:200], "keywords": kws,
                        "area": _match(t.get("area"), ctx["areas"]) or str(t.get("area") or "")[:60],
                        "level": str(t.get("level") or "L8")[:3], "why": str(t.get("why") or "")[:200]})
+    if not wanted:   # no answer (model busy or down) is not "nothing matters to the owner": keep what is followed now
+        return {"topics": [], "note": "No usable topics were proposed this time; the current ones are kept."}
     existing = {t.topic.lower(): t for t in db.scalars(select(WatchTopic))}
     keep = set()
     for w in wanted:

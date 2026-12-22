@@ -596,9 +596,10 @@ class ToolGateway:
             if refused:
                 return refused
             try:
+                before = await self._window_titles(agent, db) if name == "mcp__cua__launch_app" else {}
                 result = await self._call_mcp(agent, name, dict(arguments or {}), db)
                 if name == "mcp__cua__launch_app":
-                    result = await self._launch_and_wait(agent, dict(arguments or {}), result, db)
+                    result = await self._launch_and_wait(agent, dict(arguments or {}), result, db, before)
             except Exception as exc:
                 return {"ok": False, "error": str(exc)[:1000], "tool": name}
             _desktop_input_seen(agent, name, dict(arguments or {}), result, task_id)
@@ -643,10 +644,20 @@ class ToolGateway:
     # ------------------------------------------------------------------
     # Desktop: open an app reliably, then wait until its window can take input
     # ------------------------------------------------------------------
-    async def _launch_and_wait(self, agent: Agent, args: dict[str, Any], result: dict[str, Any], db) -> dict[str, Any]:
+    async def _window_titles(self, agent: Agent, db) -> dict[Any, str]:
+        try:
+            got = await self._call_mcp(agent, "mcp__cua__list_windows", {}, db)
+        except Exception:  # noqa: BLE001 - only used to notice what a launch changed
+            return {}
+        return {w.get("window_id"): str(w.get("title") or "") for w in (((got or {}).get("structured_content") or {}).get("windows") or [])}
+
+    async def _launch_and_wait(self, agent: Agent, args: dict[str, Any], result: dict[str, Any], db,
+                               before: dict[Any, str] | None = None) -> dict[str, Any]:
         """launch_app by name can fail when Windows is slow to answer the app lookup. Then find the app in list_apps
         and launch it by its exact path / AUMID. After a launch, wait (CUA_APP_READY_SECONDS, default 60) until the
-        app has a window, and report its pid and window_id so the next input names the right window."""
+        app has a window, and report its pid and window_id so the next input names the right window. The process a launch
+        returns is often not the one that shows the window (browsers and store apps hand it to a running process), so a
+        window that is new since the launch counts too, and for a web address one whose title changed (a new tab)."""
         import json as _json
         import time as _time
         wanted = str(args.get("name") or args.get("bundle_id") or "").strip()
@@ -684,7 +695,8 @@ class ToolGateway:
             m = re.search(r'pid\W{0,4}(\d{2,7})', text)
             pid = int(m.group(1)) if m else None
         app_filter = wanted or (sc or {}).get("name") if isinstance(sc, dict) else wanted
-        deadline = _time.time() + float(os.environ.get("CUA_APP_READY_SECONDS", "60") or 60)
+        started = _time.time()
+        deadline = started + float(os.environ.get("CUA_APP_READY_SECONDS", "60") or 60)
         windows = []
         while _time.time() < deadline:
             q = {"pid": pid} if pid else ({"app": app_filter} if app_filter else {})
@@ -693,9 +705,17 @@ class ToolGateway:
             if not windows and pid and app_filter:     # Electron apps (Notion, Slack…) draw the window in a child process
                 got = await self._call_mcp(agent, "mcp__cua__list_windows", {"app": app_filter}, db)
                 windows = [w for w in (((got or {}).get("structured_content") or {}).get("windows") or []) if w.get("title")]
-            if windows:
+            if not windows and before:
+                got = await self._call_mcp(agent, "mcp__cua__list_windows", {}, db)
+                now = [w for w in (((got or {}).get("structured_content") or {}).get("windows") or []) if w.get("title")]
+                windows = [w for w in now if w.get("window_id") not in before] or (
+                    [w for w in now if before.get(w.get("window_id")) != w.get("title")] if args.get("urls") else [])
+            fresh = [w for w in windows if before is None or before.get(w.get("window_id")) != w.get("title")]
+            # A running app shows its older windows at once; the one this launch opens comes a moment later.
+            if fresh or (windows and _time.time() > started + 5):
+                windows = fresh or windows
                 break
-            await asyncio.sleep(2)
+            await asyncio.sleep(0.5)
         if windows:
             w = windows[0]
             result.setdefault("content", []).append(

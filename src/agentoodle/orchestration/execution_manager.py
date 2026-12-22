@@ -376,7 +376,10 @@ class AgentExecutionManager:
 
         try:
             with SessionLocal() as db:
-                return "cancelled: " + stop_reason(db.scalar(select(Task.error).where(Task.id == self.task.id)))
+                status, error = db.execute(select(Task.status, Task.error).where(Task.id == self.task.id)).one()
+                if status not in {"cancel_requested", "cancelled"} and not error:
+                    return "interrupted: nobody stopped this job, the platform's own run was cut off"
+                return "cancelled: " + stop_reason(error)
         except Exception:  # noqa: BLE001
             return "cancelled"
 
@@ -670,7 +673,11 @@ class AgentExecutionManager:
         return out
 
     async def _refine(self, key, node, policy, result, trimmed, missing, model):
-        """Reflection / evaluator-optimizer / loop-until: judge, and rerun with the feedback until it passes."""
+        """Reflection / evaluator-optimizer / loop-until: judge, and rerun with the feedback until it passes.
+        Work on the computer that was checked part by part is final: running it again to please a reviewer who only sees the
+        report would type, click or open everything a second time."""
+        if result.get("acted_and_checked"):
+            return result
         spec = policy.refine or {}
         for round_no in range(1, spec.get("max_rounds", 3) + 1):
             passed, feedback = await judge(node, str(result.get("output") or ""), spec)

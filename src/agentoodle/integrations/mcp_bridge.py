@@ -6,6 +6,7 @@ computer-use sessions) can reuse the same server context across successive calls
 from __future__ import annotations
 
 import asyncio
+import logging
 import json
 import os
 import re
@@ -35,6 +36,9 @@ def _inner_failure(text_parts: list[str]) -> str:
             detail = data.get("error") or (str(data.get("stderr") or "")[-800:]) or "the tool reported a failure"
             return str(detail)[:1200]
     return ""
+
+
+logger = logging.getLogger(__name__)
 
 
 class MCPBridgeError(RuntimeError):
@@ -139,7 +143,7 @@ class MCPBridge:
         self.servers: dict[str, dict[str, Any]] = {}
         self.external_tools: dict[str, dict[str, Any]] = {}
         self._sessions: dict[str, Any] = {}
-        self._stacks: dict[str, AsyncExitStack] = {}
+        self._owners: dict[str, tuple[asyncio.Task, asyncio.Event]] = {}     # one task per connection, see _connect
         self.disabled_servers: set[str] = set()
         self._retry_at: dict[str, float] = {}
         self._started = time.monotonic()
@@ -192,79 +196,118 @@ class MCPBridge:
         self.env_servers.update(builtins)
 
     async def _close_server(self, server_name: str) -> None:
-        stack = self._stacks.pop(server_name, None)
+        task, close = self._owners.pop(server_name, (None, None))
         self._sessions.pop(server_name, None)
-        if stack is not None:
-            try:
-                await stack.aclose()
-            except Exception:
-                # A failed MCP process shutdown must not prevent other providers closing.
-                pass
+        if task is not None:
+            close.set()
+            _, open_ = await asyncio.wait({task}, timeout=5)    # a failed shutdown never holds up the others
+            for t in open_:
+                t.cancel()
 
     async def close(self) -> None:
-        for name in reversed(list(self._stacks)):  # LIFO: stdio task groups must unwind in reverse order
+        for name in list(self._owners):
             await self._close_server(name)
 
     async def _connect(self, server_name: str, config: dict[str, Any]):
+        """Open the connection in a task of its own, which also closes it. The MCP client cancels the task that opened a
+        connection when that connection breaks; opened from the worker's main task, one timed-out tool call used to
+        restart the whole worker in the middle of a job."""
+        ready: asyncio.Future = asyncio.get_running_loop().create_future()
+        close = asyncio.Event()
+
+        async def own() -> None:
+            try:
+                async with AsyncExitStack() as stack:
+                    session = await self._enter(stack, server_name, config)
+                    if not ready.done():
+                        ready.set_result(session)
+                    await close.wait()
+            except BaseException as exc:  # noqa: BLE001 - reported to whoever is waiting; it stays inside this task
+                if not ready.done():
+                    ready.set_exception(exc if isinstance(exc, Exception)
+                                        else MCPBridgeError(f"The connection to '{server_name}' was closed"))
+                elif not close.is_set():
+                    logger.warning("The connection to %s was lost (%s); the next call opens a new one", server_name, type(exc).__name__)
+            finally:
+                if self._owners.get(server_name, (None,))[0] is asyncio.current_task():
+                    self._owners.pop(server_name, None)
+                    self._sessions.pop(server_name, None)
+
+        task = asyncio.create_task(own(), name=f"mcp-{server_name}")
+        try:
+            session = await ready
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        self._owners[server_name], self._sessions[server_name] = (task, close), session
+        return session
+
+    async def _enter(self, stack: AsyncExitStack, server_name: str, config: dict[str, Any]):
         try:
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
         except ImportError as exc:
             raise MCPBridgeError("Install the MCP dependency with: pip install -e '.[mcp]'") from exc
 
-        stack = AsyncExitStack()
-        await stack.__aenter__()
+        transport = config.get("transport", "stdio")
+        if transport == "stdio":
+            command = config.get("command")
+            if not command:
+                raise MCPBridgeError(f"MCP stdio server '{server_name}' needs a command")
+            if str(command) in {"${PYTHON}", "$PYTHON"}:
+                # Run first-party Python MCP servers with the interpreter Agentoodle itself uses.
+                command = sys.executable
+            command, args = portable_command(str(command), [str(arg) for arg in config.get("args", [])])
+            params = StdioServerParameters(
+                command=command,
+                args=args,
+                env={str(k): str(v) for k, v in (config.get("env") or {}).items()} or None,
+                cwd=config.get("cwd"),
+            )
+            read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
+        elif transport in {"http", "streamable_http", "streamable-http"}:
+            # Fail fast and cleanly when the server is down: a failed connect inside streamablehttp_client leaves
+            # anyio cancel scopes half-open, which can break the whole process (e.g. API startup).
+            import httpx as _httpx
+            _url = str(config.get("url") or "")
+            try:
+                async with _httpx.AsyncClient(timeout=3) as _probe:
+                    await _probe.get(_url)
+            except _httpx.HTTPError as exc:
+                raise MCPBridgeError(f"MCP server '{server_name}' is not reachable at {_url}: {type(exc).__name__}") from exc
+            from mcp.client.streamable_http import streamablehttp_client
+
+            url = config.get("url")
+            if not url:
+                raise MCPBridgeError(f"MCP HTTP server '{server_name}' needs a url")
+            from agentoodle.integrations.auth import http_auth_headers
+
+            try:
+                headers = await http_auth_headers(config)
+            except Exception as exc:
+                raise MCPBridgeError(f"MCP HTTP server '{server_name}' auth: {exc}") from exc
+            read_stream, write_stream, *_ = await stack.enter_async_context(
+                streamablehttp_client(str(url), headers=headers or None)
+            )
+        else:
+            raise MCPBridgeError(f"Unsupported MCP transport for '{server_name}': {transport}")
+
+        session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+        await session.initialize()
+        return session
+
+    async def _open(self, server_name: str, config: dict[str, Any]):
+        """Connect and read the tool list within a time limit. One server that never answers (a lost reply, a wedged
+        helper) is then reported as offline and tried again later; it cannot hold up the app's start or the other servers."""
+        limit = float(os.environ.get("MCP_CONNECT_TIMEOUT_SECONDS", "45") or 45)
         try:
-            transport = config.get("transport", "stdio")
-            if transport == "stdio":
-                command = config.get("command")
-                if not command:
-                    raise MCPBridgeError(f"MCP stdio server '{server_name}' needs a command")
-                if str(command) in {"${PYTHON}", "$PYTHON"}:
-                    # Run first-party Python MCP servers with the interpreter Agentoodle itself uses.
-                    command = sys.executable
-                command, args = portable_command(str(command), [str(arg) for arg in config.get("args", [])])
-                params = StdioServerParameters(
-                    command=command,
-                    args=args,
-                    env={str(k): str(v) for k, v in (config.get("env") or {}).items()} or None,
-                    cwd=config.get("cwd"),
-                )
-                read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
-            elif transport in {"http", "streamable_http", "streamable-http"}:
-                # Fail fast and cleanly when the server is down: a failed connect inside streamablehttp_client leaves
-                # anyio cancel scopes half-open, which can break the whole process (e.g. API startup).
-                import httpx as _httpx
-                _url = str(config.get("url") or "")
-                try:
-                    async with _httpx.AsyncClient(timeout=3) as _probe:
-                        await _probe.get(_url)
-                except _httpx.HTTPError as exc:
-                    raise MCPBridgeError(f"MCP server '{server_name}' is not reachable at {_url}: {type(exc).__name__}") from exc
-                from mcp.client.streamable_http import streamablehttp_client
-
-                url = config.get("url")
-                if not url:
-                    raise MCPBridgeError(f"MCP HTTP server '{server_name}' needs a url")
-                from agentoodle.integrations.auth import http_auth_headers
-
-                try:
-                    headers = await http_auth_headers(config)
-                except Exception as exc:
-                    raise MCPBridgeError(f"MCP HTTP server '{server_name}' auth: {exc}") from exc
-                read_stream, write_stream, *_ = await stack.enter_async_context(
-                    streamablehttp_client(str(url), headers=headers or None)
-                )
-            else:
-                raise MCPBridgeError(f"Unsupported MCP transport for '{server_name}': {transport}")
-
-            session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
-            await session.initialize()
-            self._sessions[server_name] = session
-            self._stacks[server_name] = stack
-            return session
-        except Exception:
-            await stack.aclose()
+            async with asyncio.timeout(limit):
+                session = await self._connect(server_name, config)
+                return await session.list_tools()
+        except BaseException as exc:
+            await self._close_server(server_name)
+            if isinstance(exc, TimeoutError):
+                raise MCPBridgeError(f"MCP server '{server_name}' did not answer within {limit:g} s") from exc
             raise
 
     @staticmethod
@@ -384,8 +427,7 @@ class MCPBridge:
             if server_name in self.disabled_servers:
                 continue
             try:
-                session = await self._connect(server_name, config)
-                result = await session.list_tools()
+                result = await self._open(server_name, config)
                 for tool in result.tools:
                     public_name = f"mcp__{server_name}__{tool.name}"
                     schema = tool.inputSchema or {"type": "object", "properties": {}}
@@ -423,8 +465,7 @@ class MCPBridge:
         await self._close_server(server_name)
         config = self.servers[server_name]
         try:
-            session = await self._connect(server_name, config)
-            result = await session.list_tools()
+            result = await self._open(server_name, config)
             for tool in result.tools:
                 public_name = f"mcp__{server_name}__{tool.name}"
                 self.external_tools[public_name] = {
@@ -470,9 +511,9 @@ class MCPBridge:
                     "and folders on the computer.")}
         session = self._sessions.get(server_name)
         if session is None:
-            session = await self._connect(server_name, item["config"])
             # Refresh tool metadata after a disconnected server reconnects.
-            listing = await session.list_tools()
+            listing = await self._open(server_name, item["config"])
+            session = self._sessions[server_name]
             names = {tool.name for tool in listing.tools}
             if item["remote_name"] not in names:
                 raise MCPBridgeError(f"Tool '{item['remote_name']}' is no longer exposed by MCP server '{server_name}'")
@@ -481,11 +522,16 @@ class MCPBridge:
         # browser/desktop/file actions are not idempotent.
         # A reply that never comes (a lost response, a wedged helper) must not hang the job forever: after the time
         # limit the agent gets a clear failure it can act on, and the next call opens a fresh connection.
-        limit = call_timeout(item["remote_name"])
+        limit = call_timeout(item["remote_name"], server_name)
         try:
             result = await asyncio.wait_for(session.call_tool(item["remote_name"], arguments), timeout=limit)
         except asyncio.TimeoutError:
-            self._sessions.pop(server_name, None)  # reconnect next time; the old one may be wedged
+            # Reconnect next time; the old one may be wedged. It is closed later, so other calls on it can still finish.
+            if self._sessions.get(server_name) is session:
+                self._sessions.pop(server_name, None)
+                _, close = self._owners.pop(server_name, (None, None))
+                if close is not None:
+                    asyncio.get_running_loop().call_later(limit, close.set)
             return {"ok": False, "content": [], "images": [], "structured_content": None,
                     "error": f"{public_name} did not answer within {int(limit)} s. The connection was reset; check the "
                              "current state (for example take a screenshot or list windows) before trying again."}
@@ -520,10 +566,14 @@ class MCPBridge:
 
 mcp_bridge = MCPBridge()
 
-def call_timeout(remote_name: str) -> float:
+def call_timeout(remote_name: str, server: str = "") -> float:
     """Seconds one MCP tool call may take: MCP_CALL_TIMEOUT_SECONDS (default 180). Commands and long processes get
     the terminal's own allowance plus a margin (TERMINAL_MAX_SECONDS, default 600)."""
     base = float(os.environ.get("MCP_CALL_TIMEOUT_SECONDS", "180") or 180)
+    if server == "cua":
+        # One click, key press or look takes moments. When it does not return, something on the screen is holding it (a
+        # dialog that opened), and every other desktop call waits behind it: find out soon.
+        return min(base, float(os.environ.get("DESKTOP_ACTION_TIMEOUT_SECONDS", "40") or 40))
     if any(w in remote_name for w in ("run_command", "start_process", "run_script", "install")):
         return max(base, float(os.environ.get("TERMINAL_MAX_SECONDS", "600") or 600) + 60)
     return base

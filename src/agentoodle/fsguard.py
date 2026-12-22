@@ -246,6 +246,8 @@ def effects(name: str, args: dict[str, Any] | None) -> list[Effect]:
 
 
 # ------------------------------------------------------------------------------------------------ decisions
+# Where a desktop action lands (window title and app), so the person approving sees more than a process number.
+WHERE: contextvars.ContextVar[str] = contextvars.ContextVar("fs_where", default="")
 _APPROVED: contextvars.ContextVar[frozenset] = contextvars.ContextVar("fs_approved_calls", default=frozenset())
 
 
@@ -410,9 +412,10 @@ async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | Non
         task_id=uuid.UUID(str(task_id)), agent=agent, kind="hitl_tool",
         resource=f"Permission: {effs[0].text()}"[:200],
         description=(f"{agent_name} asks permission to change your computer (filesystem protection):\n{lines}\n"
+                     + (f"Where: {WHERE.get()}\n" if WHERE.get() else "") +
                      f"Tool: {name}. Approve only if you want exactly this."),
         payload={"tool": name, "arguments": {k: v for k, v in args.items() if not str(k).startswith("_")},
-                 "fs_effects": [{"op": e.op, "target": e.target} for e in effs], "fs_protection": True},
+                 "fs_effects": [{"op": e.op, "target": e.target} for e in effs], "fs_protection": True, "where": WHERE.get()},
         cfg=None)
     if decision.proceed:
         new_args = decision.modified if decision.status == "modified" and isinstance(decision.modified, dict) else args

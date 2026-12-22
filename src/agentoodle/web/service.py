@@ -1,7 +1,8 @@
 """Web search, fetch, crawl and job search for agents.
 
-Engines are tried in order until one answers: keyed APIs you configured (Brave, Tavily), your own SearXNG,
-then free no-key engines (Bing results page, DuckDuckGo, Marginalia) and Wikipedia. Saved websites restrict
+Engines you have a key for (Brave, Tavily, Exa) are tried first, in order. Otherwise every free source is asked
+at the same time (your own SearXNG, DuckDuckGo, Bing, Marginalia, the public news feeds, Wikipedia) and their answers are put together; a
+source that refuses (robot check, rate limit) or hangs is left alone for a while, never worked around. Saved websites restrict
 searches (`site:`) and are the allow-list for crawling. Robots.txt is respected; every call is bounded.
 Secrets (API keys) are encrypted with the platform key and never returned by the API.
 """
@@ -10,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import html as htmllib
+import ipaddress
+import os
 import re
 import time
 from typing import Any
@@ -28,12 +31,15 @@ PROVIDERS: list[dict[str, Any]] = [
      "site": "https://brave.com/search/api/", "default": False},
     {"id": "tavily", "name": "Tavily", "kind": "search", "needs": "api_key", "free": "free tier (1,000 credits/month)",
      "site": "https://tavily.com", "default": False},
-    {"id": "searxng", "name": "SearXNG (self-hosted)", "kind": "search", "needs": "url", "free": "open source, self-hosted",
+    {"id": "exa", "name": "Exa", "kind": "search", "needs": "api_key", "free": "free credits, meaning-based search",
+     "site": "https://exa.ai", "default": False},
+    {"id": "searxng", "name": "SearXNG (self-hosted)", "kind": "search", "needs": "url", "free": "open source, comes with the platform",
      "site": "https://docs.searxng.org", "default": False},
     {"id": "bing", "name": "Bing results page", "kind": "search", "needs": None, "free": "no key (best effort)", "default": True},
     {"id": "duckduckgo", "name": "DuckDuckGo", "kind": "search", "needs": None, "free": "no key (may rate-limit)", "default": True},
     {"id": "marginalia", "name": "Marginalia Search", "kind": "search", "needs": None, "free": "public API, no key", "default": True,
      "site": "https://marginalia-search.com"},
+    {"id": "news", "name": "News feed (Bing News)", "kind": "search", "needs": None, "free": "public feed, no key", "default": True},
     {"id": "wikipedia", "name": "Wikipedia", "kind": "knowledge", "needs": None, "free": "no key", "default": True},
     {"id": "remotive", "name": "Remotive jobs API", "kind": "jobs", "needs": None, "free": "no key", "default": True},
     {"id": "arbeitnow", "name": "Arbeitnow jobs API", "kind": "jobs", "needs": None, "free": "no key", "default": True},
@@ -43,6 +49,7 @@ PROVIDERS: list[dict[str, Any]] = [
     {"id": "nutch", "name": "Apache Nutch", "kind": "crawl", "needs": "url", "free": "open source crawl engine (run it yourself)",
      "site": "https://nutch.apache.org", "default": False},
 ]
+KEYED = {p["id"] for p in PROVIDERS if p["needs"] == "api_key"}
 MCP_SERVERS = [
     {"name": "brave-search", "title": "Brave Search MCP (official)", "command": "npx", "args": ["-y", "@brave/brave-search-mcp-server"],
      "env": ["BRAVE_API_KEY"], "site": "https://github.com/brave/brave-search-mcp-server"},
@@ -55,7 +62,10 @@ MCP_SERVERS = [
     {"name": "wikipedia", "title": "Wikipedia MCP (community)", "command": "uvx", "args": ["wikipedia-mcp"], "env": [],
      "site": "https://github.com/Rudra-ravi/wikipedia-mcp"},
 ]
-SEARCH_ORDER = ["brave", "tavily", "searxng", "duckduckgo", "bing", "marginalia"]
+CONFIGURED = ["brave", "tavily", "exa"]                                   # yours: asked first, one after the other
+FREE = ["searxng", "duckduckgo", "bing", "marginalia", "wikipedia", "news"]              # asked together
+GOOD_ENOUGH_SECONDS = 4.0      # with answers in hand, slower free sources are not waited for any longer
+REST_SECONDS = 900             # how long a source that refused or hung is left alone
 
 
 # ---------------------------------------------------------------- configuration
@@ -77,7 +87,11 @@ def load_config(db=None) -> dict[str, Any]:
             db.close()
     enabled = {p["id"]: p["default"] for p in PROVIDERS}
     enabled.update(cfg.get("enabled") or {})
-    return {"enabled": enabled, "searxng_url": cfg.get("searxng_url") or "", "nutch_url": cfg.get("nutch_url") or "",
+    # The platform's own SearXNG (docker-compose) is used unless the owner switched it off or named another one.
+    bundled = os.environ.get("SEARXNG_URL", "").rstrip("/")
+    if bundled and "searxng" not in (cfg.get("enabled") or {}):
+        enabled["searxng"] = True
+    return {"enabled": enabled, "searxng_url": cfg.get("searxng_url") or bundled, "nutch_url": cfg.get("nutch_url") or "",
             "sites": cfg.get("sites") or [], "secrets": secrets}
 
 
@@ -131,7 +145,7 @@ def save_config(db, patch: dict[str, Any]) -> dict[str, Any]:
         srow = db.get(PlatformSetting, "web_search_secrets") or PlatformSetting(key="web_search_secrets", value={})
         current = decrypt_env((srow.value or {}).get("blob"))
         for key, val in patch["secrets"].items():
-            if key in {"brave", "tavily"}:
+            if key in KEYED:
                 if val:
                     current[key] = str(val).strip()
                 else:
@@ -147,7 +161,8 @@ def save_config(db, patch: dict[str, Any]) -> dict[str, Any]:
 def _text(fragment: str) -> str:
     fragment = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", fragment or "", flags=re.S | re.I)
     fragment = re.sub(r"<br\s*/?>|</p>|</div>|</li>|</h\d>|</tr>", "\n", fragment, flags=re.I)
-    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", fragment))
+    # A ">" inside a quoted attribute does not end the tag: page code leaked into the text.
+    text = htmllib.unescape(re.sub(r"""<(?:[^<>"']|"[^"]*"|'[^']*')*>|<[^>]+>""", " ", fragment))
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
     return re.sub(r"\n\s*\n+", "\n", text).strip()
 
@@ -168,6 +183,10 @@ async def _get(client: httpx.AsyncClient, url: str, **kw) -> httpx.Response:
 
 
 # ---------------------------------------------------------------- search engines
+class Refused(RuntimeError):
+    """The source does not want to answer now."""
+
+
 async def _brave(client, q, n, cfg):
     r = await _get(client, "https://api.search.brave.com/res/v1/web/search", params={"q": q, "count": n},
                    headers={"X-Subscription-Token": cfg["secrets"]["brave"], "Accept": "application/json"})
@@ -182,10 +201,18 @@ async def _tavily(client, q, n, cfg):
     return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("content") or "")[:400]} for i in r.json().get("results", [])]
 
 
-async def _searxng(client, q, n, cfg):
-    r = await _get(client, f"{cfg['searxng_url']}/search", params={"q": q, "format": "json"}, headers={"User-Agent": BOT_UA})
+async def _exa(client, q, n, cfg):
+    r = await client.post("https://api.exa.ai/search", headers={"x-api-key": cfg["secrets"]["exa"]},
+                          json={"query": q, "numResults": n, "contents": {"text": {"maxCharacters": 400}}})
     r.raise_for_status()
-    return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("content") or "")[:400]} for i in r.json().get("results", [])[:n]]
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": " · ".join(x for x in (i.get("publishedDate"), i.get("text")) if x)[:400]}
+            for i in r.json().get("results", [])[:n]]
+
+
+async def _searxng(client, q, n, cfg):
+    r = await _get(client, f"{cfg['searxng_url']}/search", params={"q": q, "format": "json", "categories": "general,it"}, headers={"User-Agent": BOT_UA})
+    r.raise_for_status()
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("content") or "")[:400]} for i in r.json().get("results", [])[:n] if urlparse(i.get("url") or "").netloc]
 
 
 async def _bing(client, q, n, cfg):
@@ -207,28 +234,12 @@ async def _bing(client, q, n, cfg):
 
 async def _duckduckgo(client, q, n, cfg):
     r = await client.post("https://html.duckduckgo.com/html/", data={"q": q}, headers={"User-Agent": BROWSER_UA}, follow_redirects=True)
-    if r.status_code != 200:
-        # HTTP 202 is DuckDuckGo's bot check on the HTML page; the lite page usually still answers.
-        return await _duckduckgo_lite(client, q, n, cfg)
+    if r.status_code != 200:                 # 202 is its robot check: a no, not something to get around
+        raise Refused(f"DuckDuckGo answered HTTP {r.status_code} (bot check / rate limited)")
     out = []
     for href, title, snippet in re.findall(r'class="result__a" href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>', r.text, flags=re.S):
         url = parse_qs(urlparse(htmllib.unescape(href)).query).get("uddg", [href])[0]
         out.append({"title": _text(title), "url": url, "snippet": _text(snippet)[:400]})
-    return out[:n]
-
-
-async def _duckduckgo_lite(client, q, n, cfg):
-    r = await client.post("https://lite.duckduckgo.com/lite/", data={"q": q}, headers={"User-Agent": BROWSER_UA}, follow_redirects=True)
-    if r.status_code != 200:
-        raise RuntimeError(f"DuckDuckGo answered HTTP {r.status_code} (bot check / rate limited)")
-    links = re.findall(r"<a[^>]+href=\"([^\"]+)\"[^>]*class='result-link'>(.*?)</a>", r.text, flags=re.S)
-    snippets = re.findall(r"class='result-snippet'>(.*?)</td>", r.text, flags=re.S)
-    out = []
-    for i, (href, title) in enumerate(links):
-        url = parse_qs(urlparse(htmllib.unescape(href)).query).get("uddg", [htmllib.unescape(href)])[0]
-        if url.startswith("//"):
-            url = "https:" + url
-        out.append({"title": _text(title), "url": url, "snippet": _text(snippets[i])[:400] if i < len(snippets) else ""})
     return out[:n]
 
 
@@ -238,13 +249,83 @@ async def _marginalia(client, q, n, cfg):
     return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("description") or "")[:400]} for i in r.json().get("results", [])[:n]]
 
 
-ENGINES = {"brave": _brave, "tavily": _tavily, "searxng": _searxng, "bing": _bing, "duckduckgo": _duckduckgo, "marginalia": _marginalia}
+async def _wikipedia(client, q, n, cfg):
+    asked = await asyncio.gather(*[wikipedia_search(x, 3) for x in dict.fromkeys([cfg.get("subject") or q, q])], return_exceptions=True)
+    found = [i for r in asked if isinstance(r, dict) for i in r.get("results", [])]
+    if not found and isinstance(asked[0], Exception):
+        raise asked[0]
+    # The article on the subject itself holds the facts, whether or not its first lines repeat the question.
+    return [{"title": i["title"], "url": i["url"], "snippet": (i.get("summary") or i.get("snippet") or "")[:500],
+             **({"on_subject": True} if cfg.get("subject") and k == 0 else {})} for k, i in enumerate(found)]
+
+
+async def _news(client, q, n, cfg):
+    from agentoodle.web.research import news_feeds
+    return [{"title": i["title"], "url": i["url"], "snippet": " · ".join(x for x in (i.get("source"), i.get("published"), i.get("snippet")) if x)[:400]}
+            for i in (await news_feeds(q, n))[:n]]
+
+
+ENGINES = {"brave": _brave, "tavily": _tavily, "exa": _exa, "searxng": _searxng, "bing": _bing, "duckduckgo": _duckduckgo, "marginalia": _marginalia,
+           "wikipedia": _wikipedia, "news": _news}
+_resting: dict[str, float] = {}
+_slow: dict[str, int] = {}
+
+
+def _fits(query: str, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The results that are about the question: free sources sometimes answer a different one."""
+    terms = {t for t in re.findall(r"[a-z0-9+#]{3,}", query.lower()) if t not in {"the", "and", "for", "with", "jobs"}}
+    if not terms:
+        return results
+    return [r for r in results if r.get("url") and (r.get("on_subject") or
+            sum(t in f"{r.get('title', '')} {r.get('snippet', '')} {r.get('url', '')}".lower() for t in terms) >= max(1, (len(terms) + 1) // 2))]
+
+
+async def _ask_free(client: httpx.AsyncClient, names: list[str], query: str, q: str, n: int, cfg: dict[str, Any],
+                    errors: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Every free source at once. Best results of each source first, no page twice."""
+    async def one(name: str) -> list[dict[str, Any]]:
+        try:
+            found = await ENGINES[name](client, q, n, cfg)
+        except Exception as exc:  # noqa: BLE001 - one source failing is normal
+            status = getattr(getattr(exc, "response", None), "status_code", 0)
+            if isinstance(exc, (Refused, httpx.TimeoutException)) or status in {403, 429}:
+                _resting[name] = time.monotonic() + REST_SECONDS
+            errors.append(f"{name}: {(str(exc) or type(exc).__name__)[:160]}")
+            return []
+        fitting = _fits(query, found)
+        if not fitting:
+            errors.append(f"{name}: " + ("results did not match the query" if found else "no results"))
+        return fitting
+
+    tasks = {name: asyncio.create_task(one(name)) for name in names}
+    try:
+        await asyncio.wait(tasks.values(), timeout=GOOD_ENOUGH_SECONDS)
+        for name, t in tasks.items():                       # too slow twice in a row: not waited for next time
+            _slow[name] = _slow.get(name, 0) + 1 if not t.done() else 0
+            if _slow[name] >= 2:
+                _resting[name], _slow[name] = time.monotonic() + REST_SECONDS, 0
+        late = [t for t in tasks.values() if not t.done()]
+        while late and not any(t.done() and t.result() for t in tasks.values()):
+            await asyncio.wait(late, return_when=asyncio.FIRST_COMPLETED)
+            late = [t for t in late if not t.done()]
+    finally:
+        for t in tasks.values():
+            t.cancel()
+    lists = {name: t.result() for name, t in tasks.items() if t.done() and not t.cancelled() and t.result()}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for i in range(max((len(x) for x in lists.values()), default=0)):
+        for name, x in lists.items():
+            if i < len(x) and x[i]["url"].split("#")[0].rstrip("/") not in seen:
+                seen.add(x[i]["url"].split("#")[0].rstrip("/"))
+                out.append({**x[i], "from": name})
+    return list(lists), out[:n]
 
 
 def _usable(engine: str, cfg: dict[str, Any]) -> bool:
     if not cfg["enabled"].get(engine):
         return False
-    if engine in {"brave", "tavily"}:
+    if engine in KEYED:
         return bool(cfg["secrets"].get(engine))
     if engine == "searxng":
         return bool(cfg["searxng_url"])
@@ -252,8 +333,9 @@ def _usable(engine: str, cfg: dict[str, Any]) -> bool:
 
 
 async def web_search(query: str, max_results: int = 8, site: str | None = None, engine: str | None = None,
-                     saved_sites_only: bool = False) -> dict[str, Any]:
-    cfg = load_config()
+                     saved_sites_only: bool = False, subject: str = "") -> dict[str, Any]:
+    """`subject`: the thing the question is about ("Python"), for sources that are organised by subject and not by question."""
+    cfg = {**load_config(), "subject": subject.strip()}
     query = (query or "").strip()
     if not query:
         return {"ok": False, "error": "query is required"}
@@ -264,29 +346,34 @@ async def web_search(query: str, max_results: int = 8, site: str | None = None, 
     elif saved_sites_only:
         hosts = [s["host"] for s in cfg["sites"] if s.get("mode") in {"search", "both"}]
     q = query + (" (" + " OR ".join(f"site:{h}" for h in hosts) + ")" if hosts else "")
-    order = [engine] if engine in ENGINES else SEARCH_ORDER
-    errors = []
+    order = [engine] if engine in ENGINES else CONFIGURED
+    errors: list[str] = []
+    started = time.monotonic()
+
+    def answer(used: str, results: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"ok": True, "engine": used, "query": q, "latency_ms": round((time.monotonic() - started) * 1000),
+                "results": [{**r, "rank": i + 1} for i, r in enumerate(results)]}
+
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         for name in order:
             if not _usable(name, cfg):
                 continue
             try:
-                started = time.monotonic()
                 results = await ENGINES[name](client, q, n, cfg)
-                # Scraped engines sometimes answer a different question; keep results that mention the query.
-                terms = [t for t in re.findall(r"[a-z0-9+#]{3,}", query.lower()) if t not in {"the", "and", "for", "with", "jobs"}]
-                if name in {"bing", "duckduckgo", "marginalia"} and terms:
-                    relevant = [r for r in results if sum(t in f"{r.get('title', '')} {r.get('snippet', '')} {r.get('url', '')}".lower() for t in terms) >= max(1, (len(terms) + 1) // 2)]
-                    if len(relevant) < min(2, len(results)):
-                        errors.append(f"{name}: results did not match the query")
-                        continue
-                    results = relevant
+                if name in FREE:
+                    results = _fits(query, results)
                 if results:
-                    return {"ok": True, "engine": name, "query": q, "latency_ms": round((time.monotonic() - started) * 1000),
-                            "results": [{**r, "rank": i + 1} for i, r in enumerate(results)]}
+                    return answer(name, results)
                 errors.append(f"{name}: no results")
-            except Exception as exc:  # try the next engine
+            except Exception as exc:  # noqa: BLE001 - try the next engine
                 errors.append(f"{name}: {(str(exc) or type(exc).__name__)[:160]}")
+        if engine not in ENGINES:
+            free = [f for f in FREE if _usable(f, cfg) and not (hosts and f == "wikipedia")]
+            awake = [f for f in free if _resting.get(f, 0) <= time.monotonic()]
+            errors += [f"{f}: resting after it refused or did not answer" for f in free if f not in awake]
+            used, results = await _ask_free(client, awake, query, q, n, cfg, errors) if awake else ([], [])
+            if results:
+                return answer("+".join(used), results)
     return {"ok": False, "query": q, "error": "No search engine returned results", "attempts": errors}
 
 
@@ -313,6 +400,27 @@ async def wikipedia_search(query: str, max_results: int = 5) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- fetch & crawl
 _robots: dict[str, tuple[float, RobotFileParser | None]] = {}
+
+
+class Internal(httpx.RequestError):
+    """An address inside this computer or its network, which a web page or a model must not be able to make us read."""
+
+
+def _outside_only(cfg: dict[str, Any]):
+    """Checks every request, redirects included. Sites the owner saved are theirs to open, wherever they are."""
+    own = {str(x.get("host") or "").split(":")[0].lower() for x in cfg.get("sites") or []}
+
+    async def check(request: httpx.Request) -> None:
+        host = request.url.host.lower()
+        if host in own:
+            return
+        try:
+            found = await asyncio.get_running_loop().getaddrinfo(host, None)
+        except OSError:
+            return                                              # unknown host: the request itself reports it
+        if any(not ipaddress.ip_address(f[4][0].split("%")[0]).is_global for f in found):
+            raise Internal(f"{host} is an internal address; add it under saved websites to allow it", request=request)
+    return check
 
 
 async def _allowed(client: httpx.AsyncClient, url: str) -> bool:
@@ -348,26 +456,33 @@ async def web_fetch(url: str, max_chars: int = 6000, reader: bool = False) -> di
         return {"ok": False, "error": "url must start with http:// or https://"}
     max_chars = max(500, min(int(max_chars or 6000), 20000))
     cfg = load_config()
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        if reader or cfg["enabled"].get("jina_reader"):
-            try:
-                r = await client.get(f"https://r.jina.ai/{url}")
-                if r.status_code == 200:
-                    return {"ok": True, "url": url, "via": "jina_reader", "text": r.text[:max_chars], "truncated": len(r.text) > max_chars}
-            except httpx.HTTPError:
-                pass
-        if not await _allowed(client, url):
-            return {"ok": False, "error": "robots.txt does not allow fetching this page", "url": url}
-        r = await client.get(url, headers={"User-Agent": BROWSER_UA}, follow_redirects=True)
-        if r.status_code == 403:  # some sites (e.g. Wikipedia) want an honest bot User-Agent
-            r = await client.get(url, headers={"User-Agent": BOT_UA}, follow_redirects=True)
-        if r.status_code >= 400:
-            return {"ok": False, "error": f"HTTP {r.status_code}", "url": url}
-        if "json" in r.headers.get("content-type", ""):
-            return {"ok": True, "url": str(r.url), "json": r.text[:max_chars]}
-        page = _page(str(r.url), r.text, max_chars)
-        page["links"] = page["links"][:40]
-        return {"ok": True, **page}
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT, event_hooks={"request": [_outside_only(cfg)]}) as client:
+            return await _fetch(client, url, max_chars, reader, cfg)
+    except Internal as exc:
+        return {"ok": False, "error": str(exc), "url": url}
+
+
+async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int, reader: bool, cfg: dict[str, Any]) -> dict[str, Any]:
+    if reader or cfg["enabled"].get("jina_reader"):
+        try:
+            r = await client.get(f"https://r.jina.ai/{url}")
+            if r.status_code == 200:
+                return {"ok": True, "url": url, "via": "jina_reader", "text": r.text[:max_chars], "truncated": len(r.text) > max_chars}
+        except httpx.HTTPError:
+            pass
+    if not await _allowed(client, url):
+        return {"ok": False, "error": "robots.txt does not allow fetching this page", "url": url}
+    r = await client.get(url, headers={"User-Agent": BROWSER_UA}, follow_redirects=True)
+    if r.status_code == 403:  # some sites (e.g. Wikipedia) want an honest bot User-Agent
+        r = await client.get(url, headers={"User-Agent": BOT_UA}, follow_redirects=True)
+    if r.status_code >= 400:
+        return {"ok": False, "error": f"HTTP {r.status_code}", "url": url}
+    if "json" in r.headers.get("content-type", ""):
+        return {"ok": True, "url": str(r.url), "json": r.text[:max_chars]}
+    page = _page(str(r.url), r.text, max_chars)
+    page["links"] = page["links"][:40]
+    return {"ok": True, **page}
 
 
 async def web_crawl(url: str, max_pages: int = 10, same_domain: bool = True, path_contains: str | None = None,
@@ -380,7 +495,7 @@ async def web_crawl(url: str, max_pages: int = 10, same_domain: bool = True, pat
         return {"ok": False, "error": "The built-in crawler is turned off (MCP & tools → Web search)"}
     limit = max(1, min(int(max_pages or 10), saved["max_pages"] if saved else 25))
     queue, seen, pages, skipped = [start], set(), [], 0
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+    async with httpx.AsyncClient(timeout=TIMEOUT, event_hooks={"request": [_outside_only(load_config())]}) as client:
         while queue and len(pages) < limit:
             current = queue.pop(0)
             if current in seen:

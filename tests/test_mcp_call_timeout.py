@@ -15,7 +15,7 @@ def test_stuck_call_times_out(monkeypatch):
     bridge = mcp_bridge.MCPBridge.__new__(mcp_bridge.MCPBridge)
     bridge.external_tools = {"mcp__x__list": {"server": "x", "remote_name": "list", "config": {}}}
     bridge.disabled_servers = set()
-    bridge._sessions = {"x": _Stuck()}
+    bridge._sessions, bridge._owners = {"x": _Stuck()}, {}
     out = asyncio.run(bridge.call("mcp__x__list", {}))
     assert out["ok"] is False and "did not answer" in out["error"]
     assert "x" not in bridge._sessions

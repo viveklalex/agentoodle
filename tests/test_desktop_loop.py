@@ -39,10 +39,16 @@ def test_loop_restores_acts_and_judges():
         {"action": "done", "args": {"summary": "Typed the sentence."}},
     ])
 
-    async def chat(messages, json_mode=False):
+    async def chat(messages, json_mode=False, schema=None, think=False):
         if "check whether a computer task" in messages[0]["content"]:
             seen = "Hello from the loop" in messages[-1]["content"]
             return {"content": json.dumps({"done": seen, "missing": "" if seen else "text not visible"})}
+        if schema is dl.PLACE_SCHEMA:                    # "is this place part of the request?": in these tests it is
+            return {"content": json.dumps({"request_names_it": True})}
+        if "Write the final report" in messages[0]["content"]:
+            return {"content": "Everything was done."}
+        if "List the parts of a request" in messages[0]["content"]:
+            return {"content": "{}"}
         return {"content": json.dumps(next(script))}
 
     async def read(images):
@@ -53,18 +59,20 @@ def test_loop_restores_acts_and_judges():
     out = asyncio.run(loop.run("open Notes and write a sentence", ""))
     assert out["verified"] is True, out
     tools = [c[0] for c in desk.calls]
-    assert "bring_to_front" in tools                                   # the minimized window was restored
+    assert "bring_to_front" not in tools                               # a readable window is never raised just to look
     assert tools.index("click") < tools.index("type_text")
-    assert ("click", {"element_token": "s1:0", "delivery_mode": "foreground"}) in desk.calls
+    assert ("click", {"element_token": "s1:0"}) in desk.calls
     assert 'click {"control": "Button' in dl.procedure_summary("x", out["tools_used"]) and "New page" in dl.procedure_summary("x", out["tools_used"])
 
 
 def test_done_without_evidence_is_not_accepted():
     desk = FakeDesktop()
 
-    async def chat(messages, json_mode=False):
+    async def chat(messages, json_mode=False, schema=None, think=False):
         if "check whether a computer task" in messages[0]["content"]:
             return {"content": json.dumps({"done": False, "missing": "nothing was typed"})}
+        if schema is dl.PLACE_SCHEMA:                    # "is this place part of the request?": in these tests it is
+            return {"content": json.dumps({"request_names_it": True})}
         return {"content": json.dumps({"action": "done", "args": {"summary": "All done!"}})}
 
     async def read(images):
@@ -79,7 +87,9 @@ def test_area_rows_are_not_click_targets():
     desk = FakeDesktop()
     desk.minimized = False
 
-    async def chat(messages, json_mode=False):
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        if schema is dl.PLACE_SCHEMA:                    # "is this place part of the request?": in these tests it is
+            return {"content": json.dumps({"request_names_it": True})}
         return {"content": "{}"}
 
     async def read(images):
@@ -87,8 +97,17 @@ def test_area_rows_are_not_click_targets():
 
     loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
     loop.current = {"pid": 7, "window_id": 9, "title": "Notes"}
+    real = desk.execute
+
+    async def with_pane(db, agent, name, args, task_id=None):
+        r = await real(db, agent, name, args, task_id)
+        if name.endswith("get_window_state"):
+            r["structured_content"]["tree_markdown"] = r["structured_content"]["tree_markdown"].replace("Document", "Pane")
+        return r
+
+    desk.execute = with_pane
     obs = asyncio.run(loop.observe())
-    assert "(area 1) Document" in obs
+    assert "(area 1) Pane" in obs
     out = asyncio.run(loop.act("click", {"element": 1}))
     assert "whole area" in out and not any(c[0] == "click" for c in desk.calls)
 
@@ -98,7 +117,9 @@ def test_text_already_present_is_not_proof():
     desk.minimized = False
     desk.text = "Hello there friend"
 
-    async def chat(messages, json_mode=False):
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        if schema is dl.PLACE_SCHEMA:                    # "is this place part of the request?": in these tests it is
+            return {"content": json.dumps({"request_names_it": True})}
         return {"content": "{}"}
 
     async def read(images):
@@ -131,10 +152,16 @@ def test_click_that_changes_nothing_is_reported_and_apps_are_recorded():
     ])
     seen = []
 
-    async def chat(messages, json_mode=False):
+    async def chat(messages, json_mode=False, schema=None, think=False):
         if "check whether a computer task" in messages[0]["content"]:
             return {"content": json.dumps({"done": False, "missing": "b3 not pressed"})}
+        if schema is dl.PLACE_SCHEMA:                    # "is this place part of the request?": in these tests it is
+            return {"content": json.dumps({"request_names_it": True})}
         seen.append(messages[-1]["content"])
+        if "Write the final report" in messages[0]["content"]:
+            return {"content": "Everything was done."}
+        if "List the parts of a request" in messages[0]["content"]:
+            return {"content": "{}"}
         return {"content": json.dumps(next(script))}
 
     async def read(images):
@@ -176,13 +203,17 @@ def test_loop_finishes_once_a_confirmed_action_meets_the_goal():
     desk.minimized = False
     actions = []
 
-    async def chat(messages, json_mode=False):
+    async def chat(messages, json_mode=False, schema=None, think=False):
         if "check whether a computer task" in messages[0]["content"]:
             screen = messages[-1]["content"].split("Screen now:")[-1]          # judge the screen, not the request
             seen = "Agentoodle desktop test OK" in screen
             return {"content": json.dumps({"done": seen, "missing": "" if seen else "text not typed"})}
+        if schema is dl.PLACE_SCHEMA:                    # "is this place part of the request?": in these tests it is
+            return {"content": json.dumps({"request_names_it": True})}
         step = ({"action": "launch_app", "args": {"name": "Notes"}} if not actions
                 else {"action": "type", "args": {"text": "Agentoodle desktop test OK"}})
+        if "Write the final report" in messages[0]["content"]:
+            return {"content": "Everything was done."}
         actions.append(step["action"])
         return {"content": json.dumps(step)}
 

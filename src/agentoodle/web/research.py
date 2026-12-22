@@ -2,7 +2,7 @@
 parallel, and hand back clean excerpts with title, source, date and URL so the answer can cite each fact.
 
 Used by the single `web` tool (actions: research, news, search, fetch, crawl). No API key needed: news comes from the
-public Bing News and Google News RSS feeds, web results from the configured search engines.
+public Bing News feed, web results from the configured search engines.
 """
 from __future__ import annotations
 
@@ -35,12 +35,12 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", web._text(text or "")).strip()
 
 
-async def news_feeds(query: str, limit: int = 20, region: str = "IN") -> list[dict[str, Any]]:
-    """Headlines from Bing News and Google News RSS (no key). Bing links resolve to the publisher's own URL."""
+async def news_feeds(query: str, limit: int = 20) -> list[dict[str, Any]]:
+    """Headlines from the public Bing News feed (no key); links resolve to the publisher's own page. Google is never used
+    here: the owner allows it only in a real browser, when asked for."""
     items: list[dict[str, Any]] = []
     feeds = [
         ("bing_news", f"https://www.bing.com/news/search?q={quote_plus(query)}&format=rss&count=30"),
-        ("google_news", f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-{region}&gl={region}&ceid={region}:en"),
     ]
     async with httpx.AsyncClient(timeout=web.TIMEOUT, headers={"User-Agent": web.BROWSER_UA}, follow_redirects=True) as client:
         responses = await asyncio.gather(*(client.get(url) for _, url in feeds), return_exceptions=True)
@@ -57,8 +57,6 @@ async def news_feeds(query: str, limit: int = 20, region: str = "IN") -> list[di
                 link = parse_qs(urlparse(link).query).get("url", [link])[0]
             source = item.findtext("source") or item.findtext("{http://www.bing.com:8080/rss/News}Source") or urlparse(link).netloc
             title = _clean(item.findtext("title") or "")
-            if name == "google_news" and " - " in title:
-                title = title.rsplit(" - ", 1)[0]
             items.append({"title": title, "url": link, "source": _clean(source), "published": _date(item.findtext("pubDate")),
                           "snippet": _clean(item.findtext("description") or "")[:400], "via": name})
     return items[: limit * 2]
