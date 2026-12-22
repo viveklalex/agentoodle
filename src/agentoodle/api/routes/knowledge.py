@@ -187,8 +187,8 @@ def get_query(query_id: UUID, db: Session = Depends(get_db)):
 
 # ============================================================================ Knowledge Layer (browse + edit)
 SEMANTIC_TYPES = ["identifier", "time", "money", "measure", "percentage", "dimension", "geo", "email", "url", "text"]
-DATA_PLACEHOLDERS = [
-    {"group": "Databases", "items": ["PostgreSQL", "MySQL", "SQL Server", "Oracle", "MongoDB", "SQLite"]},
+DATA_PLACEHOLDERS = [                 # PostgreSQL and MySQL connect for real (/api/v1/data-sources)
+    {"group": "Databases", "items": ["SQL Server", "Oracle", "MongoDB"]},
     {"group": "Data lakes & warehouses", "items": ["Snowflake", "BigQuery", "Databricks", "Redshift", "Delta Lake / S3"]},
     {"group": "File stores & cloud", "items": ["Amazon S3", "Azure Blob", "Google Cloud Storage", "Google Drive", "OneDrive / SharePoint"]},
 ]

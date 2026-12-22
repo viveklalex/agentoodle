@@ -327,11 +327,11 @@ class QueryEngine:
         return "\n\n".join(parts)
 
     # ----------------------------------------------------------------- 4. execute (SQL generation + repair)
-    async def generate_sql(self, question: str, schema: str, previous: str | None = None, error: str | None = None) -> dict[str, Any]:
-        system = ("You translate a business question into ONE DuckDB SQL SELECT statement. Use only the tables and columns "
+    async def generate_sql(self, question: str, schema: str, previous: str | None = None, error: str | None = None, dialect: str = "DuckDB") -> dict[str, Any]:
+        system = (f"You translate a business question into ONE {dialect} SQL SELECT statement. Use only the tables and columns "
                   "listed in SCHEMA, quoting identifiers with double quotes exactly as written. Never modify data, never read "
                   "files. Prefer aggregates (SUM, AVG, COUNT) with GROUP BY and ORDER BY for 'top/by/per' questions, add "
-                  "LIMIT 50 for lists, use date_trunc('month', col) for monthly trends, and give result columns clear aliases. "
+                  "LIMIT 50 for lists, " + ("use date_trunc('month', col) for monthly trends, " if dialect in {"DuckDB", "PostgreSQL"} else "group monthly trends by year and month, ") + "and give result columns clear aliases. "
                   "Answer EVERY part of the question with its own column: 'how many X' is COUNT(*) (or COUNT(DISTINCT x_id)) "
                   "over the X rows, and an alias must name exactly what its expression computes. "
                   'Reply as JSON: {"sql": "...", "explanation": "one sentence on how the query answers the question"}')
@@ -417,12 +417,13 @@ class QueryEngine:
         if simple:
             return simple
         system = ("You are a data analyst. Answer the question in 2-4 plain-English sentences using ONLY the numbers and "
-                  "names in RESULT_ROWS (format numbers with thousands separators, at most 2 decimals). For rankings name "
-                  "the leader and how it compares to the others. Do not show arithmetic or formulas, do not invent values, "
+                  "names in RESULT_ROWS (format numbers with thousands separators, at most 2 decimals). Every comparison you make "
+                  "(highest, lowest, leads, most, only, more than, rises with) must be one that FACTS states; when FACTS does not say it, "
+                  "leave it out. Do not show arithmetic or formulas, do not invent values, "
                   "no preamble.")
         try:
             response = await self.ollama.chat([{"role": "system", "content": system},
-                                               {"role": "user", "content": f"QUESTION: {question}\nHOW: {explanation}\nRESULT_ROWS ({result['row_count']} rows{', truncated' if result.get('truncated') else ''}):\n{json.dumps(preview, default=str)[:6000]}"}],
+                                               {"role": "user", "content": f"QUESTION: {question}\nHOW: {explanation}\nFACTS (worked out from all rows):\n{self.facts(result)}\nRESULT_ROWS ({result['row_count']} rows{', truncated' if result.get('truncated') else ''}):\n{json.dumps(preview, default=str)[:6000]}"}],
                                               temperature=0.1)
             text = re.sub(r"<think>.*?</think>", "", response.get("content") or "", flags=re.S).strip()
             if text and self.grounded(text, result):
@@ -430,6 +431,32 @@ class QueryEngine:
         except Exception:  # noqa: BLE001 — fall back to a deterministic summary
             pass
         return self._table_summary(result)
+
+    @staticmethod
+    def facts(result: dict[str, Any]) -> str:
+        """What a reader would compare in these rows, calculated: a small model reads a table badly but repeats a fact well."""
+        cols, rows = result.get("columns") or [], result.get("rows") or []
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+        fmt = lambda v: f"{v:,.0f}" if abs(v) >= 100 or float(v).is_integer() else f"{v:,.2f}"  # noqa: E731
+        nums = [i for i in range(len(cols)) if any(num(r[i]) for r in rows) and all(num(r[i]) or r[i] is None for r in rows)]
+        texts = [i for i in range(len(cols)) if i not in nums]
+        lines = []
+        for i in nums[:6]:
+            have = [r for r in rows if r[i] is not None]
+            who = lambda r: ", ".join(str(r[t]) for t in texts[:3]) or "; ".join(f"{cols[k]} {fmt(r[k])}" for k in nums if k != i and r[k] is not None)  # noqa: E731,B023
+            hi, lo = max(have, key=lambda r: r[i]), min(have, key=lambda r: r[i])  # noqa: B023
+            at = lambda best: " and ".join(dict.fromkeys(who(r) for r in have if r[i] == best[i])) if sum(r[i] == best[i] for r in have) <= 3 else "several rows"  # noqa: E731,B023
+            lines.append(f"- {cols[i]}: highest {fmt(hi[i])}" + (f" ({at(hi)})" if at(hi) else "") + f", lowest {fmt(lo[i])}" + (f" ({at(lo)})" if at(lo) else "")
+                         + f", average {fmt(sum(r[i] for r in have) / len(have))}")
+        pairs = [(r[nums[0]], r[nums[1]]) for r in rows if r[nums[0]] is not None and r[nums[1]] is not None] if len(nums) == 2 else []
+        if len(pairs) >= 5:
+            mx, my = (sum(p[k] for p in pairs) / len(pairs) for k in (0, 1))
+            sx, sy = (sum((p[k] - m) ** 2 for p in pairs) ** 0.5 for k, m in ((0, mx), (1, my)))
+            if sx and sy:
+                c = sum((a - mx) * (b - my) for a, b in pairs) / (sx * sy)
+                lines.append(f"- {cols[nums[0]]} and {cols[nums[1]]}: " + (f"{'rise together' if c > 0 else 'one rises while the other falls'}" if abs(c) >= 0.5
+                             else "only a weak relation" if abs(c) >= 0.3 else "no clear relation") + f" (correlation {c:.2f})")
+        return "\n".join(lines) or "- none"
 
     @staticmethod
     def grounded(text: str, result: dict[str, Any]) -> bool:
@@ -474,7 +501,7 @@ class QueryEngine:
         fmt = lambda v: f"{v:,.0f}" if abs(v) >= 100 or float(v).is_integer() else f"{v:,.2f}"
         name = lambda c: c.replace("_", " ")
         if len(cols) == 1 and len(rows) == 1 and num(rows[0][0]):
-            return f"The {name(cols[0])} is {fmt(rows[0][0])}."
+            return f"{name(cols[0]).capitalize()}: {fmt(rows[0][0])}."
         if len(rows) == 1 and all(v is None for v in rows[0]):
             return "No rows match this question in the data, so there is no value to report."
         if len(rows) == 1 and len(cols) > 1 and all(num(v) or v is None for v in rows[0]):
@@ -482,7 +509,9 @@ class QueryEngine:
             return "; ".join(f"{name(c).capitalize()}: {fmt(v) if v is not None else 'none'}" for c, v in zip(cols, rows[0])) + "."
         if len(cols) != 2 or not rows or not all(num(r[1]) for r in rows):
             return None
-        label = lambda v: str(v)[:7] if re.match(r"^\d{4}-\d{2}-\d{2}", str(v)) else str(v)
+        dates = [str(r[0]) for r in rows if re.match(r"^\d{4}-\d{2}-\d{2}", str(r[0]))]
+        cut = 7 if dates and all(d[8:10] == "01" for d in dates) else 10          # first days only: these are months
+        label = lambda v: str(v)[:cut] if str(v) in dates else str(v)
         measure = name(cols[1])
         if re.search(r"date|month|week|day|period|time|year", cols[0], re.I) or re.match(r"^\d{4}-\d{2}", str(rows[0][0])):
             ordered = sorted(rows, key=lambda r: str(r[0]))

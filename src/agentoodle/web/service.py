@@ -39,6 +39,8 @@ PROVIDERS: list[dict[str, Any]] = [
     {"id": "duckduckgo", "name": "DuckDuckGo", "kind": "search", "needs": None, "free": "no key (may rate-limit)", "default": True},
     {"id": "marginalia", "name": "Marginalia Search", "kind": "search", "needs": None, "free": "public API, no key", "default": True,
      "site": "https://marginalia-search.com"},
+    {"id": "mwmbl", "name": "Mwmbl", "kind": "search", "needs": None, "free": "open-source, non-profit index with a public API, no key", "default": True,
+     "site": "https://mwmbl.org"},
     {"id": "news", "name": "News feed (Bing News)", "kind": "search", "needs": None, "free": "public feed, no key", "default": True},
     {"id": "wikipedia", "name": "Wikipedia", "kind": "knowledge", "needs": None, "free": "no key", "default": True},
     {"id": "remotive", "name": "Remotive jobs API", "kind": "jobs", "needs": None, "free": "no key", "default": True},
@@ -63,7 +65,7 @@ MCP_SERVERS = [
      "site": "https://github.com/Rudra-ravi/wikipedia-mcp"},
 ]
 CONFIGURED = ["brave", "tavily", "exa"]                                   # yours: asked first, one after the other
-FREE = ["searxng", "duckduckgo", "bing", "marginalia", "wikipedia", "news"]              # asked together
+FREE = ["searxng", "duckduckgo", "bing", "marginalia", "mwmbl", "wikipedia", "news"]              # asked together
 GOOD_ENOUGH_SECONDS = 4.0      # with answers in hand, slower free sources are not waited for any longer
 REST_SECONDS = 900             # how long a source that refused or hung is left alone
 
@@ -249,6 +251,13 @@ async def _marginalia(client, q, n, cfg):
     return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("description") or "")[:400]} for i in r.json().get("results", [])[:n]]
 
 
+async def _mwmbl(client, q, n, cfg):
+    r = await _get(client, "https://api.mwmbl.org/api/v1/search/", params={"s": q}, headers={"User-Agent": BOT_UA})
+    r.raise_for_status()
+    said = lambda parts: "".join(str(p.get("value") or "") for p in parts or [])  # noqa: E731
+    return [{"title": said(i.get("title")), "url": i.get("url"), "snippet": said(i.get("extract"))[:400]} for i in r.json()[:n]]
+
+
 async def _wikipedia(client, q, n, cfg):
     asked = await asyncio.gather(*[wikipedia_search(x, 3) for x in dict.fromkeys([cfg.get("subject") or q, q])], return_exceptions=True)
     found = [i for r in asked if isinstance(r, dict) for i in r.get("results", [])]
@@ -265,7 +274,7 @@ async def _news(client, q, n, cfg):
             for i in (await news_feeds(q, n))[:n]]
 
 
-ENGINES = {"brave": _brave, "tavily": _tavily, "exa": _exa, "searxng": _searxng, "bing": _bing, "duckduckgo": _duckduckgo, "marginalia": _marginalia,
+ENGINES = {"brave": _brave, "tavily": _tavily, "exa": _exa, "searxng": _searxng, "bing": _bing, "duckduckgo": _duckduckgo, "marginalia": _marginalia, "mwmbl": _mwmbl,
            "wikipedia": _wikipedia, "news": _news}
 _resting: dict[str, float] = {}
 _slow: dict[str, int] = {}
@@ -374,7 +383,8 @@ async def web_search(query: str, max_results: int = 8, site: str | None = None, 
             used, results = await _ask_free(client, awake, query, q, n, cfg, errors) if awake else ([], [])
             if results:
                 return answer("+".join(used), results)
-    return {"ok": False, "query": q, "error": "No search engine returned results", "attempts": errors}
+    return {"ok": False, "query": q, "error": "No search engine returned results", "attempts": errors,
+            **({"try_instead": "Search again with only the 2 or 3 words that matter most."} if len(query.split()) > 3 else {})}
 
 
 async def wikipedia_search(query: str, max_results: int = 5) -> dict[str, Any]:
@@ -440,8 +450,11 @@ async def _allowed(client: httpx.AsyncClient, url: str) -> bool:
 
 def _page(url: str, body: str, max_chars: int) -> dict[str, Any]:
     title = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.S | re.I)
-    main = re.search(r"<(main|article)[^>]*>(.*?)</\1>", body, flags=re.S | re.I)
-    text = _text(main.group(2) if main else re.sub(r"<(nav|footer|header|aside)[^>]*>.*?</\1>", " ", body, flags=re.S | re.I))
+    main = re.search(r"<main[^>]*>(.*?)</main>", body, flags=re.S | re.I)
+    articles = re.findall(r"<article[^>]*>(.*?)</article>", body, flags=re.S | re.I)
+    # One article is the page's content; many are the cards of a list (a shop, a news page) and all of them count.
+    text = _text(main.group(1) if main else "\n".join(articles) if articles
+                 else re.sub(r"<(nav|footer|header|aside)[^>]*>.*?</\1>", " ", body, flags=re.S | re.I))
     links = []
     for href, label in re.findall(r'<a[^>]+href="([^"#]+)"[^>]*>(.*?)</a>', body, flags=re.S | re.I):
         full = urljoin(url, htmllib.unescape(href))
@@ -491,10 +504,18 @@ async def web_crawl(url: str, max_pages: int = 10, same_domain: bool = True, pat
     start = url if "://" in (url or "") else "https://" + (url or "")
     host = urlparse(start).netloc.lower()
     saved = next((s for s in cfg["sites"] if s["host"] == host and s.get("mode") in {"crawl", "both"}), None)
-    if not cfg["enabled"].get("crawler"):
-        return {"ok": False, "error": "The built-in crawler is turned off (MCP & tools → Web search)"}
     limit = max(1, min(int(max_pages or 10), saved["max_pages"] if saved else 25))
-    queue, seen, pages, skipped = [start], set(), [], 0
+    listed, note = [], ""
+    if cfg["enabled"].get("nutch") and cfg["nutch_url"] and same_domain and not path_contains:
+        from agentoodle.web import nutch
+
+        try:
+            listed = await nutch.urls(cfg["nutch_url"], start, limit)
+        except Exception as exc:  # noqa: BLE001 - the built-in crawler can still do it
+            note = f"Apache Nutch could not crawl this site ({type(exc).__name__}: {str(exc)[:160]}); the built-in crawler was used."
+    if not listed and not cfg["enabled"].get("crawler"):
+        return {"ok": False, "error": "The built-in crawler is turned off (MCP & tools → Web search)"}
+    queue, seen, pages, skipped = listed or [start], set(), [], 0
     async with httpx.AsyncClient(timeout=TIMEOUT, event_hooks={"request": [_outside_only(load_config())]}) as client:
         while queue and len(pages) < limit:
             current = queue.pop(0)
@@ -512,7 +533,7 @@ async def web_crawl(url: str, max_pages: int = 10, same_domain: bool = True, pat
                 continue
             page = _page(str(r.url), r.text, max_chars_per_page)
             pages.append({k: page[k] for k in ("url", "title", "text")})
-            for link in page["links"]:
+            for link in [] if listed else page["links"]:
                 target = link["url"].split("#")[0]
                 if same_domain and urlparse(target).netloc.lower() != host:
                     continue
@@ -521,7 +542,8 @@ async def web_crawl(url: str, max_pages: int = 10, same_domain: bool = True, pat
                 if target not in seen and target not in queue and not re.search(r"\.(png|jpe?g|gif|pdf|zip|svg|css|js)(\?|$)", target, re.I):
                     queue.append(target)
             await asyncio.sleep(0.3)  # be polite
-    return {"ok": True, "start": start, "pages": pages, "count": len(pages), "skipped_by_robots": skipped, "saved_site": bool(saved)}
+    return {"ok": True, "start": start, "pages": pages, "count": len(pages), "skipped_by_robots": skipped, "saved_site": bool(saved),
+            "engine": "nutch" if listed else "built-in", **({"note": note} if note else {})}
 
 
 # ---------------------------------------------------------------- jobs

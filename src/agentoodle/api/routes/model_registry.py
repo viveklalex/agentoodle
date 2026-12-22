@@ -237,6 +237,10 @@ async def test_model(body: TestIn):
                     r.raise_for_status()
                     vec = ((r.json().get("data") or [{}])[0]).get("embedding") or []
             return {"ok": bool(vec), "dimensions": len(vec), "latency_ms": round((time.perf_counter() - started) * 1000)}
+        if body.kind == "image":
+            from agentoodle.chatcaps.images import _from_model
+            picture = await _from_model(target, "A red circle on a white background", None)
+            return {"ok": len(picture) > 100, "reply": f"a picture of {len(picture) // 1024} KB", "latency_ms": round((time.perf_counter() - started) * 1000)}
         from agentoodle.llm.ollama import OllamaClient
         ask: dict[str, Any] = {"role": "user", "content": "Reply with exactly: OK"}
         if body.kind == "vision":

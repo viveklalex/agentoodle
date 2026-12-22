@@ -53,6 +53,11 @@ class AppRenderer:
                         if db is None:
                             raise DataSourceError("Workspace renderer requires a database session.")
                         rows = workspace_manager.query(db, source, widget.get("query") or {})
+                    elif source.kind == "platform":
+                        from agentoodle.chatcaps.tables import platform_live
+
+                        got = platform_live(db).query(widget["sql"])
+                        rows = [dict(zip(got["columns"], row)) for row in got["rows"]]
                     else:
                         rows = self.connectors.query_sql(source, widget["sql"])
                     rows = [{key: self._json_value(value) for key, value in row.items()} for row in rows]

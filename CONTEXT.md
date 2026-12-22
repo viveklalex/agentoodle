@@ -524,6 +524,34 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
 **Learning:** two runs of one job are the same procedure when the request is the same by meaning and the tools mostly the same
 (learning.same_procedure); compared step for step every run was new and none ever became trusted.
 
-### 14.7 Open
+### 14.7 The chat is the one way in (Dec 22, evening)
+**chatcaps/ = what the chat can do besides answering and starting jobs.** chat.py only calls `understand()` and `run()`; each capability is its own
+module and works without the chat. One model call states facts about the message (one exclusive question "what does the person get?"), code picks.
+- `visuals.py` charts (bar, line, pie, scatter), networks, diagrams: interactive SVG drawn by static/viz.js, never a picture made by the model. Data:
+  the message, an attached file, the last result, the platform's own activity, a connected database (`tables.py`, DuckDB; `Connected` = the database's own SQL).
+  A second reading checks that the query measures what was asked before anything is shown. Comparisons in the text (highest, lowest, relation) are
+  worked out by code (`engine.facts`, `scatter_text`, `network_text`): the model used to invent them from real numbers.
+- `boards.py` change, rename or delete a board by talking; same board, new version, old one kept. Delete asks first. `understand.answered()` judges a
+  yes separately and reads it twice: "no", "don't" and "what is on it?" had been taken as yes. 54 of 54.
+- `agents.py` a permanent agent from a description, and work given to it by name. `images.py` the registry's image model; without one a labelled vector drawing.
+- `toolmaker.py` a new tool: written, validated, shown with its code, then after a yes tried once in the sandbox; registered only when the trial works.
+  Agents propose tools with `tool_create`, which now needs an `example` and passes the same trial after approval (approvals/manager.py).
+- A wish to change records of a read-only database gets "I changed nothing", not a count.
+**Databases:** Knowledge -> Databases connects PostgreSQL and MySQL (the connector existed, no page offered it). Read-only transaction, SELECT only, tables of the
+schema only, address stored encrypted, errors never repeat the password, localhost means this computer.
+**Calculation tools:** SQL `workspace_query` (table files and platform activity, no approval, read-only), Python `run_python`, JavaScript `run_javascript` (Node's
+permission system: workspace folder only, no other programs). The planner prefers SQL for tables.
+**Search:** Mwmbl added (open, non-profit index with a public API). DuckDuckGo answers this address with a robot check most of the time; that is respected, so SearXNG,
+which mostly asked DuckDuckGo, is often empty. A long search without results tells the agent to ask with 2 or 3 words.
+**Crawling:** a page made of many <article> cards was read only up to the first card; now all. Apache Nutch: web/nutch.py drives its REST server (field names from the
+Nutch 1.20 source) when a server address is set on the Web search page; if it fails, the built-in crawler does it and says so. **Tested against a stand-in
+server only**: the real image needs about 2 GB and drive C: has under 1 GB free.
+**Overseer and jobs:** duplicate jobs are merged only when one result would serve both (`Brain.same_work`); a retry loop = the same error twice, not "attempt 2"
+(jobs resumed after a restart were stopped); an unanswered permission is reported as unanswered, not as refused; an agent holding `web` is told to use it
+instead of asking a person for `web_fetch`; the planner does not make up the names of things to research.
+
+### 14.8 Open
+- Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is
+  temporarily unavailable").
 - PC sensors and the independent hotkey kill switch are off: `python -m agentoodle.overseer.host_agent` is not running.
 - No person entities outside the encrypted vault; cog_goals and compiled skills are still empty.

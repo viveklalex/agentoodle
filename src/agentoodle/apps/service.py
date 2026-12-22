@@ -24,6 +24,41 @@ def _title_from_prompt(prompt: str) -> str:
     return " ".join(w if w.isupper() else w[:1].upper() + w[1:] for w in title.split())[:80]
 
 
+async def _about_platform(prompt: str) -> bool:
+    """Whether the board is about what this platform itself did (jobs, agents, tools, models...): those rows exist already.
+    Without this a board of "my agents' performance" got an invented, empty table."""
+    import json
+
+    from agentoodle.chatcaps.tables import PLATFORM
+    from agentoodle.llm.ollama import OllamaClient
+
+    schema = {"type": "object", "properties": {"rows": {"type": "string"}, "rows_come_from": {"type": "string", "enum": [
+        "this_app_already_has_them", "people_or_agents_enter_them", "another_place"]}}, "required": ["rows", "rows_come_from"]}
+    system = ("A person wants a board in this app, which runs AI agents and jobs. rows: what one row of the board's data is, max 8 words. rows_come_from: "
+              f"\"this_app_already_has_them\" only when the board shows this app's own activity: {', '.join(PLATFORM)}. \"people_or_agents_enter_them\": anything the "
+              "person keeps or agents collect (tasks, expenses, leads, news, findings). \"another_place\": a database, a file or a website. JSON only.")
+    try:
+        reply = await OllamaClient().chat([{"role": "system", "content": system}, {"role": "user", "content": prompt[:2000]}],
+                                          temperature=0.0, response_format=schema, max_tokens=80)
+        return json.loads(reply.get("content") or "{}").get("rows_come_from") == "this_app_already_has_them"
+    except Exception:  # noqa: BLE001 - unanswered: a table of its own, as before
+        return False
+
+
+def platform_source(db: Session) -> DataSource:
+    """The one data source that reads the platform's own activity, live and read-only."""
+    from agentoodle.chatcaps.tables import platform_schema
+
+    source = db.scalar(select(DataSource).where(DataSource.kind == "platform", DataSource.status == "active"))
+    if source is None:
+        source = DataSource(name="Agentoodle activity", kind="platform", config_json={"read_only": True})
+        db.add(source)
+    if source.schema_json != platform_schema():
+        source.schema_json = platform_schema()
+    db.flush()
+    return source
+
+
 class AppCreationService:
     """Shared creation path for the UI/API and the agent Tool Gateway."""
 
@@ -43,6 +78,8 @@ class AppCreationService:
             raise ValueError("Creating task not found.")
 
         sources: list[DataSource] = []
+        if not source_ids and await _about_platform(prompt):
+            source_ids = [platform_source(db).id]
         decision = await storage_planner.decide(prompt, has_external_sources=bool(source_ids))
         if source_ids:
             sources = list(db.scalars(select(DataSource).where(
@@ -79,7 +116,7 @@ class AppCreationService:
                     provisioned_source = app_storage_manager.plan_and_create_source(db, app, blueprint or {}, decision)
                 sources = [provisioned_source]
 
-            spec = await app_generator.generate(prompt, sources)
+            spec = await app_generator.generate(prompt, sources, db=db)
             spec["storage"] = {
                 **decision.as_dict(),
                 "source_id": str(sources[0].id) if len(sources) == 1 else None,

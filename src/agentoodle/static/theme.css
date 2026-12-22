@@ -25,7 +25,8 @@ html[data-tone="light"] {
   --shadow: 0 1px 0 rgba(255,255,255,.7) inset, 0 calc(14px * var(--shadow-k)) calc(34px * var(--shadow-k)) -18px rgba(70, 60, 140, calc(.28 * var(--shadow-k)));
   --shadow-lg: 0 30px 70px -24px rgba(70, 60, 140, calc(.35 * var(--shadow-k)));
   --green: #10a36d; --amber: #c27a06; --red: #dc4b4b; --blue: #3b7fe0; --cyan: #0e9fb8; --violet: #7c5ce0;
-  --viz-ink: #1d2140; --viz-muted: #6a7090; --viz-grid: rgba(80,80,140,.14); --viz-surface: rgba(255,255,255,.7);
+  --viz-ink: #1d2140; --viz-muted: #6a7090; --viz-grid: rgba(80,80,140,.14); --viz-surface: rgba(255,255,255,.7); --viz-halo: #fff;
+  --viz-s1: #257de0; --viz-s2: #f47230; --viz-s3: #00b894; --viz-s4: #f2a600; --viz-s5: #ee7fac; --viz-s6: #008a17; --viz-s7: #6a4ce2; --viz-s8: #ec4647;
 }
 html[data-tone="dark"] {
   color-scheme: dark;

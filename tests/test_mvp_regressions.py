@@ -67,7 +67,7 @@ def test_board_falls_back_to_json_storage_when_mysql_is_unavailable(monkeypatch)
     async def blueprint(prompt):
         return {"columns": [{"name": "amount", "type": "number"}, {"name": "category", "type": "text"}]}
 
-    async def generate(prompt, sources):
+    async def generate(prompt, sources, **kwargs):
         return {"title": "Expenses", "description": "Expense tracker", "refresh_seconds": 15, "widgets": []}
 
     def no_mysql(db, app, bp):

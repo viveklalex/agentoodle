@@ -28,7 +28,7 @@ logger = logging.getLogger("agentoodle.llm.registry")
 
 KEY = "model_registry"
 ADAPTERS = ("openai", "ollama")
-KINDS = ("chat", "reasoning", "tools", "vision", "embedding")
+KINDS = ("chat", "reasoning", "tools", "vision", "embedding", "image")
 ROLES = {
     "main": "Agents and chat answers (does the work with tools)",
     "plan": "Reasoning: planning a job and re-planning a failed step",
@@ -37,6 +37,7 @@ ROLES = {
     "critic": "Checking answers against the evidence",
     "vision": "Reading screenshots and images",
     "embedding": "Meaning search over memory and skills",
+    "image": "Making and editing pictures (an OpenAI-compatible images endpoint)",
 }
 # Settings each role overrides (the .env value stays the default when the role is not set).
 _ROLE_SETTING = {"main": "ollama_model", "plan": "plan_model", "decision": "decision_model",
@@ -191,7 +192,7 @@ def _role_choice(data: dict[str, Any], role: str) -> dict[str, str] | None:
     main = roles.get("main") or {}
     if not main.get("model"):
         return None
-    if role not in ("vision", "embedding"):
+    if role not in ("vision", "embedding", "image"):
         return main
     if role in (_model_entry(data, main["provider"], main["model"]).get("kinds") or []):
         return main
@@ -264,6 +265,8 @@ def usage(data: dict[str, Any] | None = None) -> dict[str, list[str]]:
             pid = r["provider"]
         elif not _is_local(((data.get("roles") or {}).get("main") or {}).get("provider", "ollama")):
             continue                          # a remote main model and nothing there can do it: the role is off
+        elif role == "image":
+            continue                          # no default: chat draws a vector picture instead
         elif role in ("vision", "embedding"):
             pid = "ollama"                    # images and embeddings default to Ollama
         else:

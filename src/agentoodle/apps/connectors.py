@@ -56,6 +56,8 @@ def _safe_identifier(value: str, fallback: str = "uploaded_data") -> str:
 
 def _normalise_database_url(kind: str, url: str) -> str:
     parsed = urlparse(url)
+    if parsed.hostname in {"localhost", "127.0.0.1"} and Path("/.dockerenv").exists():
+        url = re.sub(r"(?<=[@/])(localhost|127\.0\.0\.1)(?=[:/]|$)", "host.docker.internal", url, count=1)   # the person's computer, seen from a container
     if parsed.scheme not in {"mysql", "mysql+pymysql", "postgres", "postgresql", "postgresql+psycopg"}:
         raise DataSourceError("Only MySQL and PostgreSQL connection URLs are supported.")
     if kind == "mysql":
@@ -177,9 +179,11 @@ class DataConnectorManager:
             source.schema_json = self.discover_sql_schema(source)
             source.last_checked_at = datetime.now(timezone.utc)
             source.status = "active"
-        except Exception:
+        except Exception as exc:
             db.delete(source)
-            raise
+            secret = urlparse(normalised).password
+            said = str(getattr(exc, "orig", None) or exc)
+            raise DataSourceError("Could not connect: " + (said.replace(secret, "***") if secret else said)[:400]) from None
         db.flush()
         return source
 

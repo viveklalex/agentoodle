@@ -555,7 +555,7 @@ class AgentExecutionManager:
                     # Everything this step had to do was refused by the owner: it reported that honestly, but it did
                     # none of its work. Blocked (the owner's decision), never "succeeded"; not retried.
                     self.outputs[key] = result
-                    self.set_state(key, "blocked", reason="the owner refused: " + "; ".join(result["refused"])[:280],
+                    self.set_state(key, "blocked", reason=f"{self._why_not_allowed()}: " + "; ".join(result["refused"])[:280],
                                    attempt=attempt, output=result, error_class="refused", level="warning")
                     return
                 if result.get("unverified") and attempt < len(attempts_plan):
@@ -671,6 +671,14 @@ class AgentExecutionManager:
         if not errors and all(r.get("refused") for _, r in done):
             out["refused"] = [str(p) for _, r in done for p in r["refused"]][:10]
         return out
+
+    def _why_not_allowed(self) -> str:
+        """A permission that was refused, or one nobody answered in time: the person must not be told they said no when they did not."""
+        from agentoodle.models import ApprovalRequest
+
+        with SessionLocal() as db:
+            seen = set(db.scalars(select(ApprovalRequest.status).where(ApprovalRequest.task_id == self.task.id)))
+        return "a permission it needed was not answered in time" if "timed_out" in seen and "rejected" not in seen else "the owner refused"
 
     async def _refine(self, key, node, policy, result, trimmed, missing, model):
         """Reflection / evaluator-optimizer / loop-until: judge, and rerun with the feedback until it passes.

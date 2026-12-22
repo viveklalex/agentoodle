@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from agentoodle.apps.generator import AppGenerationError, app_generator
+from agentoodle.apps.generator import AppGenerationError
 from agentoodle.apps.service import app_creation_service
 from agentoodle.apps.storage import AppStorageError, app_storage_manager
 from agentoodle.apps.renderer import app_renderer
@@ -101,23 +101,10 @@ async def update_app(app_id: UUID, payload: AppUpdate, db: Session = Depends(get
     app = db.get(GeneratedApp, app_id)
     if not app:
         raise HTTPException(status_code=404, detail="AI Board not found")
-    sources_by_id = _source_map(db, app.source_ids or [])
-    sources = list(sources_by_id.values())
+    from agentoodle.chatcaps.boards import change_board
+
     try:
-        new_spec = await app_generator.update(payload.prompt, app, sources)
-        new_spec["storage"] = (app.app_spec or {}).get("storage", {})
-        db.add(AppVersion(app_id=app.id, version=app.spec_version, prompt=app.prompt, app_spec=app.app_spec))
-        app.spec_version += 1
-        app.app_spec = new_spec
-        app.name = new_spec["title"]
-        app.description = new_spec["description"]
-        app.prompt = payload.prompt
-        app.refresh_seconds = new_spec["refresh_seconds"]
-        app.status = "active"
-        record_audit(db, "app.updated", "generated_app", str(app.id), {"version": app.spec_version})
-        db.commit()
-        db.refresh(app)
-        return _serialize(app)
+        return (await change_board(db, app, payload.prompt))["app"]
     except Exception as exc:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc

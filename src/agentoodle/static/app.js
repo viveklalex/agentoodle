@@ -836,7 +836,7 @@ function renderWidget(widget) {
   if (widget.status === 'error') return `<article class="board-widget"><h3>${escapeHtml(widget.title)}</h3><div class="widget-error">${escapeHtml(widget.error || 'Widget query failed')}</div></article>`;
   const rows = widget.rows || [];
   if (widget.type === 'text') return `<article class="board-widget"><h3>${escapeHtml(widget.title)}</h3><p class="widget-text">${escapeHtml(widget.text || '')}</p></article>`;
-  if (widget.type === 'metric') return `<article class="board-widget"><h3>${escapeHtml(widget.title)}</h3><div class="widget-metric">${escapeHtml(formatWidgetValue(widget.value))}</div><div class="widget-caption">${escapeHtml(widget.value_label || 'Current value')}</div></article>`;
+  if (widget.type === 'metric') return `<article class="board-widget"><h3>${escapeHtml(widget.title)}</h3><div class="widget-metric">${escapeHtml(formatWidgetValue(widget.value))}</div><div class="widget-caption">${escapeHtml(/^value$/i.test(widget.value_label || '') ? '' : widget.value_label || '')}</div></article>`;
   if (widget.type === 'table') {
     // User fields first (title, description, link…); bookkeeping columns last, created_at hidden.
     const all = (widget.columns?.length ? widget.columns : Object.keys(rows[0] || {}));
@@ -858,6 +858,18 @@ function renderWidget(widget) {
   const category = widget.category_field || Object.keys(rows[0] || {})[0];
   const valueKey = widget.value_field || Object.keys(rows[0] || {})[1];
   const points = rows.map(row => ({ label: String(row[category] ?? ''), value: Number(row[valueKey] ?? 0) })).filter(point => Number.isFinite(point.value)).slice(0, 20);
+  const viz = window.AgentoodleViz;
+  if (viz && rows.length && ['bar', 'line', 'pie', 'scatter', 'network'].includes(widget.type)) {      // the chat's charts, live on a board
+    const columns = Object.keys(rows[0]), numeric = columns.filter(c => rows.every(r => r[c] == null || typeof r[c] === 'number'));
+    const axis = (k, other) => numeric.includes(widget[k]) ? widget[k] : numeric.includes(k) ? k : numeric.find(c => c !== other);
+    const ax = axis('x'), ay = axis('y', ax), named = c => (c === 'x' || c === 'y') && widget[c] ? widget[c] : c;      // SQL may call its columns x and y
+    const spec = widget.type === 'network' ? { type: 'network', x: columns[0], to: columns[1], y: numeric.slice(0, 1) }
+      : widget.type === 'scatter' ? { type: 'scatter', label: columns.find(c => !numeric.includes(c)), x: named(ax), y: ay && ay !== ax ? [named(ay)] : [] }
+        : { type: widget.type, x: category, y: [valueKey] };
+    const data = widget.type === 'network' || widget.type === 'scatter' ? rows : rows.map(r => ({ ...r, [valueKey]: Number(r[valueKey] ?? 0) }));
+    const drawn = viz.chart(spec, widget.type === 'scatter' ? columns.map(named) : columns, data.map(r => columns.map(c => r[c])), 560);
+    if (drawn) return `<article class="board-widget ${widget.type === 'network' ? 'wide' : ''}"><h3>${escapeHtml(widget.title)}</h3>${drawn}</article>`;
+  }
   if (widget.type === 'pie') {
     const total = points.reduce((sum, p) => sum + Math.max(0, p.value), 0) || 1;
     let cursor = 0;
@@ -881,6 +893,7 @@ async function refreshBoardData() {
     const data = await api(`/api/v1/apps/${activeAiApp.id}/data`);
     $('boardUpdatedAt').textContent = `Updated ${new Date(data.updated_at).toLocaleTimeString()}`;
     $('boardWidgets').innerHTML = (data.widgets || []).map(renderWidget).join('') || '<p class="empty-note">No widgets in this AI Board.</p>';
+    window.AgentoodleViz?.bind($('boardWidgets'), () => null);
     const delay = Math.max(5, Math.min(30, Number(activeAiApp.refresh_seconds || data.refresh_seconds || 15))) * 1000;
     activeAiBoardTimer = setTimeout(refreshBoardData, delay);
   } catch (error) {

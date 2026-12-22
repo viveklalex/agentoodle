@@ -72,3 +72,14 @@ def test_everything_down_says_why(monkeypatch):
 def test_a_page_or_a_model_cannot_make_us_read_internal_addresses(url):
     r = asyncio.run(web.web_fetch(url))
     assert not r["ok"] and "internal address" in r["error"]
+
+
+def test_the_open_index_is_read_and_a_long_search_without_results_says_how_to_ask_again(monkeypatch):
+    reply = [{"title": [{"value": "Best ", "is_bold": False}, {"value": "Dify", "is_bold": True}, {"value": " alternative"}],
+              "url": "https://a.test/dify", "extract": [{"value": "Five tools"}]}]
+    client = web.httpx.AsyncClient(transport=web.httpx.MockTransport(lambda request: web.httpx.Response(200, json=reply)))
+    assert asyncio.run(web._mwmbl(client, "dify alternative", 5, {})) == [
+        {"title": "Best Dify alternative", "url": "https://a.test/dify", "snippet": "Five tools"}]
+    _engines(monkeypatch)
+    assert "2 or 3 words" in asyncio.run(web.web_search("platform workflow orchestration competitor Dify"))["try_instead"]
+    assert "try_instead" not in asyncio.run(web.web_search("Dify"))

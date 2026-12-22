@@ -8,10 +8,10 @@
   const key = (p, m) => `${p}\u241f${m}`;
 
   function roleOptions(role, current) {
-    const fits = m => role === 'embedding' ? m.kinds.includes('embedding') : role === 'vision' ? m.kinds.includes('vision') : !m.kinds.includes('embedding') || m.kinds.length > 1;
+    const fits = m => role === 'embedding' ? m.kinds.includes('embedding') : role === 'vision' || role === 'image' ? m.kinds.includes(role) : !m.kinds.includes('embedding') || m.kinds.length > 1;
     const eff = reg.effective[role];
     const def = eff ? `Follows main: ${eff.model}` : !reg.local_defaults ? 'Off: this provider has no registered model for it'
-      : role === 'embedding' || role === 'vision' ? 'Default (Ollama, if installed)' : 'Default (.env)';
+      : role === 'image' ? 'None (chat draws simple vector pictures)' : role === 'embedding' || role === 'vision' ? 'Default (Ollama, if installed)' : 'Default (.env)';
     return `<option value="">${def}</option>` + reg.models.filter(fits).map(m =>
       `<option value="${esc(key(m.provider, m.name))}" ${current && current.provider === m.provider && current.model === m.name ? 'selected' : ''}>${esc(m.name)} · ${esc(m.provider)}</option>`).join('');
   }
@@ -60,7 +60,7 @@
       const { provider, model } = eff;
       out.textContent = 'Testing…';
       try {
-        const r = await api(`${R}/test`, { method: 'POST', body: JSON.stringify({ provider, model, kind: role === 'embedding' || role === 'vision' ? role : 'chat' }) });
+        const r = await api(`${R}/test`, { method: 'POST', body: JSON.stringify({ provider, model, kind: ['embedding', 'vision', 'image'].includes(role) ? role : 'chat' }) });
         out.innerHTML = r.ok ? `<b class="good">OK</b> · ${r.latency_ms} ms${r.dimensions ? ` · ${r.dimensions} dimensions` : ''}${r.reply ? ` · “${esc(r.reply.slice(0, 40))}”` : ''}` : `<b class="bad">Failed</b> · ${esc(r.error)}`;
       } catch (e) { out.innerHTML = `<b class="bad">${esc(e.message)}</b>`; }
     }

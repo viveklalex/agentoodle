@@ -57,8 +57,12 @@ def run_all(db: Session, events: list[OverseerEvent]) -> list[Finding]:
                                    "task", t["id"], data={"idle_minutes": round(idle, 1), **t}))
     # 2. retry loops
     for t in tasks:
-        if t["attempts"] >= 2 and t["status"] in {"running", "queued"}:
-            out.append(Finding("retry_loop", f"retry:{t['id']}:{t['attempts']}", 3, f"Job {t['id'][:8]} is on attempt {t['attempts']}: {t['prompt'][:120]}",
+        # Failing the same way twice is a loop. A second attempt alone is not: a job that resumes after a restart, or
+        # tries again after one error, is doing what it should.
+        errors = t.get("last_errors") or []
+        if t["status"] in {"running", "queued"} and len(errors) == 2 and jaccard(errors[0], errors[1]) >= 0.8:
+            out.append(Finding("retry_loop", f"retry:{t['id']}:{t['attempts']}", 3,
+                               f"Job {t['id'][:8]} failed twice with the same error ({errors[0][:160]}) and is on attempt {t['attempts']}: {t['prompt'][:120]}",
                                "task", t["id"], data=t))
     # 3. duplicate work
     active = [t for t in tasks if t["status"] in {"running", "queued"}]

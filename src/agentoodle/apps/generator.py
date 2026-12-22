@@ -114,7 +114,7 @@ class AppGenerator:
         if len(widgets) > 12:
             raise AppGenerationError("AI Boards are limited to 12 widgets in the MVP.")
         cleaned_widgets: list[dict[str, Any]] = []
-        allowed_types = {"metric", "bar", "line", "pie", "table", "text"}
+        allowed_types = {"metric", "bar", "line", "pie", "scatter", "network", "table", "text"}
         for index, item in enumerate(widgets):
             if not isinstance(item, dict):
                 continue
@@ -132,7 +132,18 @@ class AppGenerator:
                     raise AppGenerationError(f"Widget {widget['title']} references an unselected data source.")
                 widget["source_id"] = source_id
                 query = widget.get("query") or {}
-                if source.kind in {"mysql", "postgresql", "sqlite_file"}:
+                if source.kind == "platform":
+                    from agentoodle.knowledge.connectors import validate_sql
+
+                    sql = str(widget.get("sql") or query.get("sql") or "").strip()
+                    if not sql:
+                        raise AppGenerationError(f"Widget {widget['title']} is missing a SQL SELECT query.")
+                    try:
+                        widget["sql"] = validate_sql(sql, {t["name"] for t in (source.schema_json or {}).get("tables", [])})
+                    except ValueError as exc:
+                        raise AppGenerationError(f"Widget {widget['title']}: {exc}") from exc
+                    widget.pop("query", None)
+                elif source.kind in {"mysql", "postgresql", "sqlite_file"}:
                     sql = str(widget.get("sql") or query.get("sql") or "").strip()
                     if not sql:
                         raise AppGenerationError(f"Widget {widget['title']} is missing a SQL SELECT query.")
@@ -208,68 +219,139 @@ class AppGenerator:
             "widgets": cleaned_widgets,
         }
 
-    async def generate(self, prompt: str, sources: list[DataSource]) -> dict[str, Any]:
-        source_context = [
-            {"id": str(source.id), "name": source.name, "kind": source.kind, "schema": source.schema_json or {}}
-            for source in sources
-        ]
-        system = (
-            "You are Agentoodle AppGenerator. Generate a JSON dashboard specification only. "
-            "Use only the supplied source IDs and discovered tables/columns. Never invent tables or fields. "
-            "For SQL sources use only read-only SELECT statements; never use INSERT, UPDATE, DELETE, DDL, procedures or multiple statements. "
-            "Supported widget types: metric, bar, line, pie, table, text. "
-            "For REST sources, use query.path and query.params instead of SQL. "
-            "For workspace and json_file sources, use query operations list, count, sum, avg, min, max or group_by with only supplied schema fields. "
-            "For filesystem sources, use list_files, count_files or group_by by extension. "
-            "Return JSON with keys title, description, refresh_seconds, widgets. "
-            "Each non-text widget must have source_id. SQL widgets need sql and metric widgets need value_field; "
-            "bar/line/pie widgets need category_field and value_field; table widgets can have columns. "
-            "Keep the dashboard compact and useful, with at most 8 widgets."
-        )
-        user = {"request": prompt, "available_sources": source_context,
+    _RULES = (
+        "Use only the supplied source IDs and discovered tables/columns. Never invent tables, fields or numbers. "
+        "For SQL sources use only read-only SELECT statements; never use INSERT, UPDATE, DELETE, DDL, procedures or multiple statements. "
+        "Write SQL in the dialect of the source: kind platform is DuckDB (date_trunc('day', col), now() - INTERVAL 7 DAY, COUNT(*) FILTER (WHERE ...)). "
+        "Supported widget types: metric (one number), bar, line (over time), pie (up to 8 shares), scatter (columns: a name, then two numbers under their own names such as total_tokens, latency_ms), network (columns: source, target, weight), table, text. "
+        "For REST sources, use query.path and query.params instead of SQL. "
+        "For workspace and json_file sources, use query operations list, count, sum, avg, min, max or group_by with only supplied schema fields. "
+        "For filesystem sources, use list_files, count_files or group_by by extension. "
+        "Each non-text widget must have source_id. SQL widgets need sql; metric widgets need value_field; "
+        "bar/line/pie widgets need category_field and value_field, named exactly like the columns the query returns; table widgets can have columns. "
+        "A title says what is counted, with its unit. "
+    )
+
+    async def _ask(self, system: str, user: dict[str, Any]) -> dict[str, Any]:
+        response = await self.ollama.chat(
+            model=role_model("coding"), messages=[{"role": "system", "content": system}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}],
+            temperature=0.1, response_format="json")
+        return self._parse_json(response.get("content") or "")
+
+    @staticmethod
+    def _sources(sources: list[DataSource]) -> list[dict[str, Any]]:
+        return [{"id": str(source.id), "name": source.name, "kind": source.kind, "schema": source.schema_json or {}} for source in sources]
+
+    def _try_out(self, widget: dict[str, Any], sources: list[DataSource], db) -> dict[str, Any]:
+        """The checked widget, run once: a query that fails or a field that is not in its result is an error now, not on the board."""
+        widget = self.validate_spec({"title": "check", "widgets": [widget]}, sources)["widgets"][0]
+        source = next((x for x in sources if str(x.id) == widget.get("source_id")), None)
+        if db is None or source is None or not widget.get("sql"):
+            return widget
+        if source.kind == "platform":
+            from agentoodle.chatcaps.tables import platform_live
+
+            got = platform_live(db).query(widget["sql"], limit=50)
+            rows = [dict(zip(got["columns"], row)) for row in got["rows"]]
+        else:
+            rows = self.connectors.query_sql(source, widget["sql"])[:50]
+        if rows:
+            columns = list(rows[0])
+            numbers = [c for c in columns if any(isinstance(r[c], (int, float)) and not isinstance(r[c], bool) for r in rows)]
+            if widget["type"] not in {"table", "text"} and not numbers and widget["type"] != "network":
+                raise AppGenerationError(f"Widget {widget['title']}: the query returns no number to show (columns: {', '.join(columns)}).")
+            if widget["type"] != "table" and widget.get("value_field") not in columns and numbers:
+                widget["value_field"] = numbers[-1]
+            if widget["type"] in {"bar", "line", "pie"} and widget.get("category_field") not in columns:
+                widget["category_field"] = next((c for c in columns if c != widget["value_field"]), columns[0])
+            if widget["type"] == "table":
+                widget["columns"] = [c for c in widget.get("columns") or [] if c in columns] or columns
+        return widget
+
+    def _sort_out(self, widgets: Any, sources: list[DataSource], db) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+        """(widgets that work, what is wrong with the others)"""
+        good, bad = [], []
+        for widget in (widgets if isinstance(widgets, list) else [])[:12]:
+            try:
+                good.append(self._try_out(widget, sources, db))
+            except (AppGenerationError, DataSourceError, ValueError, TypeError, KeyError) as exc:
+                bad.append({"widget": widget, "error": str(exc)[:300]})
+            except Exception as exc:  # noqa: BLE001 - the database refused the query
+                bad.append({"widget": widget, "error": str(exc)[:300]})
+        return good, bad
+
+    async def _repair(self, bad: list[dict[str, Any]], prompt: str, sources: list[DataSource], db, have: list[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+        if not bad:
+            return []
+        try:
+            fixed = await self._ask("These AI Board widgets do not work. Correct each one. " + self._RULES + 'Return JSON {"widgets": [...]}.',
+                                    {"request": prompt, "broken": bad, "available_sources": self._sources(sources)})
+        except Exception:  # noqa: BLE001
+            return []
+        titles = {w["title"] for w in have}
+        return [w for w in self._sort_out(fixed.get("widgets"), sources, db)[0] if w["title"] not in titles][:len(bad)]
+
+    async def generate(self, prompt: str, sources: list[DataSource], db=None) -> dict[str, Any]:
+        system = ("You are Agentoodle AppGenerator. Generate a JSON dashboard specification only. " + self._RULES +
+                  "Return JSON with keys title, description, refresh_seconds, widgets. Keep the dashboard compact and useful, with at most 8 widgets.")
+        user = {"request": prompt, "available_sources": self._sources(sources),
                 "example": {"title": "Sales overview", "description": "...", "refresh_seconds": 15,
                             "widgets": [{"id": "revenue", "type": "metric", "title": "Total revenue", "source_id": "SOURCE_ID",
                                          "sql": "SELECT SUM(amount) AS value FROM orders", "value_field": "value"}]}}
         try:
-            response = await self.ollama.chat(
-                model=role_model("coding"), messages=[{"role": "system", "content": system}, {"role": "user", "content": json.dumps(user, ensure_ascii=False)}],
-                temperature=0.1, response_format="json",
-            )
-            spec = self._keep_valid_widgets(self._parse_json(response.get("content") or ""), sources)
-            if spec["widgets"]:
-                return self.validate_spec(spec, sources)
+            spec = await self._ask(system, user)
+            good, bad = self._sort_out(spec.get("widgets"), sources, db)
+            good += await self._repair(bad, prompt, sources, db, good)
+            if good:
+                return self.validate_spec({**spec, "widgets": good}, sources)
         except Exception:
             pass
         # A schema-aware fallback keeps boards usable when the model is offline or every
         # generated widget is invalid (common with small local models).
         return self.validate_spec(self._fallback(prompt, sources), sources)
 
-    def _keep_valid_widgets(self, spec: dict[str, Any], sources: list[DataSource]) -> dict[str, Any]:
-        """Drop individual invalid widgets instead of rejecting the whole board."""
-        widgets = spec.get("widgets") if isinstance(spec.get("widgets"), list) else []
-        valid = []
-        for widget in widgets[:12]:
-            try:
-                self.validate_spec({**spec, "widgets": [widget]}, sources)
-                valid.append(widget)
-            except (AppGenerationError, DataSourceError, ValueError, TypeError):
-                continue
-        return {**spec, "widgets": valid}
-
-    async def update(self, prompt: str, app: GeneratedApp, sources: list[DataSource]) -> dict[str, Any]:
-        source_context = [{"id": str(source.id), "name": source.name, "kind": source.kind, "schema": source.schema_json or {}}
-                         for source in sources]
-        response = await self.ollama.chat(
-            model=role_model("coding"), messages=[
-                {"role": "system", "content": "Modify the supplied AI Board JSON specification based on the user's change request. Preserve valid existing widgets unless asked to change them. Use only supplied source IDs and schema fields. SQL must be one read-only SELECT. Workspace and json_file sources use query operations list/count/sum/avg/min/max/group_by; filesystem sources use list_files/count_files/group_by. Return JSON only with title, description, refresh_seconds, widgets."},
-                {"role": "user", "content": json.dumps({"change_request": prompt, "current_spec": app.app_spec,
-                                                            "available_sources": source_context}, ensure_ascii=False)},
-            ], temperature=0.1, response_format="json",
-        )
-        spec = self._keep_valid_widgets(self._parse_json(response.get("content") or ""), sources)
-        if not spec["widgets"]:
-            raise AppGenerationError("The model's change produced no valid widgets; the board was left unchanged. Try rephrasing the request.")
-        return self.validate_spec(spec, sources)
+    async def update(self, prompt: str, app: GeneratedApp, sources: list[DataSource], db=None) -> dict[str, Any]:
+        """The board with the change applied. The model only says what to add, change and remove; everything it does not name stays
+        exactly as it is (asked for the whole board, a small model quietly dropped or rewrote other widgets)."""
+        current = app.app_spec or {}
+        widgets = [dict(w) for w in current.get("widgets") or []]
+        system = ("Change an AI Board as the person asks. " + self._RULES +
+                  'Return JSON {"add": [complete new widgets], "change": [{"id": id of a widget that is there, "widget": the complete widget after the change}], '
+                  '"remove": [ids], "title": new board title or "", "description": new description or ""}. Name only what the request is about. '
+                  "remove only what the person wants gone.")
+        plan = await self._ask(system, {"change_request": prompt, "board": {"title": current.get("title"), "description": current.get("description"), "widgets": widgets},
+                                        "available_sources": self._sources(sources)})
+        there = {w["id"] for w in widgets}
+        gone = {str(i) for i in plan.get("remove") or []} & there
+        changed: dict[str, dict[str, Any]] = {}
+        errors: list[str] = []
+        for item in plan.get("change") or []:
+            if isinstance(item, dict) and item.get("id") in there and isinstance(item.get("widget"), dict):
+                old = next(w for w in widgets if w["id"] == item["id"])
+                candidate = {**old, **item["widget"], "id": item["id"]}
+                good, bad = self._sort_out([candidate], sources, db)
+                good = good or await self._repair(bad, prompt, sources, db)
+                if good:
+                    changed[item["id"]] = {**good[0], "id": item["id"]}
+                else:
+                    errors.append(bad[0]["error"])
+        good, bad = self._sort_out(plan.get("add"), sources, db)
+        fixed = await self._repair(bad, prompt, sources, db, [*good, *[w for w in widgets if w["id"] not in gone]])
+        errors += [b["error"] for b in bad][len(fixed):]
+        used = there | set(changed)
+        for w in [*good, *fixed]:
+            base, n = str(w.get("id") or "widget"), 2
+            while w["id"] in used:
+                w["id"], n = f"{base}-{n}", n + 1
+            used.add(w["id"])
+        result = [changed.get(w["id"], w) for w in widgets if w["id"] not in gone] + good + fixed
+        title = str(plan.get("title") or "").strip() or current.get("title") or app.name
+        description = str(plan.get("description") or "").strip() or current.get("description")
+        if not (gone or changed or good or fixed or title != (current.get("title") or app.name) or description != current.get("description")):
+            raise AppGenerationError("nothing on the board could be changed as asked" + (f" ({'; '.join(errors)[:300]})" if errors else "") + ".")
+        if not result:
+            raise AppGenerationError("that would leave the board empty; ask to delete the board instead.")
+        return self.validate_spec({**current, "title": title, "description": description, "widgets": result}, sources)
 
 
 app_generator = AppGenerator()

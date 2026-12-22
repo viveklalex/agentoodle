@@ -12,6 +12,9 @@ This is process isolation, not a security boundary: code can still read files
 the user account can read. Every call requires an approved permission grant in
 Agentoodle before an agent can reach this server.
 
+JavaScript (run_javascript) runs in Node.js, when it is installed, under Node's permission system: only the workspace
+folder can be read or written and no other program can be started.
+
 Run: python -m agentoodle.mcp_servers.python_sandbox --workspace ./workspace
 """
 from __future__ import annotations
@@ -20,6 +23,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -85,15 +89,23 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
     env = scrubbed_env(sandbox_root.resolve())
     server = FastMCP("python")
 
-    def run(code: str, timeout_seconds: int) -> dict:
+    node = shutil.which("node")
+
+    def command(script: str) -> list[str]:
+        if script.endswith(".py"):
+            return [str(python), "-I", script]
+        inside = f"{workspace}{os.sep}*"
+        return [str(node), "--permission", f"--allow-fs-read={inside}", f"--allow-fs-read={script}", f"--allow-fs-write={inside}", "--no-warnings", script]
+
+    def run(code: str, timeout_seconds: int, suffix: str = ".py") -> dict:
         timeout_seconds = max(1, min(int(timeout_seconds or 60), 600))
         before = {p: p.stat().st_mtime for p in workspace.rglob("*") if p.is_file()}
-        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as handle:
+        with tempfile.NamedTemporaryFile("w", suffix=suffix, delete=False, encoding="utf-8") as handle:
             handle.write(code)
-            script = handle.name
+            script = str(Path(handle.name).resolve())
         started = time.perf_counter()
         try:
-            proc = subprocess.run([str(python), "-I", script], cwd=str(workspace), env=env, capture_output=True, stdin=subprocess.DEVNULL,
+            proc = subprocess.run(command(script), cwd=str(workspace), env=env, capture_output=True, stdin=subprocess.DEVNULL,
                                   text=True, encoding="utf-8", errors="replace", timeout=timeout_seconds)
             exit_code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired as exc:
@@ -128,6 +140,14 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
         Save files for the person under outputs/. print() every value you will report (e.g. print the whole grouped table, not just the top name) —
         only printed values come back. Return value is stdout, stderr and files created or changed."""
         return json.dumps(run(code, timeout_seconds), ensure_ascii=False)
+
+    if node:
+        @server.tool()
+        def run_javascript(code: str, timeout_seconds: int = 60) -> str:
+            """Run JavaScript (Node.js, ES modules, top-level await) in the workspace folder: for JavaScript the person gave or asked for,
+            and for JSON or date work. No npm packages and no other programs; Python is better for tables and statistics.
+            console.log() every value you will report. Save files for the person under outputs/."""
+            return json.dumps(run(code, timeout_seconds, ".mjs"), ensure_ascii=False)
 
     @server.tool()
     def analyze_table(path: str, max_rows: int = 10) -> str:

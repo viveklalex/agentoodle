@@ -108,6 +108,18 @@ class ApprovalManager:
 
         tool_id = (request.scope_json or {}).get("custom_tool_id")
         tool = db.get(CustomTool, UUID(str(tool_id))) if tool_id else None
+        example = (request.scope_json or {}).get("example")
+        if tool is not None and approve and isinstance(example, dict):       # approved code is tried once before anyone can use it
+            from agentoodle.tools.custom import execute
+
+            trial = execute(tool.code, example, min(int(tool.timeout_seconds or 60), 60))
+            if not trial.get("ok"):
+                why = str(trial.get("error") or (trial.get("stderr") or "").strip().splitlines()[-1:] or "no result")[:400]
+                tool.status, tool.reviewed_by, tool.reviewed_at = "disabled", actor[:120], datetime.now(timezone.utc)
+                record_audit(db, "custom_tool.trial_failed", "custom_tool", str(tool_id), {"name": request.resource_name, "error": why}, actor_type="user", actor_id=actor)
+                add_execution_event(db, "tool.trial_failed", f"New tool {request.resource_name} was approved but failed its trial run, so it stays off: {why}",
+                                    task_id=request.task_id, agent_id=agent.id, details={"tool": request.resource_name, "error": why})
+                return
         if tool is not None:
             tool.status = "active" if approve else "rejected"
             tool.reviewed_by = actor[:120]

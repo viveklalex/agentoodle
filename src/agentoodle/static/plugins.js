@@ -262,7 +262,7 @@
     const status = c.placeholder ? chip('planned') : c.installed ? chip('installed') : missing.length ? chip('missing') : chip('ready');
     let action;
     if (c.placeholder) action = '<span class="muted small">Placeholder — not available yet</span>';
-    else if (c.managed_in) action = `<a class="button small" href="${esc(c.managed_in)}">Connect on Integrations page</a>`;
+    else if (c.managed_in) action = `<a class="button small" href="${esc(c.managed_in)}">${esc(c.managed_label || 'Connect on Integrations page')}</a>`;
     else if (c.installed) action = '<span class="muted">Installed — manage it under Installed</span>';
     else action = `<button class="button primary small" data-pl-install="${esc(c.id)}" ${missing.length ? 'disabled' : ''}>Install</button>`;
     return `<article class="card pl-card${c.placeholder ? ' pl-placeholder' : ''}" data-catalog="${esc(c.id)}" style="--brand:${brand(c)}">

@@ -14,14 +14,18 @@
   const catLabel = c => (CATS.find(([k]) => k === c) || [c, c])[1];
   const call = (path, method = 'GET', body) => api(`/api/v1/knowledge${path}`, body === undefined ? { method } : { method, body: JSON.stringify(body) });
 
-  async function load() { state.layer = await call('/layer'); return state.layer; }
+  async function load() {
+    const [layer, sources] = await Promise.all([call('/layer'), api('/api/v1/data-sources')]);
+    state.layer = { ...layer, databases: sources.filter(s => s.kind === 'postgresql' || s.kind === 'mysql') };
+    return state.layer;
+  }
 
   async function refresh(reload = true) {
     const root = byId('kgRoot');
     if (!root) return;
     try { if (reload || !state.layer) await load(); } catch (error) { root.innerHTML = `<p class="empty-note">Could not load the knowledge layer: ${esc(error.message)}</p>`; return; }
     const L = state.layer;
-    const counts = { ...L.counts, all: L.items.length, databases: L.placeholders.reduce((n, g) => n + g.items.length, 0) };
+    const counts = { ...L.counts, all: L.items.length, databases: L.databases.length };
     root.innerHTML = `
       <div class="kl-bar">
         <div class="seg"><button type="button" data-view="catalog" class="${state.view === 'catalog' ? 'active' : ''}">Catalog</button><button type="button" data-view="ontology" class="${state.view === 'ontology' ? 'active' : ''}">Ontology</button></div>
@@ -75,8 +79,14 @@
     const list = byId('klList');
     if (!list) return;
     if (state.cat === 'databases') {
-      list.innerHTML = state.layer.placeholders.map(g => `<h5 class="kg-h5">${esc(g.group)}</h5>${g.items.filter(n => !state.q || n.toLowerCase().includes(state.q.toLowerCase())).map(n => `<div class="kl-item ph"><span class="kg-ico">⛁</span><span><b>${esc(n)}</b><small>placeholder · same connector interface (discover · metadata · profile · query · retrieve)</small></span></div>`).join('')}`).join('');
-      byId('klDetail').innerHTML = `<div class="kl-empty"><b>Databases, data lakes and cloud file stores</b><p class="small muted">These are placeholders for now. Local files are live today; each of these will plug into the same connector interface, so they appear in this catalog, the ontology and Chat answers without changes elsewhere.</p></div>`;
+      list.innerHTML = state.layer.databases.map(databaseHtml).join('') + state.layer.placeholders.map(g => `<h5 class="kg-h5">${esc(g.group)}</h5>${g.items.filter(n => !state.q || n.toLowerCase().includes(state.q.toLowerCase())).map(n => `<div class="kl-item ph"><span class="kg-ico">⛁</span><span><b>${esc(n)}</b><small>not available yet</small></span></div>`).join('')}`).join('');
+      byId('klDetail').innerHTML = `<form id="klDb" class="kl-add"><b style="flex:1 0 100%">Connect a database</b>
+        <input id="klDbName" placeholder="Name, e.g. Shop orders" required minlength="2" autocomplete="off">
+        <select id="klDbKind"><option value="postgresql">PostgreSQL</option><option value="mysql">MySQL</option></select>
+        <input id="klDbUrl" type="password" placeholder="postgresql://user:password@host:5432/database" required minlength="10" autocomplete="off" style="flex:1 1 280px">
+        <button class="button primary">Connect</button><span id="klDbMsg" class="small" style="flex:1 0 100%"></span></form>
+        <p class="small muted">Then ask about it in <a href="#/home">Chat</a> or build a board on it. Only reading is possible, whatever the user account may do; the address is stored encrypted. Best: use an account that may only read.</p>`;
+      bindDatabases();
       return;
     }
     const items = state.layer.items.filter(i => (state.cat === 'all' || i.category === state.cat) && matches(i));
@@ -87,6 +97,27 @@
         ${(i.meta?.tags || []).length ? `<small>${i.meta.tags.map(t => `<span class="viz-chip">${esc(t)}</span>`).join('')}</small>` : ''}</span></button>`).join('')
       : `<p class="empty-note">${state.q ? 'Nothing matches your search.' : 'No files in this category yet — add a folder.'}</p>`;
     list.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { state.selected = b.dataset.id; list.querySelectorAll('.kl-item').forEach(x => x.classList.toggle('active', x === b)); renderDetail(); });
+  }
+
+  function databaseHtml(s) {
+    const tables = s.schema?.tables || [], on = s.status === 'active';
+    return `<div class="kl-folder kl-db"><span class="kg-ico">⛁</span><div><b>${esc(s.name)}</b><small>${s.kind === 'mysql' ? 'MySQL' : 'PostgreSQL'} · ${tables.length} tables · read ${ago(s.last_checked_at)}</small><small title="${esc(tables.map(t => t.name).join(', '))}">${esc(tables.slice(0, 8).map(t => t.name).join(', '))}</small></div>
+      <span class="status-chip s-${esc(s.status)}">${esc(s.status)}</span><nav><button class="small-button" data-db="${on ? 'discover' : 'resume'}" data-id="${esc(s.id)}">${on ? '↻ Read tables again' : 'Resume'}</button>${on ? `<button class="small-button" data-db="stop" data-id="${esc(s.id)}">Stop</button>` : ''}<button class="small-button danger" data-db="remove" data-id="${esc(s.id)}" data-name="${esc(s.name)}">Remove</button></nav></div>`;
+  }
+  function bindDatabases() {
+    byId('klList').querySelectorAll('[data-db]').forEach(b => b.onclick = async () => {
+      const gone = b.dataset.db === 'remove';
+      if (gone && !confirm(`Disconnect "${b.dataset.name}"? The database itself is not touched; boards built on it stop.`)) return;
+      b.disabled = true;
+      try { await api(`/api/v1/data-sources/${b.dataset.id}${gone ? '' : `/${b.dataset.db}`}`, { method: gone ? 'DELETE' : 'POST' }); } catch (e) { alert(e.message); }
+      refresh();
+    });
+    byId('klDbKind').onchange = () => { byId('klDbUrl').placeholder = byId('klDbKind').value === 'mysql' ? 'mysql://user:password@host:3306/database' : 'postgresql://user:password@host:5432/database'; };
+    byId('klDb').onsubmit = async e => {
+      e.preventDefault(); const msg = byId('klDbMsg'); msg.className = 'small'; msg.textContent = 'Connecting and reading the tables…';
+      try { await api('/api/v1/data-sources', { method: 'POST', body: JSON.stringify({ name: byId('klDbName').value.trim(), kind: byId('klDbKind').value, connection_url: byId('klDbUrl').value.trim() }) }); refresh(); }
+      catch (error) { msg.textContent = error.message; msg.className = 'small widget-error'; }
+    };
   }
 
   async function renderDetail() {

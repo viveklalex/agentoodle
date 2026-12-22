@@ -34,7 +34,10 @@ def test_custom_tool_validation_and_schema_inference():
     assert risk_notes("def run(x):\n    return x * 2\n") == []
 
 
-def test_agent_tool_proposal_needs_human_approval_then_grants_creator():
+def test_agent_tool_proposal_needs_human_approval_then_grants_creator(monkeypatch):
+    from agentoodle.tools import custom
+
+    monkeypatch.setattr(custom, "execute", lambda code, args, timeout_seconds=60: {"ok": args == {"text": "two words"}})
     from agentoodle.approvals.manager import approval_manager
     from agentoodle.tools.gateway import tool_gateway
 
@@ -45,7 +48,7 @@ def test_agent_tool_proposal_needs_human_approval_then_grants_creator():
         db.commit()
         result = run(tool_gateway.execute(db, agent, "tool_create", {
             "name": "reverse_words", "description": "Reverses the order of words in a sentence",
-            "code": "def reverse_words(text):\n    return ' '.join(text.split()[::-1])\n"}, task_id=task.id))
+            "code": "def reverse_words(text):\n    return ' '.join(text.split()[::-1])\n", "example": {"text": "two words"}}, task_id=task.id))
         assert result["ok"] and result["status"] == "pending_review"
         tool = db.scalar(select(CustomTool).where(CustomTool.name == "reverse_words"))
         assert tool.status == "pending_review" and "run = reverse_words" in tool.code
@@ -77,7 +80,7 @@ def test_rejected_tool_proposal_stays_unusable():
         db.add(task)
         db.commit()
         run(tool_gateway.execute(db, agent, "tool_create", {"name": "danger_tool", "description": "Deletes temporary files",
-                                                            "code": "import shutil\ndef run(path):\n    shutil.rmtree(path)\n"}, task_id=task.id))
+                                                            "code": "import shutil\ndef run(path):\n    shutil.rmtree(path)\n", "example": {"path": "tmp/x"}}, task_id=task.id))
         request = db.scalar(select(ApprovalRequest).where(ApprovalRequest.request_type == "tool_creation"))
         assert "deletes files" in request.scope_json["risk_notes"]
         approval_manager.decide(db, request.id, approve=False, actor="reviewer")

@@ -50,6 +50,11 @@ Reply with JSON only:
 Action params: query_osquery {"sql": "SELECT ... FROM processes ..."}; notify_owner {"title": "...", "message": "..."};
 ask_agent / agent_message {"message": "..."}; create_report {"title": "...", "content": "..."}; change_priority {"priority": 1-10}."""
 
+SAME_WORK = """Two jobs of one person are compared. Attached data may be the same in both: look at what is asked to be done with it.
+JSON: {"job_1_result": what the person holds in the end, "job_2_result": the same for job 2,
+"different": true when anything in the results differs (another chart, question, subject, format, period, place or action), false only when
+the finished result of one job is exactly what the other asked for}"""
+
 ANSWERS = """You asked the owner a question. Offer the 2-4 short answers the owner is most likely to give, as buttons.
 Fit them to the question: a yes/no question gets yes/no style answers; a "which one" question gets the real choices;
 a "how much / when" question gets sensible values. Always include one answer that declines or leaves it.
@@ -125,6 +130,15 @@ class Brain:
             logger.debug("no owner context: %s", exc)
         return "\n".join(parts)
 
+    async def same_work(self, db: Session, ids: list[str]) -> bool:
+        """Shared words only make two jobs worth comparing (questions about one attached file share nearly all of them).
+        They are the same work when one result would serve both; without a clear answer they are not."""
+        jobs = [db.get(Task, uuid.UUID(str(i))) for i in ids]
+        if len(jobs) < 2 or any(j is None for j in jobs):
+            return False
+        got = await self.llm_json(SAME_WORK, "\n\n".join(f"JOB {n}:\n{(j.prompt or '')[:1500]}" for n, j in enumerate(jobs, 1)), max_tokens=220)
+        return bool(got) and got.get("different") is False
+
     # ------------------------------------------------------------------ think + act on one finding
     async def handle(self, db: Session, f: detectors.Finding) -> None:
         books = playbooks.load()
@@ -133,6 +147,10 @@ class Brain:
         allowed = [a for a in book.get("allowed_actions", []) if a in CATALOGUE]
         emit(db, source="overseer", kind=f"finding.{f.detector}", stream="thinking", actor="Overseer", severity=f.severity,
              message=f"Noticed: {f.summary[:300]}", subject_type=f.subject_type, subject_id=f.subject_id, correlation_id=corr)
+        if f.detector == "duplicate_work" and not await self.same_work(db, [f.data.get("keep"), *(f.data.get("duplicates") or [])]):
+            emit(db, source="overseer", kind="action.none", stream="action", actor="Overseer",
+                 message="These jobs share words but ask for different results. Both go on.", correlation_id=corr)
+            return
         plan: dict[str, Any] | None = None
         if book.get("think", True):
             emit(db, source="overseer", kind="thinking", stream="thinking", actor="Overseer",

@@ -578,6 +578,9 @@ Rules:
 - Build a valid DAG with depends_on. Independent research agents may run in parallel. A parent coordinator should depend on its children when it must synthesize their results.
 - Do not create a separate agent for trivial tasks. Use as many agents as the work truly needs (often 1-4); for many
   similar items use one agent with "map" instead of listing them. The platform sizes concurrency to the machine.
+- Plan only with names the request gives. When the companies, people, products, places or files still have to be found out
+  (competitors, best options, latest releases), never fill them in from memory, which may be wrong or old: one agent finds the
+  list from sources, then one agent with "map" over that list works on each item.
 - Patterns you can combine (only when the job needs them):
   sequential = depends_on chain; parallel = no edges; fan-out = several agents depend on one; fan-in = one agent
   depends on several; hierarchical = parent_key (manager -> sub-agents);
@@ -594,7 +597,7 @@ Rules:
 - For computer/desktop interaction (screenshots, opening apps or a named browser, clicking, typing, shortcuts, windows) use the CUA Driver tools (mcp__cua__*: get_desktop_state for a screenshot, list_windows, list_apps, launch_app, bring_to_front, get_window_state, click, type_text, press_key, hotkey, scroll). Only if no mcp__cua__ tools exist, use mcp__computer__* if present. A screenshot result includes a workspace file path; to deliver it to Telegram use int__<namespace>__send_file with that path.
 - For files and folders on the user's computer (a path such as C:/Users/me/Downloads/x or ~/Documents, or "my Downloads folder") use the single tool mcp__computer_files__files with an action: info, list, read, search (and write, append, mkdir, copy, move, delete, open only when asked to change something). Read every relevant file before answering. Never use web search for a local path.
 - To run shell commands, scripts, package installs, git or builds use the Terminal Execution tools (mcp__terminal__run_command; start_process/read_process_output/stop_process for servers and long-running programs).
-- To analyse files or data (CSV, Excel, JSON, statistics, aggregations) request the Python MCP tools (mcp__python__analyze_table, mcp__python__run_python) when they are in the catalog.
+- To calculate from table files (CSV, Excel, JSON, uploads: sums, averages, groups, comparisons) or from this platform's own activity request workspace_query: read-only SQL that never waits for a permission. Request the Python MCP tools (mcp__python__analyze_table, mcp__python__run_python) only for what SQL cannot do; running Python asks the person first.
 - Every agent automatically has work_memory_search, work_memory_record (shared work-memory graph), tool_create (propose new code tools for human review), request_tool (ask for a missing tool mid-run, the person approves) and skill_search/skill_run (compiled workflows that solved this kind of task before); never list them in requested_tools. Request world_recall when the job needs what is already known about the person's projects, files or past work.
 - Tools named int__<namespace>__<action> read or act on a connected app's stored data (for example Telegram messages in telegram_001); use them whenever the user refers to that app, not the browser.
 - Use `task` or `ephemeral` for one-off helpers, `persistent` for reusable specialists, and `scheduled` for agents tied to recurring workflows.

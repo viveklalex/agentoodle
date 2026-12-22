@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from agentoodle.config import get_settings
-from agentoodle.models import Agent, AppLineage, AppVersion, DataSource, GeneratedApp
+from agentoodle.models import Agent, AppLineage, DataSource, GeneratedApp
 from agentoodle.permissions import permission_engine
 import agentoodle.integrations.mcp_bridge as mcp_bridge_module
 from agentoodle.integrations.mcp_bridge import mcp_bridge
@@ -148,6 +148,7 @@ class ToolGateway:
         self.workspace.mkdir(parents=True, exist_ok=True)
         self._handlers: dict[str, ToolHandler] = {
             "time_now": self._time_now,
+            "workspace_query": self._workspace_query,
             "workspace_list": self._workspace_list,
             "workspace_read": self._workspace_read,
             "workspace_write": self._workspace_write,
@@ -204,13 +205,14 @@ class ToolGateway:
             "tool_create": {
                 "type": "function", "function": {
                     "name": "tool_create",
-                    "description": "Propose a NEW reusable tool when no existing tool can do the job. Write Python code that defines run(**arguments) and returns JSON-serialisable data. A human reviews the code; after approval it becomes the tool custom__<name> for you and future jobs. Nothing runs before approval.",
+                    "description": "Propose a NEW reusable tool when no existing tool can do the job. Write Python code that defines run(**arguments) and returns JSON-serialisable data. A human reviews the code; after approval it is tried once with your example in the sandbox and, when that works, becomes the tool custom__<name> for you and future jobs. Nothing runs before approval.",
                     "parameters": {"type": "object", "properties": {
                         "name": {"type": "string", "description": "lowercase_with_underscores, e.g. word_count"},
                         "description": {"type": "string", "description": "what the tool does and returns"},
                         "parameters": {"type": "object", "description": 'JSON schema of the arguments, e.g. {"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}'},
-                        "code": {"type": "string", "description": "Python source defining def run(**arguments): ..."}},
-                        "required": ["name", "description", "code"]},
+                        "code": {"type": "string", "description": "Python source defining def run(**arguments): ..."},
+                        "example": {"type": "object", "description": "arguments for one trial run, e.g. {\"text\": \"two words\"}"}},
+                        "required": ["name", "description", "code", "example"]},
                 },
             },
             "work_memory_record": {
@@ -339,6 +341,14 @@ class ToolGateway:
                 "name": "job_search", "description": "Search current job openings on free job boards (Remotive, Arbeitnow, then the web). Returns title, company, location, url, posted_at and a short description for each job.",
                 "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "role, e.g. data engineer"},
                                "location": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}}},
+            "workspace_query": {"type": "function", "function": {
+                "name": "workspace_query",
+                "description": "Calculate with SQL (DuckDB, SELECT only) over table files: CSV, TSV, Excel, JSON, Parquet, uploads included. Sums, averages, shares, groups, joins between files, dates, rankings. "
+                               "Read-only, so it never needs a permission: prefer it to Python for questions about tables. Call it without sql first to get the table names and columns.",
+                "parameters": {"type": "object", "properties": {
+                    "paths": {"type": "array", "items": {"type": "string"}, "description": "workspace files, e.g. uploads/2026-01-05/sales.csv"},
+                    "activity": {"type": "boolean", "description": "true to also query this platform's own jobs, agent runs, tool calls, model calls, approvals and schedules"},
+                    "sql": {"type": "string", "description": "one SELECT; leave out to see the tables"}}}}},
             "knowledge_query": {"type": "function", "function": {
                 "name": "knowledge_query",
                 "description": "Answer a data or document question from local files (CSV, Excel, JSON, Parquet, text, Markdown, Word) using the ontology-guided query engine. Returns the answer, the SQL it ran, result rows and evidence (tables, files, passages).",
@@ -864,6 +874,10 @@ class ToolGateway:
                 code = code + f"\n\nrun = {match.group(1)}\n"
         parameters = normalize_parameters(args.get("parameters"), code)
         problems = validate(name, description, parameters, code)
+        example = args.get("example") if isinstance(args.get("example"), dict) else {}
+        missing = [p for p in parameters.get("required") or [] if p not in example]
+        if missing:
+            problems.append(f"example must give a value for {', '.join(missing)}: the tool is tried with it before it goes live")
         if problems:
             return {"ok": False, "error": "Tool proposal rejected before review: " + "; ".join(problems)}
         with SessionLocal() as db:
@@ -888,8 +902,9 @@ class ToolGateway:
                 db.add(ApprovalRequest(
                     task_id=task.id, agent_id=agent.id, request_type="tool_creation", resource_name=PREFIX + name,
                     permission="create", requested_by=agent.name,
-                    description=f"{agent.name} wants to add a new tool '{PREFIX + name}': {description}",
-                    scope_json={"custom_tool_id": str(tool.id), "code": code, "parameters": parameters,
+                    description=f"{agent.name} wants to add a new tool '{PREFIX + name}': {description}. When you approve, it is tried once "
+                                f"with {json.dumps(example, ensure_ascii=False, default=str)[:300]} and stays off if that fails.",
+                    scope_json={"custom_tool_id": str(tool.id), "code": code, "parameters": parameters, "example": example,
                                 "risk_notes": notes, "version": tool.version},
                 ))
             record_audit(db, "custom_tool.proposed", "custom_tool", str(tool.id),
@@ -1167,6 +1182,40 @@ class ToolGateway:
         items = [{"name": p.name, "type": "directory" if p.is_dir() else "file"} for p in sorted(directory.iterdir())]
         return {"ok": True, "items": items[:200]}
 
+    async def _workspace_query(self, args: dict[str, Any]) -> dict[str, Any]:
+        import asyncio as _asyncio
+
+        from agentoodle.chatcaps import tables
+        from agentoodle.knowledge.connectors import TABLE_EXT
+
+        raw = args.get("paths") or []
+        files = [self._safe_path(str(p)) for p in ([raw] if isinstance(raw, str) else raw)][:8]
+        for f in files:
+            if not f.is_file():
+                raise ValueError(f"File not found: {f.name}")
+            if f.suffix.lower() not in TABLE_EXT:
+                raise ValueError(f"{f.name} is not a table file ({', '.join(TABLE_EXT)})")
+        if not files and not args.get("activity"):
+            raise ValueError("Give paths (table files), or activity: true for the platform's own data")
+
+        def work() -> dict[str, Any]:
+            with tables.opened() as t:
+                for f in files:
+                    t.add_file(f, f.name)
+                if args.get("activity"):
+                    with SessionLocal() as db:
+                        tables.load_platform(t, db)
+                sql = str(args.get("sql") or "").strip()
+                if not sql:
+                    return {"ok": True, "tables": t.schema()}
+                try:
+                    out = t.query(sql, limit=200)
+                except Exception as exc:  # noqa: BLE001 - the database's own words let the agent repair the query
+                    return {"ok": False, "error": str(exc)[:600], "tables": t.schema()}
+                return {"ok": True, "columns": out["columns"], "rows": out["rows"], "row_count": out["row_count"]}
+
+        return await _asyncio.to_thread(work)
+
     async def _workspace_read(self, args: dict[str, Any]) -> dict[str, Any]:
         try:
             _map_computer_path(str(args.get("path", "")))
@@ -1255,8 +1304,7 @@ class ToolGateway:
 
     async def _ai_board_update(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID
-        from sqlalchemy import select
-        from agentoodle.apps.generator import app_generator
+        from agentoodle.chatcaps.boards import change_board
         app_id = UUID(str(args.get("app_id", "")))
         prompt = str(args.get("prompt", "")).strip()
         if not prompt:
@@ -1265,19 +1313,7 @@ class ToolGateway:
             app = db.get(GeneratedApp, app_id)
             if not app:
                 raise ValueError("AI Board not found")
-            source_ids = [UUID(value) for value in (app.source_ids or [])]
-            sources = list(db.scalars(select(DataSource).where(DataSource.id.in_(source_ids), DataSource.status == "active"))) if source_ids else []
-            new_spec = await app_generator.update(prompt, app, sources)
-            new_spec["storage"] = (app.app_spec or {}).get("storage", {})
-            db.add(AppVersion(app_id=app.id, version=app.spec_version, prompt=app.prompt, app_spec=app.app_spec))
-            app.spec_version += 1
-            app.app_spec = new_spec
-            app.name = new_spec["title"]
-            app.description = new_spec["description"]
-            app.prompt = prompt
-            app.refresh_seconds = new_spec["refresh_seconds"]
-            app.status = "active"
-            db.commit()
+            await change_board(db, app, prompt)
             return {"ok": True, "app_id": str(app.id), "name": app.name, "spec_version": app.spec_version}
 
     async def _workspace_datasets_list(self, args: dict[str, Any]) -> dict[str, Any]:

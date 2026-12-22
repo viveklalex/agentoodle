@@ -110,11 +110,15 @@ def test_request_tool_offers_the_closest_tools_and_grants_only_after_approval(mo
         task = Task(prompt="read a pdf", agent_ids=[str(agent.id)], status="running")
         db.add(task)
         db.commit()
-        tool = next(i["name"] for i in tool_gateway.catalog() if i["name"] not in set(agent.allowed_tools or []))
+        tool = next(i["name"] for i in tool_gateway.catalog() if i["name"] not in {*(agent.allowed_tools or []), "web", "web_fetch", "web_search", "web_crawl"})
         asked: list[str] = []
         found, granted = asyncio.run(tool_requests.handle(db, task, agent, {"need": "search the web"}, hitl_cfg=None,
                                                           check_cancel=lambda: None, asked=asked))
         assert found["matches"] and not granted
+        agent.allowed_tools = ["web"]                         # can fetch pages already: told how, nobody is asked, nothing is added
+        told, granted = asyncio.run(tool_requests.handle(db, task, agent, {"tool": "web_fetch", "reason": "read a page"}, hitl_cfg=None,
+                                                         check_cancel=lambda: None, asked=asked))
+        assert "action='fetch'" in told["note"] and not granted and agent.allowed_tools == ["web"] and not asked
 
         async def approved(**kwargs):
             return hitl.Decision(status="approved", reason=None, modified=None, request_id=None, on_timeout="reject")

@@ -18,6 +18,9 @@ from sqlalchemy.orm.attributes import flag_modified
 from agentoodle.models import Agent, AgentPermission, Task
 
 MAX_REQUESTS_PER_RUN = 3
+# A tool that is one action of a wider tool: whoever holds the wider one can already do it, so there is nothing to ask a person.
+PART_OF = {"web_search": ("web", "action='search' and query"), "web_fetch": ("web", "action='fetch' and url"),
+           "web_crawl": ("web", "action='crawl' and url")}
 
 
 async def handle(db: Session, task: Task, agent: Agent, arguments: dict[str, Any], *, hitl_cfg,
@@ -42,6 +45,9 @@ async def handle(db: Session, task: Task, agent: Agent, arguments: dict[str, Any
         return {"ok": True, "matches": matches, "note": note}, False
     if tool in have:
         return {"ok": True, "granted": True, "note": f"You already have {tool}: call it."}, False
+    whole, how = PART_OF.get(tool, ("", ""))
+    if whole in have:
+        return {"ok": True, "granted": True, "note": f"You can already do this: call {whole} with {how}."}, False
     if tool in asked:
         return {"ok": False, "error": f"{tool} was already requested in this run and not approved. Do not ask again; "
                                       "continue without it or say what is blocked."}, False

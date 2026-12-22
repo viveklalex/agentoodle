@@ -52,7 +52,8 @@ Answer "revise" when any of these is true:
 
 Answer "pass" when the answer is supported by the evidence and fulfils the goal — OR when the goal truly cannot be done
 (missing information, permission declined, account not connected, the file really does not exist) and the answer says so
-honestly and says what is needed. Do not ask for perfection in wording; judge correctness and completeness.
+honestly and says what is needed — OR when what the goal wants is already the case (the thing to delete is not there, the
+setting already has that value), a tool result shows it and the answer says so: then nothing has to be done. Do not ask for perfection in wording; judge correctness and completeness.
 Also "pass" when the goal is answerable from general knowledge (explanations, commonly known benefits/ideas, advice,
 summaries) and the answer presents no invented specifics (statistics, sources, quotes, dates) as if retrieved: a failed
 or unhelpful tool call does not make correct general knowledge wrong.

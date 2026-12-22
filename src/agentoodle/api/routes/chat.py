@@ -13,11 +13,11 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.apps.generator import app_generator
+from agentoodle.chatcaps.boards import change_board
 from agentoodle.apps.service import app_creation_service
 from agentoodle.db import get_db
 from agentoodle.llm.ollama import OllamaClient
-from agentoodle.models import Agent, DataSource, GeneratedApp, AppLineage, AppVersion, ApprovalRequest, ChatAttachment, ChatMessage, ChatSession
+from agentoodle.models import Agent, DataSource, GeneratedApp, AppLineage, ApprovalRequest, ChatAttachment, ChatMessage, ChatSession
 from agentoodle.planning.service import plan_submission_service
 from agentoodle.schemas import ChatRequest, ChatSessionUpdate
 from agentoodle.security import require_api_key
@@ -27,7 +27,7 @@ from agentoodle.services.execution_events import add_execution_event
 _PROFILE_TASKS: set[asyncio.Task] = set()   # background profile learning (kept referenced until done)
 from agentoodle.api.routes.apps import _serialize as serialize_app
 from agentoodle.llm import registry
-from agentoodle.llm.decider import decide_intent
+from agentoodle.llm.decider import configured_decision_model, decide_intent
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Agentoodle Chat"], dependencies=[Depends(require_api_key)])
 
@@ -133,7 +133,7 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
     Plain questions are answered directly; tasks become jobs (agent workflows) or AI Boards.
     Every turn is stored so conversations can be reopened like chat threads.
     """
-    prompt = payload.prompt.strip()
+    prompt = said = payload.prompt.strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="Enter a request.")
     from agentoodle.llm import progress
@@ -162,6 +162,12 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
         payload.prompt = prompt
 
     question = prompt  # the user's own words; data matching and analysis use only these
+    understood = None
+    if not payload.context and not payload.source_ids:       # stated at the same time as the checks below, so it adds no waiting
+        from agentoodle import chatcaps
+
+        understood = asyncio.create_task(chatcaps.understand(db, said, history, session_id, attachments,
+                                                             model=configured_decision_model(db), board_id=str(payload.app_id or "")))
     if payload.context:
         prompt = f"{prompt}\n\nContext (from the platform, not typed by the user):\n{payload.context}"
         payload.prompt = prompt
@@ -200,6 +206,15 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)):
                 result = {"kind": "answer", "message": fact,
                           "decision": {"intent": "answer", "confidence": 1.0, "model": "facts", "source": "facts",
                                        "reason": "Answered from the clock, this chat, or the plugin catalog (no guessing)."}}
+        if result is None and understood is not None:
+            progress.phase("Understanding what you want")
+            request = await understood
+            request.full_text = prompt
+            result = await chatcaps.run(db, request)
+            if result:
+                add_execution_event(db, "decision.capability", f"Chat capability: {result['capability']['name']}",
+                                    details={**result["capability"], "prompt": said[:300], "session_id": str(session_id)})
+                db.commit()
         if result is None and not payload.app_id:
             from agentoodle.knowledge import analysis as kg_analysis
             from agentoodle.api.routes.knowledge import _prepare_in_thread
@@ -433,21 +448,7 @@ async def _run_request(payload: ChatRequest, db: Session, board_override: bool |
         if app.status == "deleted":
             raise HTTPException(status_code=409, detail="This AI Board has been deleted")
         try:
-            source_rows = list(db.scalars(select(DataSource).where(DataSource.id.in_([UUID(x) for x in (app.source_ids or [])]), DataSource.status == "active"))) if app.source_ids else []
-            new_spec = await app_generator.update(prompt, app, source_rows)
-            new_spec["storage"] = (app.app_spec or {}).get("storage", {})
-            db.add(AppVersion(app_id=app.id, version=app.spec_version, prompt=app.prompt, app_spec=app.app_spec))
-            app.spec_version += 1
-            app.app_spec = new_spec
-            app.name = new_spec["title"]
-            app.description = new_spec["description"]
-            app.prompt = prompt
-            app.refresh_seconds = new_spec["refresh_seconds"]
-            app.status = "active"
-            record_audit(db, "app.updated_from_chat", "generated_app", str(app.id), {"version": app.spec_version})
-            db.commit()
-            db.refresh(app)
-            return {"kind": "app_updated", "message": f"Updated {app.name}.", "app": serialize_app(app)}
+            return await change_board(db, app, prompt)
         except Exception as exc:
             db.rollback()
             raise HTTPException(status_code=422, detail=f"Could not update AI Board: {str(exc)[:700]}") from exc

@@ -246,6 +246,12 @@
     }
     const viz = window.AgentoodleViz;
     if (viz && payload.kind === 'analysis' && payload.analysis) html += viz.analysisCard(payload.analysis);
+    if (payload.image) html += `<figure class="chat-picture"><img src="${esc(payload.image.url)}" alt="${esc(payload.image.name)}"><figcaption>${esc(payload.image.by)}
+      <a class="small-button" href="${esc(payload.image.url)}" download="${esc(payload.image.name)}">⬇ Download</a><span>${esc(payload.image.path)}</span></figcaption></figure>`;
+    if (payload.agent) html += `<details class="decision-badge"><summary>🤖 ${esc(payload.agent.name)} · ${esc(payload.agent.role)}${payload.agent.tools?.length ? ` · ${payload.agent.tools.length} tools` : ''}</summary>
+      <p>${esc(payload.agent.instructions)}</p>${payload.agent.tools?.length ? `<small>${esc(payload.agent.tools.join(', '))}</small>` : ''}</details>`;
+    if (payload.confirm && message === state.messages[state.messages.length - 1]) html += `<div class="chat-card-actions"><button class="small-button ${/^delete/.test(payload.confirm.action) ? 'danger' : ''}" data-chat-reply="Yes, ${esc(payload.confirm.yes.toLowerCase())}">${esc(payload.confirm.yes)}</button>
+      <button class="small-button" data-chat-reply="No, ${esc(payload.confirm.no.toLowerCase())}">${esc(payload.confirm.no)}</button></div>`;
     if (viz && payload.kind === 'dashboard' && payload.dashboard) html += viz.dashboard(payload.dashboard);
     if (payload.planning_error) html += `<div class="chat-error">Workflow planning needs attention: ${esc(payload.planning_error)}</div>`;
     jobIdsOf(message).forEach(id => { html += `<div class="chat-card job-card" data-job-card="${esc(id)}">${jobCardHtml(id)}</div>`; });
@@ -317,6 +323,10 @@
       setBoardTarget(button.dataset.modifyBoard);
       byId('chatInput').placeholder = `Describe a change to ${button.dataset.boardName}…`;
       byId('chatInput').focus();
+    }));
+    thread.querySelectorAll('[data-chat-reply]').forEach(button => button.addEventListener('click', () => {
+      byId('chatInput').value = button.dataset.chatReply;
+      send();
     }));
     bindJobActions(thread);
     window.AgentoodleViz?.bind(thread, id => {

@@ -140,13 +140,17 @@ INTEGRATIONS: list[dict[str, Any]] = [
      "implementation": "Agentoodle adapter (built-in)", "official_api": "Telegram Bot API", "requires": [],
      "description": "Bot messages are synced into memory, searchable by agents, and replies can be sent.",
      "managed_in": "#/integrations", "config": {}},
+    {"id": "databases", "name": "databases", "title": "PostgreSQL / MySQL", "category": "Databases & APIs", "publisher": "Agentoodle",
+     "implementation": "Agentoodle connector (built-in)", "requires": [],
+     "description": "Ask questions about your own database in Chat and build boards on it. Read-only: nothing in it can be changed.",
+     "managed_in": "#/knowledge", "managed_label": "Connect under Knowledge → Databases", "config": {}},
 ]
 
 # Placeholders only – shown in the catalog, not installable yet.
 PLACEHOLDERS: list[dict[str, Any]] = [
     {"id": f"ph-{slug}", "title": title, "category": cat, "implementation": "Planned", "placeholder": True, "description": desc}
     for slug, title, cat, desc in [
-        ("postgres", "PostgreSQL / MySQL / SQL Server", "Databases & APIs", "Query operational databases read-only."),
+        ("sqlserver", "SQL Server / Oracle / MongoDB", "Databases & APIs", "Query operational databases read-only."),
         ("snowflake", "Snowflake / BigQuery / Redshift", "Data lakes & warehouses", "Warehouse tables in the Knowledge Layer."),
         ("databricks", "Databricks / Delta Lake", "Data lakes & warehouses", "Lakehouse tables and notebooks."),
         ("s3", "Amazon S3 / Azure Blob / GCS", "File stores & cloud", "Index buckets into the Knowledge Layer."),
