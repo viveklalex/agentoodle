@@ -30,7 +30,7 @@ LINKS_SHOWN = 90           # links of a list the model chooses from
 MORE_PAGES = 4             # further pages of a list that goes on delivering
 SCROLLED = 4               # lists scrolled in the browser
 AT_ONCE = 8
-TEXT = 1400                # characters of the description of each thing
+TEXT = 4000                # characters of the description of each thing: with 1400 an offer was only the introduction of its firm
 MOST = 60                  # single things in one answer
 KEPT_FOR = 3600.0          # seconds in which the same job gets what it has collected already instead of a new search
 ROUNDS = 2                 # searches for the same wish in one job
@@ -347,7 +347,7 @@ def in_short(result: Any, room: int) -> Any:
     if not isinstance(result, dict) or "about_items" not in result or size(result) <= room:
         return result
     note = " Texts and facts are shortened here so that all items fit; who works on after you gets more of them."
-    for text, fact in ((900, 300), (600, 200), (400, 120), (250, 80), (120, 50), (0, 40)):
+    for text, fact in ((2500, 300), (1400, 300), (900, 300), (600, 200), (400, 120), (250, 80), (120, 50), (0, 40)):
         items = [{**t, "facts": {k: v[:fact] if isinstance(v, str) else v for k, v in (t.get("facts") or {}).items() if v != t.get("title")}, "text": str(t.get("text") or "")[:text]}
                  for t in result["items"]]
         short = {**result, "items": items, "about_items": result["about_items"] + note}

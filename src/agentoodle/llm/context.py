@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 CHARS_PER_TOKEN = 3.2
@@ -62,7 +63,7 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
             continue
         c = str(m.get("content") or "")
         if len(c) > 600:
-            m["content"] = c[:400] + f"\n… [{len(c) - 400} characters shortened to fit the context]"
+            m["content"] = c[:400] + f"\n… [{len(c) - 400} characters shortened to fit the context{_whole(m, c)}]"
     # 2) drop the oldest unpinned middle turns (keeping tool-call/tool-result pairs together is the server's job;
     #    we drop whole assistant+tool groups by never leaving a tool message whose call was removed)
     dropped, digest = 0, []
@@ -97,7 +98,7 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
             break
         c = str(out[i].get("content") or "")
         if len(c) > 1200:
-            out[i]["content"] = shorten_middle(c, max(1000, len(c) - over - 200))
+            out[i]["content"] = shorten_middle(c, max(1000, len(c) - over - 400), _whole(out[i], c))
     # 4) last resort: shorten the pinned instruction's MIDDLE. Its start (what it is) and its end (often the actual
     #    request, after long reference material) both stay: cutting the end made a planner plan its own example.
     if sum(_size(x) for x in out) > budget and first_user is not None:
@@ -108,17 +109,27 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
     return out
 
 
-def shorten_middle(text: str, keep: int) -> str:
+def _whole(message: dict[str, Any], text: str) -> str:
+    """An old tool result makes room, but it is not gone: the agent can look into it again."""
+    from agentoodle.orchestration import shelf
+
+    if message.get("role") != "tool" or len(text) < 3000:
+        return ""
+    seen = re.search(r"ref \"(r[0-9a-f]{10})\"", text)                      # a part of a long result: the way to the whole of that
+    ref = seen.group(1) if seen else shelf.keep(text)
+    return f". {shelf.how(ref)}" if ref else ""
+
+
+def shorten_middle(text: str, keep: int, more: str = "") -> str:
     """Keep the first and last parts of `text` (about `keep` characters in all) and mark what was removed."""
     if len(text) <= keep:
         return text
     head = keep * 2 // 5
     tail = keep - head
-    return text[:head] + f"\n… [{len(text) - keep} characters shortened to fit the context] …\n" + text[-tail:]
+    return text[:head] + f"\n… [{len(text) - keep} characters shortened to fit the context{more}] …\n" + text[-tail:]
 
 
 def _words(text: str) -> set[str]:
-    import re
     return {w for w in re.findall(r"[a-z0-9]{3,}", (text or "").lower())}
 
 

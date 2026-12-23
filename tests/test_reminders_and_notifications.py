@@ -127,3 +127,26 @@ def test_weekday_numbers_mean_what_everybody_means():
     assert len(days("0 9 * * *").split()) == 7
     with pytest.raises(ValueError):
         trigger("0 9 * * 9", timezone.utc)
+
+
+def test_the_same_daily_job_runs_once_a_day():
+    from uuid import uuid4
+
+    from agentoodle.db import SessionLocal
+    from agentoodle.models import AgentSchedule, Task
+    from agentoodle.scheduling import reminders
+
+    now, prompt = datetime.now(timezone.utc), f"Water report {uuid4()} every day at 9"
+    make = lambda p: AgentSchedule(name="x", cron_expression="0 9 * * *", timezone="UTC", prompt=p, agent_ids=[], execution_mode="dag", enabled=True, next_run_at=now, plan_json={})  # noqa: E731
+    with SessionLocal() as db:
+        old, other, new = make(prompt), make(prompt + " for the garden"), make(prompt.replace(" every", "  every"))
+        db.add_all([old, other, new])
+        db.flush()
+        assert reminders.replace_same(db, new) == [str(old.id)] and not old.enabled and other.enabled and new.enabled
+        task = Task(prompt=prompt, status="running", schedule_id=new.id)
+        db.add(task)
+        db.flush()
+        said = reminders.create(db, "Run the water report", repeat_cron="0 9 * * *", tz="UTC", task_id=str(task.id))
+        assert said["status"] == "not_needed" and "reminder_id" not in said
+        assert reminders.create(db, "Drink", repeat_cron="0 11 * * *", tz="UTC", task_id=str(task.id))["reminder_id"]
+        db.rollback()

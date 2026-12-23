@@ -184,6 +184,9 @@ class ApprovalManager:
         schedule = db.get(AgentSchedule, task.schedule_id) if task.schedule_id else None
         if schedule:
             schedule.enabled = True
+            from agentoodle.scheduling.reminders import replace_same
+
+            replace_same(db, schedule)
         task.status = "queued" if plan.get("run_now", True) else "scheduled"
         task.error = None
         add_execution_event(db, "plan.approved", "All requested tool permissions were resolved; workflow is authorized", task_id=task.id,

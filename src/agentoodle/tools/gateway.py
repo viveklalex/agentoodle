@@ -198,6 +198,7 @@ class ToolGateway:
             "skill_save": self._skill_save,
             "world_recall": self._world_recall,
             "history_search": self._history_search,
+            "result_read": self._result_read,
             "web": self._web,
             "capability_search": self._capability_search,
             "capability_install": self._capability_install,
@@ -320,6 +321,17 @@ class ToolGateway:
                 "parameters": {"type": "object", "properties": {
                     "goal": {"type": "string", "description": "complete, self-contained goal for the sub-job"}},
                     "required": ["goal"]}}},
+            "result_read": {"type": "function", "function": {
+                "name": "result_read",
+                "description": "Look into a long result of this job that you were shown only a part of. Its ref stands where it was cut. With find you get the places where the words stand, "
+                               "with start the text from that position on.",
+                "parameters": {"type": "object", "properties": {
+                    "ref": {"type": "string", "description": "for example r1a2b3c4d5"},
+                    "find": {"type": "string", "description": "words to look for"},
+                    "who": {"type": "string", "description": "of many results: only those of the agent with this name"},
+                    "take": {"type": "string", "description": "to compare or add up over all of them: the words that stand right next to the number, as written there, for example \"Price of the pump:\". "
+                             "Code takes that number out of every result (or line) and gives lowest, highest, sum, average and how many. With find only of those where these words stand"},
+                    "start": {"type": "integer", "description": "position to read from; of many results: the number to go on from"}}, "required": ["ref"]}}},
             "agent_message": {"type": "function", "function": {
                 "name": "agent_message",
                 "description": "Write to another agent of this job (its name stands under YOUR TEAM): ask it for what is missing or unclear in what it gave you, answer its question, or tell it "
@@ -694,7 +706,7 @@ class ToolGateway:
             raise HTTPException(status_code=404, detail=f"Tool '{name}' is not registered")
         try:
             internal_args = dict(arguments)
-            if name.startswith(("ai_board_", "work_memory_")) or name in {"tool_create", "notify", "reminder", "skill_run", "skill_save", "job_create", "job_status", "agent_stop", "agent_message"}:
+            if name.startswith(("ai_board_", "work_memory_")) or name in {"tool_create", "notify", "reminder", "skill_run", "skill_save", "job_create", "job_status", "agent_stop", "agent_message", "result_read"}:
                 internal_args["_caller_agent_id"] = str(agent.id)
                 internal_args["_caller_task_id"] = str(task_id) if task_id else None
             return await handler(internal_args)
@@ -808,16 +820,13 @@ class ToolGateway:
 
     def _clip(self, result: dict[str, Any], model: str | None = None) -> dict[str, Any]:
         from agentoodle.llm.context import result_chars
+        from agentoodle.orchestration import shelf
 
         limit = result_chars(model)
         if isinstance(result, dict) and isinstance(result.get("content"), list):
             clipped = []
             for part in result["content"]:
-                text = str(part)
-                if len(text) > limit:
-                    text = (text[:limit] + f"\n…[cut here: {len(text) - limit} more characters exist. Call this tool again for the part you "
-                                           "need (a next offset, a smaller range, a search word) before saying anything about it.]")
-                clipped.append(text)
+                clipped.append(shelf.shown(str(part), limit))
             result["content"] = clipped
         return result
 
@@ -1089,6 +1098,18 @@ class ToolGateway:
             if agent is None:
                 return {"ok": False, "error": "Only an agent inside a job can start a sub-job."}
             return await create_subjob(db, agent=agent, parent_task_id=args.get("_caller_task_id"), goal=goal)
+
+    async def _result_read(self, args: dict[str, Any]) -> dict[str, Any]:
+        from uuid import UUID
+
+        from agentoodle.db import SessionLocal
+        from agentoodle.llm.context import result_chars
+        from agentoodle.orchestration import shelf
+
+        with SessionLocal() as db:
+            agent = db.get(Agent, UUID(str(args["_caller_agent_id"]))) if args.get("_caller_agent_id") else None
+            room = result_chars(getattr(agent, "model_name", None)) * 4 // 5
+        return await asyncio.to_thread(shelf.read, args.get("_caller_task_id"), str(args.get("ref") or ""), str(args.get("find") or ""), args.get("start") or 0, room, str(args.get("who") or ""), str(args.get("take") or ""))
 
     async def _agent_message(self, args: dict[str, Any]) -> dict[str, Any]:
         from agentoodle.communication import mail

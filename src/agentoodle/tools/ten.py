@@ -20,7 +20,7 @@ TEN: dict[str, str] = {
     "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start a program, click, type, the clipboard",
     "terminal": "Run a command in the shell of the person's computer. For files, the screen and the clipboard there are tools of their own",
     "apps": "The person's connected accounts and apps, and their boards and records",
-    "memory": "What was learned and done before: look it up, write down what later work needs",
+    "memory": "What was learned and done before: look it up, write down what later work needs, read on in a long result that was cut",
     "message": "Tell the person something, or remind them at a time",
     "team": "Ask or tell another agent of this job something, start agents for a part of the work, follow or stop them, find, use or save a skill, ask for a tool you do not have",
 }
@@ -28,7 +28,7 @@ TEN: dict[str, str] = {
 _SERVERS = {"computer_files": "files", "python": "code", "playwright": "browser", "cua": "screen", "terminal": "terminal"}
 _OWN = {"web": "web", "web_collect": "web", "workspace_list": "files", "workspace_read": "files", "workspace_write": "files", "document_write": "files",
         "workspace_query": "code", "knowledge_query": "code", "knowledge_catalog": "code", "database_query": "code", "time_now": "code",
-        "work_memory_search": "memory", "work_memory_record": "memory", "world_recall": "memory", "history_search": "memory",
+        "work_memory_search": "memory", "work_memory_record": "memory", "world_recall": "memory", "history_search": "memory", "result_read": "memory",
         "notify": "message", "reminder": "message",
         "job_create": "team", "job_status": "team", "agent_stop": "team", "agent_message": "team", "skill_search": "team", "skill_run": "team", "skill_save": "team", "tool_create": "team",
         "request_tool": "team", "capability_search": "team", "capability_install": "team"}

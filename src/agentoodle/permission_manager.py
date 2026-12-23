@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from agentoodle.models import Agent, AgentPermission
 
 
-BASELINE_TOOLS = frozenset({"work_memory_search", "work_memory_record", "tool_create", "request_tool", "skill_search", "skill_run", "skill_save", "history_search", "world_recall", "job_create", "job_status", "agent_stop", "agent_message"})
+BASELINE_TOOLS = frozenset({"work_memory_search", "work_memory_record", "tool_create", "request_tool", "skill_search", "skill_run", "skill_save", "history_search", "world_recall", "job_create", "job_status", "agent_stop", "agent_message", "result_read"})
 
 
 def in_sight(agent: Agent) -> frozenset[str]:
@@ -19,7 +19,7 @@ def in_sight(agent: Agent) -> frozenset[str]:
     of them and no list, 2026-12-23)."""
     if agent.is_system or agent.role == "coordinator":
         return BASELINE_TOOLS
-    talk = frozenset({"agent_message", "request_tool"})
+    talk = frozenset({"agent_message", "request_tool", "result_read"})
     return talk | {"work_memory_search", "work_memory_record", "skill_search", "skill_run"} if agent.allowed_tools else talk
 
 

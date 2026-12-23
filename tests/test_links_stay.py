@@ -65,6 +65,13 @@ def test_what_was_found_and_not_mentioned_is_named(monkeypatch):
     assert run("\n".join(r["url"] for r in rows)) == []
     c.reason = "the others are too far away"
     assert run("Only https://j.test/0; the others are too far away.") == [] and len(run("Only https://j.test/0")) == 3        # words that stand nowhere are no reason
+    # the same words said of two links that the answer names itself are no reason for the others
+    judge_which = judge.which
+    async def of_others(question, kinds, texts, **k):
+        return ["others"] * len(texts) if "these" in kinds else await judge_which(question, kinds, texts, **k)
+    monkeypatch.setattr(judge, "which", of_others)
+    assert len(run("Only https://j.test/0; the others are too far away.")) == 3
+    monkeypatch.setattr(judge, "which", judge_which)
     c.reason = "all that fit were taken in"
     assert len(run("Only https://j.test/0; all that fit were taken in.")) == 3
     calls = [{"name": "web_collect", "result": {"ok": True, "items": [{**r, "date": "2026-12-23T10:00", "facts": {"org": "Mill"}} for r in rows]}}]

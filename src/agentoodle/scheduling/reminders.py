@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from agentoodle.models import AgentSchedule, GeneratedApp, WorkspaceRecord
+from agentoodle.models import AgentSchedule, GeneratedApp, Task, WorkspaceRecord
 from agentoodle.scheduling.natural_language import ONCE, natural_language_scheduler
 from agentoodle.services.execution_events import add_execution_event
 
@@ -36,6 +36,25 @@ def _zone(name: str | None) -> str:
 
 def _local(when: datetime, tz: str) -> str:
     return when.astimezone(ZoneInfo(tz)).strftime("%a %d %b %Y, %H:%M")
+
+
+def _own_schedule(db: Session, task_id: str) -> AgentSchedule | None:
+    """The schedule that the job itself was planned with."""
+    try:
+        task = db.get(Task, UUID(str(task_id)))
+    except ValueError:
+        return None
+    return db.get(AgentSchedule, task.schedule_id) if task and task.schedule_id else None
+
+
+def replace_same(db: Session, new: AgentSchedule) -> list[str]:
+    """The same request given again takes the place of the earlier one at the same times: otherwise each trial of a daily job runs every day from then on."""
+    same = [s for s in db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True), AgentSchedule.execution_mode == new.execution_mode,
+                                                              AgentSchedule.cron_expression == new.cron_expression, AgentSchedule.timezone == new.timezone))
+            if s.id != new.id and s.prompt and s.prompt.split() == (new.prompt or "").split()]
+    for s in same:
+        s.enabled = False
+    return [str(s.id) for s in same]
 
 
 def create(db: Session, message: str, when: str | None = None, repeat_cron: str | None = None, tz: str | None = None,
@@ -60,6 +79,9 @@ def create(db: Session, message: str, when: str | None = None, repeat_cron: str 
             return {"ok": False, "error": f"Could not read when='{when}'. Use local date-time YYYY-MM-DDTHH:MM, e.g. 2026-12-09T17:00."}
         if datetime.fromisoformat(when).replace(tzinfo=ZoneInfo(tz)) < datetime.now(ZoneInfo(tz)).replace(second=0, microsecond=0):
             return {"ok": False, "error": f"{when} ({tz}) is in the past. Check today's date and time and try again."}
+    if repeat_cron and task_id and (own := _own_schedule(db, task_id)) and (own.cron_expression, own.timezone) == (cron, tz):
+        # A leader "set up" the daily run of a job that was already set up: the person got the job and a reminder of it (2026-12-23).
+        return {"ok": True, "status": "not_needed", "note": f"This job is already scheduled and runs by itself at that time (next: {_local(own.next_run_at, own.timezone)}). No reminder was made."}
     schedule = AgentSchedule(name=f"{title}: {message}"[:140], cron_expression=cron, timezone=tz, prompt=message, agent_ids=[],
                              execution_mode="notify", enabled=True, next_run_at=due,
                              plan_json={"action": "notify", "title": title[:80], "message": message[:900], "linked": linked or None,

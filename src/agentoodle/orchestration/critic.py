@@ -79,6 +79,9 @@ def room(model: str | None) -> dict[str, int]:
     return {"per_call": max(900, most // 2), "total": max(9000, most)} if most > 9000 else {}
 
 
+OWN_WORDS = frozenset({"agent_message", "work_memory_record", "notify"})      # calls that only carry what the agent said itself: no proof against its answer
+
+
 def evidence(used_tools: list[dict[str, Any]], per_call: int = 900, total: int = 9000, about: str = "") -> str:
     """A compact, honest record of every tool call: name, arguments, success, error and the start of the result. Where results had to be cut, the
     passages that speak about the answer (`about`) follow word for word: a page read to its end was "not confirmed by any result", three times."""
@@ -214,10 +217,11 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
         # Its "pass" is only believed when the parts are really there and no value differs from what the tools returned.
         from agentoodle.orchestration import handoff, proof
         rows = {str(r["url"]): r for v in (handed or {}).values() for r in handoff.laid_out(v or "")}         # what it found itself is added by code: proof.all_found
+        told = [u for u in used_tools if u.get("name") not in OWN_WORDS]
         try:
             gone, idle, wrong, over, short_of = await asyncio.gather(proof.left_out(ollama, model, goal, answer),
                                                proof.not_carried_out(ollama, model, goal, [*(others or []), *used_tools]),
-                                               proof.contradicted(ollama, model, answer, evidence(used_tools, **room(model), about=answer)) if used_tools else _none(),
+                                               proof.contradicted(ollama, model, answer, evidence(told, **room(model), about=answer), "\n".join([given, *(handed or {}).values()])) if told else _none(),
                                                proof.passed_over(ollama, model, goal, answer, list(rows.values())) if rows else _none(),
                                                proof.falls_short(ollama, goal, granted, answer, [t for _, t in proof.saved_texts(used_tools).values()], handed or {}) if granted else _none())
         except Exception as exc:  # noqa: BLE001 - the verdict above stands

@@ -28,3 +28,11 @@ def test_what_fits_is_not_touched_and_thousands_keep_their_names():
     assert asyncio.run(fan_in.for_step(few, {}, client)) is few and client.calls == 0
     rows = asyncio.run(fan_in.together([(f"n{i}", f"price {i} " + "x" * 100) for i in range(3000)], 60000, "", None, client))
     assert len(rows) == 3000 and all(n == f"n{i}" for i, (n, _) in enumerate(rows)) and sum(len(n) + len(t) for n, t in rows) <= 66000
+
+
+def test_a_short_version_on_the_line_of_its_number_counts():
+    class Model:
+        async def chat(self, messages, **k):
+            return {"content": "### 1 Price 531\n### 2\nPrice 354\n### 3: Shop C, price 604"}
+    got = asyncio.run(fan_in._shorter(Model(), None, "compare the prices", [(n, "long " * 90) for n in ("Shop A", "Shop B", "Shop C")], 300))
+    assert [t for _, t in got] == ["Price 531", "Price 354", "price 604"]

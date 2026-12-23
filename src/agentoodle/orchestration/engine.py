@@ -31,6 +31,7 @@ from agentoodle.tools.gateway import tool_gateway
 from agentoodle.turns import fair, off_loop, once
 from agentoodle.llm.context import result_chars
 from agentoodle.web import collect as web_collection
+from agentoodle.orchestration import shelf
 
 logger = logging.getLogger(__name__)
 
@@ -461,6 +462,7 @@ class Orchestrator:
             tool_specs = [t for t in tool_specs if (t.get("function") or {}).get("name") != "agent_message"]
         mail.STEP.set(str(step_key or ""))
         web_collection.RUN.set(uuid4().hex)
+        shelf.JOB.set(str(task.id))
         used_tools: list[dict[str, Any]] = []
         owner_blocked = ""                   # set when the Overseer refused an action in this turn
         from agentoodle.hitl import controller as hitl
@@ -573,7 +575,7 @@ class Orchestrator:
                 response = {"tool_calls": cut_off} if cut_off else await self.ollama.chat(
                     messages=messages,
                     model=model,
-                    tools=ten.shown(tool_specs),
+                    tools=ten.shown(tool_specs if shelf.any_kept(task.id) else [t for t in tool_specs or [] if (t.get("function") or {}).get("name") != shelf.TOOL]),
                 )
                 self._check_cancel_requested(task.id, agent.id)
                 if tool_specs and not response.get("tool_calls") and response.get("_done_reason") == "length":
@@ -673,7 +675,8 @@ class Orchestrator:
                                 policy, sup_blocked = "never", supervisor.blocked(db, task.id, agent, f"{tool_name} {json.dumps(arguments, ensure_ascii=False, default=str)}", why_sup)
                     # A document is read before anybody is asked about it, and sent back while it can still be put right.
                     faults, open_faults = await draft.before_saving(
-                        str(tool_name), arguments, given or {}, used_tools, others=_saved_in_job(db, task) if in_team else None) if not unsure else ([], "")
+                        str(tool_name), arguments, given or {}, used_tools, others=_saved_in_job(db, task) if in_team else None,
+                        part=_own_part(user_input) or task.prompt or "") if not unsure else ([], "")
                     # Asked for a tool and did not get it: building one of its own to the same end is no way round that answer.
                     not_given = [t for t in asked_tools if t not in (agent.allowed_tools or [])] if str(tool_name) in {"tool_create", "capability_install"} else []
                     if faults or not_given:
@@ -762,7 +765,7 @@ class Orchestrator:
                         shown["images_returned"] = len(result["images"])
                         tool_content = json.dumps(shown, ensure_ascii=False)
                     else:
-                        tool_content = json.dumps(web_collection.in_short(result, result_chars(model)), ensure_ascii=False)
+                        tool_content = shelf.shown(json.dumps(web_collection.in_short(result, result_chars(model)), ensure_ascii=False), result_chars(model) * 5 // 4)
                     if review is not None and review.status == "modified":
                         # Tell the model what actually ran, so its answer matches the reviewed call.
                         tool_content = (f"[A human reviewer changed this call to {tool_name}({json.dumps(arguments, ensure_ascii=False)})"

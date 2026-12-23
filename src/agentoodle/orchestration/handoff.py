@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from agentoodle.llm.context import CHARS_PER_TOKEN, char_cap, window
+from agentoodle.orchestration import shelf
 
 SHARE = 0.4          # of what the model can read; the rest is for its own work
 
@@ -156,7 +157,7 @@ def laid_out(text: str) -> list[dict[str, Any]]:
     return out
 
 
-def give(outputs: dict[str, dict[str, Any]], model: str | None) -> dict[str, dict[str, Any]]:
+def give(outputs: dict[str, dict[str, Any]], model: str | None, job: Any = None) -> dict[str, dict[str, Any]]:
     """Each earlier result with its text cut to a fair share and the entries it mentions behind it. What it found and did not mention
     goes along too, marked as that: an agent that collected seven things and wrote down two would otherwise lose five without a word.
     Not when another step has already chosen among them: what that one left out stays out."""
@@ -177,7 +178,13 @@ def give(outputs: dict[str, dict[str, Any]], model: str | None) -> dict[str, dic
 
     def rows(k: str) -> str:
         return (written(behind[k], left * len(behind[k]) // many) if behind[k] else "") + (written(unsaid[k], left * len(unsaid[k]) // many, UNSAID) if unsaid[k] else "")
-    return {k: {**o, "output": texts[k][:cut[k]] + whole[k] + rows(k)} for k, o in outputs.items()}
+    def rest(k: str) -> str:
+        """The way to what did not fit: before, the end of a long result was cut off without a word."""
+        if len(texts[k]) <= cut[k]:
+            return ""
+        ref = shelf.keep(texts[k], job)
+        return f"\n…[cut here: {len(texts[k]) - cut[k]} more characters. {shelf.how(ref) if ref else 'Ask this colleague for what you miss'}.]"
+    return {k: {**o, "output": texts[k][:cut[k]] + rest(k) + whole[k] + rows(k)} for k, o in outputs.items()}
 
 
 def of_item(item: str, outputs: dict[str, dict[str, Any]], most: int = 6000) -> str:

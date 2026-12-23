@@ -119,13 +119,22 @@ def test_the_whole_request_is_not_a_part_that_is_missing():
     assert asyncio.run(proof.left_out(Reader([part("Which ports are open", "nowhere", "nothing")]), None, "Which ports are open?", "a report"))      # a short one is one part
 
 
-def test_a_value_counts_as_wrong_only_when_the_evidence_shows_another():
+def test_a_value_counts_as_wrong_only_when_the_evidence_shows_another(monkeypatch):
+    from agentoodle.llm import judge
+
     said = "api ports 8001"
     check = lambda line: asyncio.run(proof.contradicted(Reader([], line=line), None, REPORT, said))  # noqa: E731
     assert len(check({"evidence": "ports 8001", "verdict": "different"})) == 1
     assert check({"evidence": "ports 7000", "verdict": "different"}) == []                           # a quote that is not in the evidence
     assert check({"evidence": "api ports", "verdict": "different"}) == []                            # no other value shown
     assert check({"evidence": "ports 8001", "verdict": "worked_out"}) == []
+    clash = {"evidence": "ports 8001", "verdict": "different"}
+    assert asyncio.run(proof.contradicted(Reader([], line=clash), None, REPORT, said, also="handed over: 9999")) == []       # the value was handed to it
+
+    async def two_things(question, kinds, texts, **k):
+        return ["two_things"] * len(texts)
+    monkeypatch.setattr(judge, "which", two_things)
+    assert check(clash) == []                                                                       # another line of the same list
 
 
 def test_the_critics_pass_is_believed_only_when_proved():

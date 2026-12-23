@@ -27,6 +27,9 @@ def test_supervisor_missing_answer_asks_owner():
     ok = {"requested": False, "needed_step": True, "installs": False, "sends": False, "irreversible": False,
           "outsiders": False, "secrets": False}
     assert supervisor.decide(ok) is True                                   # a plain needed step
+    idle = {**ok, "requested": False, "needed_step": False}
+    assert supervisor.decide(idle) is False and supervisor.decide({**idle, "only_calculates": True}) is True      # pointless is not suspicious
+    assert not any(supervisor.decide({**idle, "only_calculates": True, k: True}) for k in ("installs", "sends", "irreversible", "outsiders", "secrets"))
     assert supervisor.decide({**ok, "sends": True}) is False               # sending needs an explicit request
     assert supervisor.decide({**ok, "sends": True, "requested": True}) is True
     assert supervisor.decide({k: v for k, v in ok.items() if k != "secrets"}) is False   # missing answer

@@ -1,0 +1,233 @@
+"""Results that are too long for the model: the whole of it is kept, the agent gets a part and a reference, and reads or searches the rest.
+
+What others do was read first (2026-12-23): Claude Code saves a long tool result to a file and shows the path; Anthropic's agents "pass lightweight
+references"; Deep Agents write it to a store and show a preview; OpenClaw trims old results and keeps the whole talk on disk. Before, an agent here
+got the beginning and the rest was gone, unless the tool was called again.
+
+A reference is made from the text itself: the same text kept twice is one file, and one job cannot read what another one kept.
+"""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import re
+import shutil
+import time
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+JOB: ContextVar[str] = ContextVar("shelf_job", default="")
+MOST = 20_000_000          # characters of one result
+JOB_MOST = 300_000_000     # bytes on disk for one job
+DAYS = 7
+TOOL = "result_read"
+_WINDOW = 700
+_RECORDS = "RECORDS\n"
+
+
+def _root() -> Path:
+    from agentoodle.config import get_settings
+
+    return get_settings().workspace_dir.resolve().parent / "data" / "results"
+
+
+def _folder(job: Any) -> Path | None:
+    try:
+        return _root() / str(UUID(str(job)))
+    except ValueError:
+        return None
+
+
+def _tidy() -> None:
+    """Jobs that ended long ago do not need their results any more; the disk is small."""
+    for old in _root().glob("*"):
+        if old.is_dir() and time.time() - old.stat().st_mtime > DAYS * 86400:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+def keep(text: str, job: Any = None) -> str:
+    """The reference of the text, or "" when it cannot be kept (outside a job, no room): the caller then says that the rest is gone."""
+    folder = _folder(job or JOB.get())
+    if folder is None or not text:
+        return ""
+    ref = "r" + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:10]
+    file = folder / f"{ref}.gz"
+    try:
+        if file.is_file():
+            return ref
+        if not folder.is_dir():
+            folder.mkdir(parents=True, exist_ok=True)
+            _tidy()
+        if len(text) > MOST or shutil.disk_usage(folder).free < 500_000_000 or sum(f.stat().st_size for f in folder.glob("*.gz")) > JOB_MOST:
+            return ""
+        part = folder / f"{ref}.{time.monotonic_ns()}.part"
+        part.write_bytes(gzip.compress(text.encode("utf-8", "replace"), 5))
+        part.replace(file)
+    except OSError:
+        return ""
+    return ref
+
+
+def any_kept(job: Any) -> bool:
+    folder = _folder(job)
+    return bool(folder and folder.is_dir() and next(folder.glob("*.gz"), None))
+
+
+def how(ref: str) -> str:
+    return f"The whole is kept: {TOOL} with ref \"{ref}\" and find (words to look for) or start (a position) gives you any part of it, take (words next to a number) the lowest, highest, sum and average over all its lines"
+
+
+def all_of(records: list[dict[str, Any]], job: Any = None) -> str:
+    """The line behind many shortened results that leads to all of them; "" when they could not be kept."""
+    ref = keep_records(records, job)
+    return (f"\n\n[{len(records)} results, shortened above so that all fit. Each is kept whole, with who made it, what it was about and how it ended: {TOOL} with ref \"{ref}\" and "
+            "find (words to look for in all of them), who (the name of one) or take (words next to a number: code gives lowest, highest, sum and average over all). Look there before you count, list or compare anything over all of them.]") if ref else ""
+
+
+def shown(text: str, room: int, job: Any = None) -> str:
+    """What the model gets of a long text: its beginning, its end and the way to the rest. A text that fits stays as it is."""
+    if len(text) <= room:
+        return text
+    ref = keep(text, job)
+    if not ref:
+        return text[:room] + (f"\n…[cut here: {len(text) - room} more characters exist. Call this tool again for the part you "
+                              "need (a next offset, a smaller range, a search word) before saying anything about it.]")
+    tail = room // 5
+    return (f"{text[:room - tail]}\n…[LONG RESULT: {len(text)} characters, {len(text) - room} of them left out here. {how(ref)}. Look there before you say that "
+            f"something is not in it, and before you count or list all of it.]…\n{text[-tail:]}")
+
+
+def keep_records(records: list[dict[str, Any]], job: Any = None) -> str:
+    """Many results under one reference, each with what is known about it: {"from", "about", "state", "files", "text"}. A place that is found
+    then says whose it is (of a thousand results the right three were found, and nobody could tell from which agents they were, 2026-12-23)."""
+    return keep(_RECORDS + json.dumps([{k: v for k, v in r.items() if v not in (None, "", [])} for r in records], ensure_ascii=False), job)
+
+
+def _load(job: Any, ref: str) -> str | None:
+    folder = _folder(job)
+    file = folder / f"{ref}.gz" if folder and re.fullmatch(r"r[0-9a-f]{10}", str(ref or "")) else None
+    return gzip.decompress(file.read_bytes()).decode("utf-8", "replace") if file is not None and file.is_file() else None
+
+
+def _low(text: str) -> str:
+    return text.lower() if len(text.lower()) == len(text) else text                     # a few letters change their length in small print
+
+
+def _hits(piece: str, words: list[str], phrase: str) -> int:
+    """How many of the words stand in it; all of them side by side count double."""
+    hits = sum(bool(re.search(rf"\b{re.escape(w)}", piece)) for w in words)
+    return hits + (len(words) if hits and phrase in " ".join(piece.split()) else 0)
+
+
+def _in_records(records: list[dict[str, Any]], ref: str, find: str, who: str, start: int, room: int) -> dict[str, Any]:
+    plain = lambda x: " ".join(re.findall(r"\w+", str(x or "").lower()))  # noqa: E731
+    out: dict[str, Any] = {"ok": True, "ref": ref, "results": len(records)}
+    if who:
+        mine = [r for r in records if plain(r.get("from")) == plain(who)] or [r for r in records if plain(who) and f" {plain(who)} " in f" {plain(r.get('from'))} "]
+        if not mine:
+            return {**out, "found": 0, "note": f"None of them is from \"{who[:80]}\"."}
+        records = mine
+    words = list(dict.fromkeys(re.findall(r"\w+", find.lower())))
+    if words:
+        phrase = " ".join(find.lower().split())
+        rated = [(n, i) for i, r in enumerate(records) if (n := _hits(_low(json.dumps(r, ensure_ascii=False)), words, phrase))]
+        if not rated:
+            return {**out, "found": 0, "note": "None of these words is in any of the results."}
+        best = max(n for n, _ in rated)
+        named = [records[i] for _, i in rated if f" {plain(find)} " in f" {plain(records[i].get('from'))} "]
+        if named and len(named) < len(rated):              # "734" is the agent of that number, not every price of 734
+            out["also"] = f"The words stand in the text of {len(rated) - len(named)} other results too; ask for them with more words."
+        records = named or [records[i] for n, i in sorted(rated, key=lambda x: (-x[0], x[1])) if n >= max(1, best // 2)]
+        out["found_in"] = [str(r.get("from")) for r in records[start:start + 100]]
+    # Of several only the place itself: with a thousand characters around each, the model overlooked one of three.
+    each, shown_, used = max(300, min(room, _WINDOW if words and len(records) > 1 else room, room // max(1, len(records)) - 120)), [], 0
+    for r in records[start:]:
+        text = str(r.get("text") or "")
+        at = 0
+        if len(text) > each and words:
+            low = _low(text)
+            at = -max((_hits(low[i:i + each], words, phrase), -i) for i in range(0, len(text), max(1, each // 2)))[1]
+        row = {**{k: v for k, v in r.items() if k != "text"}, "text": ("…" if at else "") + text[at:at + each] + ("…" if at + each < len(text) else "")}
+        used += len(json.dumps(row, ensure_ascii=False))
+        if shown_ and used > room:
+            break
+        shown_.append(row)
+    after = start + len(shown_)
+    return {**out, "found": len(records), **({"found_in": out["found_in"]} if words else {}), "shown": shown_, **({"next_start": after, "note": f"{len(records) - after} more: ask again with start {after}."} if after < len(records) else {})}
+
+
+_NUMBER = re.compile(r"-?\d{1,3}(?:[ ,]\d{3})+(?:\.\d+)?(?!\d)|-?\d+(?:\.\d+)?")
+
+
+def _value(text: str, label: str) -> float | None:
+    """The number that stands with these words: the first one behind them, else the one right before ("45 units")."""
+    at = _low(text).find(label)
+    if at < 0:
+        return None
+    end = at + len(label)
+    m = _NUMBER.search(text[end:end + 60]) or next(iter(list(_NUMBER.finditer(text[max(0, at - 20):at]))[-1:]), None)
+    return float(re.sub(r"[ ,]", "", m.group(0))) if m else None
+
+
+def _reckoned(rows: list[tuple[str, str]], label: str, find: str) -> dict[str, Any]:
+    """One number out of each of many results or lines, and what they come to. Code counts: a model cannot look through a thousand of them."""
+    words, label = re.findall(r"\w+", find.lower()), " ".join(label.lower().split())
+    if words:
+        rows = [(w, t) for w, t in rows if (low := f"{w} {t}".lower()) and all(re.search(rf"\b{re.escape(x)}", low) for x in words)]
+    got = [(v, w) for w, t in rows if (v := _value(t, label)) is not None]
+    without = [w for w, t in rows if _value(t, label) is None]
+    if not got:
+        return {"ok": True, "looked_at": len(rows), "with_a_number": 0, "note": f"Nowhere does a number stand with \"{label}\". Give the words exactly as they stand next to the number; find shows you how it is written."}
+    got.sort(key=lambda x: x[0])
+    neat = lambda v: int(v) if v == int(v) else round(v, 4)  # noqa: E731
+    row = lambda x: {"value": neat(x[0]), "from": x[1][:120]}  # noqa: E731
+    total = sum(v for v, _ in got)
+    return {"ok": True, "looked_at": len(rows), "with_a_number": len(got), "lowest": [row(x) for x in got[:5]], "highest": [row(x) for x in got[::-1][:5]], "sum": neat(total),
+            "average": neat(total / len(got)), **({"without_a_number": len(without), "for_example": [w[:80] for w in without[:5]]} if without else {})}
+
+
+def read(job: Any, ref: str, find: str = "", start: Any = 0, room: int = 20_000, who: str = "", take: str = "") -> dict[str, Any]:
+    text = _load(job, ref)
+    if text is None:
+        return {"ok": False, "error": f"No result is kept under \"{str(ref)[:40]}\" in this job. The reference stands in the text of the long result, for example r1a2b3c4d5."}
+    try:
+        at = max(0, int(start or 0))
+    except (TypeError, ValueError):
+        at = 0
+    if str(take or "").strip():
+        rows = ([(str(r.get("from")), str(r.get("text") or "")) for r in json.loads(text[len(_RECORDS):])] if text.startswith(_RECORDS)
+                else [(x.strip(), x) for x in text.splitlines() if x.strip()])
+        return {"ref": ref, **_reckoned(rows, str(take), str(find or ""))}
+    if text.startswith(_RECORDS):
+        return _in_records(json.loads(text[len(_RECORDS):]), ref, str(find or ""), str(who or ""), at, room)
+    words = list(dict.fromkeys(re.findall(r"\w+", str(find or "").lower())))
+    if not words:
+        part = text[at:at + room]
+        after = at + len(part)
+        return {"ok": True, "ref": ref, "characters": len(text), "start": at, "text": part, **({"next_start": after} if after < len(text) else {"end": True})}
+    low, phrase = _low(text), " ".join(str(find).lower().split())
+    rated = [(n, -i) for i in range(0, len(text), _WINDOW) if (n := _hits(low[i:i + _WINDOW + 200], words, phrase))]      # what stands across a border is found as well
+    if not rated:
+        return {"ok": True, "ref": ref, "characters": len(text), "found": 0, "note": "None of these words is anywhere in the whole result."}
+    best = max(r for r, _ in rated)
+    rated = [r for r in rated if r[0] >= max(1, best // 2)]
+    chosen = sorted(-i for _, i in sorted(rated, reverse=True)[:max(1, room // (_WINDOW + 260))])
+    parts = [{"start": i, "text": text[i:i + _WINDOW + 200]} for i in chosen]
+    left = len(rated) - len(parts)
+    return {"ok": True, "ref": ref, "characters": len(text), "found": len(rated), "parts": parts,
+            **({"note": f"{left} more places fit; look for more exact words, or read on with start."} if left else {})}
+
+
+def whole_list(answer: str, rows: list[dict[str, Any]]) -> str:
+    """The answer with the entries of a finished list that it left out. `rows` come from the runs themselves: {"what", "url", "files"}. Only for an
+    answer that gives that list at all: one that names none of them is about something else."""
+    def named(r: dict[str, Any]) -> bool:
+        return bool(r.get("url") and r["url"] in answer) or any(Path(f).name in answer for f in r.get("files") or [])
+    missing = [r for r in rows if (r.get("url") or r.get("files")) and not named(r)]
+    if not missing or len(missing) == len(rows):
+        return answer
+    return answer.rstrip() + "\n\n**Also done, and left out above:**\n" + "\n".join(
+        f"- {r['what']}" + (f" | {r['url']}" if r.get("url") else "") + (f" | {', '.join(r['files'])}" if r.get("files") else "") for r in missing)

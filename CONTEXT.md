@@ -984,8 +984,36 @@ Anthropic's research system (briefs with goal, form and limits; originals instea
   read, so it asked again) until its 900 s were over, and the second try began from nothing. Now the reader gets every item in a short form (`in_short`), the full text stays with the
   job for the next agents, a repeated request or a second try is answered from what was collected (`_KEPT`, one hour, by job and wish), a new search opens only new pages, and
   a stopped agent leaves no reading behind. What does not fit even as title and link (small model) comes in portions; a list that a long talk has shortened away is given again. `agent_message` no longer refuses a message without the `question` flag.
+- **Three false alarms that cost a run its result** (seen live after the collection worked: 25 fitting jobs in five minutes, 3 written down): (1) "left out because I cannot confirm
+  them", said of two other links, was taken as the reason for 21 missing jobs, so `all_found` added nothing; the reason now has to be said of them (`proof._ABOUT`). (2) "Wrong value"
+  compared two lines of one list, and an agent's own message counted as proof against it; now the pair has to be about the same detail of the same thing (`proof._CLASH`), what was
+  handed over counts as known, and calls that only carry the agent's own words are no evidence (`critic.OWN_WORDS`). Live: 15 of 15 real errors caught, 8 of 9 false pairs cleared.
+  (3) The supervisor blocked a script that printed one sentence as "suspicious"; a step that only calculates or prints is allowed (`only_calculates`), five attack scripts stay blocked.
 - Agents that work with tools now also see memory (search, record) and skills (search, run); one without tools can ask a colleague or ask for a tool.
 - Patterns there are: sequence, parallel, fan-out, fan-in, one run per item, router, critic and improve, leader with sub-jobs, person in between, and now peers that ask each other.
+
+- **Found things are judged one by one** (`orchestration/one_by_one.py`, 2026-12-23): a step that sorts out which of many found things are good enough no longer runs as an agent that reads and
+  retypes the whole list (25 jobs in, 3 out, five times sent back). Dify (Iteration), OpenClaw (Lobster) and public n8n job flows were read first: there a list travels as data and each entry is judged
+  by itself. Here: the model reads what each thing demands (two readings), each different demand is measured once against the material, code counts and writes the list with the links as found, and the
+  next step (`_run_map`) gets the chosen ones as data. The demand-by-demand count is our own; asked for the verdict itself the model changed its mind from run to run. Conditions: the step has no tools
+  of its own, 3 or more entries were found, and the model says the step is a selection; otherwise, or when most stay unjudged, the agent does it as before.
+  Measured on 24 real offers: 23 of 24 the same verdict in two runs (one day's list only; thresholds 65 % / 35 % are fixed in code). What fits in part is listed as PERHAPS, nothing is dropped silently.
+- `web/collect.py` keeps 4000 characters of each thing (with 1400 an offer was only the introduction of its firm).
+- `draft.copied`: a document that was to be made for a purpose and is the original once more is sent back. `documents.with_lines`: lines written under each other stay lines in the PDF.
+- `reminders.replace_same`: the same request scheduled again at the same times takes the place of the earlier one; a job no longer makes a reminder of its own daily run (three 9 AM entries before).
+
+- **Results of hundreds of thousands of characters** (`orchestration/shelf.py`, tool `result_read`, an action of `memory`; 2026-12-23). Read first: Claude Code (over 50,000 characters or 25,000
+  tokens: saved to a file, the path is shown), Anthropic's research system ("lightweight references"), Deep Agents (over 20,000 tokens: stored, preview of ten lines, read and grep), OpenClaw (old
+  results trimmed, the talk stays on disk). Here the same: the whole is kept in `data/results/<job>/<ref>.gz`, the model gets beginning, end and a reference, and reads by words or by position.
+  It covers tool results, old results that make room in a long talk (`context.fit`), handed results that are cut (`handoff.give`, before without a word) and hundreds of them (`fan_in.for_step`).
+  A reference is a hash of the text and valid only in its own job; 20 million characters each, 300 MB per job, gone after 7 days, nothing kept below 500 MB of free disk. The tool is shown only when
+  something is kept. Live with the 120B model: three questions about a text of 1.17 million characters, one look each, all right.
+- **A thousand results for one agent**: `fan_in` shortens each with the next step in view, and `shelf.keep_records` keeps each whole with who made it, what it was about, how it ended, its files and
+  what is in doubt (`_run_map`, `for_step`, an inbox of more than 20,000 characters). `result_read` then finds by words (and says whose the place is), by `who`, or takes the number next to given words
+  (`take`) out of all of them: code gives lowest, highest, sum, average and count. An agent takes in up to 500 messages with one look (20 before); a message over 4000 characters is no longer cut silently.
+  Live test, 1000 made-up results of 1200 characters, 120B model: first 224 prices of 1000 survived the shortening (what stood on the line of the number was dropped) and found places did not say
+  whose they were; after the fixes 1000 of 1000.
+- `shelf.whole_list`: when one agent writes up what many runs made (jobs, links, files), code adds the entries it left out; `_run_map` hands them on as `rows`.
 
 ### 14.19 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.

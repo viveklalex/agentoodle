@@ -56,9 +56,24 @@ def with_links(text: str) -> str:
     return "".join(p if i % 2 else find.sub(link, p) for i, p in enumerate(parts))
 
 
+def with_lines(text: str) -> str:
+    """Lines written one under the other stay so: "Name", "Address", "Skills: ..." became one paragraph. Prose that was only wrapped at a width flows on."""
+    out, code = [], False
+    for block in re.split(r"(\n\s*\n)", text):
+        lines = block.split("\n")
+        fenced = sum(x.lstrip().startswith("```") for x in lines)
+        if not code and not fenced and len(lines) > 1 and block.strip() and not re.match(r"\s*(#{1,6} |[-*+] |\d+[.)] |\||>|    )", block):
+            long = [len(x) for x in lines[:-1]]
+            if not (min(long) >= 60 and max(long) - min(long) <= 20):
+                lines = [x.rstrip() + "  " if x.strip() and i < len(lines) - 1 else x for i, x in enumerate(lines)]
+        code ^= bool(fenced % 2)
+        out.append("\n".join(lines))
+    return "".join(out)
+
+
 async def write(kind: str, text: str, target: Path, max_pages: int = 0) -> dict[str, Any]:
     """Writes `target`; returns what is known about it ({"pages": n} for a PDF). Raises with the reason when it cannot."""
-    text = with_links(text)
+    text = with_lines(with_links(text))
     target.parent.mkdir(parents=True, exist_ok=True)
     if kind == "docx":
         tool = shutil.which("pandoc")

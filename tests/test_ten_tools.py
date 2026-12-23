@@ -67,8 +67,8 @@ def test_only_a_tool_the_agent_holds_can_be_reached():
 
 def test_who_only_judges_is_offered_nothing_that_leads_it_away():
     agent = lambda **k: SimpleNamespace(**{"is_system": False, "role": "worker", "allowed_tools": [], **k})  # noqa: E731
-    assert in_sight(agent()) == {"agent_message", "request_tool"}                  # it can ask, it is not led to look things up
-    assert {"work_memory_search", "work_memory_record", "skill_search", "skill_run", "agent_message", "request_tool"} == in_sight(agent(allowed_tools=["web"]))
+    assert in_sight(agent()) == {"agent_message", "request_tool", "result_read"}                  # it can ask, it is not led to look things up
+    assert {"work_memory_search", "work_memory_record", "skill_search", "skill_run", "agent_message", "request_tool", "result_read"} == in_sight(agent(allowed_tools=["web"]))
     assert in_sight(agent(role="coordinator")) == in_sight(agent(is_system=True)) == BASELINE_TOOLS
 
 

@@ -44,6 +44,8 @@ from agentoodle.models import ExecutionCheckpoint
 from agentoodle.services.execution_events import add_execution_event
 from agentoodle.orchestration import handoff
 from agentoodle.orchestration import fan_in
+from agentoodle.orchestration import one_by_one
+from agentoodle.orchestration import shelf
 from agentoodle.orchestration.patterns import choose_routes, judge, map_items, map_spec, refine_spec
 from agentoodle.timeutil import now
 from agentoodle.turns import fair
@@ -315,6 +317,16 @@ async def tools_failure(tools_used: list[dict[str, Any]], answer: str) -> str | 
     return f"Every tool call failed; last: {name}: {err}"
 
 
+def _saved_files(result: dict[str, Any]) -> list[str]:
+    """The documents a run saved, as the person finds them on their computer; of a name saved twice the last one."""
+    out: dict[str, str] = {}
+    for call in result.get("tools_used") or []:
+        got = call.get("result") if isinstance(call, dict) else None
+        if call.get("name") in {"document_write", "workspace_write"} and isinstance(got, dict) and got.get("ok") and got.get("path"):
+            out[str(got["path"])] = str(got.get("path_on_computer") or got.get("on_computer") or got["path"])
+    return list(out.values())
+
+
 def compact_for_checkpoint(result: dict[str, Any]) -> dict[str, Any]:
     tools = []
     for item in result.get("tools_used") or []:
@@ -521,7 +533,9 @@ class AgentExecutionManager:
         dep_outputs = {d: self.outputs[d] for d in policy.waits_for if d in self.outputs}
         missing = [f"{d} ({self.states.get(d)}: {self.reasons.get(d, '')[:160]})"
                    for d in policy.depends_on + policy.optional if self.states.get(d) in NOT_OK]
-        trimmed = handoff.give(await fan_in.for_step(dep_outputs, node), node.get("model"))
+        trimmed = handoff.give(await fan_in.for_step(dep_outputs, node, job=self.task.id, about={d: {
+            "about": " ".join(str(self.by_key[d].get("description") or "").split())[:200], "state": self.states.get(d), "files": _saved_files(o),
+            "in_doubt": [str(u)[:160] for u in o.get("unverified") or []][:5]} for d, o in dep_outputs.items()}), node.get("model"), self.task.id)
         attempts_plan: list[str | None] = [None] * policy.max_attempts
         if policy.fallback_model and policy.fallback_model != node.get("model"):
             attempts_plan.append(policy.fallback_model)
@@ -543,12 +557,17 @@ class AgentExecutionManager:
                     db.commit()
             self.set_state(key, "running", attempt=attempt, model=model)
             try:
-                if policy.map:
+                looked = await self._one_by_one(key, node, dep_outputs, policy.timeout_seconds) if attempt == 1 and not policy.map else None
+                if looked:
+                    result = looked
+                elif policy.map:
                     result = await self._run_map(key, node, policy, trimmed, missing, model)
                 else:
                     async with self.semaphore:
                         result = await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds)
                 result = await normalize_output(result)
+                if not policy.map and not looked:       # a list made by many runs, retyped by one agent: what it dropped is put back
+                    result["output"] = shelf.whole_list(result["output"], next((r for d in reversed(dep_outputs) if (r := self.outputs[d].get("rows"))), []))
                 if result.get("refused"):
                     # Everything this step had to do was refused by the owner: it reported that honestly, but it did
                     # none of its work. Blocked (the owner's decision), never "succeeded"; not retried.
@@ -622,14 +641,34 @@ class AgentExecutionManager:
         self.set_state(key, final_state, reason=last_error[:400], error=last_error, error_class=last_class,
                        attempt=len(attempts_plan), level="error")
 
+    async def _one_by_one(self, key: str, node: dict[str, Any], outputs: dict[str, dict[str, Any]], seconds: float) -> dict[str, Any] | None:
+        """A step that decides for each of many found things: the model judges a few at a time, code carries the list. None: an agent does the step."""
+        try:
+            got = await asyncio.wait_for(one_by_one.run(node, outputs), seconds)
+        except Exception as exc:  # noqa: BLE001 - the agent does it then
+            got = None
+            with SessionLocal() as db:
+                add_execution_event(db, "node.one_by_one_failed", f"{node.get('name', key)}: {type(exc).__name__}; the agent does it in one go",
+                                    task_id=self.task.id, agent_id=self._agent_id(key), level="warning")
+                db.commit()
+        if not got:
+            return None
+        n = {k: v for k, v in got["one_by_one"].items() if k != "items"}
+        with SessionLocal() as db:
+            add_execution_event(db, "node.one_by_one", f"{node.get('name', key)} looked at {n['looked_at']} one by one: {n['taken']} taken",
+                                task_id=self.task.id, agent_id=self._agent_id(key), details={"node": key, **n})
+            db.commit()
+        return {"agent_id": str(self._agent_id(key) or ""), "agent_name": str(node.get("name") or key), "role": node.get("role"), "model": node.get("model"), **got}
+
     async def _run_map(self, key, node, policy, trimmed, missing, model):
         """Fan-out at scale: one sub-agent run per item, bounded concurrency, partial failures tolerated."""
         spec = policy.map or {}
         behind = {d: self.outputs[d] for d in trimmed if d in self.outputs}
         sources = {d: str(o.get("output") or "") for d, o in behind.items()}
         # Every run gets its own entry with its item; all the others' would only be in the way.
-        trimmed = handoff.give({d: {**o, handoff.LINKED: handoff.linked(o), handoff.READ: handoff.files_read(o), "tools_used": []} for d, o in behind.items()}, node.get("model"))
-        items = await map_items(node, spec, sources, str(getattr(self.task, "prompt", "") or ""))
+        trimmed = handoff.give({d: {**o, handoff.LINKED: handoff.linked(o), handoff.READ: handoff.files_read(o), "tools_used": []} for d, o in behind.items()}, node.get("model"), self.task.id)
+        chosen = ((self.outputs.get(spec.get("from") or "") or {}).get("one_by_one") or {}).get("items")      # data from the step before: nobody reads it out of a text again
+        items = chosen[: spec.get("max_items") or None] if chosen is not None else await map_items(node, spec, sources, str(getattr(self.task, "prompt", "") or ""))
         if items is None:
             raise RuntimeError(f"map: the list of '{spec.get('over')}' could not be read")
         if not items:
@@ -662,6 +701,9 @@ class AgentExecutionManager:
             raise RuntimeError("map: every item failed — " + "; ".join(errors[:5]))
         rows = await fan_in.together([(it[:160], str(r.get("output") or "")) for it, r in done], 60000, str(getattr(self.task, "prompt", "") or ""), model or node.get("model"))
         combined = "\n\n".join(f"### {it}\n{text}" for it, text in rows)
+        if sum(len(str(r.get("output") or "")) for _, r in done) > 60000:      # each run is kept whole, with its item
+            combined += shelf.all_of([{"from": f"{node.get('name', key)}, item {n}", "about": it[:300], "files": _saved_files(r), "in_doubt": [str(u)[:160] for u in r.get("unverified") or []][:5],
+                                       "text": str(r.get("output") or "")} for n, (it, r) in enumerate(done, 1)], self.task.id)
         tools = [t for _, r in done for t in (r.get("tools_used") or [])][:400]
         with SessionLocal() as db:
             add_execution_event(db, "node.map_finished", f"{node.get('name', key)}: {len(done)}/{len(items)} items done",
@@ -669,7 +711,8 @@ class AgentExecutionManager:
                                 level="info" if not errors else "warning",
                                 details={"node": key, "done": len(done), "failed": len(errors), "errors": errors[:20]})
             db.commit()
-        out = {"output": combined, "tools_used": tools, "map": {"items": len(items), "done": len(done), "failed": len(errors)}}
+        out = {"output": combined, "tools_used": tools, "map": {"items": len(items), "done": len(done), "failed": len(errors)},
+               "rows": [{"what": it.strip().splitlines()[0][:160], "url": next(iter(re.findall(r"https?://[^\s|)\]>\"]+", it)), ""), "files": _saved_files(r)} for it, r in done]}
         # Each item's own check results carry up: unconfirmed parts stay unconfirmed, and if every item was refused
         # by the owner the whole step was refused.
         unverified = [str(u) for _, r in done for u in (r.get("unverified") or [])]

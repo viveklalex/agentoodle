@@ -163,8 +163,13 @@ class PlanSubmissionService:
         else:
             task.status = "queued" if plan.get("run_now", True) else "scheduled"
             if task.schedule_id:
+                from agentoodle.scheduling.reminders import replace_same
+
                 schedule = db.get(AgentSchedule, task.schedule_id)
                 schedule.enabled = True
+                if replaced := replace_same(db, schedule):
+                    add_execution_event(db, "schedule.replaced", f"The same request was already scheduled at these times; this one takes its place ({len(replaced)} switched off)",
+                                        task_id=task.id, details={"switched_off": replaced})
             if task.status == "queued":
                 add_execution_event(db, "task.queued", "No tool approvals were needed; workflow queued", task_id=task.id)
             else:
