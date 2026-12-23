@@ -10,6 +10,7 @@ No subject and no site is known here; the pages that delivered are remembered (g
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import html as htmllib
 import json
 import re
@@ -30,6 +31,9 @@ MORE_PAGES = 4             # further pages of a list that goes on delivering
 SCROLLED = 4               # lists scrolled in the browser
 AT_ONCE = 8
 TEXT = 1400                # characters of the description of each thing
+MOST = 60                  # single things in one answer
+KEPT_FOR = 3600.0          # seconds in which the same job gets what it has collected already instead of a new search
+ROUNDS = 2                 # searches for the same wish in one job
 POSTED = ("datePosted", "datePublished", "dateCreated", "uploadDate", "published", "pubDate", "pub_date", "updated", "dateModified", "startDate")
 
 
@@ -292,21 +296,84 @@ async def _fitting(items: list[dict[str, Any]], wanted: str, client: Any) -> lis
     return [t for part in await asyncio.gather(*(some(items[i:i + 8]) for i in range(0, len(items), 8))) for t in part]
 
 
+RUN: contextvars.ContextVar[str] = contextvars.ContextVar("collect_run", default="")        # which run of an agent asks; a second try has seen nothing of the first
+_KEPT: dict[tuple[str, str, float | None], dict[str, Any]] = {}
+
+
 async def collect(wanted: str, queries: list[str] | None = None, urls: list[str] | None = None, within_hours: float | None = None,
-                  limit: int = 30, client: Any = None, asked_for: str = "") -> dict[str, Any]:
+                  limit: int = MOST, client: Any = None, asked_for: str = "", job: str = "") -> dict[str, Any]:
+    """Within one `job` nothing is collected twice: an agent asked seven times for the same with other words, 90 seconds each, until its time was
+    over, and its second try began from nothing (2026-12-23). What it has not been given yet comes at once; a new search opens only new pages."""
     from agentoodle.llm.ollama import OllamaClient
-    from agentoodle.web import good_lists, research, service
 
     if not (wanted or "").strip():
         return {"ok": False, "error": "wanted is required: say what single things to collect, e.g. 'data engineer job postings in India'"}
-    client, cfg = client or OllamaClient(), service.load_config()
-    wanted = own_words(wanted, asked_for)
+    client, wanted = client or OllamaClient(), own_words(wanted, asked_for)
     hours = max(1.0, float(within_hours)) if within_hours else None
-    limit = max(1, min(int(limit or 30), 60))
+    limit, now = max(1, min(int(limit or MOST), MOST)), time.monotonic()
+    for k in [k for k, v in _KEPT.items() if now - v["at"] > KEPT_FOR]:
+        del _KEPT[k]
+    key = (job, wanted, hours)
+    kept = _KEPT.get(key) if job else None
+    new_urls = [u for u in urls or [] if kept and u not in kept["seen"]]
+    if kept is None or (len(kept["given"].get(RUN.get(), ())) >= len(kept["fit"]) and (kept["rounds"] < ROUNDS or new_urls)):
+        seen = kept["seen"] if kept else set()
+        out, fit = await _collect(wanted, queries, urls, hours, client, seen)
+        kept = kept or {"at": now, "fit": {}, "given": {}, "seen": seen, "rounds": 0}
+        kept["rounds"] += 1
+        for t in fit:
+            kept["fit"].setdefault(t["url"], t)
+        if job:
+            _KEPT[key] = kept
+    else:
+        out = {"ok": True, "wanted": wanted, "within_hours": hours, "from_before": "collected earlier in this job; no new search was needed"}
+    given = kept["given"].setdefault(RUN.get(), set())
+    had, left = len(given), [t for u, t in kept["fit"].items() if u not in given]
+    given.update(t["url"] for t in left[:limit])
+    out = {**{k: out[k] for k in ("ok", "wanted", "within_hours")}, "count": len(left[:limit]), "items": left[:limit], **{k: v for k, v in out.items() if k != "note" or not left}}
+    if left:
+        out["about_items"] = ("The page of every item was opened, and its date and text are read from it: none needs to be opened again. Give all that fit, each with its link." +
+                              (f" These come on top of the {had} you were given before." if had else "") +
+                              (f" {len(left) - limit} more fit: call again for them, they come at once." if len(left) > limit else " There are no more; searching again for the same brings nothing."))
+    elif had:                                           # in a long talk the earlier answer may have been shortened away: the list comes again, not only the word that it was there
+        out |= {"count": had, "items": list(kept["fit"].values()),
+                "about_items": f"Nothing new: these are the same {had} that you were given before, and there are no more. Go on with your task with them; do not collect the same again."}
+    return out
+
+
+def in_short(result: Any, room: int) -> Any:
+    """A collection as its reader gets it: every item, with as much of its text as there is room for. The whole of it stays with the job."""
+    size = lambda r: len(json.dumps(r, ensure_ascii=False))  # noqa: E731
+    if not isinstance(result, dict) or "about_items" not in result or size(result) <= room:
+        return result
+    note = " Texts and facts are shortened here so that all items fit; who works on after you gets more of them."
+    for text, fact in ((900, 300), (600, 200), (400, 120), (250, 80), (120, 50), (0, 40)):
+        items = [{**t, "facts": {k: v[:fact] if isinstance(v, str) else v for k, v in (t.get("facts") or {}).items() if v != t.get("title")}, "text": str(t.get("text") or "")[:text]}
+                 for t in result["items"]]
+        short = {**result, "items": items, "about_items": result["about_items"] + note}
+        if size(short) <= room:
+            return short
+    items = [{k: t.get(k) for k in ("title", "url", "date")} for t in items]
+    note = " Only title, link and date are shown, so that they fit; who works on after you gets more of them."
+    fits = len(items)
+    while fits > 1 and size({**result, "items": items[:fits], "about_items": result["about_items"] + note + " " * 90}) > room:
+        fits = min(fits - 1, fits * 9 // 10)
+    if fits < len(items):                               # a small model: the rest comes with the next call
+        rest = {t["url"] for t in items[fits:]}
+        for kept in _KEPT.values():
+            kept["given"].get(RUN.get(), set()).difference_update(rest)
+        note += f" {len(rest)} more did not fit: call again, they come at once."
+    return {**result, "items": items[:fits], "about_items": result["about_items"] + note}
+
+
+async def _collect(wanted: str, queries: list[str] | None, urls: list[str] | None, hours: float | None, client: Any, seen: set[str]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """One search: (what to say about it, all that fits). `seen` are the pages opened before; it grows."""
+    from agentoodle.web import good_lists, research, service
+
+    cfg = service.load_config()
     found: list[dict[str, Any]] = []
     undated: list[dict[str, str]] = []
     said = {"pages_read": 0, "lists": 0, "further_pages": 0, "scrolled": 0, "refused_by_site": 0, "not_readable": 0}
-    seen: set[str] = set()
     read_lists: set[str] = set()
     by_hand: list[dict[str, str]] = []
     gate = asyncio.Semaphore(AT_ONCE)
@@ -408,16 +475,18 @@ async def collect(wanted: str, queries: list[str] | None = None, urls: list[str]
             results += await service.newer_pages(q, 7, 20)
             results += (await service.web_search(q, max_results=10)).get("results") or []       # from other sources than the one behind newer_pages
     results = [r for r in results if str(r.get("url") or "").startswith("http")]
-    pages = list(dict.fromkeys([*given, *await _promising(results, wanted, client)]))
+    pages = [p for p in dict.fromkeys([*given, *await _promising(results, wanted, client)]) if p not in seen]
     seen.update(pages)
     end = time.monotonic() + SECONDS
     async with httpx.AsyncClient(timeout=service.TIMEOUT, event_hooks={"request": [service._outside_only(cfg)]}) as web:
         work = [asyncio.create_task(first(web, p)) for p in pages]
         if work:
-            _, late = await asyncio.wait(work, timeout=max(1.0, end - time.monotonic()))
-            for t in late:
-                t.cancel()
-            await asyncio.gather(*work, return_exceptions=True)
+            try:
+                await asyncio.wait(work, timeout=max(1.0, end - time.monotonic()))
+            finally:                                    # also when the agent's own time is over: nothing goes on reading behind it
+                for t in work:
+                    t.cancel()
+                await asyncio.gather(*work, return_exceptions=True)
     unique = {(re.sub(r"\W+", "", t["title"].lower()), json.dumps(t["facts"], sort_keys=True)[:400]): t for t in reversed(found) if not t.get("closed")}
     items = sorted({t["url"]: t for t in unique.values()}.values(), key=lambda t: t["date"], reverse=True)
     dated = [t for t in items if not hours or is_recent(t["date"], hours)]
@@ -426,16 +495,13 @@ async def collect(wanted: str, queries: list[str] | None = None, urls: list[str]
         gave = {u: sum(t.get("from") == u and "unchecked" not in t for t in recent) for u in read_lists}
         await asyncio.to_thread(good_lists.learn, wanted, {u: n for u, n in gave.items() if n or not any(t.get("from") == u for t in dated)})
     recent = [{k: v for k, v in t.items() if k != "from"} for t in recent]
-    out: dict[str, Any] = {"ok": True, "wanted": wanted, "within_hours": hours, "count": min(len(recent), limit), "items": recent[:limit],
+    out: dict[str, Any] = {"ok": True, "wanted": wanted, "within_hours": hours,
                            "checked": {"searches": asked, "pages_found": len({r["url"] for r in results}), "pages_opened": len(pages), "known_from_before": len(remembered), **said, "single_things": len(items), "recent_enough": len(dated), "fitting": len(recent)}}
     if undated:
         out["without_a_date"] = {"note": "These pages do not say when they are from: never report them as recent.", "pages": undated[:10]}
     if by_hand:
         out["for_the_browser"] = {"note": "Pages that show their entries only after somebody acts on them. With browser tools: open them, look, click their filter or "
                                           "'show more', open the entries. Only look: never apply, register, order or send anything. Leave out what asks for a login or a check that you are human.", "pages": by_hand[:8]}
-    if recent:
-        out["about_items"] = ("The page of every item was opened just now, and its date and text are read from it: none needs to be opened again. Give all that fit, each with its link." +
-                              (f" {len(recent) - limit} more fit: call again with a higher limit to get them." if len(recent) > limit else ""))
     if not recent:
         out["note"] = ("Nothing with a readable date" + (f" from the last {hours:g} hours" if hours else "") + " was found. Try other queries once; then say so, and do not make anything up.")
-    return out
+    return out, recent

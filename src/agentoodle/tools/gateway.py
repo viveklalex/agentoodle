@@ -327,7 +327,7 @@ class ToolGateway:
                 "parameters": {"type": "object", "properties": {
                     "to": {"type": "string", "description": "the agent's name"},
                     "text": {"type": "string", "description": "all it needs to understand you; it does not see your work"},
-                    "question": {"type": "boolean", "description": "true when you need an answer"}}, "required": ["to", "text", "question"]}}},
+                    "question": {"type": "boolean", "description": "true when you need an answer"}}, "required": ["to", "text"]}}},
             "agent_stop": {"type": "function", "function": {
                 "name": "agent_stop",
                 "description": "Stop one of YOUR OWN child agents (or theirs) that is misbehaving, going outside its task "
@@ -366,7 +366,7 @@ class ToolGateway:
                 "name": "web_collect",
                 "description": "Collect many single things of one kind from the web (job postings, articles, products, events, papers), each read on its own page: title, link, date, "
                                "facts and text. It searches, opens the lists it finds, follows the links to the single pages, and keeps only recent ones when within_hours is given. "
-                               "The tool for 'find all ... from the last day/week'. One call takes two to three minutes, searches in several ways by itself and is enough: a second one with other words of the same wish finds the same.",
+                               "The tool for 'find all ... from the last day/week'. One call takes two to three minutes, searches in several ways by itself and is enough. Every item it gives was opened and dated.",
                 "parameters": {"type": "object", "properties": {
                     "wanted": {"type": "string", "description": "what single things, on what subject, where: the words of your task, nothing left out or made narrower ('in India or remote' stays 'or')"},
                     "queries": {"type": "array", "items": {"type": "string"}, "description": "3 to 6 different web searches that lead there: other names, places, key words"},
@@ -598,7 +598,7 @@ class ToolGateway:
             from agentoodle.models import Task
 
             task = db.get(Task, task_id) if task_id else None
-            arguments = {**arguments, "asked_for": (task.prompt or "") if task else ""}
+            arguments = {**arguments, "asked_for": (task.prompt or "") if task else "", "job": str(task_id or "")}
         result = await self._execute_inner(db, agent, name, arguments, task_id)
         taint.remember(db, task_id, name, arguments, result)
         return result
@@ -1094,7 +1094,8 @@ class ToolGateway:
         from agentoodle.communication import mail
         from agentoodle.db import SessionLocal
 
-        return await mail.send(SessionLocal, args.get("_caller_task_id"), args.get("_caller_agent_id"), str(args.get("to") or ""), str(args.get("text") or ""), bool(args.get("question")))
+        return await mail.send(SessionLocal, args.get("_caller_task_id"), args.get("_caller_agent_id"), str(args.get("to") or ""), str(args.get("text") or ""),
+                               bool(args.get("question", str(args.get("text") or "").rstrip().endswith("?"))))
 
     async def _agent_stop(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID
@@ -1210,7 +1211,8 @@ class ToolGateway:
         from agentoodle.web.collect import collect
 
         some = lambda v: [v] if isinstance(v, str) else list(v or [])  # noqa: E731
-        return await collect(str(args.get("wanted") or ""), some(args.get("queries")), some(args.get("urls")), args.get("within_hours"), int(args.get("limit") or 30), asked_for=str(args.get("asked_for") or ""))
+        return await collect(str(args.get("wanted") or ""), some(args.get("queries")), some(args.get("urls")), args.get("within_hours"), int(args.get("limit") or 0),
+                             asked_for=str(args.get("asked_for") or ""), job=str(args.get("job") or ""))
 
     async def _knowledge_query(self, args: dict[str, Any]) -> dict[str, Any]:
         import asyncio as _asyncio

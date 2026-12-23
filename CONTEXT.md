@@ -980,6 +980,10 @@ Anthropic's research system (briefs with goal, form and limits; originals instea
 - Seen live with the first part of this: both resumes one page, 7 of 7 links kept, no number that is not in the master resume; still nearly one text (hence the line above).
 - **The computer ran out of room** that evening (C: 0.07 GB free, 0.4 GB of memory): long test runs now stop when less than 600 MB are free.
 - Live since 2026-12-23 22:37 IST: 972 tests passed.
+- **Collecting once per job** (`web/collect.py`): a job checker asked `web_collect` seven times for the same (25 to 60 items of 2,000 characters each did not fit in what the model can
+  read, so it asked again) until its 900 s were over, and the second try began from nothing. Now the reader gets every item in a short form (`in_short`), the full text stays with the
+  job for the next agents, a repeated request or a second try is answered from what was collected (`_KEPT`, one hour, by job and wish), a new search opens only new pages, and
+  a stopped agent leaves no reading behind. What does not fit even as title and link (small model) comes in portions; a list that a long talk has shortened away is given again. `agent_message` no longer refuses a message without the `question` flag.
 - Agents that work with tools now also see memory (search, record) and skills (search, run); one without tools can ask a colleague or ask for a tool.
 - Patterns there are: sequence, parallel, fan-out, fan-in, one run per item, router, critic and improve, leader with sub-jobs, person in between, and now peers that ask each other.
 

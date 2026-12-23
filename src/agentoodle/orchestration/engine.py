@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,6 +29,8 @@ from agentoodle.services.audit import record_audit
 from agentoodle.tools import replaced, ten
 from agentoodle.tools.gateway import tool_gateway
 from agentoodle.turns import fair, off_loop, once
+from agentoodle.llm.context import result_chars
+from agentoodle.web import collect as web_collection
 
 logger = logging.getLogger(__name__)
 
@@ -458,6 +460,7 @@ class Orchestrator:
         if not in_team:                      # nobody there to write to
             tool_specs = [t for t in tool_specs if (t.get("function") or {}).get("name") != "agent_message"]
         mail.STEP.set(str(step_key or ""))
+        web_collection.RUN.set(uuid4().hex)
         used_tools: list[dict[str, Any]] = []
         owner_blocked = ""                   # set when the Overseer refused an action in this turn
         from agentoodle.hitl import controller as hitl
@@ -759,7 +762,7 @@ class Orchestrator:
                         shown["images_returned"] = len(result["images"])
                         tool_content = json.dumps(shown, ensure_ascii=False)
                     else:
-                        tool_content = json.dumps(result, ensure_ascii=False)
+                        tool_content = json.dumps(web_collection.in_short(result, result_chars(model)), ensure_ascii=False)
                     if review is not None and review.status == "modified":
                         # Tell the model what actually ran, so its answer matches the reviewed call.
                         tool_content = (f"[A human reviewer changed this call to {tool_name}({json.dumps(arguments, ensure_ascii=False)})"

@@ -240,3 +240,35 @@ def test_the_wish_is_what_the_person_wrote(web):
     assert out["wanted"] == "One agent finds pumps for sale in Rome or by mail"                         # "or" is not lost on the way
     assert all(f"WANTED: {out['wanted']}" in u for u in model.asked if "WANTED:" in u)
     assert c.own_words("cheap flights to Oslo", asked) == "cheap flights to Oslo" and c.own_words("pumps", "") == "pumps"      # not in the request: the agent's words
+
+
+def test_the_same_job_never_collects_twice(web):
+    c._KEPT.clear()
+    model = Model()
+    again = lambda **k: asyncio.run(c.collect("pumps for sale", ["pump"], within_hours=24, client=model, job="j1", **k))  # noqa: E731
+    c.RUN.set("first")
+    one = again(limit=1)
+    asked = len(model.asked)
+    two = again(limit=1)                                            # what was left out before comes at once
+    assert one["count"] == two["count"] == 1 and one["items"][0]["url"] != two["items"][0]["url"] and len(model.asked) == asked
+    assert "1 more fit" in one["about_items"] and "on top of the 1" in two["about_items"]
+    out = again()                                                    # one more search, which opens only new pages; the list comes again, it may be out of sight
+    assert "Nothing new" in out["about_items"] and out["count"] == 2
+    asked = len(model.asked)
+    assert "Nothing new" in again()["about_items"] and len(model.asked) == asked
+    c.RUN.set("second try")
+    assert again()["count"] == 2 and len(model.asked) == asked       # a new try gets all of it without a search
+    assert asyncio.run(c.collect("pumps for sale", ["pump"], within_hours=24, client=model, job="j2"))["count"] == 2
+
+
+def test_every_item_is_shown_however_many_there_are():
+    items = [{"title": f"Thing {i}", "url": f"https://x.test/{i}", "date": FRESH, "facts": {"by": "b" * 300, "title": f"Thing {i}"}, "text": "t" * 1400} for i in range(60)]
+    full = {"ok": True, "items": items, "about_items": "All."}
+    short = c.in_short(full, 30000)
+    assert len(json.dumps(short)) <= 30000 and [t["url"] for t in short["items"]] == [t["url"] for t in items] and "shortened" in short["about_items"]
+    c.RUN.set("small")
+    c._KEPT[("j", "w", None)] = {"at": 0, "fit": {}, "given": {"small": {t["url"] for t in items}}, "seen": set(), "rounds": 1}
+    small = c.in_short(full, 3000)                                   # a small model gets them in portions
+    left = c._KEPT.pop(("j", "w", None))["given"]["small"]
+    assert len(json.dumps(small)) <= 3000 and 0 < len(small["items"]) < 60 and left == {t["url"] for t in small["items"]} and "call again" in small["about_items"]
+    assert len(full["items"][0]["text"]) == 1400 and c.in_short({"ok": True, "rows": ["x" * 90000]}, 100)["rows"]
