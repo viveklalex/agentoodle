@@ -90,7 +90,7 @@ from agentoodle.models import AgentPermission, AgentSchedule, ApprovalRequest, E
 _ACTIVE_TASK_STATES = {"running", "queued", "cancel_requested"}
 
 
-WEB_TOOLS = {"web_search", "web_fetch", "web_crawl", "job_search", "wikipedia_search"}
+WEB_TOOLS = {"web", "web_search", "web_fetch", "web_crawl", "web_collect", "wikipedia_search"}
 
 
 def _tool_server(tool_name: str) -> str:

@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from agentoodle.capabilities import installer
-from agentoodle.capabilities.registry import BY_ID, CATALOG, LEVELS, resolve, search
+from agentoodle.capabilities.registry import BY_ID, CATALOG, LEVELS, search
 from agentoodle.config import get_settings
 from agentoodle.db import get_db
 from agentoodle.security import require_api_key
@@ -92,8 +92,8 @@ class ResolveIn(BaseModel):
 
 @router.post("/resolve")
 async def resolve_capabilities(payload: ResolveIn, db: Session = Depends(get_db)):
-    """The intent-based installation plan for a request: what it needs (chosen by the decision model from a keyword
-    shortlist), what is already here, and what must be installed."""
+    """The intent-based installation plan for a request: what it needs (chosen by the decision model from the whole
+    catalog), what is already here, and what must be installed."""
     import asyncio
 
     from agentoodle.capabilities.decide import decide_capabilities

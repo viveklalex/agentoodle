@@ -5,7 +5,7 @@ domain: world
 title: Weather
 description: Current weather and forecasts for a place.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [weather, forecast, rain, temperature]
 ---
@@ -21,11 +21,11 @@ Current weather and forecasts for a place.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Get the location (ask if unknown; never guess from private data).
-2. Use a weather service (e.g. open-meteo via web_fetch).
+2. Use a weather service (e.g. open-meteo via web (fetch)).
 3. Report with units and time.
 
 ## Examples

@@ -45,7 +45,7 @@ for name, title, d, trig, use, steps in [
     ("economic-monitoring", "Economic indicators", "Track inflation, rates, GDP, jobs, markets.", ["inflation", "gdp", "interest rates", "economy", "market"],
      "Economic questions.", ["Official sources (central banks, statistics offices).", "Latest value, previous, change, date."]),
     ("weather-intelligence", "Weather", "Current weather and forecasts for a place.", ["weather", "forecast", "rain", "temperature"], "Weather questions.",
-     ["Get the location (ask if unknown; never guess from private data).", "Use a weather service (e.g. open-meteo via web_fetch).", "Report with units and time."]),
+     ["Get the location (ask if unknown; never guess from private data).", "Use a weather service (e.g. open-meteo via web (fetch)).", "Report with units and time."]),
     ("climate-intelligence", "Climate", "Track climate science and policy developments.", ["climate", "emissions", "global warming"], "Climate topics.",
      ["IPCC/official/peer-reviewed sources; dates."]),
     ("disaster-monitoring", "Disasters", "Monitor earthquakes, storms, floods and alerts.", ["earthquake", "cyclone", "flood", "disaster", "alert"],

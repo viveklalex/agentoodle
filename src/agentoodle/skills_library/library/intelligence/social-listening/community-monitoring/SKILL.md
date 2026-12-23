@@ -5,7 +5,7 @@ domain: social
 title: Community monitoring
 description: Monitor public communities (forums, Discord announcements, GitHub discussions).
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [community, forum, discussions]
 ---
@@ -21,7 +21,7 @@ Monitor public communities (forums, Discord announcements, GitHub discussions).
 - Private people or private groups — public information only.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Define sources; periodic check; summarise new threads.

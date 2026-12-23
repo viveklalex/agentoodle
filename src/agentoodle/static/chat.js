@@ -610,7 +610,7 @@
     try {
       const result = await api('/api/v1/chat', { method: 'POST', body: JSON.stringify({
         request_id: requestId,
-        prompt, session_id: state.sessionId, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata',
+        prompt, session_id: state.sessionId, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
         retain_memory: true, create_workspace_if_needed: true, app_id: byId('chatBoardTarget').value || null,
         attachment_ids: attachmentIds,
       }) });

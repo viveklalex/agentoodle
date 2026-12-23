@@ -5,7 +5,7 @@ domain: files
 title: Archives (ZIP, TAR)
 description: Create and extract archives safely (no path traversal, size limits).
 capabilities: []
-preferred_tools: [mcp__python__run_python, mcp__filesystem__list_directory]
+preferred_tools: [mcp__python__run_python, workspace_list]
 fallback_tools: []
 triggers: [zip, unzip, tar, compress, extract archive]
 ---
@@ -21,7 +21,7 @@ Create and extract archives safely (no path traversal, size limits).
 - Archives from unknown sources containing executables — don't run them.
 
 ## Tools and dependencies
-- Preferred: `mcp__python__run_python`, `mcp__filesystem__list_directory`
+- Preferred: `mcp__python__run_python`, `workspace_list`
 
 ## Steps
 1. Extract into a new empty folder; reject entries with .. or absolute paths; stop if total size is huge (>2 GB) and ask.

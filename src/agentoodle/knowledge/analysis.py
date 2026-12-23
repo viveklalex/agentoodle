@@ -6,7 +6,6 @@ created — the query engine answers directly from the local data and documents 
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 from typing import Any
 
@@ -14,10 +13,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.knowledge.planner import engine, serialize
-from agentoodle.llm.ollama import OllamaClient
-from agentoodle.models import DatasetRelationship, KnowledgeDataset
+from agentoodle.models import KnowledgeDataset
 
-DASHBOARD_WORDS = re.compile(r"\b(dashboard|overview|kpis?|charts|report on|summary of|summari[sz]e (my|our|the) data)\b", re.I)
 
 
 def catalog_text(db: Session, limit: int = 12) -> str:
@@ -31,93 +28,33 @@ def catalog_text(db: Session, limit: int = 12) -> str:
     return "\n".join(rows) or "(no data sources scanned yet)"
 
 
-def _dashboard_plan(db: Session, topic: str) -> tuple[list[str], str | None]:
-    """Questions built from the ontology, focused on the table the request is about and the facets it names
-    ("by region, top products, monthly trend, customer segment"). Never invents filters or periods."""
-    tables = [d for d in db.scalars(select(KnowledgeDataset).where(KnowledgeDataset.kind == "table", KnowledgeDataset.status == "ready"))]
-    if not tables:
-        return [], None
-    by_id = {t.id: t for t in tables}
-    fact = None
-    try:  # the table the request is about, preferring one that carries money
-        ranked = [r["dataset"] for r in engine.understand(db, topic)["tables"]]
-        fact = next((t for t in ranked if any(c.get("semantic") == "money" for c in t.columns or [])), ranked[0] if ranked else None)
-    except Exception:  # noqa: BLE001
-        pass
-    if fact is None or fact.id not in by_id:
-        facts = [t for t in tables if any(c.get("semantic") == "money" for c in t.columns or [])] or tables
-        fact = max(facts, key=lambda t: t.row_count)
-    cols = fact.columns or []
-    money = [c["name"] for c in cols if c.get("semantic") == "money" and "target" not in c["name"]]
-    prompt_words = set(re.findall(r"[a-z]+", topic.lower()))
-    rank = lambda n: (not (set(n.lower().split("_")) & prompt_words),
-                      not re.search(r"revenue|amount|sales|total|value", n, re.I), bool(re.search(r"unit|price|cost|discount", n, re.I)))
-    measure = sorted(money, key=rank)[0] if money else next((c["name"] for c in cols if c.get("semantic") == "measure"), None)
-    timecol = next((c["name"] for c in cols if c.get("semantic") == "time"), None)
-    rels = list(db.scalars(select(DatasetRelationship)))
-    joined = [by_id[i] for i in {r.right_dataset_id if r.left_dataset_id == fact.id else r.left_dataset_id for r in rels
-                                 if fact.id in (r.left_dataset_id, r.right_dataset_id)} if i in by_id]
-    scope = [fact, *joined]
-    dims = [c["name"] for t in scope for c in t.columns or [] if c.get("semantic") in {"dimension", "geo"}]
-    names = {t.name: next((c["name"] for c in t.columns or [] if c["name"].endswith("_name") or c["name"] == "name"), None) for t in joined}
-    label = measure.replace("_", " ") if measure else "records"
-    total = f"What is the total {label}?" if measure else f"How many rows are in {fact.name.replace('_', ' ')}?"
-    low = topic.lower()
-    word = lambda w: re.sub(r"(ies)$", "y", re.sub(r"(?<!s)s$", "", w))
-    asked: list[str] = []
-    if re.search(r"\b(trend|monthly|over time|by month|per month|weekly|daily)\b", low) and timecol and measure:
-        asked.append(f"What is the monthly {label} trend?")
-    for m in re.finditer(r"\btop\s+(\d+\s+)?([a-z_]+)", low):
-        thing = word(m.group(2))
-        for t in joined:
-            if names.get(t.name) and (thing in t.name or thing in names[t.name]):
-                asked.append(f"Which {(m.group(1) or '5 ').strip()} {thing.replace('_', ' ')}s have the highest {label}?")
-                break
-    for dim in dims:
-        dim_words = dim.lower().split("_")
-        if dim in names.values() and any(q.startswith("Which ") for q in asked):
-            continue  # "top products" already covers the product-name breakdown
-        if any(re.search(rf"\b{re.escape(w)}s?\b", low) for w in dim_words if len(w) > 2 and w != "name") and dim not in {"status"}:
-            q = f"What is the total {label} by {dim.replace('_', ' ')}?"
-            if q not in asked:
-                asked.append(q)
-    if len(asked) >= 2:
-        return [total, *asked][:6], fact.name
-    qs = [total]
-    if timecol and measure:
-        qs.append(f"What is the monthly {label} trend?")
-    for dim in [d for d in dims if d not in {"status", "quarter"}][:2]:
-        qs.append(f"What is the total {label} by {dim.replace('_', ' ')}?")
-    name_t = next((t for t in joined if names.get(t.name)), None)
-    if name_t and measure:
-        qs.append(f"Which 5 {name_t.name.rstrip('s').replace('_', ' ')}s have the highest {label}?")
-    return qs[:5], fact.name
+def _plain_questions(fact: KnowledgeDataset) -> list[str]:
+    """Without the model: the total, the trend and two breakdowns that the kinds of this table's columns allow."""
+    kinds: dict[str, list[str]] = {}
+    for c in fact.columns or []:
+        kinds.setdefault(c.get("semantic") or "", []).append(str(c.get("called") or c["name"]).replace("_", " "))
+    figure = next(iter(kinds.get("money", []) + kinds.get("measure", [])), None)
+    label = f"total {figure}" if figure else "number of rows"
+    return [f"What is the {label} in {fact.name.replace('_', ' ')}?", *([f"What is the monthly trend of the {label}?"] if kinds.get("time") else []),
+            *(f"What is the {label} by {d}?" for d in (kinds.get("dimension", []) + kinds.get("geo", []))[:2])]
 
 
 async def dashboard_questions(db: Session, prompt: str) -> tuple[list[str], str | None]:
-    """Up to 6 focused questions for a dashboard. Ontology first (grounded, never invents periods or filters);
-    the model is asked only when the ontology can't produce enough."""
-    qs, focus = _dashboard_plan(db, prompt)
-    if len(qs) >= 3:
-        return qs, focus
-    schema = {"type": "object", "properties": {"title": {"type": "string"},
-                                               "questions": {"type": "array", "items": {"type": "string"}}},
-              "required": ["questions"]}
-    try:
-        response = await OllamaClient().chat(
-            [{"role": "system", "content": "You design analytics dashboards. Given the user's request and the available data, "
-              "return 4 or 5 short questions (one chart each) answerable with SQL over these tables: one headline total, one "
-              "trend over time if dates exist, and breakdowns by useful dimensions. Use only the column vocabulary; do not "
-              "invent dates, periods or filter values. JSON: {\"title\": \"...\", \"questions\": [\"...\"]}"},
-             {"role": "user", "content": f"REQUEST: {prompt}\nDATA:\n{catalog_text(db)}"}],
-            temperature=0.2, response_format=schema, max_tokens=500)
-        data = json.loads(response.get("content") or "{}")
-        llm = [str(q).strip() for q in data.get("questions") or [] if str(q).strip()][:5]
-        if len(llm) >= 3:
-            return llm, focus
-    except Exception:  # noqa: BLE001
-        pass
-    return qs, focus
+    """Up to 6 questions for a dashboard, one chart each: the model reads which table the request is about and what it wants to see of it."""
+    from agentoodle.llm.judge import ask
+
+    tables = list(db.scalars(select(KnowledgeDataset).where(KnowledgeDataset.kind == "table", KnowledgeDataset.status == "ready")))
+    if not tables:
+        return [], None
+    picked = (await engine.read(db, prompt)).get("tables") or [r["dataset"].name for r in engine.understand(db, prompt)["tables"]]
+    fact = next((t for name in picked for t in tables if t.name == name), None) or max(tables, key=lambda t: t.row_count)
+    said = await ask("You design analytics dashboards. Given REQUEST and DATA, return 4 to 6 short questions, one chart each, answerable with SQL over these tables: one headline "
+                     "total, one trend over time if there are dates, and breakdowns. What REQUEST names comes first (a trend, a top 5, a breakdown). Use only what the columns hold; "
+                     "never invent dates, periods or filter values. The main table is MAIN. JSON {\"questions\": [\"...\"]}",
+                     f"REQUEST: {prompt[:1500]}\nMAIN: {fact.name}\nDATA:\n{catalog_text(db)}",
+                     {"type": "object", "properties": {"questions": {"type": "array", "maxItems": 6, "items": {"type": "string"}}}, "required": ["questions"]}, max_tokens=500) or {}
+    asked = list(dict.fromkeys(q.strip() for q in said.get("questions") or [] if isinstance(q, str) and q.strip()))
+    return (asked if len(asked) >= 3 else _plain_questions(fact)), fact.name
 
 
 async def analyze(db: Session, prompt: str) -> dict[str, Any]:
@@ -151,8 +88,7 @@ def matches_data(db: Session, prompt: str) -> dict[str, Any]:
         return {"route": "none", "tables": [], "score": 0}
     return {"route": und["route"], "tables": [r["dataset"].name for r in und["tables"][:3]],
             "score": und["tables"][0]["score"] if und["tables"] else 0,
-            "doc_score": und["passages"][0]["score"] if und["passages"] else 0,
-            "dashboard": bool(DASHBOARD_WORDS.search(prompt))}
+            "doc_score": und["passages"][0]["score"] if und["passages"] else 0}
 
 
 __all__ = ["analyze", "dashboard", "matches_data", "catalog_text", "ask_many", "asyncio"]

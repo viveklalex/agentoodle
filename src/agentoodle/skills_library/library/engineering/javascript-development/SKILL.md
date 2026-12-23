@@ -5,7 +5,7 @@ domain: engineering
 title: JavaScript / TypeScript development
 description: Write and fix JS/TS for Node and the browser.
 capabilities: []
-preferred_tools: [mcp__filesystem__read_text_file, mcp__filesystem__edit_file, mcp__filesystem__write_file, mcp__filesystem__search_files, mcp__terminal__run_command, mcp__python__run_python]
+preferred_tools: [workspace_read, workspace_write, mcp__computer_files__files, mcp__terminal__run_command, mcp__python__run_python]
 fallback_tools: []
 triggers: [javascript, typescript, node, react, npm]
 ---
@@ -21,7 +21,7 @@ Write and fix JS/TS for Node and the browser.
 - You cannot run or test the code — say it is untested.
 
 ## Tools and dependencies
-- Preferred: `mcp__filesystem__read_text_file`, `mcp__filesystem__edit_file`, `mcp__filesystem__write_file`, `mcp__filesystem__search_files`, `mcp__terminal__run_command`, `mcp__python__run_python`
+- Preferred: `workspace_read`, `workspace_write`, `mcp__computer_files__files`, `mcp__terminal__run_command`, `mcp__python__run_python`
 
 ## Steps
 1. Check package.json scripts and versions.

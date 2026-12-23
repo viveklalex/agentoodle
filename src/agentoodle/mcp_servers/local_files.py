@@ -21,6 +21,7 @@ import fnmatch
 import html
 import json
 import os
+import mimetypes
 import re
 import time
 import zipfile
@@ -127,17 +128,48 @@ def _docx_text(path: Path) -> str:
 
 
 def _pdf_text(path: Path) -> str | None:
+    from agentoodle.files.pdf import read
+
     try:
-        from pypdf import PdfReader  # optional
-    except ImportError:
+        return read(str(path))[0].strip()
+    except ImportError:         # pypdf is optional
         return None
-    return "\n".join((page.extract_text() or "") for page in PdfReader(str(path)).pages).strip()
 
 
 def _html_text(text: str) -> str:
     text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", "", text)
     text = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h\d|tr)>", "\n", text)
     return re.sub(r"\n{3,}", "\n\n", html.unescape(re.sub(r"<[^>]+>", "", text))).strip()
+
+
+MOST_UNPACKED = 60_000_000     # characters taken out of one packed file, so that a small file cannot unpack without end
+
+
+def _packed_text(path: Path) -> tuple[str | None, str]:
+    """Most document formats are a packed folder of XML or HTML (slides, sheets, books, open documents): whatever text is in there, part by part,
+    without knowing the format. A plain archive gives the list of what is in it."""
+    with zipfile.ZipFile(path) as z:
+        inside = [i for i in z.infolist() if not i.is_dir()]
+        parts, left = [], MOST_UNPACKED
+        number = lambda i: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", i.filename)]  # noqa: E731 — slide 2 before slide 10
+        for item in sorted(inside, key=number):
+            if not item.filename.lower().endswith((".xml", ".xhtml", ".html", ".htm")) or item.flag_bits & 1:
+                continue
+            with z.open(item) as f:
+                raw = f.read(left + 1)
+            left -= len(raw)
+            if left < 0:
+                break
+            # One paragraph, row or cell per line, whatever the format calls it.
+            text = re.sub(r"</(?:[\w-]+:)?(?:p|h|h\d|si|row|div|li|tr|table-row)>", "\n", raw.decode("utf-8", "replace"))
+            text = html.unescape(re.sub(r"[ \t]+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", "", text))))
+            text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
+            if re.search(r"[^\W\d_]{2}", text):
+                parts.append(f"[{item.filename}]\n{text}")
+        listing = "\n".join(f"{i.filename} ({i.file_size:,} bytes)" for i in inside[:2000])
+    if parts and any(i.filename.lower() in {"[content_types].xml", "mimetype"} for i in inside):
+        return "\n\n".join(parts), f"{path.suffix.lower().lstrip('.') or 'packed'} document, text of its parts"
+    return f"An archive with {len(inside):,} files:\n{listing}", "archive, list of its files"
 
 
 def read_text(path: Path) -> tuple[str | None, str]:
@@ -150,10 +182,14 @@ def read_text(path: Path) -> tuple[str | None, str]:
         return (text, "pdf") if text is not None else (None, "pdf (text extraction not installed here)")
     if suffix in {".html", ".htm"}:
         return _html_text(path.read_text(encoding="utf-8", errors="replace")), "html"
+    if suffix not in TEXT_SUFFIXES and zipfile.is_zipfile(path):
+        return _packed_text(path)
     raw = path.read_bytes()   # the whole file: callers page through it with offset, nothing is dropped
     if suffix in TEXT_SUFFIXES or b"\x00" not in raw[:4096]:
         return raw.decode("utf-8", errors="replace"), "text"
-    return None, "binary"
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):                # text as Windows programs often save it
+        return raw.decode("utf-16", errors="replace"), "text"
+    return None, f"binary ({mimetypes.guess_type(path.name)[0] or 'unknown format'}, starts with {raw[:16]!r})"
 
 
 # ----------------------------------------------------------------------------- tools
@@ -280,7 +316,14 @@ def passages(text: str, contains: str, limit: int, start: int = 0) -> tuple[list
 
 def tool_read_file(path: str, max_chars: int = 20_000, config: Path | None = None, offset: int = 0, contains: str = "") -> dict[str, Any]:
     file = resolve(path, config=config)
+    if file.is_dir():                                       # what is in a folder is what reading it can mean
+        return tool_list_directory(path, config=config)
     return read_part(file, max_chars, offset, contains) if file.exists() else not_there(file, "file", config)
+
+
+OPEN_WITH_CODE = ("There is no plain text to take out of this format here, but it can be opened. A picture: use the view action. Anything else: write a program for "
+                  "it. Code sees the workspace; a file from elsewhere on the computer is first copied to the outputs folder and is then outputs/<name>. "
+                  "Or use a program on the computer through the terminal. Say what you found out about the format when nothing opens it.")
 
 
 def read_part(file: Path, max_chars: int = 20_000, offset: int = 0, contains: str = "") -> dict[str, Any]:
@@ -288,7 +331,7 @@ def read_part(file: Path, max_chars: int = 20_000, offset: int = 0, contains: st
     if not file.exists():
         return {"ok": False, "error": f"No such file: {file}"}
     if file.is_dir():
-        return {"ok": False, "error": f"{file} is a folder; use list_directory."}
+        return {"ok": False, "error": f"{file} is a folder; use the action list."}
     limit, start, contains = max(500, min(int(max_chars or 20_000), MAX_READ_CHARS)), max(0, int(offset or 0)), str(contains or "").strip()
     info = _entry(file)
     try:
@@ -304,7 +347,7 @@ def read_part(file: Path, max_chars: int = 20_000, offset: int = 0, contains: st
         return {"ok": False, "error": f"Could not read {file}: {exc}"}
     if text is None:
         return {"ok": True, "path": str(file), "kind": how, "size": info["size"], "text": None,
-                "note": "This file has no readable text here."}
+                "note": OPEN_WITH_CODE}
     if contains:
         found, more = passages(text, contains, limit, start)
         return {"ok": True, "path": str(file), "kind": how, "size": info["size"], "total_chars": len(text), "passages": found, **({"next_offset": more} if more else {}),

@@ -5,7 +5,7 @@ domain: cloud
 title: Google Cloud
 description: Operate GCP with gcloud.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [gcp, google cloud, gcloud]
 ---
@@ -21,7 +21,7 @@ Operate GCP with gcloud.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. gcloud config list to confirm project.

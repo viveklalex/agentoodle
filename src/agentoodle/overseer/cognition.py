@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.overseer.events import emit
@@ -52,6 +54,14 @@ async def run(brain: Any, db: Session, force: bool = False) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             logger.warning("perception skipped: %s", exc)
 
+    # ---- what kind of thing is new in the vault (judged once by the model)
+    try:
+        from agentoodle.overseer.vault.labels import refresh
+        with vault_session() as vdb:
+            out["labels"] = await refresh(vdb)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("labels skipped: %s", exc)
+
     # ---- freshness: forgetting on purpose
     try:
         from agentoodle.overseer.vault.quality import freshness
@@ -70,14 +80,24 @@ async def run(brain: Any, db: Session, force: bool = False) -> dict[str, Any]:
     try:
         from agentoodle.overseer.vault.quality import link_world
         with vault_session() as vdb:
-            new = link_world(vdb, db)
+            new = await link_world(vdb, db)
         out["world_links"] = len(new)
         named = [x for x in new if x["named"]]
         for x in new[:5]:
-            _say(db, "world.link", x["note"], stream="decision" if x["named"] else "thinking", severity=3 if x["named"] else 1)
+            _say(db, "world.link", x["note"], stream="thinking", severity=1)
         if named and brain is not None:
             from agentoodle.overseer import detectors
-            for x in named[:2]:   # something the owner deals with is in the news: research it (read-only)
+            from agentoodle.overseer.models import OverseerDecision
+            from agentoodle.overseer.vault.quality import worth_telling
+
+            told = [d.partition("you deal with:")[2].partition("— you:")[0].strip() for d in db.scalars(
+                select(OverseerDecision.situation).where(OverseerDecision.situation.like("[link:%"), OverseerDecision.created_at > datetime.now(timezone.utc) - timedelta(days=3))
+                .order_by(OverseerDecision.created_at.desc()).limit(6))]
+            worth: list[dict[str, Any]] = []
+            for x in named[:12]:
+                if len(worth) < 2 and await worth_telling(x["a"]["text"], x["b"]["text"], [*(w["a"]["text"] for w in worth), *told]):
+                    worth.append(x)
+            for x in worth:   # something happened to a thing the owner deals with: research it (read-only)
                 f = detectors.Finding(detector="world_impact", key=f"link:{x['a']['id']}", severity=3,
                                       summary=f"In the news, about something you deal with: {x['a']['text'][:240]} "
                                               f"— you: {x['b']['text'][:160]}", subject_type="owner", subject_id="", event_ids=[])

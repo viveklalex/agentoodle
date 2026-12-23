@@ -5,7 +5,7 @@ domain: cloud
 title: Azure
 description: Operate Azure with the az CLI.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [azure, az , resource group]
 ---
@@ -21,7 +21,7 @@ Operate Azure with the az CLI.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. az account show to confirm subscription.

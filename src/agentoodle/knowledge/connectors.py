@@ -214,11 +214,12 @@ def read_document(path: Path, fmt: str) -> str:
         xml = re.sub(r"</w:p>", "\n", xml)
         return html.unescape(re.sub(r"(?s)<[^>]+>", "", xml))
     if fmt == "pdf":
+        from agentoodle.files.pdf import read
+
         try:
-            from pypdf import PdfReader
+            return read(str(path))[0]
         except ImportError as exc:
             raise ValueError("PDF indexing needs the pypdf package (pip install pypdf)") from exc
-        return "\n".join(page.extract_text() or "" for page in PdfReader(str(path)).pages)
     # Same extractors the chat upload pipeline uses (files/ingest.py), so both read files identically.
     from agentoodle.files import ingest
 

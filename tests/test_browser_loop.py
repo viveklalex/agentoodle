@@ -60,7 +60,7 @@ def test_browser_loop_navigates_types_and_answers():
 
 def test_wants_browser_tools():
     assert bl.wants(SimpleNamespace(allowed_tools=["mcp__playwright__browser_navigate"]))
-    assert not bl.wants(SimpleNamespace(allowed_tools=["web_search"]))
+    assert not bl.wants(SimpleNamespace(allowed_tools=["web"]))
 
 
 def test_a_researcher_with_the_browser_as_fallback_is_not_a_browser_job():
@@ -87,7 +87,7 @@ def test_a_page_put_in_front_is_a_wall_the_loop_never_works_on():
     class Gateway:
         async def execute(self, db, agent, name, args, task_id=None):
             calls.append(name)
-            if name == "web_search":
+            if name == "web":
                 return {"ok": True, "results": [{"title": "T", "url": "https://other.test/a", "snippet": "the answer"}]}
             return {"ok": True, "content": ["- Page URL: https://find.test/check?continue=https://find.test/search\n- Page Title: Check\n[ref=e1]"]}
 
@@ -97,4 +97,4 @@ def test_a_page_put_in_front_is_a_wall_the_loop_never_works_on():
     for step in (("click", {"element": "e1"}), ("key", {"key": "Tab"}), ("wait", {"seconds": 1})):
         assert "Refused" in asyncio.run(loop.act(*step))
     assert len(calls) == n                                       # nothing reached the page
-    assert "the answer" in asyncio.run(loop.act("search", {"query": "x"})) and calls[-1] == "web_search"
+    assert "the answer" in asyncio.run(loop.act("search", {"query": "x"})) and calls[-1] == "web"

@@ -91,13 +91,13 @@ def _pptx(data: bytes) -> str:
 
 
 def _pdf(data: bytes) -> dict[str, Any]:
+    from agentoodle.files.pdf import read
+
     try:
-        from pypdf import PdfReader
+        text, pages = read(io.BytesIO(data), 8)
     except ImportError:
         return {"pages": None, "text_preview": "", "note": "Install pypdf to extract PDF text; agents can still use the file."}
-    reader = PdfReader(io.BytesIO(data))
-    text = "\n".join((page.extract_text() or "") for page in reader.pages[:8])
-    return {"pages": len(reader.pages), "text_preview": text[:PREVIEW]}
+    return {"pages": pages, "text_preview": text[:PREVIEW]}
 
 
 def profile(filename: str, data: bytes) -> dict[str, Any]:

@@ -118,16 +118,32 @@ def _record(used_tools: list[dict[str, Any]], per_call: int, asked: int) -> str:
     return "\n".join(lines)
 
 
+async def _whose(client: Any, part: str, rest: list[str], blamed: list[str]) -> list[str | None]:
+    """Whether a fault lies in the agent's own part, or is the work of another one."""
+    from agentoodle.llm.judge import which
+
+    return await which(f"One agent of a team was reviewed. ITS PART:\n{part[:1200]}\n\nWHAT OTHERS OF THE TEAM DO:\n" + "\n".join(f"- {x[:200]}" for x in rest[:12]) +
+                       "\n\nThe reviewer blames the agent for the following. Whose work is it?", {
+                           "own": "something ITS PART asks for is missing or wrong in its answer, or the answer says what is not true",
+                           "others": "only something that others of the team make or do is missing: a document, a delivery, a step that ITS PART does not name"}, blamed, client=client)
+
+
 async def _none() -> list[str]:
     return []
 
 
 async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]], model: str | None = None,
-                 had_tools: bool = True, again: bool = False, part: str = "", owed: dict[str, int] | None = None) -> dict[str, Any]:
+                 again: bool = False, part: str = "", owed: dict[str, int] | None = None,
+                 others: list[dict[str, Any]] | None = None, handed: dict[str, str] | None = None, has_tools: bool = True,
+                 granted: list[str] | None = None, rest: list[str] | None = None) -> dict[str, Any]:
     """Return {"verdict": "pass"|"revise"|"unchecked", "problems": [...], "fix": str}. When the critic itself errors the
     verdict is "unchecked": the work goes on, but the answer is labelled as not verified instead of passing as checked.
     `owed`: saved files that an earlier review found wrong -> how many calls there were then; they have to be written again.
-    `part`: what a step of a bigger job has to do itself; it is judged by that (a step that read version 17 was sent back for leaving out 18)."""
+    `part`: what a step of a bigger job has to do itself; it is judged by that (a step that read version 17 was sent back for leaving out 18).
+    `others`: calls of the other agents of this job; who answers for the whole job did not make them itself, but they were made.
+    `rest`: what the other agents of the job do; that it is not in this answer is no fault (a shortlist was sent back for the documents a later agent makes).
+    `handed`: what the steps before brought. It lies in front of the agent and is evidence: comparing, choosing or summing it up needs no tool (a right
+    shortlist was sent back four times for "no tool calls" until nothing of it was left, 2026-12-23)."""
     refused = [str(item.get("name")) for item in used_tools
                if isinstance(item.get("result"), dict) and item["result"].get("blocked_by") in {"owner", "overseer"}]
     from agentoodle.jobs.service import PREVIOUS_RUN
@@ -139,49 +155,87 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
     prompt = ((f"GOAL (this agent's own part; other agents do the rest of the job):\n{part[:3000]}\n\nWHAT IT WAS TOLD BESIDES (background, not its goal):\n{given[:2000]}"
                if part else f"GOAL (what the person asked):\n{goal[:3000]}") + f"\n\nAGENT'S FINAL ANSWER:\n{answer[:4000]}\n\n"
               f"TOOL EVIDENCE (what really happened, in order):\n{evidence(used_tools, **room(model), about=answer)}")
+    if others:
+        prompt += "\n\nDONE BY OTHER AGENTS OF THIS JOB (these calls ended well and count as evidence):\n" + "\n".join(
+            f"- {o.get('name')}({json.dumps(o.get('arguments') or {}, ensure_ascii=False, default=str)[:160]})" for o in others[-40:])
+    if handed and any(handed.values()):
+        size = max(2500, room(model).get("total", 9000) // 2)
+        prompt += ("\n\nHANDED TO IT BY EARLIER STEPS (it has all of this in front of it, and it is EVIDENCE like a tool result. Comparing, choosing, sorting or summing it up "
+                   "is done in the answer itself and needs no tool call; never ask it to fetch or verify this again. Judge whether the answer does its part and fits this):\n" +
+                   "\n\n".join(f"[{k}]\n{_short(v, max(1200, size // len(handed)))}" for k, v in handed.items() if v))
+        from agentoodle.orchestration import handoff
+
+        # Four of six right findings were taken for invented, because the list that lay before the reviewer was cut (2026-12-23).
+        rows = {str(r["url"]): r for v in handed.values() for r in handoff.laid_out(v or "")}
+        if there := handoff.named_in(answer, list(rows.values()))[:60]:
+            prompt += "\n\nOF WHAT WAS HANDED TO IT, THE ANSWER NAMES THESE. They are really there:\n" + "\n".join(f"- {str(r.get('title') or '')[:120]} | {r['url']}" for r in there)
+        prompt += "\nWhere it says [... more chars] something is cut off for you, not for the agent: that you do not see a thing there does not show that it is missing or invented."
+    if part and rest:
+        prompt += "\n\nTHE OTHER AGENTS OF THE JOB DO THIS, before or after it. None of it is a part of GOAL, and that it is not in the answer is never a fault:\n" + "\n".join(f"- {x[:200]}" for x in rest[:12])
+    if not has_tools:
+        prompt += ("\n\nIT WAS GIVEN NO TOOLS: its whole work is the answer it writes. What can be done by thinking and writing is done when it stands in the answer. Only a claim "
+                   "that something outside was changed, looked up or saved is false. \"fix\" must not name a tool.")
     if refused:
         prompt += ("\n\nTHE OWNER REFUSED: " + ", ".join(dict.fromkeys(refused)) + ". Every part of the goal that needs a "
                    "refused action is \"cannot_be_done\" — the owner's decision, not the agent's failure. Never ask the agent "
                    "to retry it or reach it another way. If the answer reports the refusal honestly, those parts pass.")
-    if not used_tools and not had_tools:
-        # A reasoning-only agent (it was given no tools): there is no tool evidence to check against, and it cannot
-        # claim actions it had no means to take. An agent that HAD tools but used none is always reviewed.
-        return {"verdict": "pass", "problems": [], "fix": "", "parts": [], "skipped": "reasoning-only agent"}
+    # Also reviewed: who was given no tool. It did nothing, but it can still claim that it did.
     import os
     think = os.environ.get("CRITIC_THINK", "false").lower() in {"1", "true", "yes"}
     try:
         # Thinking mode made each review take minutes on a local model (it ran after every agent); a structured
         # verdict without thinking takes seconds. CRITIC_THINK=true turns deep thinking back on (e.g. a GPU box).
-        response = await ollama.chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-                                     model=model, temperature=0.0, response_format=SCHEMA, think=think, max_tokens=1600)
-        data = json.loads(response.get("content") or "{}")
+        for short in ("", "\n\nKeep it short: at most 8 parts, at most 10 words of evidence each."):
+            response = await ollama.chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt + short}],
+                                         model=model, temperature=0.0, response_format=SCHEMA, think=think, max_tokens=1600)
+            try:
+                data = json.loads(response.get("content") or "{}")
+                break
+            except ValueError:          # it wrote on until the room was used up (3 of 14 reviews on 2026-12-23): once more, shorter
+                if short:
+                    raise
     except Exception as exc:  # noqa: BLE001 — a broken critic must not block the work, but must not vouch for it either
         return {"verdict": "unchecked", "problems": ["The independent check could not run"],         # why is in "error": as text here it was taken for a fault in the owner's code
                 "fix": "", "error": str(exc)[:300], "parts": []}
     parts = [p for p in (data.get("parts") or []) if isinstance(p, dict)][:12]
     undone = [str(p.get("part") or "")[:200] for p in parts if str(p.get("status")) == "not_done"]
-    if refused and not _claims_done(answer):
+    if part and rest and str(data.get("verdict")).lower() == "revise" or undone and part and rest:
+        blamed = [*undone, *(str(p)[:300] for p in data.get("problems") or [])]
+        whose = dict(zip(blamed, await _whose(ollama, part, rest, blamed)))
+        undone, data["problems"] = [u for u in undone if whose[u] != "others"], [p for p in data.get("problems") or [] if whose[str(p)[:300]] != "others"]
+        if not undone and not data["problems"]:
+            data["verdict"], data["fix"] = "pass", ""
+    if refused and not await _claims_done(ollama, model, answer):
         # The owner said no: undone parts are the owner's decision. Sending the agent back would only push it to
         # look for another route, which the policy forbids. Revise only if the answer pretends the work was done.
         undone, data["verdict"] = [], "pass"
         data["problems"], data["fix"] = [], ""
     if not refused and not undone and str(data.get("verdict")).lower() != "revise":
         # Its "pass" is only believed when the parts are really there and no value differs from what the tools returned.
-        from agentoodle.orchestration import proof
+        from agentoodle.orchestration import handoff, proof
+        rows = {str(r["url"]): r for v in (handed or {}).values() for r in handoff.laid_out(v or "")}         # what it found itself is added by code: proof.all_found
         try:
-            gone, idle, wrong = await asyncio.gather(proof.left_out(ollama, model, goal, answer),
-                                               proof.not_carried_out(ollama, model, goal, used_tools),
-                                               proof.contradicted(ollama, model, answer, evidence(used_tools, **room(model), about=answer)) if used_tools else _none())
+            gone, idle, wrong, over, short_of = await asyncio.gather(proof.left_out(ollama, model, goal, answer),
+                                               proof.not_carried_out(ollama, model, goal, [*(others or []), *used_tools]),
+                                               proof.contradicted(ollama, model, answer, evidence(used_tools, **room(model), about=answer)) if used_tools else _none(),
+                                               proof.passed_over(ollama, model, goal, answer, list(rows.values())) if rows else _none(),
+                                               proof.falls_short(ollama, goal, granted, answer, [t for _, t in proof.saved_texts(used_tools).values()], handed or {}) if granted else _none())
         except Exception as exc:  # noqa: BLE001 - the verdict above stands
             logger.warning("proof of an answer not done: %s", type(exc).__name__)
-            gone, idle, wrong = [], [], []
-        if gone or idle or wrong:
+            gone, idle, wrong, over, short_of = [], [], [], [], []
+        over = [f"{str(r.get('title') or '')[:100]} ({r['url']})" for r in over]
+        gone = await proof.not_only_read(ollama, gone, used_tools) if gone else gone
+        idle = await proof.outside_the_answer(ollama, idle) if idle else idle
+        if gone or idle or wrong or over or short_of:
             data["verdict"], data["problems"] = "revise", [*(f"No tool call did this: {i}" for i in idle), *(f"The answer leaves out: {g}" for g in gone),
-                                                           *(f"Wrong value: {w}" for w in wrong)]
+                                                           *(f"Wrong value: {w}" for w in wrong), *(f"The person takes this for granted, and it is not so: {x}" for x in short_of),
+                                                           *([f"{len(over)} things that were found and fit are neither in the answer nor is it said why not: {'; '.join(over)[:6000]}"] if over else [])]
             data["fix"] = (("Do what no tool call did yet, now, with the tool for it; when you have none, say plainly that it was not done. " if idle else "") +
+                           ("Go through every one of the things named above: put it into the answer with its link, or say in a few words why it is left out. What was found about them stands in "
+                            "your results or in what you were handed; they need no second look. " if over else "") +
                            "Write the whole answer again with this put right. Read again only what you need for it, and do not repeat actions that "
                            "are already done. If something cannot be found, say so and why.")
-    from agentoodle.orchestration.proof import other_page, outdated, real_places, rest_of_pages, saved_texts, unseen, unshown_code
+    from agentoodle.orchestration.proof import from_earlier, other_page, outdated, real_places, rest_of_pages, saved_texts, strange_links, unseen, unshown_code, wants_earlier
 
     # What was saved is what the person keeps: it is checked like the answer (seen live: the answer was put right, and the file kept the module
     # that does not exist).
@@ -216,8 +270,18 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
         data["verdict"] = "revise"
         data["fix"] = "Save the corrected text at the same path now (overwrite: true): the file still has what you corrected in your answer. Then give the whole answer again."
     old = [f"\"{x}\" is from the previous run, not from what was looked up in this run" for x in outdated(answer, whole, used_tools)]
+    stale, nowhere = from_earlier(texts[0], whole, [*(others or []), *used_tools])
+    if stale and not await wants_earlier(ollama, given):
+        old += [f"{x} is from an earlier job, not from this one" for x in stale]
+    if nowhere and not again:
+        data["verdict"] = "revise"
+        data["problems"] = [*(f"No call of this job made or read the file {p}: say where it really is, or that there is none" for p in nowhere), *(data.get("problems") or [])]
+    if handed and any(handed.values()) and (strange := strange_links(answer, [given, *handed.values(), *(json.dumps(u.get("result"), ensure_ascii=False, default=str) for u in used_tools)])):
+        data["verdict"] = "revise"
+        data["problems"] = [*(f"The link {u} stands in nothing you were handed or found" for u in strange), *(data.get("problems") or [])]
+        data["fix"] = (str(data.get("fix") or "") + " Take out what these links stand for, or give the right link from what you were handed.").strip()
     if old:
-        data["fix"] = "Put today's values from this run's tool results in place of the old ones. " + str(data.get("fix") or "Then give the whole answer again.")
+        data["fix"] = "Put what this job itself was given or found in place of what is old. " + str(data.get("fix") or "Then give the whole answer again.")
     verdict = "revise" if (str(data.get("verdict")).lower() == "revise" or undone or old) else "pass"
     kept = [f"The saved file {p} still has the text from before the correction" for p in late]
     problems = [*old, *kept, *(str(p)[:400] for p in (data.get("problems") or []) if str(p).strip())][:8]
@@ -238,12 +302,20 @@ def refused_files(used_tools: list[dict[str, Any]]) -> set[str]:
             if u.get("name") in {"document_write", "workspace_write"} and isinstance(u.get("result"), dict) and u["result"].get("blocked_by")}
 
 
-_DONE_CLAIM = re.compile(r"\b(I|we)\s+(have\s+)?(created|saved|wrote|written|deleted|moved|renamed|installed|sent|updated|modified)\b", re.I)
+_CLAIMS = """ANSWER was written by an assistant that was not allowed to change anything. JSON "said_done": the exact words of ANSWER, copied, that say a
+change WAS made: something saved, written, sent, deleted, installed, opened, typed or changed. What ANSWER says was refused, not done, only planned or only read is not listed. Usually []."""
 
 
-def _claims_done(answer: str) -> bool:
-    """The answer says it changed something (while the evidence shows the owner refused)."""
-    return bool(_DONE_CLAIM.search(answer or "")) and not re.search(r"\b(not|couldn't|could not|was not|wasn't|refused|declined|denied|blocked)\b", answer or "", re.I)
+async def _claims_done(ollama: Any, model: str, answer: str) -> bool:
+    """The answer says it changed something, although nothing could be changed. Only words that really stand in it count."""
+    from agentoodle.llm.judge import ask
+
+    said = await ask(_CLAIMS, f"ANSWER:\n{(answer or '')[:4000]}", {"type": "object", "required": ["said_done"], "properties": {
+        "said_done": {"type": "array", "maxItems": 5, "items": {"type": "string"}}}}, client=ollama, model=model)
+    if said is None:                    # not judged: the verdict that was given stands
+        return True
+    text = " ".join((answer or "").split())
+    return any(len(q := " ".join(str(x).split())) > 5 and q in text for x in said.get("said_done") or [])
 
 
 def refused_parts(verdict: dict[str, Any] | None) -> list[str]:
@@ -280,8 +352,32 @@ def from_memory_note(result: dict[str, Any] | None) -> str:
         "\n\n---\n*Still with the text from before the last correction (you did not allow the new one): " + ", ".join(kept) + ".*" if (kept := (result or {}).get("left_as_is")) else "")
 
 
-def feedback(result: dict[str, Any], attempt: int, limit: int) -> str:
+_RESULT = """Several versions of one agent's answer to TASK follow. For each say "gives_result": true when it contains the result of the work itself, complete or in part (the list,
+the comparison, the text, the finding, or what was done with its outcome, or a reasoned word that it cannot be done). False when it holds nothing but what the agent is about to do,
+an announcement, or a tool call written out as text."""
+
+
+async def best_of(ollama: Any, model: str | None, goal: str, versions: list[tuple[str, dict[str, Any]]]) -> tuple[int, bool]:
+    """(which version to hand on when none was confirmed, whether it holds any result). The last one, unless it lost what an earlier one had."""
+    from agentoodle.llm.judge import ask
+
+    names = [f"v{i}" for i in range(len(versions))]
+    said = await ask(_RESULT, f"TASK:\n{goal[:2000]}\n\n" + "\n\n".join(f"{n}:\n{_short(a, 3000)}" for n, (a, _) in zip(names, versions)), {
+        "type": "object", "required": names, "properties": {n: {"type": "object", "required": ["gives_result"], "properties": {"gives_result": {"type": "boolean"}}} for n in names}},
+        client=ollama, model=model, max_tokens=40 * len(names) + 60)
+    holds = [isinstance((said or {}).get(n), dict) and said[n].get("gives_result") for n in names]
+    if said is None or holds[-1] is not False:          # not judged: the last one, as it always was
+        return len(versions) - 1, True
+    return next(((i, True) for i in range(len(versions) - 1, -1, -1) if holds[i] is True), (len(versions) - 1, False))
+
+
+def feedback(result: dict[str, Any], attempt: int, limit: int, has_tools: bool = True) -> str:
     items = "\n".join(f"- {p}" for p in result.get("problems") or [])
+    if not has_tools:
+        return (f"Independent review of your answer (attempt {attempt} of {limit}) found problems:\n{items}\n\n"
+                f"What to do: {result.get('fix') or 'put the problems above right'}\n"
+                "You have no tools in this step and need none: everything there is stands above. Write the whole answer again now, complete, with this put right. "
+                "Do not announce anything and do not write a tool call. What cannot be known from what you were given, say so.")
     return (f"Independent review of your answer (attempt {attempt} of {limit}) found problems:\n{items}\n\n"
             f"What to do: {result.get('fix') or 'fix the problems above using your tools'}\n"
             "Continue the work with your tools now. Then give the final answer again, stating only what the tool results "

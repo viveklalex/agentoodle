@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from agentoodle.scheduling.cron import trigger as cron_trigger
+from agentoodle.whereabouts import zone
 
 
 # A one-time schedule: runs at next_run_at once, then switches itself off.
@@ -26,8 +27,8 @@ class NaturalLanguageScheduler:
     _24H_TIME = re.compile(r"\b(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)\b", re.I)
     _HOUR_TIME = re.compile(r"\b(?:at\s+)?(\d{1,2})\s*(?:o'clock|hours?)\b", re.I)
 
-    def parse(self, prompt: str, timezone_name: str = "Asia/Kolkata") -> ParsedSchedule | None:
-        text = prompt.lower()
+    def parse(self, prompt: str, timezone_name: str = "") -> ParsedSchedule | None:
+        text, timezone_name = prompt.lower(), timezone_name or zone()
         interval = self._interval(text, timezone_name)
         if interval:
             return interval
@@ -65,7 +66,7 @@ class NaturalLanguageScheduler:
             tz = ZoneInfo(timezone_name)
             cron_trigger(cron, timezone=tz)
         except Exception:
-            timezone_name = "Asia/Kolkata"
+            timezone_name = zone()
             cron_trigger(cron, timezone=ZoneInfo(timezone_name))
         return ParsedSchedule(cron, timezone_name, f"{description} at {hour:02d}:{minute:02d} ({timezone_name})")
 

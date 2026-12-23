@@ -5,8 +5,8 @@ domain: browser
 title: Web research
 description: Search, open and read several sources, then answer with citations.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
-fallback_tools: [mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, web_fetch]
+preferred_tools: [web]
+fallback_tools: [mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, web]
 triggers: [research, find out, search, look up, latest, news]
 adapted_from: agentic-awesome-skills/efficient-web-research (layered fetch + evidence rules kept)
 ---
@@ -22,12 +22,12 @@ Search, open and read several sources, then answer with citations.
 - The answer is in the person's own files or memory — check those first.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
-- Fallback: `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`, `web_fetch`
+- Preferred: `web`
+- Fallback: `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`, `web`
 
 ## Steps
 1. Write 2–4 focused queries (different wordings, include year for current topics).
-2. web_search; pick primary/authoritative sources; web_fetch them (browser only if JS-rendered).
+2. web (search); pick primary/authoritative sources; read them with web (fetch) (browser only if JS-rendered).
 3. Extract the facts with source URL + date; note disagreements between sources.
 4. Answer concisely with citations; say what you could not confirm.
 
@@ -35,7 +35,7 @@ Search, open and read several sources, then answer with citations.
 - (see steps)
 
 ## Failure scenarios and recovery
-- Search tool fails → retry once with a different query, then try wikipedia_search or web_crawl; report the gap.
+- Search tool fails → retry once with a different query, then try the web actions wikipedia or crawl; report the gap.
 
 ## Verification
 - Every factual claim has a URL that was actually fetched in this job.

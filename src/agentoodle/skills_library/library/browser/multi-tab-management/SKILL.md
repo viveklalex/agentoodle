@@ -6,7 +6,7 @@ title: Multiple browser tabs
 description: Open, switch between and close tabs to compare or collect from several pages.
 capabilities: []
 preferred_tools: [mcp__playwright__browser_tabs, mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot]
-fallback_tools: [web_fetch]
+fallback_tools: [web]
 triggers: [tabs, compare pages, several websites]
 ---
 
@@ -22,7 +22,7 @@ Open, switch between and close tabs to compare or collect from several pages.
 
 ## Tools and dependencies
 - Preferred: `mcp__playwright__browser_tabs`, `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`
-- Fallback: `web_fetch`
+- Fallback: `web`
 
 ## Steps
 1. browser_tabs(action='new') per page; keep a list of index → URL → purpose.

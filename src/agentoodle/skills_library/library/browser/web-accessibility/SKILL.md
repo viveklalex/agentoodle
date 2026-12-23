@@ -6,7 +6,7 @@ title: Semantic page interaction (accessibility)
 description: Use roles, labels and headings to interact with pages robustly, and check basic accessibility.
 capabilities: []
 preferred_tools: [mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_find]
-fallback_tools: [web_fetch]
+fallback_tools: [web]
 triggers: [accessibility, a11y, aria, screen reader, wcag]
 ---
 
@@ -22,7 +22,7 @@ Use roles, labels and headings to interact with pages robustly, and check basic 
 
 ## Tools and dependencies
 - Preferred: `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_click`, `mcp__playwright__browser_find`
-- Fallback: `web_fetch`
+- Fallback: `web`
 
 ## Steps
 1. Snapshot: list landmarks, headings, unlabeled buttons/inputs, images without alt.

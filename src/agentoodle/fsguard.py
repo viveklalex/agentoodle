@@ -12,6 +12,12 @@ operation first. Each tool call is classified by its real effect:
   control  keyboard/mouse on the desktop                -> owner approval once per job
   install  software                                     -> owner approval of this exact install
 
+When the owner has chosen "Free use, supervised" (Access), creating and changing files is not asked about: it is written into the record
+(FsDecision), and a file that exists is copied first, so nothing written over is lost. The desktop, scripts in the sandbox and writing to a
+place where a file starts something or holds settings are looked at by the supervisor (hitl/supervisor.py): fine -> done and recorded,
+suspicious -> blocked and reported to the owner, no job waits for an answer. What the signed constitution keeps for the owner (class C:
+deleting, commands on the computer, installs, and moving, which can lose a file) is asked as before.
+
 Approval comes only from the owner (the HITL request in the approvals inbox, or an exact-call approval the engine
 already obtained for this same call, or a standing grant the owner created through the API for a folder and
 operations). No agent can create grants. A refusal is remembered for the target (path or command): any later attempt
@@ -276,6 +282,7 @@ def nothing_to_ask(name: str, args: dict[str, Any] | None) -> dict[str, Any] | N
 # ------------------------------------------------------------------------------------------------ decisions
 # Where a desktop action lands (window title and app), so the person approving sees more than a process number.
 WHERE: contextvars.ContextVar[str] = contextvars.ContextVar("fs_where", default="")
+OPEN: contextvars.ContextVar[str] = contextvars.ContextVar("fs_open", default="")        # what a check of the text to be saved still found: the person is told
 _APPROVED: contextvars.ContextVar[frozenset] = contextvars.ContextVar("fs_approved_calls", default=frozenset())
 
 
@@ -398,6 +405,80 @@ def folder_rule_refusal(db: Session, agent: Any, name: str, args: dict[str, Any]
     return None
 
 
+_STARTS = {".exe", ".bat", ".cmd", ".com", ".scr", ".msi", ".lnk", ".vbs", ".vbe", ".wsf", ".hta", ".reg", ".ps1", ".psm1", ".url", ".pif", ".cpl", ".dll", ".sys"}
+_SYSTEM = {"windows", "program files", "program files (x86)", "programdata", "appdata", "startup", "system32", "library", "etc", "bin", "sbin", "usr", "boot"}
+_OWN = {"owner_constitution.md"}          # the platform's own rules: changed by the owner, in their editor
+
+
+def free_to_write(target: str) -> bool:
+    """A place where a file only lies: not one that starts by itself or by a double click, holds settings, or is on another computer."""
+    path = _norm(target)
+    if path.startswith("//") or not re.match(r"[a-z]:/|/", path):
+        return False                                    # a network share is another computer: writing there is sending
+    from agentoodle.config import get_settings
+
+    inside = _norm(str(Path(get_settings().workspace_dir).resolve()))
+    if _covers(inside, path):
+        path = "/" + path[len(inside):].lstrip("/")     # the workspace itself may lie anywhere
+        return not any(p.startswith(".") for p in path.split("/") if p)
+    parts = [p.rstrip(". ") or p for p in path.split("/") if p]
+    return bool(parts) and not any(p.startswith(".") or p in _SYSTEM or "~" in p or ":" in p[2:] for p in parts) and parts[-1] not in _OWN \
+        and os.path.splitext(parts[-1])[1] not in _STARTS
+
+
+def free_use(db: Session, effs: list[Effect]) -> bool:
+    """The owner chose free use, and this only creates or changes files where that is harmless."""
+    return bool(effs) and all(e.op in {"create", "modify"} and free_to_write(e.target) for e in effs) and _free_mode(db)
+
+
+def _free_mode(db: Session) -> bool:
+    from agentoodle.hitl.controller import risk_mode
+
+    return risk_mode(db) in {"supervised", "allow"}
+
+
+_SANDBOX = ("mcp__python__", "custom__")       # code that runs beside the platform, not on the person's computer
+
+
+def owners_own(name: str, effs: list[Effect]) -> bool:
+    """What the constitution keeps for the owner, whatever mode is chosen."""
+    return any(e.op in {"delete", "move", "install"} or (e.op == "execute" and not name.startswith(_SANDBOX)) for e in effs)
+
+
+async def _looked_at(db: Session, task_id: Any, agent: Any, name: str, args: dict[str, Any], effs: list[Effect]) -> tuple[dict[str, Any] | None, bool]:
+    """(refusal, may it run) for something the owner need not be asked about but that is not harmless by itself."""
+    from agentoodle.hitl import supervisor
+    from agentoodle.models import Task
+
+    task = db.get(Task, uuid.UUID(str(task_id)))
+    fine, why = await supervisor.judged(str(getattr(task, "prompt", "") or ""), name, args)
+    if fine is None:                                    # nobody could judge it: the owner decides, as before
+        return None, False
+    if fine:
+        return None, True
+    return supervisor.blocked(db, task_id, agent, "; ".join(e.text() for e in effs)[:300], why), False
+
+
+async def _copy_kept(name: str, args: dict[str, Any], effs: list[Effect]) -> tuple[bool, str]:
+    """(may it go on, where the old text is). For a file on the person's computer that is written over or added to; files the platform
+    reaches by itself are copied by cognition/undo.py. The computer tool makes the copy, because only it sees whether there is a file."""
+    if not name.endswith("computer_files__files") or os.name == "nt" or not (host := host_abs(str(args.get("path") or ""))):
+        return True, ""
+    action = FILE_ACTIONS.get(str(args.get("action") or "").strip().lower())
+    if action != "append" and not (action == "write" and args.get("overwrite")):
+        return True, ""                                 # the tool itself refuses to write over a file unless told to
+    from agentoodle.integrations.mcp_bridge import mcp_bridge
+
+    kept = f"~/.agentoodle-undo/{_now():%Y-%m-%d/%H%M%S}-{uuid.uuid4().hex[:6]}-{ntpath.basename(host)}"
+    try:
+        said = await mcp_bridge.call("mcp__computer_files__files", {"action": "copy", "path": host, "destination": kept})
+    except Exception:  # noqa: BLE001
+        return False, ""
+    if isinstance(said, dict) and said.get("ok") is True:
+        return True, kept
+    return isinstance(said, dict) and str(said.get("error") or "").startswith("No such file"), ""
+
+
 async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | None, task_id: Any = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """(refusal or None, arguments to use). Asks the owner and waits when the call changes something."""
     args = dict(args or {})
@@ -433,6 +514,20 @@ async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | Non
     if granted(db, [e for e in effs if e.op in {"create", "modify", "delete", "move"}]) and \
             all(e.op in {"create", "modify", "delete", "move"} for e in effs):
         return None, args
+    if task_id and getattr(agent, "id", None) and free_use(db, effs):
+        fine, kept = await _copy_kept(name, args, effs)
+        if fine:
+            _record(db, key, effs, True, task_id, agent_name, "free use, chosen by the owner" + (f"; the old file is kept at {kept}" if kept else ""), used=True)
+            return None, args
+    elif task_id and getattr(agent, "id", None) and not owners_own(name, effs) and _free_mode(db):
+        refused, fine = await _looked_at(db, task_id, agent, name, args, effs)
+        if fine:
+            fine, kept = await _copy_kept(name, args, effs)
+        if refused:
+            return refused, args
+        if fine:
+            _record(db, key, effs, True, task_id, agent_name, "free use, chosen by the owner; looked at by the supervisor" + (f"; the old file is kept at {kept}" if kept else ""), used=True)
+            return None, args
     if not task_id or agent is None or not getattr(agent, "id", None):
         return _refusal(effs, "This changes files or the computer and needs the owner's permission, which can only be "
                               "requested from inside a job."), args
@@ -443,7 +538,7 @@ async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | Non
         task_id=uuid.UUID(str(task_id)), agent=agent, kind="hitl_tool",
         resource=f"Permission: {effs[0].text()}"[:200],
         description=(f"{agent_name} asks permission to change your computer (filesystem protection):\n{lines}\n"
-                     + (f"Where: {WHERE.get()}\n" if WHERE.get() else "") +
+                     + (f"Where: {WHERE.get()}\n" if WHERE.get() else "") + (f"Look at this first, the text still has it:\n{OPEN.get()}\n" if OPEN.get() else "") +
                      f"Tool: {name}. Approve only if you want exactly this."),
         payload={"tool": name, "arguments": {k: v for k, v in args.items() if not str(k).startswith("_")},
                  "fs_effects": [{"op": e.op, "target": e.target} for e in effs], "fs_protection": True, "where": WHERE.get()},

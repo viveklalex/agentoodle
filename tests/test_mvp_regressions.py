@@ -200,3 +200,21 @@ def test_memory_relevance_needs_several_shared_words_and_purge_removes_expired()
         labels = [n.label for n in hits]
         assert "Chat: data engineer jobs Chennai" in labels and "Chat: data cleaning tips" not in labels
         assert purge_expired(db) == 1
+
+
+def test_what_a_person_asked_for_is_taken_before_the_platforms_own_work():
+    from datetime import datetime, timedelta, timezone
+
+    from agentoodle.models import Task
+    from agentoodle.worker import TaskWorker
+
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        db.query(Task).filter(Task.status == "queued").update({"status": "cancelled"})
+        own = Task(prompt="own", status="queued", trigger_json={"type": "overseer"}, available_at=now, created_at=now - timedelta(minutes=20))
+        asked = Task(prompt="asked", status="queued", trigger_json={"type": "chat"}, available_at=now, created_at=now - timedelta(minutes=5))
+        waited = Task(prompt="waited", status="queued", trigger_json={"type": "overseer"}, available_at=now, created_at=now - timedelta(hours=2))
+        db.add_all([own, asked, waited])
+        db.commit()
+        order = [waited.id, asked.id, own.id]
+    assert [TaskWorker().claim_one() for _ in range(3)] == order

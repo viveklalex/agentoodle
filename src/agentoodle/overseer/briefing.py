@@ -14,6 +14,7 @@ from agentoodle.overseer import clients
 from agentoodle.overseer.models import AgentTrust, OverseerMessage, OverseerBriefing, OverseerDecision, OverseerEvent, OverseerProposal, WorldItem
 from agentoodle.overseer.settings import get_overseer_settings
 from agentoodle.timeutil import aware as _aware
+from agentoodle.whereabouts import zone
 
 
 def facts(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
@@ -120,7 +121,7 @@ def briefing_settings(db: Session) -> dict[str, Any]:
     from agentoodle.models import PlatformSetting
 
     s = get_overseer_settings()
-    out = {"enabled": True, "hour": s.briefing_hour_local, "evening_hour": 19, "timezone": s.timezone}
+    out = {"enabled": True, "hour": s.briefing_hour_local, "evening_hour": 19, "timezone": zone()}
     row = db.get(PlatformSetting, SETTINGS_KEY)
     if row and isinstance(row.value, dict):
         out.update({k: v for k, v in row.value.items() if k in out and v is not None})

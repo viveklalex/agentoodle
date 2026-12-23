@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -29,6 +28,7 @@ from agentoodle.overseer.events import emit
 from agentoodle.overseer.models import OverseerPlan
 from agentoodle.overseer.policy import CATALOGUE
 from agentoodle.timeutil import aware as _aware, now as _now
+from agentoodle.whereabouts import zone
 
 logger = logging.getLogger("agentoodle.overseer.plans")
 STEP_ACTIONS = {"notify_owner", "draft_message", "create_reminder", "web_research", "create_report", "send_email",
@@ -62,8 +62,7 @@ def plan_dict(p: OverseerPlan) -> dict[str, Any]:
 
 
 def create(db: Session, goal: str, steps: list[dict[str, Any]], created_by: str = "owner") -> dict[str, Any]:
-    from agentoodle.overseer.settings import get_overseer_settings
-    tz = get_overseer_settings().timezone or "UTC"
+    tz = zone()
     clean = []
     for n, s in enumerate(steps[:12], 1):
         action = str(s.get("action") or "")
@@ -93,93 +92,110 @@ def create(db: Session, goal: str, steps: list[dict[str, Any]], created_by: str 
 
 async def from_text(db: Session, text: str) -> dict[str, Any]:
     """Owner's words → plan (via the local model), validated like any other plan."""
-    from agentoodle.overseer.settings import get_overseer_settings
     from agentoodle.overseer.vault.memory_engine import _llm
     from zoneinfo import ZoneInfo
-    tz = get_overseer_settings().timezone or "UTC"
+    tz = zone()
     today = datetime.now(ZoneInfo(tz)).strftime("%A %d %B %Y %H:%M")
-    dates = resolve_dates(text, tz)
+    said = await read(text, today)
+    dates = dates_of(said["times"], tz)
     hint = ("\nDATES ALREADY RESOLVED (use exactly these): " + json.dumps(dates)) if dates else ""
     r = await _llm(PARSE.format(today=today, tz=tz, actions=sorted(STEP_ACTIONS)) + hint, text[:2000], max_tokens=900) or {}
     if not r.get("steps"):
         raise ValueError("I could not turn that into a plan; say what should happen, when, and on what condition.")
-    return create(db, str(r.get("goal") or text)[:500], enforce(text, r["steps"], dates, tz), created_by="owner")
+    return create(db, str(r.get("goal") or text)[:500], enforce(text, r["steps"], dates, said), created_by="owner")
 
 
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+_READ = """TODAY is {today}. MESSAGE asks for something to be done later. Do not plan it, judge what it states:
+- "times": one entry for every day or time MESSAGE names for the work. "words": the few words that name it, copied. "weekday": monday to sunday whenever a day of the
+  week stands in these words (on, by, next or until that day all count), "none" only without one. "days_from_now": the days from today when they are counted (tomorrow 1,
+  in two weeks 14), else -1. "date": YYYY-MM-DD when a day of a month is named, else "". "clock": HH:MM in 24 hours when a time of day is named, else ""
+- "only_if_no_answer": true when the work is to be done only if somebody did not answer or react
+- "only_if_answered": true when it is to be done only if somebody did answer
+- "who": the person to write to or whose answer is awaited, by the name written in MESSAGE; "" when no name is written
+- "says_send": true when MESSAGE itself says send, mail, write or post to somebody; false for nudge, follow up, chase, check back, remind, draft or prepare
+- "subject": what it is about, in at most 6 words of MESSAGE, without names and days; "" when it does not say"""
+_READ_SCHEMA = {"type": "object", "required": ["times", "only_if_no_answer", "only_if_answered", "who", "says_send", "subject"], "properties": {
+    "times": {"type": "array", "maxItems": 6, "items": {"type": "object", "required": ["words", "weekday", "days_from_now", "date", "clock"], "properties": {
+        "words": {"type": "string"}, "weekday": {"type": "string", "enum": [*WEEKDAYS, "none"]}, "days_from_now": {"type": "integer"},
+        "date": {"type": "string"}, "clock": {"type": "string"}}}},
+    "only_if_no_answer": {"type": "boolean"}, "only_if_answered": {"type": "boolean"}, "who": {"type": "string"},
+    "says_send": {"type": "boolean"}, "subject": {"type": "string"}}}
 
 
-def resolve_dates(text: str, tz: str) -> dict[str, str]:
-    """Words the model gets wrong, resolved in code: weekday names (the NEXT one; said on a Friday, 'Friday' means a
-    week later), tomorrow, in N days/weeks, next week (Monday). Time: 'at 3pm' / 'at 15:30', else 09:00."""
+async def read(text: str, today: str = "") -> dict[str, Any]:
+    """What the owner's words state. Every name and time has to stand in them: what the model adds is dropped."""
+    from agentoodle.llm.judge import ask
+
+    said = await ask(_READ.format(today=today or f"{_now():%A %Y-%m-%d}"), f"MESSAGE: {text[:2000]}", _READ_SCHEMA, max_tokens=500) or {}
+    has = lambda x: bool(str(x or "").strip()) and str(x).strip().lower() in text.lower()      # noqa: E731
+    waits = "no_reply" if said.get("only_if_no_answer") is True else "reply" if said.get("only_if_answered") is True else "no condition"
+    return {"times": [t for t in said.get("times") or [] if isinstance(t, dict) and has(t.get("words"))],
+            "waits_for_reply": waits, "who": str(said["who"]).strip() if has(said.get("who")) else "",
+            "sends": said.get("says_send") is True, "subject": str(said.get("subject") or "").strip()[:60]}
+
+
+def dates_of(times: list[dict[str, Any]], tz: str, now: datetime | None = None) -> dict[str, str]:
+    """The calendar is worked out here, the model only says what the words mean: a weekday is the NEXT one (said on a Friday,
+    'Friday' is a week later). A time of day without a day belongs to the day that is named with it; no time means 09:00."""
     from zoneinfo import ZoneInfo
-    now = datetime.now(ZoneInfo(tz))
-    t = text.lower()
-    hh, mm = 9, 0
-    m = re.search(r"\bat (\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", t)
-    if m:
-        hh, mm = int(m.group(1)) % 24, int(m.group(2) or 0)
-        if m.group(3) == "pm" and hh < 12:
-            hh += 12
-        if m.group(3) == "am" and hh == 12:
-            hh = 0
+
+    now = now or datetime.now(ZoneInfo(tz))
+
+    def clock(t: dict[str, Any]) -> tuple[int, int] | None:
+        try:
+            h, m = (int(x) for x in str(t.get("clock") or "").split(":")[:2])
+        except ValueError:
+            return None
+        return (h, m) if 0 <= h < 24 and 0 <= m < 60 else None
+    lone = next((c for t in times if (c := clock(t))), None)
     out: dict[str, str] = {}
-    def at(d: datetime) -> str:
-        return d.replace(hour=hh, minute=mm, second=0, microsecond=0).isoformat()
-    for i, w in enumerate(WEEKDAYS):
-        if re.search(rf"\b{w}\b", t):
-            ahead = (i - now.weekday()) % 7 or 7
-            out[w] = at(now + timedelta(days=ahead))
-    if re.search(r"\btomorrow\b", t):
-        out["tomorrow"] = at(now + timedelta(days=1))
-    for n, unit in re.findall(r"\bin (\d{1,3}) (day|days|week|weeks)\b", t):
-        out[f"in {n} {unit}"] = at(now + timedelta(days=int(n) * (7 if unit.startswith("week") else 1)))
-    if re.search(r"\bnext week\b", t):
-        out["next week"] = at(now + timedelta(days=(7 - now.weekday()) or 7))
+    for t in times:
+        days = t.get("days_from_now")
+        if t.get("weekday") in WEEKDAYS:
+            day = now + timedelta(days=(WEEKDAYS.index(t["weekday"]) - now.weekday()) % 7 or 7)
+        elif t.get("date"):
+            try:
+                day = datetime.fromisoformat(str(t["date"])[:10]).replace(tzinfo=now.tzinfo)
+            except ValueError:
+                continue
+            while day.date() < now.date() and str(day.year) not in str(t["words"]):       # "5 January" said in December is the next one
+                day = day.replace(year=day.year + 1, day=min(day.day, 28) if (day.month, day.day) == (2, 29) else day.day)
+            if day.date() < now.date():
+                continue
+        elif isinstance(days, int) and 0 <= days <= 3650 and (days or clock(t)):
+            day = now + timedelta(days=days)
+        else:
+            continue
+        h, m = clock(t) or lone or (9, 0)
+        out[str(t["words"])] = day.replace(hour=h, minute=m, second=0, microsecond=0).isoformat()
     return out
 
 
-NO_REPLY = re.compile(r"\bif (?:there'?s |there is |i (?:get|have|hear) |i've had )?no (?:reply|response|answer|word)"
-                      r"(?: (?:back )?(?:from|by) (?P<who>[A-Z][\w.@-]*(?: [A-Z][\w.@-]*)?))?|\bunless (?P<who2>[A-Z][\w.@-]*) (?:replies|responds|answers)", re.I)
-
-
-def enforce(text: str, steps: list[dict[str, Any]], dates: dict[str, str], tz: str) -> list[dict[str, Any]]:
-    """Make the plan say what the owner said: their dates, their condition, and no sending unless they said 'send'."""
-    explicit_send = re.search(r"\b(send|email|message|text|whatsapp|telegram) (it|him|her|them|the)\b|\bsend\b", text, re.I)
-    m = NO_REPLY.search(text)
-    who = ""
-    if m:
-        who = (m.group("who") or m.group("who2") or "").strip()
-        if who.lower() in {"her", "him", "them", "they", "he", "she", "it", "anyone", "anybody", "the", "a"}:
-            who = ""
-        if not who:   # "follow up with Priya … if there's no reply" → the person named after with/to/on
-            w = re.search(r"\b(?:with|to|on|chase|nudge|ping|remind) ([A-Z][\w.@-]*(?: [A-Z][\w.@-]+)?)", text)
-            who = w.group(1) if w else ""
+def enforce(text: str, steps: list[dict[str, Any]], dates: dict[str, str], said: dict[str, Any]) -> list[dict[str, Any]]:
+    """Make the plan say what the owner said: their dates, their condition, and no sending unless they said so."""
+    writes = {"draft_message", "send_message", "send_email"}
+    who, waits = said["who"], said["waits_for_reply"]
     main_date = next(iter(dates.values()), None)
-    if m and who:   # the common case, built in code: ONE follow-up step that runs only if there was no reply
-        body = next((str((x.get("params") or {}).get("body") or (x.get("params") or {}).get("message") or "")
-                     for x in steps if x.get("action") in {"draft_message", "send_message", "send_email"}), "")
-        to = next((str((x.get("params") or {}).get("to") or "") for x in steps if (x.get("params") or {}).get("to")), "") or who
-        topic = re.sub(r"(?i)\b(follow[- ]?up|check (back|in)|chase|nudge)\b|\bif .*$|\bon \w+day\b|\bwith\b", "", text).strip(" ,.")
-        topic = re.sub(rf"(?i)\b{re.escape(who)}\b", "", topic).strip(" ,.")
+    if waits == "no_reply" and who:   # the common case, built in code: ONE follow-up step that runs only if there was no reply
+        params = [x.get("params") or {} for x in steps]
+        body = next((str(p.get("body") or p.get("message")) for x, p in zip(steps, params) if x.get("action") in writes and (p.get("body") or p.get("message"))), "")
+        to = next((str(p["to"]) for p in params if p.get("to")), "") or who
         return [{"title": f"Follow up with {who}", "when": main_date or (steps[0].get("when") if steps else None),
-                 "condition": {"type": "no_reply_from", "who": who}, "action": "send_email" if explicit_send else "draft_message",
-                 "params": {"to": to, "subject": f"Following up{(': ' + topic[:60]) if topic else ''}",
+                 "condition": {"type": "no_reply_from", "who": who}, "action": "send_email" if said["sends"] else "draft_message",
+                 "params": {"to": to, "subject": f"Following up{(': ' + said['subject']) if said['subject'] else ''}",
                             "body": body or f"Hi {who.split()[0]},\n\nJust following up on my earlier message. Any update?\n\nThanks"}}]
     out = []
     for s in steps:
         s = dict(s)
-        title = str(s.get("title") or "").lower()
-        if m and s.get("action") == "notify_owner" and re.search(r"check|see if|whether", title) and len(steps) > 1:
-            continue                     # a separate "check for a reply" step: the condition on the follow-up does that
-        if s.get("action") in {"send_message", "send_email"} and not explicit_send:
+        if s.get("action") in {"send_message", "send_email"} and not said["sends"]:
             s["action"] = "draft_message"
-        if m and who and s.get("action") != "notify_owner":
-            s["condition"] = {"type": "no_reply_from", "who": who}
+        if waits != "no condition" and who and s.get("action") != "notify_owner":
+            s["condition"] = {"type": "no_reply_from" if waits == "no_reply" else "reply_from", "who": who}
         if main_date and len(dates) == 1:
             s["when"] = main_date
         out.append(s)
-    return out or steps
+    return out
 
 
 def replies_from(db: Session, who: str, since: datetime) -> list[dict[str, Any]]:

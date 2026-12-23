@@ -5,7 +5,7 @@ domain: cloud
 title: Network diagnostics
 description: Diagnose connectivity, DNS and latency problems.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [network, dns, ping, can't connect, latency]
 ---
@@ -21,7 +21,7 @@ Diagnose connectivity, DNS and latency problems.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. Test layer by layer: interface → gateway → DNS → target (ping, nslookup, Test-NetConnection/curl).

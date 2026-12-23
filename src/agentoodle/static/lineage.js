@@ -27,7 +27,7 @@
 
   // ------------------------------- helpers ---------------------------------
   const short = name => String(name || '').split('__').pop();
-  const serverOf = name => { const n = String(name); if (n.startsWith('mcp__')) return n.split('__')[1]; if (n.startsWith('int__')) return n.slice(5, n.lastIndexOf('__')); if (n.startsWith('custom__')) return 'custom'; if (['web_search', 'web_fetch', 'web_crawl', 'job_search', 'wikipedia_search'].includes(n)) return 'web-search'; return 'built-in'; };
+  const serverOf = name => { const n = String(name); if (n.startsWith('mcp__')) return n.split('__')[1]; if (n.startsWith('int__')) return n.slice(5, n.lastIndexOf('__')); if (n.startsWith('custom__')) return 'custom'; if (['web', 'web_search', 'web_fetch', 'web_crawl', 'web_collect', 'wikipedia_search'].includes(n)) return 'web-search'; return 'built-in'; };
   const serverKind = server => (server === 'built-in' ? 'Tool gateway' : server === 'web-search' ? 'Web search' : server === 'custom' ? 'Custom tools' : /^[a-z]+_\d{3}$/.test(server) ? 'Integration memory' : 'MCP server');
   const compact = n => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n || 0));
   const chip = status => `<span class="status-chip s-${esc(String(status || 'idle').replace(/[^a-z_]/gi, ''))}">${esc(String(status || 'idle').replace(/_/g, ' '))}</span>`;

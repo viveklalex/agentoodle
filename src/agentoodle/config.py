@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     # Imported workflow definitions (JSON, from the UI or CLI) skip the LLM planner and may be larger.
     max_imported_agents: int = 250
     max_agent_delegation_depth: int = 3
-    default_timezone: str = "Asia/Kolkata"
+    default_timezone: str = ""      # empty: found out by itself (whereabouts.py)
     plan_model: str | None = None
     external_database_url: str | None = None
     mcp_servers_json: str = ""

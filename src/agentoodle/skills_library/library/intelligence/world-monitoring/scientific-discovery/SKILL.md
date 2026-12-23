@@ -5,7 +5,7 @@ domain: world
 title: Science
 description: Track notable scientific developments.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [discovery, study, research paper, science news]
 ---
@@ -21,7 +21,7 @@ Track notable scientific developments.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Prefer the paper/preprint; note peer-review status.

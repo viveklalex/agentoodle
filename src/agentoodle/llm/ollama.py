@@ -197,9 +197,9 @@ class OllamaClient:
             except httpx.TimeoutException as exc:
                 # httpx timeouts have an empty message: say what happened (bug #6c).
                 raise OllamaError(f"The model ({payload.get('model')}) did not answer within {self.settings.ollama_timeout_seconds} s "
-                                  f"({type(exc).__name__}). The request may be too large for this computer, or Ollama is busy.") from exc
+                                  f"({type(exc).__name__}). The request may be too large for this computer, or the model server is busy.") from exc
             except ValueError as exc:
-                raise OllamaError(f"Ollama request failed: {str(exc) or type(exc).__name__}") from exc
+                raise OllamaError(f"The request to the model failed: {str(exc) or type(exc).__name__}") from exc
         message = data.get("message")
         if not isinstance(message, dict):
             raise OllamaError("Ollama response did not contain a message object")

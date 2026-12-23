@@ -7,6 +7,7 @@ public Bing News feed, web results from the configured search engines.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -17,9 +18,6 @@ from urllib.parse import parse_qs, quote_plus, urlparse
 import httpx
 
 from agentoodle.web import service as web
-
-NEWS_WORDS = re.compile(r"\b(news|latest|today|todays|today's|this week|breaking|headlines?|current events?|recent|update[sd]?|"
-                        r"announce[sd]?|happening|right now|yesterday|2025|2026|2027|election|match|score|stock|market|price)\b", re.I)
 
 
 def _date(text: str | None) -> str | None:
@@ -91,34 +89,62 @@ async def _read(item: dict[str, Any], query: str, chars: int, sem: asyncio.Semap
 _browser_lock = asyncio.Lock()
 
 
-async def browser_text(url: str, sem: asyncio.Semaphore | None = None) -> str:
-    """Open a page in the connected Playwright browser and return its text (one page at a time: it is one browser)."""
+# Scrolls until nothing more is loaded, then hands over what a program needs of the page as small HTML: its title, the data it carries
+# for programs, its dates, every link and the text. It clicks nothing and fills in nothing.
+_SCROLLED = r"""async () => {
+  let height = 0, still = 0;
+  for (let i = 0; i < 12 && still < 2; i++) {
+    window.scrollTo(0, document.body.scrollHeight);
+    await new Promise(r => setTimeout(r, 700));
+    still = document.body.scrollHeight === height ? still + 1 : 0; height = document.body.scrollHeight;
+  }
+  const safe = t => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const all = q => [...document.querySelectorAll(q)];
+  const title = '<title>' + safe(document.title) + '</title>';
+  const data = all('script[type="application/ld+json"]').map(x => '<script type="application/ld+json">' + x.textContent + '</' + 'script>').join('');
+  const meta = all('meta[property="article:published_time"], link[rel~="next"]').map(x => x.outerHTML).join('');
+  const links = all('a[href]').slice(0, 1500).map(a => '<a' + (a.rel ? ' rel="' + safe(a.rel) + '"' : '') + ' href="' + safe(a.href) + '">' + safe(a.innerText || a.getAttribute('aria-label')).slice(0, 160) + '</a>').join('');
+  const text = (document.querySelector('main') || document.body).innerText.split('\n').filter(x => x.trim()).map(x => '<p>' + safe(x) + '</p>').join('');
+  return (title + data + meta + '<body><nav>' + links + '</nav>' + text.slice(0, 60000) + '</body>').slice(0, 900000);
+}"""
+
+
+async def browser_html(url: str) -> str:
+    """A page as the connected browser shows it, scrolled to its end. "" when there is no browser or it does not open."""
     try:
         from agentoodle.integrations.mcp_bridge import mcp_bridge
     except Exception:  # noqa: BLE001
         return ""
-    if "mcp__playwright__browser_navigate" not in mcp_bridge.external_tools:
+    if not {"mcp__playwright__browser_navigate", "mcp__playwright__browser_evaluate"} <= set(mcp_bridge.external_tools):
         return ""
     async with _browser_lock:
         try:
             await asyncio.wait_for(mcp_bridge.call("mcp__playwright__browser_navigate", {"url": url}), timeout=25)
-            snap = await asyncio.wait_for(mcp_bridge.call("mcp__playwright__browser_snapshot", {}), timeout=20)
+            said = await asyncio.wait_for(mcp_bridge.call("mcp__playwright__browser_evaluate", {"function": _SCROLLED}), timeout=30)
         except Exception:  # noqa: BLE001 — the browser is a fallback
             return ""
-    raw = str(snap.get("text") or snap.get("content") or snap)
-    lines = [re.sub(r"^[\s-]*(\w+\s)?", "", ln).strip() for ln in raw.splitlines()]
-    texts = [re.sub(r"\[ref=\w+\].*$", "", ln).strip(' "') for ln in lines]
-    return "\n".join(t for t in texts if len(t) > 40)
+    content = said.get("content") if isinstance(said, dict) else ""
+    raw = "\n".join(str(c) for c in content) if isinstance(content, list) else str(content or "")
+    at = raw.find('"', raw.find("### Result"))
+    try:
+        return str(json.JSONDecoder().raw_decode(raw[at:])[0]) if at >= 0 else ""
+    except ValueError:
+        return ""
 
 
-async def research(query: str, max_items: int = 10, news: bool | None = None, read_pages: bool = True,
+async def browser_text(url: str, sem: asyncio.Semaphore | None = None) -> str:
+    """The text of a page in the connected browser (one page at a time: it is one browser)."""
+    body = await browser_html(url)
+    return web._page(url, body, 20_000)["text"] if body else ""
+
+
+async def research(query: str, max_items: int = 10, news: bool = False, read_pages: bool = True,
                    chars_per_page: int = 1200, site: str | None = None) -> dict[str, Any]:
     """Search + read. Returns at least `max_items` sources when the web has them, each with an excerpt to cite."""
     query = (query or "").strip()
     if not query:
         return {"ok": False, "error": "query is required"}
     max_items = max(3, min(int(max_items or 10), 25))
-    news = bool(NEWS_WORDS.search(query)) if news is None else news     # word list only for callers that do not decide
     tasks = [web.web_search(query, max_results=20, site=site)]
     if news and not site:
         tasks.append(news_feeds(re.sub(r"\b(latest|news|today'?s?|headlines?)\b", "", query, flags=re.I).strip() or query))

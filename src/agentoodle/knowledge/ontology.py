@@ -17,28 +17,11 @@ from typing import Any
 from agentoodle.knowledge.connectors import DuckStore
 
 # Concept -> words that express it. Matching is on normalised column-name tokens.
-LEXICON: dict[str, set[str]] = {
-    "revenue": {"revenue", "sales", "turnover", "income", "gmv", "amount", "total", "price", "value", "subtotal"},
-    "cost": {"cost", "expense", "spend", "cogs", "fee", "fees"},
-    "profit": {"profit", "margin", "earnings", "net"},
-    "quantity": {"qty", "quantity", "units", "count", "volume", "items"},
-    "date": {"date", "day", "time", "timestamp", "created", "updated", "ordered", "month", "year", "week", "period", "at"},
-    "customer": {"customer", "cust", "client", "buyer", "account", "user"},
-    "product": {"product", "item", "sku", "article", "goods"},
-    "employee": {"employee", "staff", "worker", "emp", "salesperson", "rep", "agent", "owner"},
-    "region": {"region", "area", "territory", "zone", "market"},
-    "country": {"country", "nation"},
-    "city": {"city", "town"},
-    "category": {"category", "segment", "type", "class", "group", "department", "dept", "channel", "tier"},
-    "status": {"status", "state", "stage"},
-    "email": {"email", "mail"},
-    "name": {"name", "title", "label"},
-    "salary": {"salary", "pay", "wage", "compensation"},
-    "rating": {"rating", "score", "stars", "nps"},
-}
 _ABBREV = {"cust": "customer", "qty": "quantity", "amt": "amount", "dt": "date", "emp": "employee", "dept": "department",
            "prod": "product", "num": "number", "no": "number", "desc": "description", "addr": "address"}
-_MONEY_WORDS = {"revenue", "price", "amount", "cost", "salary", "profit", "fee", "fees", "total", "spend", "income", "pay"}
+# What the model says a column is (semantics.py), and the names used for that everywhere else.
+IS = {"identifier": "identifier", "date_or_time": "time", "money": "money", "percentage": "percentage", "amount": "measure", "group": "dimension", "place": "geo",
+      "email": "email", "link": "url", "text": "text"}
 
 
 def words(name: str) -> list[str]:
@@ -74,56 +57,35 @@ def entity_for(table: dict[str, Any]) -> str:
 
 
 def semantic_type(col: dict[str, Any], rows: int) -> str:
-    ws = set(words(col["name"]))
+    """What a column is: by its technical type and values, and by what the model read in it. Until it was read, a number is a measure and nothing more."""
     t = (col.get("type") or "").upper()
-    samples = [s for s in col.get("samples") or [] if s not in (None, "")]
-    sample_text = " ".join(str(s) for s in samples)
-    if "id" in ws or ws & {"uuid", "guid", "key", "code"} and col.get("distinct", 0) >= max(rows * 0.9, 1):
-        return "identifier"
-    if any(k in t for k in ("DATE", "TIME")) or (ws & {"date", "timestamp", "month", "year", "created", "updated"}):
+    sample_text = " ".join(str(s) for s in col.get("samples") or [] if s not in (None, ""))
+    if any(k in t for k in ("DATE", "TIME")):
         return "time"
-    if re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", sample_text) or "email" in ws:
+    if re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", sample_text):
         return "email"
-    if re.search(r"https?://", sample_text) or ws & {"url", "link", "website"}:
+    if re.search(r"https?://", sample_text):
         return "url"
-    numeric = any(k in t for k in ("INT", "DOUBLE", "DECIMAL", "FLOAT", "REAL", "NUMERIC", "HUGEINT"))
-    if numeric:
-        if ws & _MONEY_WORDS:
-            return "money"
-        if ws & {"rate", "pct", "percent", "percentage", "ratio", "share"}:
-            return "percentage"
-        if col.get("distinct", 0) <= 12 and rows > 50 and not (ws & LEXICON["quantity"]):
-            return "dimension"
-        return "measure"
-    if ws & (LEXICON["country"] | LEXICON["city"] | LEXICON["region"] | {"state", "location", "address"}):
-        return "geo"
+    if col.get("is") in IS:
+        return IS[col["is"]]
+    if "id" in words(col["name"]):                              # the usual way to name a key, in every database
+        return "identifier"
     distinct = col.get("distinct", 0)
-    if distinct and (distinct <= 50 or (rows and distinct / max(rows, 1) < 0.2)):
-        return "dimension"
-    return "text"
+    if any(k in t for k in ("INT", "DOUBLE", "DECIMAL", "FLOAT", "REAL", "NUMERIC", "HUGEINT")):
+        return "dimension" if distinct <= 12 and rows > 50 else "measure"
+    return "dimension" if distinct and (distinct <= 50 or (rows and distinct / max(rows, 1) < 0.2)) else "text"
 
 
 def concept_for(col: dict[str, Any], sem: str, entity: str) -> tuple[str, str, list[str], float]:
     """(concept name, concept kind, synonyms, confidence) for one column."""
     ws = [w for w in words(col["name"]) if w not in {"the", "of", "in"}]
-    wset = set(ws)
-    if col.get("called") and sem != "identifier":              # the name read from the data (semantics.py), not from a list of words
+    if col.get("called") and sem != "identifier":              # the name read from the data (semantics.py)
         kind = {"time": "time", "money": "measure", "measure": "measure", "percentage": "measure", "dimension": "dimension", "geo": "dimension"}.get(sem, "attribute")
         return title(words(col["called"])) or col["name"], kind, [*(col.get("words_user") or []), *(col.get("also") or [])], 0.85
     if sem == "identifier":
         owner = [w for w in ws if w not in {"id", "number", "key", "uuid", "guid"}]
         base = singular(owner[-1]) if owner else singular(words(entity)[-1] if words(entity) else "record")
-        for concept, syns in LEXICON.items():
-            if base in syns:
-                base = concept
-                break
         return f"{base.capitalize()} ID", "identifier", [col["name"]], 0.9
-    for concept, syns in LEXICON.items():
-        if wset & syns and (concept != "date" or sem == "time"):
-            kind = {"time": "time", "money": "measure", "measure": "measure", "percentage": "measure"}.get(sem, "dimension")
-            if concept in {"customer", "product", "employee"} and sem not in {"identifier"}:
-                return f"{concept.capitalize()} {title([w for w in ws if w not in LEXICON[concept]]) or 'Name'}".strip(), "attribute", [col["name"]], 0.7
-            return concept.capitalize(), kind, sorted(LEXICON[concept])[:8], 0.8
     kind = {"time": "time", "money": "measure", "measure": "measure", "percentage": "measure", "dimension": "dimension",
             "geo": "dimension"}.get(sem, "attribute")
     return title(ws) or col["name"], kind, [col["name"]], 0.6

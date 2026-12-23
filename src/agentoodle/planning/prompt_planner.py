@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -10,18 +11,27 @@ from agentoodle.config import get_settings
 from agentoodle.llm.roles import role_model
 from agentoodle.llm.ollama import OllamaClient
 from agentoodle.scheduling.natural_language import ONCE, natural_language_scheduler
+from agentoodle.permission_manager import BASELINE_TOOLS
+from agentoodle.tools import replaced
 from agentoodle.tools.gateway import tool_gateway
+from agentoodle.whereabouts import zone
 
 
 
 import contextvars
 _PLAN_RESOURCES: contextvars.ContextVar[list] = contextvars.ContextVar("plan_resources", default=[])
 
+# Open to every agent, but shown to one only when the plan asks for it: looking up what was found and done before.
+LOOKS_BACK = {"work_memory_search", "world_recall", "history_search", "skill_search", "skill_run"}
+BY_ITSELF = BASELINE_TOOLS - LOOKS_BACK
+
+
 class PlannedAgent(BaseModel):
     key: str = Field(min_length=2, max_length=60)
     name: str = Field(min_length=2, max_length=120)
     role: str = Field(default="worker", max_length=80)
     description: str = ""
+    expected: list[str] = Field(default_factory=list)   # what the person takes for granted in its result (planning/wiring.py)
     system_prompt: str = Field(min_length=10, max_length=12000)
     lifecycle_type: str = "task"
     parent_key: str | None = None
@@ -258,7 +268,7 @@ class PromptPlanner:
                             "browser_select_option"}
     _NOISY_BROWSER = {"browser_resize", "browser_emulate_media", "browser_network_request", "browser_network_requests",
                       "browser_console_messages", "browser_hover", "browser_find"}
-    _WRITE_TOOLS = ("document_write", "workspace_write", "mcp__filesystem__write_file")
+    _WRITE_TOOLS = ("document_write", "workspace_write")
     _MAX_TOOLS_PER_AGENT = 8
 
     def _apply_tool_policy(self, plan: "PromptPlan", prompt: str, catalog_names: set[str], needs: dict | None = None) -> None:
@@ -275,7 +285,7 @@ class PromptPlanner:
                                  for a in plan.agents)
         for agent in plan.agents:
             tools: list[str] = []
-            for name in agent.requested_tools:
+            for name in replaced.names(agent.requested_tools):
                 short = name.split("__")[-1]
                 if name.startswith("mcp__playwright__"):
                     if short in self._NOISY_BROWSER or (short in self._INTERACTIVE_BROWSER and not interactive):
@@ -296,14 +306,19 @@ class PromptPlanner:
             # Custom tools are narrow by design: keep one only when the request is about what it does (by meaning; the
             # name's words are the fallback without an embedding model).
             tools = [t for t in tools if not t.startswith("custom__") or self._custom_fits(t, prompt)]
-            # Shared work memory is a baseline capability; it never needs an approval request.
-            tools = [t for t in tools if t not in {"work_memory_search", "work_memory_record", "tool_create", "request_tool", "skill_search", "skill_run", "history_search", "world_recall"}]
+            tools = [t for t in tools if t not in BY_ITSELF]
             agent.requested_tools = list(dict.fromkeys(tools))[: self._MAX_TOOLS_PER_AGENT]
         self._apply_integration_policy(plan, text, catalog_names, children_of, needs)
         self._apply_web_policy(plan, text, catalog_names, children_of, needs)
         self._apply_knowledge_policy(plan, text, catalog_names, children_of, needs)
         if self._apply_board_policy(plan, text, catalog_names, children_of, needs):
             return
+        from agentoodle.planning.wiring import doers
+
+        writer_tool = next((t for t in self._WRITE_TOOLS if t in catalog_names), None)
+        for agent in doers(needs.get("_said") or {}, "save_output", plan.agents) if save_intent and writer_tool else []:
+            if not any(t in self._WRITE_TOOLS for t in agent.requested_tools):
+                agent.requested_tools.append(writer_tool)
         if save_intent and not any(t in self._WRITE_TOOLS for a in plan.agents for t in a.requested_tools):
             writer_tool = next((t for t in self._WRITE_TOOLS if t in catalog_names), None)
             if writer_tool:
@@ -372,24 +387,27 @@ class PromptPlanner:
         instead of driving a browser for every lookup; the browser stays available for interactive pages."""
         wanted = []
         needs = needs or {}
-        jobs, web = bool(needs.get("job_listings")), bool(needs.get("web_search") or needs.get("web_pages"))
-        if jobs and "job_search" in catalog_names:
-            wanted.append("job_search")
+        many, web = bool(needs.get("collect_many")), bool(needs.get("web_search") or needs.get("web_pages"))
+        if many and "web_collect" in catalog_names:
+            wanted.append("web_collect")
         if web:
             # One web tool (search + read every result + cite) instead of separate search and fetch calls.
-            wanted += ["web"] if "web" in catalog_names else [t for t in ("web_search", "web_fetch") if t in catalog_names]
-        # Narrow web tools (Wikipedia, crawl) are kept only when the planning model itself chose them.
+            wanted += [t for t in ("web",) if t in catalog_names]
         if not wanted:
             return
         # A researcher also gets a way to read the live web directly (browser: open a page + read it), so it can keep
         # going when the search engines are unavailable instead of failing (bug #8).
-        if any(t in wanted for t in ("web", "web_search")):
+        if any(t in wanted for t in ("web", "web_collect")):
             wanted += [t for t in ("mcp__playwright__browser_navigate", "mcp__playwright__browser_snapshot") if t in catalog_names]
+        # Some lists open only after a click ("show more", a filter). Typing and forms still need a request that asks for them.
+        if "web_collect" in wanted and "mcp__playwright__browser_click" in catalog_names:
+            wanted.append("mcp__playwright__browser_click")
         workers = [a for a in plan.agents if not children_of.get(a.key)] or plan.agents
         target = next((a for a in workers if any(t.startswith("mcp__playwright__") for t in a.requested_tools)), None) \
             or next((a for a in workers if a.role in {"researcher", "analyst", "specialist"}), workers[0])
+        for ability in ("web_pages", "web_search", "collect_many"):
+            target = self._fit(needs, ability, plan.agents, target)
         target.requested_tools = list(dict.fromkeys([*wanted, *target.requested_tools]))[: self._MAX_TOOLS_PER_AGENT]
-
 
     def _apply_knowledge_policy(self, plan: "PromptPlan", text: str, catalog_names: set[str], children_of: dict[str, list],
                                 needs: dict | None = None) -> None:
@@ -398,7 +416,7 @@ class PromptPlanner:
         if "knowledge_query" not in catalog_names or not about_data:
             return
         workers = [a for a in plan.agents if not children_of.get(a.key)] or plan.agents
-        target = next((a for a in workers if a.role in {"analyst", "researcher", "specialist"}), workers[0])
+        target = self._fit(needs, "own_local_data", plan.agents, next((a for a in workers if a.role in {"analyst", "researcher", "specialist"}), workers[0]))
         target.requested_tools = list(dict.fromkeys(["knowledge_query", "knowledge_catalog", *target.requested_tools]))[: self._MAX_TOOLS_PER_AGENT]
 
     def _apply_board_policy(self, plan: "PromptPlan", text: str, catalog_names: set[str], children_of: dict[str, list],
@@ -414,13 +432,13 @@ class PromptPlanner:
         interactive_web = bool(needs.get("web_forms") or needs.get("screenshot"))
         workers = [a for a in plan.agents if not children_of.get(a.key)] or plan.agents
         writer = (next((a for a in reversed(workers) if a.role in {"reporter", "aggregator", "writer"}), None)
-                  or next((a for a in reversed(workers) if any(t in {"job_search", "web_search", "web"} for t in a.requested_tools)), None)
+                  or next((a for a in reversed(workers) if any(t in {"web_collect", "web"} for t in a.requested_tools)), None)
                   or workers[-1])
         for agent in plan.agents:
             if not file_intent:
                 agent.requested_tools = [t for t in agent.requested_tools if t not in self._WRITE_TOOLS]
             # Search APIs cover listing pages; the browser is only for interactive sites.
-            if any(t in {"job_search", "web_search", "web"} for t in agent.requested_tools) and not interactive_web:
+            if any(t in {"web_collect", "web"} for t in agent.requested_tools) and not interactive_web:
                 agent.requested_tools = [t for t in agent.requested_tools if not t.startswith("mcp__playwright__")]
         writer.requested_tools = list(dict.fromkeys(["app_record_upsert", "app_record_list", *writer.requested_tools]))[: self._MAX_TOOLS_PER_AGENT]
         board = boards[0]
@@ -488,7 +506,7 @@ class PromptPlanner:
             text = " ".join([prompt, str(agent.get("name") or ""), str(agent.get("description") or ""),
                              str(agent.get("system_prompt") or "")[:600]])
             try:
-                agent["skills"], agent["skills_reason"] = await choose(chat, text, agent.get("requested_tools") or [])
+                agent["skills"], agent["skills_reason"] = await choose(chat, text)
             except Exception:  # noqa: BLE001 — skills are guidance, never a blocker; the factory falls back
                 pass
 
@@ -525,10 +543,40 @@ class PromptPlanner:
             return out
         return None
 
+    async def _wire(self, plan: "PromptPlan", prompt: str, needs: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """Missing hand-offs and per-item runs put in, and who does what (planning/wiring.py). {} for a job of one or two agents."""
+        from agentoodle.llm.decider import configured_decision_model
+        from agentoodle.planning import wiring
+
+        workers = wiring.workers(plan.agents)
+        if len(workers) < 3:
+            return {}
+        try:
+            model = configured_decision_model()
+            said, places, granted = await asyncio.gather(wiring.judge(self.ollama, model, prompt, workers, {k: v for k, v in NEEDS.items() if needs.get(k)}),
+                                                wiring.separate(self.ollama, model, prompt, workers),
+                                                         wiring.expected(self.ollama, model, prompt, workers))
+        except Exception:  # noqa: BLE001 - an aid: without it the plan stays as the planner wrote it
+            return {}
+        for a in workers:
+            a.expected = a.expected or granted.get(a.key, [])
+        if gone := wiring.second_leader(plan.agents, said):
+            wiring.take_out(plan.agents, gone)
+            workers.remove(gone)
+        wiring.apply(workers, said, [p for p in places if not gone or gone.key not in {p["who"], p["list_by"]}])
+        return said
+
+    @staticmethod
+    def _fit(needs: dict | None, ability: str, agents: list, otherwise):
+        """The agent judged to do this itself; without a judgement, the one the caller would have taken."""
+        from agentoodle.planning.wiring import doers, workers
+
+        return next(iter(doers((needs or {}).get("_said") or {}, ability, workers(agents))), otherwise)
+
     async def plan(self, prompt: str, timezone_name: str | None = None, run_now: bool | None = None,
                    resource_context: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         _PLAN_RESOURCES.set(list(resource_context or []))
-        timezone_name = timezone_name or self.settings.default_timezone
+        timezone_name = timezone_name or zone()
         from agentoodle.integrations.mcp_bridge import mcp_bridge
 
         await mcp_bridge.reconnect_failed()          # a server that is still reconnecting is not "switched off"
@@ -593,12 +641,12 @@ Rules:
   per item of that list, as many sub-agent runs as items (e.g. one per competitor, file, page, lead), and its
   output gathers all results. Use it instead of planning many identical agents; up to thousands of items.
   Add "refine" when quality matters more than speed; it costs another model run per round.
-- Research requiring current web information should use the available Playwright/browser MCP tools. Saving a result should request the available filesystem write tool.
+- Research requiring current web information should use the available Playwright/browser MCP tools. Saving a result should request document_write, or workspace_write for plain text and data.
 - For computer/desktop interaction (screenshots, opening apps or a named browser, clicking, typing, shortcuts, windows) use the CUA Driver tools (mcp__cua__*: get_desktop_state for a screenshot, list_windows, list_apps, launch_app, bring_to_front, get_window_state, click, type_text, press_key, hotkey, scroll). Only if no mcp__cua__ tools exist, use mcp__computer__* if present. A screenshot result includes a workspace file path; to deliver it to Telegram use int__<namespace>__send_file with that path.
 - For files and folders on the user's computer (a path such as C:/Users/me/Downloads/x or ~/Documents, or "my Downloads folder") use the single tool mcp__computer_files__files with an action: info, list, read, search (and write, append, mkdir, copy, move, delete, open only when asked to change something). Read every relevant file before answering. Never use web search for a local path.
 - To run shell commands, scripts, package installs, git or builds use the Terminal Execution tools (mcp__terminal__run_command; start_process/read_process_output/stop_process for servers and long-running programs).
 - To calculate from table files (CSV, Excel, JSON, uploads: sums, averages, groups, comparisons) or from this platform's own activity request workspace_query: read-only SQL that never waits for a permission. Request the Python MCP tools (mcp__python__analyze_table, mcp__python__run_python) only for what SQL cannot do; running Python asks the person first.
-- Every agent automatically has work_memory_search, work_memory_record (shared work-memory graph), tool_create (propose new code tools for human review), request_tool (ask for a missing tool mid-run, the person approves) and skill_search/skill_run (compiled workflows that solved this kind of task before); never list them in requested_tools. Request world_recall when the job needs what is already known about the person's projects, files or past work.
+- An agent sees only the tools you request for it (and request_tool, to ask for a missing one). What it found is kept and handed on without a tool. Request work_memory_search, world_recall or history_search only for an agent whose own part needs what was found or done in earlier work; an agent that compares, judges or writes from what other agents hand it needs none of them.
 - Tools named int__<namespace>__<action> read or act on a connected app's stored data (for example Telegram messages in telegram_001); use them whenever the user refers to that app, not the browser.
 - Use `task` or `ephemeral` for one-off helpers, `persistent` for reusable specialists, and `scheduled` for agents tied to recurring workflows.
 - If the user specifies a recurring schedule, include a five-field cron expression and timezone. Use the supplied default timezone unless the user specifies another.
@@ -710,6 +758,7 @@ Rules:
             # No word-list guessing: without the model's judgement nothing extra is added; the tools the planning model
             # itself chose still stand, and the person approves tools as always.
             needs = {**{k: False for k in NEEDS}, "_apps": [], "_unanswered": True}
+        needs["_said"] = await self._wire(plan, prompt, needs)
         self._apply_tool_policy(plan, prompt, catalog_names, needs)
         # Deterministic guard for agent-managed workspace trackers. When the request
         # clearly requires creating/updating records in a managed dataset, ensure a
@@ -751,7 +800,7 @@ Rules:
         required_gaps = []
         # The planning model asking for a browser tool that is not installed is itself the browser intent.
         browser_intent = browser_intent or any(str(n).startswith("mcp__playwright__") for n in unavailable)
-        if browser_intent and not has_browser and tool_names & {"web", "web_fetch"} and not (want("web_forms") or want("screenshot")):
+        if browser_intent and not has_browser and "web" in tool_names and not (want("web_forms") or want("screenshot")):
             # Reading pages works without a browser: only filling in, logging in and looking at the screen need one.
             plan.unmet_requirements = [u for u in plan.unmet_requirements if "mcp__playwright__" not in u]
         elif browser_intent and not has_browser:
@@ -800,7 +849,7 @@ Rules:
             long_running = want("long_running_process")
             wanted = ["run_command", "shell_info"] + (["start_process", "read_process_output", "stop_process"] if long_running else [])
             doer.requested_tools = list(dict.fromkeys([*doer.requested_tools, *[f"mcp__terminal__{w}" for w in wanted if f"mcp__terminal__{w}" in tool_names]]))
-        # Capabilities: the decision model picks what this request needs from the catalog (keyword shortlist first).
+        # Capabilities: the decision model picks what this request needs from the whole catalog.
         # Installed ones are used through their tools; missing ones are installed by the agent (the person approves).
         try:
             from agentoodle.capabilities.decide import decide_capabilities
@@ -844,11 +893,12 @@ Rules:
                 if problem:
                     required_gaps.append(problem)
             web_words = want("web_search")
-            doer = next((a for a in plan.agents if a.role != "coordinator"), plan.agents[0])
+            named = next((a for a in plan.agents if any(p.lower() in f"{a.description}\n{a.system_prompt}".lower() for p in local_paths)), None)   # its task has the path
+            doer = named or self._fit(needs, "local_files", plan.agents, next((a for a in plan.agents if a.role != "coordinator"), plan.agents[0]))
             for agent in plan.agents:
                 agent.requested_tools = [t for t in agent.requested_tools if not (
-                    t.startswith("mcp__filesystem__") or t in {"mcp__python__analyze_table"}
-                    or (not web_words and t in {"web", "web_search", "web_fetch", "web_crawl", "wikipedia_search", "job_search"}))]
+                    t == "mcp__python__analyze_table"
+                    or (not web_words and t in {"web", "web_collect"}))]
             doer.requested_tools = list(dict.fromkeys([*doer.requested_tools,
                                                        *(["mcp__computer_files__files"] if "mcp__computer_files__files" in tool_names else [])]))
         if want("send_file_to_chat"):
@@ -897,6 +947,9 @@ Rules:
                 plan.agents[index].depends_on = [plan.agents[index - 1].key]
 
         self._break_cycles(plan)
+        from agentoodle.planning.wiring import leader_waits_for_all
+
+        leader_waits_for_all(plan.agents)
 
         # Whether and what to schedule is the planning model's decision. The text parser only checks the timing: when
         # the model chose a repeating schedule but wrote an invalid cron expression, the parsed timing replaces it.
@@ -911,7 +964,7 @@ Rules:
             if plan.schedule.get("run_at"):
                 plan.schedule["cron_expression"] = ONCE
             if run_now is None:
-                plan.run_now = False
+                plan.run_now = bool((needs or {}).get("also_now")) and plan.schedule.get("kind") != "reminder"
         if plan.schedule and not (plan.schedule.get("run_at") or plan.schedule.get("cron_expression")):
             plan.schedule = None
         if plan.schedule and needs is not None and not needs.get("_unanswered"):
@@ -965,7 +1018,8 @@ NEEDS = {
     "web_pages": "read or act on websites in a browser (browse, open sites, read pages)",
     "web_search": "look information up online (search, news, current facts)",
     "web_forms": "fill in, log in to, submit or upload on a WEBSITE (not just read it)",
-    "job_listings": "find job openings / vacancies / companies that are hiring",
+    "collect_many": "gather MANY single things of one kind from the web, each with its own link and details (openings, articles, "
+                    "products, events), often only recent ones; not for looking up one fact",
     "own_local_data": "answer from the person's own connected data or documents (sales tables, spreadsheets, policies, "
                       "reports they added to the Knowledge Layer)",
     "save_output": "save the result as a file, report, note or document",
@@ -983,6 +1037,7 @@ NEEDS = {
     "reminder": "remind the person at a time",
     "later_or_recurring": "the person asks for this to happen LATER (at a time they name) or to REPEAT on a schedule; "
                           "doing it now, once, is not this",
+    "also_now": "besides a later time or a schedule, the person says that a first run shall start right away",
     "send_chat_message": "the person wants a NEW text message to go OUT through a connected chat app (Telegram, Slack, "
                          "Discord…): send, post, reply, or tell someone or a bot something there. Reading, searching, "
                          "listing or summarising messages that are already there is NOT this, and neither is 'tell me' / 'report' / "
@@ -1071,9 +1126,10 @@ def definition_to_plan(definition: dict[str, Any], timezone_name: str, run_now: 
                 raise ValueError(f"Agent {agent.key}: unsupported condition op {agent.condition.get('op')}")
         if agent.dependency_mode and agent.dependency_mode not in {"all_success", "any_success", "all_complete"}:
             raise ValueError(f"Agent {agent.key}: dependency_mode must be all_success, any_success or all_complete")
+        agent.requested_tools = replaced.names(agent.requested_tools)
         unavailable.extend(t for t in agent.requested_tools if t not in catalog_names)
         agent.requested_tools = [t for t in dict.fromkeys(agent.requested_tools) if t in catalog_names
-                                 and t not in {"work_memory_search", "work_memory_record", "tool_create", "request_tool", "skill_search", "skill_run", "history_search", "world_recall"}]
+                                 and t not in BY_ITSELF]
         agent.role = planner._normalize_choice(agent.role, planner.ROLES, "specialist")
         agent.lifecycle_type = planner._normalize_choice(agent.lifecycle_type, planner.LIFECYCLES, "task")
     key_set = {a.key for a in plan.agents}

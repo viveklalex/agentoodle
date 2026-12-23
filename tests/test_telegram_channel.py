@@ -189,3 +189,34 @@ def test_owner_links_a_chat_that_wrote_to_the_bot_in_one_click():
         fake = FakeTelegram()
         asyncio.run(tc.step(db, conn, fake))
         assert any("Linked" in m["text"] for m in fake.sent) and not tc.cfg(conn)["welcome"]
+
+
+def test_a_broken_line_repeats_nothing_and_the_mood_follows_the_message():
+    from datetime import timedelta
+
+    from agentoodle.timeutil import now
+
+    class Breaks(FakeTelegram):
+        async def call(self, method, params=None, files=None):
+            if method == "sendMessage" and "second" in params["text"] and self.broken:
+                raise RuntimeError("no connection")
+            return await super().call(method, params, files)
+    tg = Breaks()
+    tg.broken = True
+    with SessionLocal() as db:
+        conn = _conn(db)
+        tc._save(db, conn, enabled=True, chat_id=5, welcome=False, events="approvals", last_poll=now().isoformat(),
+                 msg_at=now().isoformat(), sent_ids=[f"h:{r}" for r in db.scalars(select(ApprovalRequest.id).where(ApprovalRequest.status == "pending"))])
+        for n, (text, refs) in enumerate((("first: well done", {"mood": "🎉"}), ("second", {}))):
+            db.add(OverseerMessage(thread="apps", role="overseer", text=text, refs=refs, created_at=now() + timedelta(seconds=n + 1)))
+        db.commit()
+        try:
+            asyncio.run(tc.step(db, conn, tg))
+        except RuntimeError:
+            db.rollback()
+        tg.broken = False
+        asyncio.run(tc.step(db, conn, tg))
+        texts = [s["text"] for s in tg.sent]
+        assert [t for t in texts if "first" in t or t == "🎉" or "second" in t] == ["first: well done", "🎉", "second"]
+        conn.status = "disconnected"
+        db.commit()

@@ -147,7 +147,9 @@ def pending_outbound(db: Session, conn) -> tuple[list[dict[str, Any]], dict[str,
                            .order_by(OverseerMessage.created_at).limit(20)))
     for m in msgs:
         head = "" if m.thread in {"telegram", "main"} else f"[{m.thread}] "
-        out.append({"text": f"🛰 Overseer {head}\n{m.text}"})
+        out.append({"text": m.text if m.thread == "apps" else f"🛰 Overseer {head}\n{m.text}", "upto": {"msg_at": _aware(m.created_at).isoformat()},
+                    "mood": str((m.refs or {}).get("mood") or ""),
+                    **({"buttons": [("👍 Useful", f"w:{m.id}:1"), ("👎 Not important", f"w:{m.id}:0")]} if (m.refs or {}).get("watch") else {})})
     if msgs:
         cur["msg_at"] = _aware(msgs[-1].created_at).isoformat()
     # 2. approvals the owner must decide
@@ -171,7 +173,7 @@ def pending_outbound(db: Session, conn) -> tuple[list[dict[str, Any]], dict[str,
         for task in tasks:
             icon = "✅" if task.status == "completed" else "⚠️"
             answer = str((task.result or {}).get("final_output") or task.error or "")[:700]
-            out.append({"text": f"{icon} Job {task.status}: {task.prompt[:200]}\n\n{answer}"})
+            out.append({"text": f"{icon} Job {task.status}: {task.prompt[:200]}\n\n{answer}", "upto": {"task_at": _aware(task.finished_at).isoformat()}})
         if tasks:
             cur["task_at"] = _aware(tasks[-1].finished_at).isoformat()
         # 4. investigations (child agents) that finished
@@ -180,7 +182,7 @@ def pending_outbound(db: Session, conn) -> tuple[list[dict[str, Any]], dict[str,
                                .order_by(Investigation.finished_at).limit(10)))
         for inv in invs:
             finds = "\n".join(f"• {f.get('title')}" for f in (inv.findings or [])[:6] if isinstance(f, dict))
-            out.append({"text": f"🔎 Investigation {inv.status}: {inv.title}\n{(inv.outcome or '')[:400]}\n{finds}"})
+            out.append({"text": f"🔎 Investigation {inv.status}: {inv.title}\n{(inv.outcome or '')[:400]}\n{finds}", "upto": {"inv_at": _aware(inv.finished_at).isoformat()}})
         if invs:
             cur["inv_at"] = _aware(invs[-1].finished_at).isoformat()
     return out, cur
@@ -194,6 +196,11 @@ async def _send(client, chat_id: int, item: dict[str, Any]) -> None:
         if item.get("buttons") and n == len(chunks) - 1:
             params["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in item["buttons"]]]}
         await client.call("sendMessage", params)
+    if item.get("mood"):                    # an emoji alone in a message is played as an animation
+        try:
+            await client.call("sendMessage", {"chat_id": chat_id, "text": item["mood"], "disable_notification": True})
+        except Exception:  # noqa: BLE001 - what matters was said
+            logger.info("the emoji after a message was not sent")
 
 
 # ------------------------------------------------------------------------------------------------ inbound
@@ -209,6 +216,9 @@ def _decide(db: Session, data: str, chat_id: int) -> str:
             res = guardian.decide_approval(db, uuid.UUID(ref), f"telegram:{chat_id}", approve, "decided on Telegram")
             db.commit()
             return f"{'Approved' if approve else 'Rejected'} ({res.get('status', 'done')})."
+        if kind == "w":
+            from agentoodle.overseer.watch import react
+            return react(db, uuid.UUID(ref), approve)
         if kind == "h":
             req = db.get(ApprovalRequest, uuid.UUID(ref))
             if req is None:
@@ -344,6 +354,8 @@ async def step(db: Session, conn, client=None) -> dict[str, int]:
             if item.get("id"):
                 sent.append(item["id"])
             stats["out"] += 1
+            _save(db, conn, **(item.get("upto") or {}), sent_ids=sent[-400:])       # at once: when the line breaks at the next one, nobody hears this one twice
+            db.commit()
         if items or cur:
             _save(db, conn, **cur, sent_ids=sent[-400:], last_out=_now().isoformat() if items else c.get("last_out"), error=None)
             db.commit()

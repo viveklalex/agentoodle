@@ -5,7 +5,7 @@ domain: engineering
 title: Debugging
 description: Find root causes from evidence: reproduce, hypothesise, test, fix.
 capabilities: []
-preferred_tools: [mcp__filesystem__read_text_file, mcp__filesystem__edit_file, mcp__filesystem__write_file, mcp__filesystem__search_files, mcp__terminal__run_command, mcp__python__run_python]
+preferred_tools: [workspace_read, workspace_write, mcp__computer_files__files, mcp__terminal__run_command, mcp__python__run_python]
 fallback_tools: []
 triggers: [bug, error, traceback, not working, debug]
 adapted_from: agentic-awesome-skills/debugging-code
@@ -22,7 +22,7 @@ Find root causes from evidence: reproduce, hypothesise, test, fix.
 - You cannot run or test the code — say it is untested.
 
 ## Tools and dependencies
-- Preferred: `mcp__filesystem__read_text_file`, `mcp__filesystem__edit_file`, `mcp__filesystem__write_file`, `mcp__filesystem__search_files`, `mcp__terminal__run_command`, `mcp__python__run_python`
+- Preferred: `workspace_read`, `workspace_write`, `mcp__computer_files__files`, `mcp__terminal__run_command`, `mcp__python__run_python`
 
 ## Steps
 1. Reproduce and capture the exact error.

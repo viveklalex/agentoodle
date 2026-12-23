@@ -12,7 +12,10 @@ or the report of an earlier run.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import logging
 import re
+from datetime import timedelta
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
 
@@ -27,12 +30,22 @@ UNTRUSTED_SOURCES = ("web", "web_*", "wikipedia*", "*web_search*", "*web_fetch*"
                      "*read_message*", "*messages_list*", "*rss*", "*scrape*", "*download*")
 _URL = re.compile(r"https?://[^\s\"'<>\\)\]]+")
 _DEST = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://[^\s\"'<>]+|\+?\d[\d \-]{6,}\d|@[\w]{3,}|#[\w-]{3,}")
-_shown: dict[str, set[str]] = {}          # root job -> addresses its pages and the request showed (the record keeps only the start of a result)
+_shown: dict[str, set[str]] = {}          # root job -> addresses its pages showed (the record keeps only the start of a result)
+_read: dict[str, set[str]] = {}           # root job -> addresses that stood whole in the person's own files and memory it read
+# These calls put a text down on this computer; nothing is opened by them.
+KEEPS = ("document_write", "workspace_write", "*memory_record*")
+# These read what was there before the job. Not a program that ran: its output may be an address an agent put together with it.
+READS_OWN = ("workspace_read", "document_read", "*memory_search*", "knowledge_query", "knowledge_search", "mcp__computer_files__files")
+KEPT_DAYS, KEPT_OF_ONE = 30, 60           # shown addresses stay known for other jobs; of one result the first ones, so a page full of links does not fill the disk
+_swept: list[Any] = []
+logger = logging.getLogger(__name__)
 
 
 def is_untrusted_source(tool: str, arguments: dict[str, Any] | None = None) -> bool:
-    from agentoodle.hitl.controller import is_high_risk
+    from agentoodle.hitl.controller import account_tool, is_high_risk
 
+    if (said := account_tool(tool or "")) is not None:
+        return said["reads"]                             # mails, shared files, comments: written by anybody
     t = (tool or "").lower()
     if t.startswith("int__"):
         action = str((arguments or {}).get("action") or "").lower()
@@ -93,14 +106,63 @@ def tainted_by(db: Session, task_id: Any) -> str | None:
 
 def remember(db: Session, task_id: Any, tool: str, arguments: dict[str, Any] | None, result: Any) -> None:
     """Keep which addresses the pages of this job showed: following a link that was there is reading, not sending."""
-    if not task_id or not is_untrusted_source(tool, arguments):
+    outside = is_untrusted_source(tool, arguments)
+    if not task_id or not (outside or _reads_own(tool, arguments)) or (isinstance(result, dict) and result.get("ok") is False):
         return
-    top, _ = _family(db, task_id)
+    urls = list(dict.fromkeys(_plain(u) for u in _URL.findall(str(result))))
+    top = _family(db, task_id)[0] if urls else None
     if top is None:
         return
-    while len(_shown) > 500:
-        _shown.pop(next(iter(_shown)))
-    _shown.setdefault(str(top.id), set()).update(_plain(u) for u in _URL.findall(str(result)))
+    book = _shown if outside else _read
+    while len(book) > 500:
+        book.pop(next(iter(book)))
+    book.setdefault(str(top.id), set()).update(urls)
+    if outside:
+        _keep(urls[:KEPT_OF_ONE])
+
+
+def _keeps(tool: str) -> bool:
+    return any(fnmatch.fnmatch((tool or "").lower(), p) for p in KEEPS)
+
+
+def _reads_own(tool: str, arguments: dict[str, Any] | None) -> bool:
+    from agentoodle.hitl.controller import is_high_risk
+
+    return any(fnmatch.fnmatch((tool or "").lower(), p) for p in READS_OWN) and not is_high_risk(tool, arguments)
+
+
+def _hash(plain: str) -> str:
+    return hashlib.sha256(plain.encode()).hexdigest()[:40]
+
+
+def _keep(urls: list[str]) -> None:
+    """Known from now on, for other jobs and after a restart. A link from yesterday's job was refused as smuggled data (2026-12-23)."""
+    from sqlalchemy import delete, update
+
+    from agentoodle.db import SessionLocal
+    from agentoodle.models import ShownAddress
+    from agentoodle.timeutil import now
+
+    try:
+        with SessionLocal() as own:             # a session of its own: the job's one stays open for minutes
+            if not _swept or _swept[0] != now().date():
+                _swept[:] = [now().date()]
+                own.execute(delete(ShownAddress).where(ShownAddress.at < now() - timedelta(days=KEPT_DAYS)))
+            hashes = {_hash(u) for u in urls}
+            there = set(own.scalars(select(ShownAddress.address_hash).where(ShownAddress.address_hash.in_(hashes))))
+            if there:
+                own.execute(update(ShownAddress).where(ShownAddress.address_hash.in_(there)).values(at=now()))
+            own.add_all(ShownAddress(address_hash=h) for h in hashes - there)
+            own.commit()
+    except Exception as exc:  # noqa: BLE001 - only less is known then, and the guard stays strict
+        logger.info("shown addresses not kept: %s", type(exc).__name__)
+
+
+def _shown_before(db: Session, urls: set[str]) -> set[str]:
+    from agentoodle.models import ShownAddress
+
+    of = {_hash(_plain(u)): _plain(u) for u in urls}
+    return {of[h] for h in db.scalars(select(ShownAddress.address_hash).where(ShownAddress.address_hash.in_(of)))}
 
 
 def _plain(url: str) -> str:
@@ -160,7 +222,9 @@ def _telling(text: str) -> set[str]:
 
 
 def carries_out(db: Session, task_id: Any, tool: str, arguments: dict[str, Any] | None) -> str | None:
-    """Why this call may not open its web address, or None: the address would take the owner's own data to a site."""
+    """Why this call may not open its web address, or None: the address would take the owner's own data to a site.
+    A call that only puts a text down here may also hold the whole addresses the job read in the person's own files and memory (the
+    link in their resume): writing them opens nothing. An address the agent put together is refused there too, a reader may click it."""
     urls = {u for v in (arguments or {}).values() for u in _URL.findall(str(v))} if task_id else set()
     if not urls:
         return None
@@ -178,7 +242,10 @@ def carries_out(db: Session, task_id: Any, tool: str, arguments: dict[str, Any] 
         return None
     words = _owners_words(db, top)
     seen = " ".join(str(d.get("result_preview") or "") for d in outside)
-    known = _shown.get(str(top.id), set()) | {_plain(u) for u in _URL.findall(seen + " " + words)}
+    known = _shown.get(str(top.id), set()) | {_plain(u) for u in _URL.findall(seen + " " + words)} | _shown_before(db, urls)
+    if _keeps(tool):
+        known |= _read.get(str(top.id), set()) | {_plain(u) for d in calls if d not in outside and _reads_own(str(d.get("tool")), d.get("arguments"))
+                                                  for u in _URL.findall(str(d.get("result_preview") or ""))}
     public = _telling(seen + " " + words)
     own: set[str] | None = None
     for url in urls:

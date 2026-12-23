@@ -32,7 +32,6 @@ class OverseerSettings(BaseSettings):
     llm_calls_per_hour: int = 60
     stuck_minutes: int = 10
     briefing_hour_local: int = 8
-    timezone: str = "Asia/Kolkata"
     constitution_path: str = "./OWNER_CONSTITUTION.md"
     ingest_token: str | None = None          # host collector → API token (defaults to DESKTOP_HOST_TOKEN)
     world_poll_minutes: int = 15

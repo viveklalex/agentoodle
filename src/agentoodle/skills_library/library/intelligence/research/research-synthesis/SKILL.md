@@ -5,7 +5,7 @@ domain: research
 title: Research synthesis
 description: Combine evidence from many sources into clear, weighted conclusions.
 capabilities: []
-preferred_tools: [document_write, knowledge_query, web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [document_write, knowledge_query, web]
 fallback_tools: []
 triggers: [synthesize, summarize findings, conclusion]
 ---
@@ -21,7 +21,7 @@ Combine evidence from many sources into clear, weighted conclusions.
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `document_write`, `knowledge_query`, `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `document_write`, `knowledge_query`, `web`
 
 ## Steps
 1. Group evidence by question.

@@ -41,15 +41,16 @@
 
   // Telegram's card inside the app catalog (Messaging): its linked accounts and "Link account".
   window.AgentoodleTelegram = {
-    linked: () => state.list.length,
+    linked: () => state.list.filter(x => x.provider === 'telegram').length,
     card: (c, logo, brand) => {
-      const n = state.list.length;
+      const list = state.list.filter(x => x.provider === 'telegram');
+      const n = list.length;
       return `<article class="card pl-card pl-telegram${n ? ' pl-connected' : ''}" data-catalog="telegram" style="--brand:${brand}">
         <div class="pl-card-head"><div class="pl-title">${logo}<div><strong>${esc(c.title)}</strong><small>${esc(c.official_api || 'Telegram Bot API')}</small></div></div>
           <span class="status-chip s-${n ? 'completed' : 'queued'}">${n ? `${n} linked` : 'ready'}</span></div>
         <div><span class="pl-impl">${esc(c.implementation || 'Agentoodle adapter (built-in)')}</span></div>
         <p class="pl-desc">${esc(c.description || 'Read and send messages through your own bot. Each linked account keeps its own memory.')}</p>
-        ${n ? `<div class="tg-accounts">${state.list.map(x => `
+        ${n ? `<div class="tg-accounts">${list.map(x => `
           <button type="button" class="tg-account" data-int="${esc(x.namespace)}">
             <span class="tg-logo xs"></span><span><strong>${esc(x.name)}</strong><small>@${esc(x.account.username || 'bot')} · ${x.items} messages · ${x.agents.length} agents</small></span>
             <span class="status-chip s-${statusClass(x.status)}">${esc(x.status)}</span></button>`).join('')}</div>` : ''}
@@ -74,18 +75,18 @@
     const c = conn();
     const root = byId('intDetail');
     if (!c) { state.selected = null; renderGallery(); return; }
-    const tabs = [['overview', 'Overview'], ['messages', `Messages (${c.items})`], ['knowledge', `Knowledge graph (${c.memory_nodes})`], ['access', `Agent access (${c.agents.length})`], ['activity', 'Activity & lineage']];
+    const tabs = [['overview', 'Overview'], ['messages', `${c.app ? 'Entries' : 'Messages'} (${c.items})`], ['knowledge', `Knowledge graph (${c.memory_nodes})`], ['access', `Agent access (${c.agents.length})`], ['activity', 'Activity & lineage']];
     const others = state.list.filter(x => x.namespace !== c.namespace);
     root.innerHTML = `
       <div class="int-crumbs"><button type="button" class="small-button" data-back>← All apps</button>
-        ${others.length ? `<span class="muted small">Switch:</span>${others.map(o => `<button type="button" class="int-chip" data-switch="${esc(o.namespace)}"><span class="tg-logo xs"></span>${esc(o.name)}</button>`).join('')}` : ''}</div>
+        ${others.length ? `<span class="muted small">Switch:</span>${others.map(o => `<button type="button" class="int-chip" data-switch="${esc(o.namespace)}">${o.app ? '' : '<span class="tg-logo xs"></span>'}${esc(o.name)}</button>`).join('')}` : ''}</div>
       <header class="int-head">
-        <div class="int-head-id"><span class="tg-logo lg" aria-hidden="true"></span>
-          <div><h2>${esc(c.name)} <span class="status-chip s-${statusClass(c.status)}">${esc(c.status)}</span></h2><p class="muted">@${esc(c.account.username || '')} · memory namespace <code>${esc(c.namespace)}</code> · linked by ${esc(c.created_by)} ${ago(c.created_at)}</p></div></div>
+        <div class="int-head-id">${c.app ? '' : '<span class="tg-logo lg" aria-hidden="true"></span>'}
+          <div><h2>${esc(c.name)} <span class="status-chip s-${statusClass(c.status)}">${esc(c.status)}</span></h2><p class="muted">${c.app ? esc(c.account.email || c.account.name || (c.signed_in ? 'signed in' : 'connected with a key')) : '@' + esc(c.account.username || '')} · memory namespace <code>${esc(c.namespace)}</code> · linked by ${esc(c.created_by)} ${ago(c.created_at)}</p></div></div>
         <div class="int-head-actions">
           <button class="small-button" data-act="sync">Sync now</button>
-          <button class="small-button" data-act="extract" ${c.pending_extraction ? '' : 'disabled'}>Extract knowledge${c.pending_extraction ? ` (${c.pending_extraction})` : ''}</button>
           ${c.status === 'paused' ? '<button class="small-button success" data-act="resume">Resume</button>' : '<button class="small-button" data-act="pause">Pause</button>'}
+          ${c.signed_in ? '<button class="small-button" data-act="again">Sign in again</button><span class="form-message" id="intAgainMsg" role="status"></span>' : ''}
           <button class="small-button danger" data-act="disconnect">Disconnect</button>
         </div>
       </header>
@@ -98,7 +99,7 @@
     root.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => action(b, b.dataset.act)));
     const body = byId('intTabBody');
     try {
-      if (state.tab === 'overview') body.innerHTML = overviewHtml(c);
+      if (state.tab === 'overview') { state.wishes = await api('/api/v1/integrations/wishes').catch(() => null); body.innerHTML = overviewHtml(c); }
       if (state.tab === 'messages') await renderMessages(body, c);
       if (state.tab === 'knowledge') await renderKnowledge(body, c);
       if (state.tab === 'access') renderAccess(body, c);
@@ -114,7 +115,7 @@
         <div><span>Status</span><strong><span class="status-chip s-${statusClass(c.status)}">${esc(c.status)}</span></strong></div>
         <div><span>Stored items</span><strong>${c.items}</strong></div>
         <div><span>Knowledge nodes</span><strong>${c.memory_nodes}</strong></div>
-        <div><span>Awaiting extraction</span><strong>${c.pending_extraction}</strong></div>
+        <div><span>Still to be read</span><strong>${c.pending_extraction}</strong></div>
         <div><span>Agents with access</span><strong>${c.agents.length}</strong></div>
       </div>
       ${ownerChannelHtml(c)}
@@ -122,8 +123,12 @@
         <article class="card"><header class="card-head"><div><h3>How data is collected</h3><p>Change it any time; every change is audited</p></div></header>
           <label class="field">Mode<select id="intEdMode"><option value="on_demand" ${c.mode === 'on_demand' ? 'selected' : ''}>On demand</option><option value="sync" ${c.mode === 'sync' ? 'selected' : ''}>Continuous sync</option></select></label>
           <label class="field">Sync interval (seconds)<input id="intEdInterval" type="number" min="30" value="${c.sync_interval_seconds}"></label>
-          <label class="check-row"><input id="intEdExtract" type="checkbox" ${c.extract_knowledge ? 'checked' : ''}> Extract knowledge into the graph (Ollama)</label>
-          <label class="field">Rotate bot token <small class="muted">(same bot only)</small><input id="intEdToken" type="password" autocomplete="off" placeholder="leave empty to keep"></label>
+${c.app ? `
+          <label class="check-row"><input id="intEdOnlyRead" type="checkbox" ${c.only_read ? 'checked' : ''}> Read only: agents can change, send or delete nothing in this account</label>` : ''}
+          <p class="muted small">New entries are judged by themselves: what matters is told to you and remembered, and what they say becomes knowledge in the graph. For this their sender, title and preview go to your configured model. Nothing in the app is changed or marked as read. To stop it, press Pause.${c.reads?.none ? ` ${esc(c.reads.none)}` : ''}</p>
+          <label class="field">What matters to you <small class="muted">(for all apps, in your own words)</small><textarea id="intEdWishes" rows="3" maxlength="2000" placeholder="Tell me about interviews, bills and my family. Not about offers.">${esc(state.wishes?.own || '')}</textarea></label>
+          ${state.wishes?.note ? `<details class="pl-log"><summary>Learned from your ${state.wishes.reactions} reaction(s)</summary><p class="muted small" style="white-space:pre-line">${esc(state.wishes.note)}</p><button type="button" class="small-button" id="intEdForget">Forget this</button></details>` : ''}
+          <label class="field" ${c.app ? 'style="display:none"' : ''}>Rotate bot token <small class="muted">(same bot only)</small><input id="intEdToken" type="password" autocomplete="off" placeholder="leave empty to keep"></label>
           <div class="row-end"><p id="intEdMsg" class="form-message"></p><button id="intEdSave" class="button secondary" type="button">Save</button></div>
         </article>
         <article class="card"><header class="card-head"><div><h3>Sync state</h3><p>integration_sync_state</p></div></header>
@@ -137,7 +142,7 @@
           </dl>
           <h4>Agent tools for this connection</h4>
           <div class="pl-tools">${c.tools.map(t => `<code>${esc(t)}</code>`).join(' ')}</div>
-          <p class="muted small">Planners request these when a job mentions Telegram; they are granted with the job, or grant access in the Agent access tab.</p>
+          <p class="muted small">Planners request these when a job is about this app; they are granted with the job, or grant access in the Agent access tab.</p>
         </article>
       </div>`;
   }
@@ -168,10 +173,14 @@
     byId('intOcEvents')?.addEventListener('change', () => oc({}));
     byId('intOcUnpair')?.addEventListener('click', () => oc({ unpair: true }));
     document.querySelectorAll('[data-oc-link]').forEach((b) => b.addEventListener('click', () => oc({ link_chat_id: b.dataset.ocLink })));
+    byId('intEdForget')?.addEventListener('click', async () => { await api('/api/v1/integrations/wishes', { method: 'PUT', body: JSON.stringify({ forget: true }) }); await refresh(); });
     byId('intEdSave')?.addEventListener('click', async () => {
-      const payload = { mode: byId('intEdMode').value, sync_interval_seconds: Number(byId('intEdInterval').value) || 300, extract_knowledge: byId('intEdExtract').checked };
-      if (byId('intEdToken').value.trim()) payload.bot_token = byId('intEdToken').value.trim();
-      try { await api(`/api/v1/integrations/${c.namespace}`, { method: 'PATCH', body: JSON.stringify(payload) }); setMessage('intEdMsg', 'Saved', 'good'); await refresh(); }
+      const payload = { mode: byId('intEdMode').value, sync_interval_seconds: Number(byId('intEdInterval').value) || 300 };
+      if (byId('intEdOnlyRead')) payload.only_read = byId('intEdOnlyRead').checked;
+      if (byId('intEdToken')?.value.trim()) payload.bot_token = byId('intEdToken').value.trim();
+      try { await api(`/api/v1/integrations/${c.namespace}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        if (byId('intEdWishes').value.trim() !== (state.wishes?.own || '')) await api('/api/v1/integrations/wishes', { method: 'PUT', body: JSON.stringify({ own: byId('intEdWishes').value }) });
+        setMessage('intEdMsg', 'Saved', 'good'); await refresh(); }
       catch (error) { setMessage('intEdMsg', error.message, 'error'); }
     });
   }
@@ -192,7 +201,7 @@
           <div>${esc(m.text)}</div>
         </div>`).join('') || '<p class="empty-note">No stored messages match. Use Sync now to fetch new ones.</p>'}</div>
       ${data.knowledge.length ? `<h4>Matching knowledge</h4>${data.knowledge.map(k => `<div class="int-kn"><strong>${esc(k.entity)}</strong> <small>${esc(k.type || '')} · ${k.mentions || 1} mention(s)</small>${k.facts.map(f => `<div class="muted small">${esc(f)}</div>`).join('')}</div>`).join('')}` : ''}
-      <article class="card int-send"><header class="card-head"><div><h3>Send a message as @${esc(c.account.username || 'bot')}</h3><p>Recorded in the activity log like an agent send</p></div></header>
+      <article class="card int-send" ${c.app ? 'style="display:none"' : ''}><header class="card-head"><div><h3>Send a message as @${esc(c.account.username || 'bot')}</h3><p>Recorded in the activity log like an agent send</p></div></header>
         <div class="int-toolbar"><select id="intSendChat">${data.chats.map(ch => `<option value="${esc(ch.chat_id)}">${esc(ch.name)}</option>`).join('')}</select>
         <input id="intSendText" placeholder="Message text"><button class="small-button" id="intSendBtn" ${data.chats.length ? '' : 'disabled'}>Send</button></div>
         <p id="intSendMsg" class="form-message"></p></article>`;
@@ -386,7 +395,7 @@
         <div class="int-flow-arrow">→</div>
         <div class="int-flow-node ns"><small>PostgreSQL memory</small><strong>${esc(c.namespace)}</strong><span>${c.items} items · ${c.memory_nodes} nodes</span></div>
         <div class="int-flow-arrow">→</div>
-        <div class="int-flow-node llm"><small>Knowledge extraction</small><strong>Ollama</strong><span>${extracts} run(s)</span></div>
+        <div class="int-flow-node llm"><small>Knowledge extraction</small><strong>Your model</strong><span>${extracts} run(s)</span></div>
         <div class="int-flow-arrow">→</div>
         <div class="int-flow-agents">${agentList.length ? agentList.map(([name, a]) => `
           <a href="#" class="int-flow-node agent" data-agent="${esc(a.id)}"><small>Agent</small><strong>${esc(name)}</strong><span>${a.reads} read · ${a.sends} sent · ${a.jobs.size} job(s)</span></a>`).join('') : '<div class="int-flow-node muted"><small>Agents</small><strong>none yet</strong></div>'}</div>
@@ -405,14 +414,14 @@
 
   async function action(button, act) {
     const c = conn();
+    if (act === 'again') { window.AgentoodlePlugins.signIn({ connection: c.id }, (text, kind) => setMessage('intAgainMsg', text, kind)); return; }
     button.disabled = true;
     try {
       if (act === 'sync') { const r = await api(`/api/v1/integrations/${c.namespace}/sync`, { method: 'POST' }); if (!r.ok) alert(r.error); }
-      if (act === 'extract') { const r = await api(`/api/v1/integrations/${c.namespace}/extract`, { method: 'POST' }); if (!r.ok) alert(r.error); }
       if (act === 'pause' || act === 'resume') await api(`/api/v1/integrations/${c.namespace}`, { method: 'PATCH', body: JSON.stringify({ status: act === 'pause' ? 'paused' : 'connected' }) });
       if (act === 'disconnect') {
-        if (!confirm(`Disconnect ${c.namespace}? The encrypted token is deleted and every agent loses access.`)) { button.disabled = false; return; }
-        const purge = confirm('Also delete the stored messages and extracted knowledge? (Cancel keeps them for history.)');
+        if (!confirm(`Disconnect ${c.namespace}? ${c.signed_in ? 'Its access ends at the app too, and' : 'The stored key is deleted and'} every agent loses access.`)) { button.disabled = false; return; }
+        const purge = confirm('Also delete the copied entries and extracted knowledge? (Cancel keeps them for history.)');
         await api(`/api/v1/integrations/${c.namespace}?purge=${purge}`, { method: 'DELETE' });
         state.selected = null;
       }
@@ -427,7 +436,7 @@
     try {
       const c = await api('/api/v1/integrations/telegram/connect', { method: 'POST', body: JSON.stringify({
         bot_token: token, name: byId('intName').value.trim(), mode: byId('intMode').value,
-        sync_interval_seconds: Number(byId('intInterval').value) || 300, extract_knowledge: byId('intExtract').checked }) });
+        sync_interval_seconds: Number(byId('intInterval').value) || 300 }) });
       byId('intToken').value = '';
       setMessage('intMsg', `Connected @${c.account.username} as ${c.namespace}`, 'good');
       byId('intConnectDialog').close();
@@ -439,6 +448,10 @@
   byId('intConnectClose').addEventListener('click', () => byId('intConnectDialog').close());
   byId('intToken').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); byId('intConnect').click(); } });
 
-  window.AgentoodleIntegrations = { refresh };
+  // The connected accounts of a signed-in app, for its card in the gallery.
+  const accounts = names => state.list.filter(x => names.includes(x.namespace)).map(x => `
+    <button type="button" class="tg-account" data-int="${esc(x.namespace)}"><span><strong>${esc(x.account.email || x.name)}</strong><small>${x.items} entries · ${x.agents.length} agents${x.only_read ? ' · read only' : ''}</small></span>
+      <span class="status-chip s-${statusClass(x.status)}">${x.status === 'error' ? 'needs a look' : esc(x.status)}</span></button>`).join('');
+  window.AgentoodleIntegrations = { refresh, accounts };
   if (!byId('integrationsSection').hidden) refresh();
 })();

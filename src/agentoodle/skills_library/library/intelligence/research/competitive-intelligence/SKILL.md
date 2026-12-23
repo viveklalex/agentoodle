@@ -5,7 +5,7 @@ domain: research
 title: Competitive intelligence
 description: Research companies and competitors from public information.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search, document_write]
+preferred_tools: [web, document_write]
 fallback_tools: []
 triggers: [competitor, company research, compare companies]
 ---
@@ -21,7 +21,7 @@ Research companies and competitors from public information.
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`, `document_write`
+- Preferred: `web`, `document_write`
 
 ## Steps
 1. Define the comparison criteria.

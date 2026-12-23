@@ -5,7 +5,7 @@ domain: engineering
 title: Git
 description: Branches, commits and history done safely.
 capabilities: []
-preferred_tools: [mcp__filesystem__read_text_file, mcp__filesystem__edit_file, mcp__filesystem__write_file, mcp__filesystem__search_files, mcp__terminal__run_command, mcp__python__run_python]
+preferred_tools: [workspace_read, workspace_write, mcp__computer_files__files, mcp__terminal__run_command, mcp__python__run_python]
 fallback_tools: []
 triggers: [git, commit, branch, merge, rebase]
 adapted_from: agentic-awesome-skills/git-advanced-workflows
@@ -22,7 +22,7 @@ Branches, commits and history done safely.
 - You cannot run or test the code — say it is untested.
 
 ## Tools and dependencies
-- Preferred: `mcp__filesystem__read_text_file`, `mcp__filesystem__edit_file`, `mcp__filesystem__write_file`, `mcp__filesystem__search_files`, `mcp__terminal__run_command`, `mcp__python__run_python`
+- Preferred: `workspace_read`, `workspace_write`, `mcp__computer_files__files`, `mcp__terminal__run_command`, `mcp__python__run_python`
 
 ## Steps
 1. git status first.

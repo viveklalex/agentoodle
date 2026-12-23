@@ -5,7 +5,7 @@ domain: cloud
 title: Deployments
 description: Deploy applications with checks and a rollback plan.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [deploy, release, rollout]
 ---
@@ -21,7 +21,7 @@ Deploy applications with checks and a rollback plan.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. Pre-checks: tests green, config present.

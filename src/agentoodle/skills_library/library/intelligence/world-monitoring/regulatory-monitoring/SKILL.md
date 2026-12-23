@@ -5,7 +5,7 @@ domain: world
 title: Regulation and policy
 description: Track policy and regulation changes.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [regulation, law, policy change, compliance]
 ---
@@ -21,7 +21,7 @@ Track policy and regulation changes.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Official gazettes/regulators; effective dates; plain summary; not legal advice.

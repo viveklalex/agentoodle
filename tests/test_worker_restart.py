@@ -94,7 +94,7 @@ def _cut_off_during(monkeypatch, tool, arguments, asking=False):
     async def chat(messages, model=None, tools=None, **_):
         seen.append(json.dumps(messages))
         done = sum(m["role"] == "tool" for m in messages)
-        call = [("web_search", {"query": "x"}), (tool, arguments)]
+        call = [("time_now", {}), (tool, arguments)]
         return {"content": "all done"} if done == 2 else {"content": "", "tool_calls": [{"function": {"name": call[done][0], "arguments": call[done][1]}}]}
 
     async def execute(db, agent, name, args, task_id=None):
@@ -123,7 +123,7 @@ def _cut_off_during(monkeypatch, tool, arguments, asking=False):
 
     async def cut():
         going = asyncio.create_task(go())
-        while tool not in made:
+        while tool not in made and not going.done():
             await asyncio.sleep(0.02)
         going.cancel()
         await asyncio.wait([going])
@@ -143,13 +143,13 @@ def _cut_off_during(monkeypatch, tool, arguments, asking=False):
 
 
 def test_an_agent_goes_on_with_the_call_it_was_at(monkeypatch):
-    made, saw, answer = _cut_off_during(monkeypatch, "wikipedia_search", {"query": "y"})
-    assert made == ["web_search", "wikipedia_search", "wikipedia_search"] and "result 1" in saw and "result 3" in saw and "restarted" in saw and answer == "all done"
+    made, saw, answer = _cut_off_during(monkeypatch, "history_search", {"query": "y"})
+    assert made == ["time_now", "history_search", "history_search"] and "result 1" in saw and "result 3" in saw and "restarted" in saw and answer == "all done"
 
 
 def test_what_changes_something_is_not_done_twice(monkeypatch):
     made, saw, _ = _cut_off_during(monkeypatch, "mcp__mail__send_email", {"to": "a@x"})
-    assert made == ["web_search", "mcp__mail__send_email"] and "not known whether it took effect" in saw
+    assert made == ["time_now", "mcp__mail__send_email"] and "not known whether it took effect" in saw
 
 
 def test_a_call_that_still_waited_for_the_person_is_simply_made(monkeypatch):

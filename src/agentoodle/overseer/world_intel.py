@@ -43,6 +43,7 @@ Reply with JSON only: {"topics": [{"topic": "", "keywords": [""], "area": "area 
 def _safe_context(vdb: Session) -> tuple[dict[str, Any], set[str]]:
     """What may inform news topics: analysable, non-sensitive domains and their non-person entities."""
     from agentoodle.overseer.vault.coverage import snapshot
+    from agentoodle.overseer.vault.labels import kinds
     from agentoodle.overseer.vault.memory_engine import usable_domain_ids
     from agentoodle.overseer.vault.store import MemoryDomain, MemoryEntity, MemoryMention, OwnerMemory, decrypt
     allowed = set(usable_domain_ids(vdb, "analyse"))
@@ -53,9 +54,11 @@ def _safe_context(vdb: Session) -> tuple[dict[str, Any], set[str]]:
                                                                     OwnerMemory.status.in_(["active", "needs_confirmation"])))}
     ent_ids = {mm.entity_id for mm in vdb.scalars(select(MemoryMention).where(MemoryMention.memory_id.in_(mem_ids or [None])))}
     ents, people = [], set()
+    judged = kinds(vdb, "name")
     for e in vdb.scalars(select(MemoryEntity)):
         name = str(decrypt(vdb, e.name_enc) or "")
-        if re.search(r"person|people|individual|contact|colleague|friend|family", e.kind or "", re.I):
+        # private either way: what the model judged to be a person, and every kind that says so by itself
+        if judged.get(str(e.id)) == "person" or re.search(r"person|people|individual|contact|colleague|friend|family", e.kind or "", re.I):
             people.update(w.lower() for w in name.split() if len(w) > 2)   # never sent out
             continue
         if e.id in ent_ids:

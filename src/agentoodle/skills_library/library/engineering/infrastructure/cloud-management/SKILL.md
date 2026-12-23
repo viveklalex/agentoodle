@@ -5,7 +5,7 @@ domain: cloud
 title: Cloud resources
 description: Inventory and manage cloud resources across providers.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [cloud, resources, account]
 ---
@@ -21,7 +21,7 @@ Inventory and manage cloud resources across providers.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. List/describe current state first (read-only commands).

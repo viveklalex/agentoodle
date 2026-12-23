@@ -14,6 +14,7 @@ import sys
 import time
 from contextlib import AsyncExitStack
 from typing import Any
+from uuid import UUID
 
 from agentoodle.config import get_settings
 from agentoodle.cua_setup import find_cua_driver  # noqa: F401  (re-exported)
@@ -41,8 +42,29 @@ def _inner_failure(text_parts: list[str]) -> str:
 logger = logging.getLogger(__name__)
 
 
+# What the screen program offers for its own upkeep: how its pointer looks, recording itself, its settings, updates and sessions. No task of a
+# person needs them, so agents are not shown them. Any server's configuration can name such tools in "not_offered".
+OWN_UPKEEP = ["set_agent_cursor_enabled", "set_agent_cursor_motion", "set_agent_cursor_theme", "set_agent_cursor_badge", "get_agent_cursor_state", "move_cursor",
+              "start_recording", "stop_recording", "get_recording_state", "get_config", "set_config", "check_permissions", "health_report", "debug_window_info",
+              "check_for_update", "install_extension", "browser_motion_policy", "start_session", "get_session", "list_sessions", "end_session"]
+
+
+def _offered(tools: Any, config: dict[str, Any]) -> list[Any]:
+    left_out = set(config.get("not_offered") or [])
+    return [t for t in tools if t.name not in left_out]
+
+
 class MCPBridgeError(RuntimeError):
     pass
+
+
+def hints(tool: Any, config: dict[str, Any]) -> dict[str, bool]:
+    """What an app says about its own tool: does it only read, does it reach other people, can it destroy something. What it leaves out
+    counts as the careful answer (that is also how the MCP standard means it)."""
+    said = getattr(tool, "annotations", None)
+    reads = getattr(said, "readOnlyHint", None) is True
+    return {"account": ((config.get("auth") or {}).get("type") == "signin") or bool(config.get("account")), "reads": reads,
+            "reaches_others": not reads and getattr(said, "openWorldHint", None) is not False, "destroys": not reads and getattr(said, "destructiveHint", None) is not False}
 
 
 HOST_PATH = re.compile(r"^([A-Za-z]:[\\/]|~[\\/]|/(Users|home|mnt|media|Volumes)/)")
@@ -153,8 +175,10 @@ class MCPBridge:
             try:
                 parsed = json.loads(self.settings.mcp_servers_json)
                 if isinstance(parsed, dict):
-                    self.servers = parsed
-                    self.env_servers = dict(parsed)
+                    from agentoodle.tools.replaced import second_workspace_server
+
+                    self.servers = {k: v for k, v in parsed.items() if not second_workspace_server(v)}
+                    self.env_servers = dict(self.servers)
                 else:
                     raise MCPBridgeError("MCP_SERVERS_JSON must be a JSON object")
             except json.JSONDecodeError as exc:
@@ -194,6 +218,8 @@ class MCPBridge:
                                     "args": ["-m", "agentoodle.mcp_servers.computer", "--workspace", str(self.settings.workspace_dir)]}
         self.servers.update(builtins)
         self.env_servers.update(builtins)
+        if isinstance(self.servers.get("cua"), dict):
+            self.servers["cua"].setdefault("not_offered", OWN_UPKEEP)
 
     async def _close_server(self, server_name: str) -> None:
         task, close = self._owners.pop(server_name, (None, None))
@@ -286,8 +312,18 @@ class MCPBridge:
                 headers = await http_auth_headers(config)
             except Exception as exc:
                 raise MCPBridgeError(f"MCP HTTP server '{server_name}' auth: {exc}") from exc
+            auth = config.get("auth") or {}
+            signed = None
+            if auth.get("type") == "signin":              # the token is put on each request, renewed when it runs out
+                from agentoodle.integrations.signin import SignedIn, access_token
+
+                try:
+                    await asyncio.to_thread(access_token, UUID(str(auth["connection"])))
+                except Exception as exc:
+                    raise MCPBridgeError(str(exc)) from exc
+                signed = SignedIn(auth["connection"], str(url))
             read_stream, write_stream, *_ = await stack.enter_async_context(
-                streamablehttp_client(str(url), headers=headers or None)
+                streamablehttp_client(str(url), headers=headers or None, auth=signed)
             )
         else:
             raise MCPBridgeError(f"Unsupported MCP transport for '{server_name}': {transport}")
@@ -432,12 +468,13 @@ class MCPBridge:
                 continue
             try:
                 result = await self._open(server_name, config)
-                for tool in result.tools:
+                for tool in _offered(result.tools, config):
                     public_name = f"mcp__{server_name}__{tool.name}"
                     schema = tool.inputSchema or {"type": "object", "properties": {}}
                     self.external_tools[public_name] = {
                         "server": server_name,
                         "remote_name": tool.name,
+                        "hints": hints(tool, config),
                         "config": config,
                         "schema": {
                             "type": "function",
@@ -463,6 +500,8 @@ class MCPBridge:
         return {"name": server_name, "status": "stopped"}
 
     async def resume_server(self, server_name: str) -> dict[str, Any]:
+        if server_name not in self.servers and (configs := self._installed_from_db()) is not None:
+            self._apply_installed(configs)              # a process that opens apps only when it needs one (the Overseer, also for Telegram) learns of them here
         if server_name not in self.servers:
             raise MCPBridgeError(f"MCP server '{server_name}' is not configured")
         self.disabled_servers.discard(server_name)
@@ -470,11 +509,12 @@ class MCPBridge:
         config = self.servers[server_name]
         try:
             result = await self._open(server_name, config)
-            for tool in result.tools:
+            for tool in _offered(result.tools, config):
                 public_name = f"mcp__{server_name}__{tool.name}"
                 self.external_tools[public_name] = {
                     "server": server_name,
                     "remote_name": tool.name,
+                    "hints": hints(tool, config),
                     "config": config,
                     "schema": {"type": "function", "function": {
                         "name": public_name,

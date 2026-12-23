@@ -6,7 +6,7 @@ title: Authorized sign-in flows
 description: Handle sites that need sign-in by letting the person sign in; never handle their passwords.
 capabilities: []
 preferred_tools: [mcp__playwright__browser_snapshot, mcp__playwright__browser_wait_for, notify]
-fallback_tools: [web_fetch]
+fallback_tools: [web]
 triggers: [login, sign in, 2fa, otp]
 ---
 
@@ -22,7 +22,7 @@ Handle sites that need sign-in by letting the person sign in; never handle their
 
 ## Tools and dependencies
 - Preferred: `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_wait_for`, `notify`
-- Fallback: `web_fetch`
+- Fallback: `web`
 
 ## Steps
 1. Recognise the sign-in page; stop.

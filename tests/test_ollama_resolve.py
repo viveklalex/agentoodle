@@ -8,6 +8,7 @@ def _setup(monkeypatch, servers):
     monkeypatch.setattr(s, "ollama_model", "qwen2.5:3b")
     monkeypatch.setattr(s, "decision_model", "")
     monkeypatch.setattr(s, "ollama_fallback_urls", "")
+    monkeypatch.setattr(s, "ollama_auto_pull", True)          # off for every other test; here nothing is really pulled
     monkeypatch.setattr(r, "_models", lambda url: servers.get(url))
     pulls = []
     monkeypatch.setattr(r.threading, "Thread", lambda target, args, daemon: type("T", (), {"start": lambda self: pulls.append(args)})())

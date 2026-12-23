@@ -5,8 +5,8 @@ domain: browser
 title: Downloads
 description: Download files the task needs into the workspace and organise them; treat them as untrusted.
 capabilities: []
-preferred_tools: [mcp__playwright__browser_click, mcp__cua__browser_download, web_fetch, mcp__filesystem__list_directory, mcp__filesystem__move_file]
-fallback_tools: [web_fetch]
+preferred_tools: [mcp__playwright__browser_click, mcp__cua__browser_download, web, workspace_list, mcp__computer_files__files]
+fallback_tools: [web]
 triggers: [download, save file, pdf link]
 ---
 
@@ -21,8 +21,8 @@ Download files the task needs into the workspace and organise them; treat them a
 - Executables/installers — ask first, never run them.
 
 ## Tools and dependencies
-- Preferred: `mcp__playwright__browser_click`, `mcp__cua__browser_download`, `web_fetch`, `mcp__filesystem__list_directory`, `mcp__filesystem__move_file`
-- Fallback: `web_fetch`
+- Preferred: `mcp__playwright__browser_click`, `mcp__cua__browser_download`, `web`, `workspace_list`, `mcp__computer_files__files`
+- Fallback: `web`
 
 ## Steps
 1. State file name, source and size; downloads need approval.

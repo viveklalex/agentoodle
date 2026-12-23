@@ -158,25 +158,9 @@ def set_schedule(db: Session, wf: WorkflowTemplate, cron: str | None, tz: str | 
     return {"cron_expression": wf.cron_expression, "timezone": wf.timezone, "description": f"cron {wf.cron_expression}"}
 
 
-_RUN_WORDS = re.compile(r"\b(run|start|execute|launch|trigger|re-?run|reuse|use)\b", re.I)
-
-
-def match_saved(db: Session, prompt: str) -> WorkflowTemplate | None:
-    """Fallback only (model unavailable): the request names a saved workflow and uses a run word."""
-    text = " ".join(prompt.lower().split())
-    if not _RUN_WORDS.search(text):
-        return None
-    best = None
-    for wf in db.scalars(select(WorkflowTemplate).where(WorkflowTemplate.status == "active")):
-        name = " ".join(wf.name.lower().split())
-        if len(name) >= 4 and name in text and (best is None or len(name) > len(best.name)):
-            best = wf
-    return best
-
-
 async def choose_saved(db: Session, prompt: str) -> WorkflowTemplate | None:
     """The model decides whether the request asks to run one of the saved workflows (by meaning, so "do my morning
-    digest again" finds "Daily news digest"). No saved workflows → no model call. match_saved() is the fallback."""
+    digest again" finds "Daily news digest"). No saved workflows → no model call. Without an answer none is run: a guess would start work nobody asked for."""
     import json as _json
 
     saved = list(db.scalars(select(WorkflowTemplate).where(WorkflowTemplate.status == "active")))
@@ -198,8 +182,8 @@ async def choose_saved(db: Session, prompt: str) -> WorkflowTemplate | None:
              {"role": "user", "content": prompt[:2000]}],
             model=configured_decision_model(db), temperature=0.0, response_format=schema, max_tokens=120)
         pick = _json.loads(r.get("content") or "{}").get("workflow")
-    except Exception:  # noqa: BLE001 — model unavailable: the name-and-run-word rule
-        return match_saved(db, prompt)
+    except Exception:  # noqa: BLE001
+        return None
     return next((wf for wf in saved if wf.name == pick), None)
 
 

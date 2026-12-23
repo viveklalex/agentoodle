@@ -5,7 +5,7 @@ domain: world
 title: Supply chains
 description: Monitor supply-chain disruptions.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [supply chain, shipping, shortage]
 ---
@@ -21,7 +21,7 @@ Monitor supply-chain disruptions.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Reputable trade/news sources; impact and timeline.

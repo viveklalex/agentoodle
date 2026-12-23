@@ -1,32 +1,24 @@
-"""Decide which capabilities a request needs: a fast keyword shortlist, then the decision model chooses.
+"""Decide which capabilities a request needs: the decision model (Models page) reads the request and the whole catalog.
 
-Keywords only shortlist candidates (cheap, no model call); the configured decision model (Models page) reads the
-request and picks the ones actually needed, with a confidence and a reason. If the model is unreachable or returns
-nothing usable, the keyword ranking is used, so this never blocks a job.
+It picks the ones actually needed, with a confidence and a reason. If the model is unreachable or returns nothing usable, none is
+chosen: an agent can still look for one while it works (capability_search).
 """
 from __future__ import annotations
 
 import json
 from typing import Any
 
-from agentoodle.capabilities.registry import BY_ID, CATALOG, resolve, score
-
-
-def shortlist(prompt: str, limit: int = 15) -> list[dict[str, Any]]:
-    ranked = sorted(((score(c, prompt), c) for c in CATALOG), key=lambda x: -x[0])
-    return [c for s, c in ranked if s > 0.3][:limit]
+from agentoodle.capabilities.registry import BY_ID, CATALOG
 
 
 async def decide_capabilities(prompt: str, db=None) -> dict[str, Any]:
-    candidates = shortlist(prompt)
-    fallback = {"source": "keywords", "capabilities": [c["id"] for c in resolve(prompt)], "reason": "keyword match"}
-    if not candidates:
-        return {**fallback, "capabilities": []}
+    candidates = CATALOG                    # all of it: words that a request does not use must not hide what it needs
+    none = {"source": "none", "capabilities": []}
     from agentoodle.llm.decider import configured_decision_model
     from agentoodle.llm.ollama import OllamaClient
 
     ids = [c["id"] for c in candidates]
-    listing = "\n".join(f"- {c['id']}: {c['title']} — {c['summary']} (for: {', '.join(c['capabilities'][:6])})" for c in candidates)
+    listing = "\n".join(f"- {c['id']}: {c['title']} — {c['summary']}" for c in candidates)
     schema = {"type": "object", "properties": {
         "needed": {"type": "array", "items": {"type": "string", "enum": ids}},
         "confidence": {"type": "number"}, "reason": {"type": "string"}}, "required": ["needed", "confidence"]}
@@ -43,9 +35,7 @@ async def decide_capabilities(prompt: str, db=None) -> dict[str, Any]:
         if confidence > 1:  # small models sometimes answer on a 0-10 or 0-100 scale
             confidence = confidence / (10 if confidence <= 10 else 100)
         confidence = max(0.0, min(confidence, 1.0))
-    except Exception as exc:  # noqa: BLE001 — model down or bad JSON: keywords decide
-        return {**fallback, "reason": f"keyword match (decision model unavailable: {str(exc)[:80]})"}
-    if confidence < 0.4 and fallback["capabilities"]:
-        return {**fallback, "reason": f"keyword match (decision model unsure, {confidence:.0%})"}
+    except Exception as exc:  # noqa: BLE001 — model down or bad JSON
+        return {**none, "reason": f"the decision model gave no answer: {str(exc)[:80]}"}
     return {"source": "model", "model": model, "capabilities": needed, "confidence": confidence,
             "reason": str(data.get("reason") or "")[:300], "candidates": ids}

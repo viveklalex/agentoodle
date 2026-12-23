@@ -52,7 +52,25 @@
       });
     } catch (e) { body.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; }
   }
+  // What was learned from working with the owner; they can strike out what is wrong.
+  async function loadLearned(list) {
+    const body = byId('learnedBody');
+    if (!body) return;
+    try {
+      const { notes } = list || await api('/api/v1/profile/learned');
+      body.innerHTML = notes.map(n => `<div class="int-access-row"><span><strong>${esc(n.text)}</strong>
+          <small>From your words: “${esc(n.proof[n.proof.length - 1].quote)}” · seen ${n.seen}× ${n.used ? '' : '· a guess, used once it shows again'}</small></span>
+          <button class="small-button" type="button" data-strike="${esc(n.id)}">Not right</button></div>`).join('')
+        || '<p class="empty-note">Nothing yet. It learns from what you write and correct, a few minutes later.</p>';
+      body.querySelectorAll('[data-strike]').forEach(b => b.addEventListener('click', async () => {
+        b.disabled = true;
+        try { loadLearned(await api(`/api/v1/profile/learned/${b.dataset.strike}`, { method: 'DELETE' })); } catch (e) { b.disabled = false; b.textContent = e.message; }
+      }));
+    } catch (e) { body.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; }
+  }
   loadProfile();
+  loadLearned();
+  addEventListener('hashchange', () => { if (location.hash.startsWith('#/profile')) loadLearned(); });
 
   loadMetrics();
   setInterval(loadMetrics, 5000);

@@ -5,7 +5,7 @@ domain: cloud
 title: Logs, metrics and traces
 description: Use logs, metrics and traces to understand system behaviour.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [logs, metrics, traces, observability, dashboard]
 ---
@@ -21,7 +21,7 @@ Use logs, metrics and traces to understand system behaviour.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. Find the relevant logs/metrics for the time window.

@@ -5,7 +5,7 @@ domain: health
 title: Health research
 description: Research medical topics from authoritative sources — general information only.
 capabilities: []
-preferred_tools: [web_search, web_fetch]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [symptoms, condition, medication, side effects]
 ---
@@ -21,7 +21,7 @@ Research medical topics from authoritative sources — general information only.
 - The person did not ask — don't track or analyse personal life unprompted.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`
+- Preferred: `web`
 
 ## Steps
 1. Use authoritative sources (WHO, NHS, CDC, peer-reviewed).

@@ -5,7 +5,7 @@ domain: engineering
 title: Technical documentation
 description: Write docs from the real code and tests — never invent behaviour.
 capabilities: []
-preferred_tools: [mcp__filesystem__read_text_file, mcp__filesystem__edit_file, mcp__filesystem__write_file, mcp__filesystem__search_files, mcp__terminal__run_command, mcp__python__run_python, document_write]
+preferred_tools: [workspace_read, workspace_write, mcp__computer_files__files, mcp__terminal__run_command, mcp__python__run_python, document_write]
 fallback_tools: []
 triggers: [docs, readme, documentation, api docs]
 adapted_from: agentic-awesome-skills/documentation-generation-doc-generate
@@ -22,7 +22,7 @@ Write docs from the real code and tests — never invent behaviour.
 - You cannot run or test the code — say it is untested.
 
 ## Tools and dependencies
-- Preferred: `mcp__filesystem__read_text_file`, `mcp__filesystem__edit_file`, `mcp__filesystem__write_file`, `mcp__filesystem__search_files`, `mcp__terminal__run_command`, `mcp__python__run_python`, `document_write`
+- Preferred: `workspace_read`, `workspace_write`, `mcp__computer_files__files`, `mcp__terminal__run_command`, `mcp__python__run_python`, `document_write`
 
 ## Steps
 1. Read the code and tests.

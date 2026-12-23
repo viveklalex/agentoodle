@@ -26,6 +26,7 @@ from agentoodle.overseer.guardian import _aware, verify_signature
 from agentoodle.overseer.models import GuardianVerdict, OverseerMessage, OverseerProposal
 from agentoodle.overseer.settings import data_dir, ingest_token
 from agentoodle.timeutil import now as _now
+from agentoodle.whereabouts import zone
 
 logger = logging.getLogger(__name__)
 PAUSE_MARK = "paused by overseer"
@@ -203,9 +204,8 @@ def _run(db: Session, p: OverseerProposal) -> dict[str, Any]:
         return _draft_message(db, p)
     if a == "create_reminder":
         from agentoodle.scheduling import reminders
-        from agentoodle.overseer.settings import get_overseer_settings
         r = reminders.create(db, prm.get("message") or p.reason, when=prm.get("when"), repeat_cron=prm.get("repeat_cron"),
-                             tz=prm.get("tz") or get_overseer_settings().timezone, title=prm.get("title") or "Reminder (Overseer)")
+                             tz=prm.get("tz") or zone(), title=prm.get("title") or "Reminder (Overseer)")
         if not r.get("ok"):
             raise ValueError(r.get("error") or "could not create the reminder")
         return {"summary": f"Reminder set for {r.get('due_local')}: {r.get('message', '')[:100]}", **{k: r[k] for k in ("reminder_id", "due_local") if k in r}}

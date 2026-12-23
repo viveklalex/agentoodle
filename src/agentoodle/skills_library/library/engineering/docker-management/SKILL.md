@@ -5,7 +5,7 @@ domain: engineering
 title: Docker
 description: Build, run and debug containers and Compose stacks.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__filesystem__read_text_file, mcp__filesystem__edit_file, mcp__filesystem__write_file, mcp__filesystem__search_files, mcp__python__run_python]
+preferred_tools: [mcp__terminal__run_command, workspace_read, workspace_write, mcp__computer_files__files, mcp__python__run_python]
 fallback_tools: []
 triggers: [docker, container, compose, image]
 adapted_from: agentic-awesome-skills/docker-management
@@ -22,7 +22,7 @@ Build, run and debug containers and Compose stacks.
 - You cannot run or test the code — say it is untested.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__filesystem__read_text_file`, `mcp__filesystem__edit_file`, `mcp__filesystem__write_file`, `mcp__filesystem__search_files`, `mcp__python__run_python`
+- Preferred: `mcp__terminal__run_command`, `workspace_read`, `workspace_write`, `mcp__computer_files__files`, `mcp__python__run_python`
 
 ## Steps
 1. docker ps / logs first.

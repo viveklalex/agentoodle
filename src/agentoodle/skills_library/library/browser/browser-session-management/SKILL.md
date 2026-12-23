@@ -6,7 +6,7 @@ title: Browser sessions, cookies and profiles
 description: Keep and reuse a browser session across steps; never extract or reuse someone's cookies or tokens.
 capabilities: []
 preferred_tools: [mcp__playwright__browser_tabs, mcp__playwright__browser_snapshot, mcp__playwright__browser_close]
-fallback_tools: [web_fetch]
+fallback_tools: [web]
 triggers: [session, cookie, logged in, profile]
 ---
 
@@ -23,7 +23,7 @@ Keep and reuse a browser session across steps; never extract or reuse someone's 
 
 ## Tools and dependencies
 - Preferred: `mcp__playwright__browser_tabs`, `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_close`
-- Fallback: `web_fetch`
+- Fallback: `web`
 
 ## Steps
 1. Keep one browser context for the whole task; don't close it between steps.

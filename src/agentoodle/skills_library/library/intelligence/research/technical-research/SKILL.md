@@ -5,7 +5,7 @@ domain: research
 title: Technical research
 description: Research technologies via official docs, papers and repositories.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [documentation, paper, library, how does, technology]
 ---
@@ -21,7 +21,7 @@ Research technologies via official docs, papers and repositories.
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Prefer official docs, release notes, papers, the source repo.

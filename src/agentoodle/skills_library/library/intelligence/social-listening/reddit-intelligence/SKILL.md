@@ -5,7 +5,7 @@ domain: social
 title: Reddit research
 description: Research public Reddit discussions for opinions and experiences.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [reddit, subreddit]
 ---
@@ -21,7 +21,7 @@ Research public Reddit discussions for opinions and experiences.
 - Private people or private groups — public information only.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. site:reddit.com searches; read top threads.

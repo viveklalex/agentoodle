@@ -2,7 +2,7 @@
 from agentoodle.skills_library.specs import PY, T
 
 DEFAULTS = {
-    "domain": "cloud", "folder": "engineering/infrastructure", "tools": [f"{T}run_command", f"{PY}run_python", "web_fetch"],
+    "domain": "cloud", "folder": "engineering/infrastructure", "tools": [f"{T}run_command", f"{PY}run_python", "web"],
     "approve": ["any create, change, scale, delete or deploy on real infrastructure", "anything that costs money"],
     "never": ["print cloud credentials", "delete production resources", "open firewall ports to the internet without explicit request"],
     "not_": ["No credentials are configured for that cloud — explain how to connect instead of guessing."],

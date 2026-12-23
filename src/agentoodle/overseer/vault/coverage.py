@@ -19,7 +19,6 @@ from __future__ import annotations
 import uuid
 import hashlib
 import json
-import re
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +27,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from agentoodle.overseer.vault.labels import kinds
 from agentoodle.overseer.vault.memory_storage import cosine, embed
 from agentoodle.overseer.vault.store import (DOMAIN_CATEGORY, DomainEvent, DomainLink, MemoryDomain, MemoryEntity,
                                              MemoryMention, MemoryRelation, OwnerMemory, WorldFact, decrypt, state_get, state_put)
@@ -133,8 +133,6 @@ MATCH = _f("OVERSEER_COVERAGE_MATCH", 0.38)      # embedding fallback: a fact co
 ALSO = _f("OVERSEER_COVERAGE_ALSO", 0.03)        # ... and for other areas this close to its best one
 RICH = int(_f("OVERSEER_COVERAGE_RICH", 10))
 THIN = int(_f("OVERSEER_COVERAGE_THIN", 3))      # fewer facts than this = thin
-CAUSAL = re.compile(r"\b(caus|affect|lead|impact|influenc|result|because|due to|driv|trigger|prevent|depend|enabl|block|reduc|increas)", re.I)
-PLACE = re.compile(r"\b(place|city|country|location|region|address|area|site|office|town|state|neighbo|venue|building)", re.I)
 
 
 # ----------------------------------------------------------------------------- the model (editable)
@@ -360,10 +358,10 @@ async def coverage(db: Session) -> dict[str, Any]:
     ents = {str(e.id): e for e in db.scalars(select(MemoryEntity))}
     pair_rel: Counter = Counter()
     pair_example: dict[tuple, str] = {}
-    causal = 0
+    causal, causes = 0, kinds(db, "cause")
     for rel in rels:
         verb = str(decrypt(db, rel.relation_enc) or "")
-        causal += bool(CAUSAL.search(verb))
+        causal += causes.get(verb.strip()[:120]) == "cause"
         sa, sb = ent_areas.get(str(rel.src_entity), set()), ent_areas.get(str(rel.dst_entity), set())
         for x in sa:
             for y in sb:
@@ -391,7 +389,7 @@ async def coverage(db: Session) -> dict[str, Any]:
     superseded = db.scalar(select(func.count()).select_from(OwnerMemory).where(OwnerMemory.status == "superseded")) or 0
     events = Counter(a for (a,) in db.execute(select(DomainEvent.action)))
     links = db.scalar(select(func.count()).select_from(DomainLink)) or 0
-    places = [e for e in ents.values() if PLACE.search(e.kind or "")]
+    places = [i for i, kind in kinds(db, "place").items() if kind == "place" and i in ents]
     outer = sum(level_counts[c] for c in codes[4:]) + sum(world_levels[c] for c in codes[4:])
     future = (sum(1 for m in usable if m.expires) + sum(1 for m in usable if m.memory_type == "inference")
               + sum(1 for i in impacts if i.get("note")))   # impact notes are expectations about the owner's world

@@ -85,7 +85,7 @@ def why_memory(db: Session, mid: uuid.UUID) -> dict[str, Any]:
     ev = decrypt(db, m.evidence_enc) if m.evidence_enc else []
     ents = [str(decrypt(db, e.name_enc) or "") for e in db.scalars(select(MemoryEntity).join(
         MemoryMention, MemoryMention.entity_id == MemoryEntity.id).where(MemoryMention.memory_id == mid))]
-    kind, days = shelf_life(st)
+    kind, days = shelf_life(db, mid)
     mapping = _areas_of(db, str(mid))
     links = _links_for(db, str(mid))
     for k in links[:4]:

@@ -5,7 +5,7 @@ domain: research
 title: Source verification
 description: Judge whether sources are authoritative, current and independent.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [verify source, is this reliable, credible]
 ---
@@ -21,7 +21,7 @@ Judge whether sources are authoritative, current and independent.
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Identify the origin (primary/secondary), author, date.

@@ -7,7 +7,6 @@ know. The profile is a platform setting: edited under Settings → Profile and l
 from __future__ import annotations
 
 import re
-from datetime import timezone
 from typing import Any
 
 PROFILE_KEY = "user_profile"
@@ -54,17 +53,6 @@ def save_profile(db, patch: dict[str, Any]) -> dict[str, Any]:
         row.value = current
         flag_modified(row, "value")
     return current
-
-
-_REMEMBER = re.compile(r"^\s*(?:please\s+)?(?:remember|note|keep in mind|don'?t forget)\s+(?:that\s+)?(.{3,300})$", re.I | re.S)
-def learn_from_message(db, text: str) -> str | None:
-    """An explicit "remember that ..." is stored at once and confirmed. Everything else the person says about
-    themselves (name, work, place, preferences) is understood by the model in the background: learn_profile()."""
-    m = _REMEMBER.match(text or "")
-    if not m:
-        return None
-    save_profile(db, {"facts": [m.group(1).strip().rstrip(".")]})
-    return f"Noted — I'll remember: “{m.group(1).strip().rstrip('.')}”. You can see and edit this under Settings → Profile."
 
 
 _ONE = ("name", "profession", "location", "timezone", "language", "working_style")      # one value each; the rest are lists
@@ -213,10 +201,10 @@ RULES = """How you work (every agent):
 - Time: use the current date and time given here for anything about today, deadlines, ages or "latest"; never guess the date.
 - Reason and plan: break the job into small steps, do them in order, and check each tool result before the next step.
 - Tools: you can handle any tool. Read its description and parameters; if unsure how to use a program, run it with --help
-  or search the web for its documentation; if the right tool is missing, call capability_search, then capability_install
-  (the person approves) and USE what you installed. Prefer one capable tool call over many tiny ones.
-  For routine work, skill_search first: a compiled skill (skill_run) repeats a way that already worked. A tool you were
-  not given can be asked for with request_tool.
+  or search the web for its documentation; if the right tool is missing, write a program for it when you can run code, or ask
+  for a tool with request_tool. With capability_search and capability_install you can add a program (the person approves); USE what you installed.
+  Prefer one capable tool call over many tiny ones. When you have skill_search, use it first for routine work.
+  When everything you need stands here already, call no tool: compare, judge or write from it.
 - Honesty: say clearly when you do not know, when a tool failed (quote the real error), or when something needs an account,
   a paid plan or other hardware. Never invent facts, numbers, file contents, links or actions.
 - Self-check before you finish: did you do everything asked, with real data from tools? Fix gaps, then answer.
@@ -236,13 +224,14 @@ def outputs_text() -> str:
 
 
 def fundamentals(db, task=None, timezone_name: str | None = None) -> str:
-    from agentoodle.config import get_settings
     from agentoodle.llm.facts import clock_line
+    from agentoodle.whereabouts import zone
 
-    profile = load_profile(db)
     trigger = (getattr(task, "trigger_json", None) or {}) if task is not None else {}
-    tz = timezone_name or trigger.get("timezone") or profile.get("timezone") or get_settings().default_timezone
-    parts = [f"Now: {clock_line(tz)}.", f"The user: {profile_text(profile)}.", RULES, outputs_text()]
+    tz = timezone_name or trigger.get("timezone") or zone()
+    from agentoodle.agents.owner_model import owner_text
+
+    parts = [f"Now: {clock_line(tz)}.", f"The user: {owner_text(db)}.", RULES, outputs_text()]
     convo = conversation_text(db, trigger.get("session_id"))
     if convo:
         parts.append("The chat this job came from (latest last):\n" + convo)

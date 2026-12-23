@@ -12,6 +12,8 @@ import pkgutil
 from pathlib import Path
 from typing import Any
 
+from agentoodle.tools.replaced import names
+
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
 SECTIONS = ("When to use", "When not to use", "Tools and dependencies", "Steps", "Examples",
@@ -59,8 +61,8 @@ def render(s: dict[str, Any]) -> str:
         f"title: {s['title']}",
         f"description: {s['d']}",
         "capabilities: [" + ", ".join(_lst(s.get("caps"))) + "]",
-        "preferred_tools: [" + ", ".join(_lst(s.get("tools"))) + "]",
-        "fallback_tools: [" + ", ".join(_lst(s.get("fallback"))) + "]",
+        "preferred_tools: [" + ", ".join(names(_lst(s.get("tools")))) + "]",
+        "fallback_tools: [" + ", ".join(names(_lst(s.get("fallback")))) + "]",
         "triggers: [" + ", ".join(_lst(s.get("trig"))) + "]",
     ]
     if s.get("adapted_from"):
@@ -69,11 +71,11 @@ def render(s: dict[str, Any]) -> str:
     body = [f"# {s['title']}", "", s["d"], ""]
     body += ["## When to use", *[f"- {x}" for x in _lst(s["use"])], ""]
     body += ["## When not to use", *[f"- {x}" for x in _lst(s["not_"])], ""]
-    tools = _lst(s.get("tools"))
+    tools = names(_lst(s.get("tools")))
     body += ["## Tools and dependencies"]
     body += [f"- Preferred: {', '.join(f'`{t}`' for t in tools)}" if tools else "- No tool needed: this is a way of working."]
     if s.get("fallback"):
-        body.append(f"- Fallback: {', '.join(f'`{t}`' for t in _lst(s['fallback']))}")
+        body.append(f"- Fallback: {', '.join(f'`{t}`' for t in names(_lst(s['fallback'])))}")
     for n in _lst(s.get("needs")):
         body.append(f"- Needs: {n}")
     body.append("")

@@ -5,7 +5,7 @@ domain: cloud
 title: AWS
 description: Operate AWS with the aws CLI: read first, least privilege, approval for changes.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [aws, s3, ec2, lambda, iam]
 ---
@@ -21,7 +21,7 @@ Operate AWS with the aws CLI: read first, least privilege, approval for changes.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. aws sts get-caller-identity to confirm the account.

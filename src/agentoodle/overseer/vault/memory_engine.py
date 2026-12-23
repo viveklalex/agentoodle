@@ -84,6 +84,7 @@ Extract what is actually there. Reply with JSON only:
             "memory_type": "explicit|observation|inference|temporary",
             "valid_days": null or number of days it stays true (temporary only),
             "entities": ["names of entities this fact mentions"],
+            "about": "the owner as a person" or "software, a product, a server, a company or somebody's work",
             "sensitive": true only for health, faith, politics, sexuality, personal finances, credentials, or the
                          owner's personal_safety (home address, door/alarm codes, emergency contacts, threats against
                          them as a person). Software, product, server or company security is NOT sensitive,
@@ -374,9 +375,6 @@ async def _place_fact(db: Session, f: dict[str, Any], ent_ids: dict[str, uuid.UU
 
 
 SENSITIVE_REASONS = {"health", "faith", "politics", "sexuality", "finances", "credentials", "personal_safety"}
-# "personal_safety" is about the owner as a person; facts about software or a business are never that.
-NOT_PERSONAL = re.compile(r"\b(api|endpoint|server|software|database|app|application|platform|product|customer|repo|"
-                          r"deploy\w*|cve|patch\w*|bug|firewall|cloud|codebase|login endpoint|website)\b", re.I)
 
 
 def _is_sensitive(f: dict[str, Any], statement: str) -> bool:
@@ -384,9 +382,8 @@ def _is_sensitive(f: dict[str, Any], statement: str) -> bool:
     reason = str(f.get("sensitive_reason") or "").strip().lower()
     if reason in {"security", "safety"}:
         reason = "personal_safety"
-    # software / business security is not the owner's personal safety or credentials
-    if reason in {"personal_safety", "credentials"} and NOT_PERSONAL.search(statement) and not SENSITIVE_HINT.search(statement):
-        return False
+    if reason in {"personal_safety", "credentials"} and str(f.get("about") or "the owner").strip().lower()[:9] != "the owner":
+        return bool(SENSITIVE_HINT.search(statement))           # the security of software or a business is not the owner's own safety
     return bool(SENSITIVE_HINT.search(statement)) or (bool(f.get("sensitive")) and reason in SENSITIVE_REASONS)
 
 

@@ -5,7 +5,7 @@ domain: research
 title: Trend detection
 description: Spot emerging patterns in data, news or discussions over time.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search, mcp__python__run_python]
+preferred_tools: [web, mcp__python__run_python]
 fallback_tools: []
 triggers: [trend, emerging, rising, pattern over time]
 ---
@@ -21,7 +21,7 @@ Spot emerging patterns in data, news or discussions over time.
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`, `mcp__python__run_python`
+- Preferred: `web`, `mcp__python__run_python`
 
 ## Steps
 1. Collect data points over time (dated).

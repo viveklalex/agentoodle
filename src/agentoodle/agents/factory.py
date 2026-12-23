@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.models import Agent, AgentDelegation, ApprovalRequest
 from agentoodle.permission_manager import BASELINE_TOOLS
+from agentoodle.tools import replaced
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
 from agentoodle.turns import ROUND
@@ -130,22 +131,22 @@ class AgentFactory:
 
         from agentoodle.models import Task
         from agentoodle.skills_library.load import CREATED_BY
-        from agentoodle.skills_library.select import pick
+        from agentoodle.skills_library.select import shortlist
 
         task_row = db.get(Task, task_id)
         task_text = str(getattr(task_row, "prompt", "") or "") if task_row else ""
         skills = list(db.scalars(select(Skill)))
-        library_skills = {s.name: s for s in skills if s.created_by == CREATED_BY}
+        by_name = {s.name: s for s in skills}
         for item in nodes:
             yield
             agent = by_key[item["key"]]
             wanted = {str(t).split("__")[-1] for t in item.get("requested_tools") or []}
-            # Library skills (250+): only the few whose trigger words fit this agent's work, not every tool overlap.
+            # Library skills (250+): the ones the planner chose; without a choice, the one closest in meaning.
             text = " ".join([task_text, str(item.get("name") or ""), str(item.get("description") or ""),
                              str(item.get("system_prompt") or "")[:600]])
-            names = item["skills"] if isinstance(item.get("skills"), list) else pick(text, item.get("requested_tools") or [], k=3)
-            chosen = [library_skills[n] for n in names if n in library_skills]      # the planner's choice (by meaning)
-            for skill in [s for s in skills if s.created_by != CREATED_BY] + chosen:
+            names = item["skills"] if isinstance(item.get("skills"), list) else (shortlist(text, 1) or [])
+            chosen = [by_name[n] for n in names if n in by_name]      # the planner's choice (by meaning)
+            for skill in [s for s in skills if s.created_by != CREATED_BY and s not in chosen] + chosen:
                 recommended = {str(t).split("__")[-1] for t in skill.recommended_tools or []}
                 if skill in chosen or (recommended and wanted & recommended):
                     grant_skill(db, agent, skill, "prompt_planner")
@@ -164,7 +165,7 @@ class AgentFactory:
         for item in nodes:
             yield
             agent = by_key[item["key"]]
-            tools = list(dict.fromkeys(item.get("requested_tools") or []))
+            tools = replaced.names(item.get("requested_tools"))
             # The plan is the issuer's decision: the orchestrator for a normal job (it holds every tool), or the agent
             # that started this sub-job (it can only hand out what it holds). Revoking the issuer's grant cascades.
             parent = system_agent

@@ -5,7 +5,7 @@ domain: files
 title: Reading documents (PDF, DOCX, PPTX, XLSX)
 description: Extract text, tables and key facts from documents, with page references.
 capabilities: []
-preferred_tools: [mcp__filesystem__read_text_file, mcp__filesystem__read_media_file, mcp__computer_files__files, mcp__python__run_python, workspace_read]
+preferred_tools: [workspace_read, mcp__computer_files__files, mcp__python__run_python]
 fallback_tools: []
 triggers: [read pdf, docx, document, summarize file, contract, invoice]
 ---
@@ -21,7 +21,7 @@ Extract text, tables and key facts from documents, with page references.
 - Scanned images with no text — use image-understanding / OCR.
 
 ## Tools and dependencies
-- Preferred: `mcp__filesystem__read_text_file`, `mcp__filesystem__read_media_file`, `mcp__computer_files__files`, `mcp__python__run_python`, `workspace_read`
+- Preferred: `workspace_read`, `mcp__computer_files__files`, `mcp__python__run_python`
 
 ## Steps
 1. Identify the type; use run_python with pypdf/python-docx/openpyxl/python-pptx to extract text and tables.

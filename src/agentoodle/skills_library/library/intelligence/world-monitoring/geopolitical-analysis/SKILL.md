@@ -5,7 +5,7 @@ domain: world
 title: Geopolitics
 description: Explain geopolitical developments neutrally with sources.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [geopolitics, conflict, election, sanctions]
 ---
@@ -21,7 +21,7 @@ Explain geopolitical developments neutrally with sources.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Facts with dates; multiple perspectives; avoid speculation.

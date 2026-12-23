@@ -21,6 +21,7 @@ import hmac
 import json
 import os
 import platform
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,7 @@ ANSWER_SECONDS = 10.0          # how long a server may stay silent when asked fo
 class Upstream:
     """One long-lived ``cua-driver mcp`` session, opened on first use and reopened after it dies."""
 
-    def __init__(self, params) -> None:
+    def __init__(self, params, own: bool = False) -> None:
         self.params = params  # () -> StdioServerParameters; raises RuntimeError when the server can't be started
         self.session: ClientSession | None = None
         self.error: str | None = None
@@ -55,6 +56,7 @@ class Upstream:
         self.ready = anyio.Event()
         self.closed = anyio.Event()
         self.lock = anyio.Lock()
+        self.own, self.code, self.busy = own, 0.0, 0
 
     async def run(self) -> None:
         while True:
@@ -73,8 +75,21 @@ class Upstream:
                 self.want, self.closed = anyio.Event(), anyio.Event()
                 self.ready.set()
 
+    async def _renew(self) -> None:
+        """An update of the platform reaches this helper's own servers at their next call, not only at the next logon."""
+        newest = max((p.stat().st_mtime for folder in ("mcp_servers", "files") for p in (Path(__file__).parent / folder).glob("*.py")), default=0.0)
+        if self.session is not None and self.own and newest > self.code and not self.busy:
+            old = self.session
+            self.reset()
+            with anyio.move_on_after(ANSWER_SECONDS):
+                while self.session is old:
+                    await anyio.sleep(0.05)
+        if self.session is None:
+            self.code = newest
+
     async def get(self) -> ClientSession:
         async with self.lock:
+            await self._renew()
             if self.session is None:
                 self.ready = anyio.Event()
                 self.want.set()
@@ -128,11 +143,14 @@ def make_proxy(name: str, upstream: Upstream) -> Server:
     @server.call_tool(validate_input=False)
     async def call_tool(tool: str, arguments: dict[str, Any]) -> Any:
         session = await upstream.get()
+        upstream.busy += 1
         try:
             result = await session.call_tool(tool, arguments or {})
         except Exception:
             upstream.reset()  # the server process went away: start a fresh one next time
             raise
+        finally:
+            upstream.busy -= 1
         if result.isError:
             text = " ".join(c.text for c in result.content if isinstance(c, types.TextContent))
             raise RuntimeError(text or f"{tool} failed")
@@ -175,7 +193,7 @@ def _has_chrome() -> bool:
 
 
 upstream = Upstream(cua_params)
-SERVICES = {"terminal": Upstream(terminal_params), "files": Upstream(files_params), "browser": Upstream(browser_params)}
+SERVICES = {"terminal": Upstream(terminal_params), "files": Upstream(files_params, own=True), "browser": Upstream(browser_params)}
 terminal_upstream = SERVICES["terminal"]
 
 
@@ -356,6 +374,7 @@ def build_app(token: str) -> Starlette:
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
+        start_embedding_server()
         try:
             from agentoodle.cognition.cass_install import ensure_background
 
@@ -446,6 +465,21 @@ def autostart(action: str) -> str:
     if r.returncode:
         return f"{TASK_NAME}: install failed: {(r.stderr or r.stdout).strip()[:500]}"
     return f"{TASK_NAME}: installed and started (hidden; at logon and checked every 5 minutes)"
+
+
+def start_embedding_server() -> bool:
+    """After a restart of the computer the containers and this helper come back by themselves; the small embedding server did not,
+    and memory and tool search fell back to comparing words. The project's own script starts it, when a model is set up for it."""
+    script = Path(__file__).resolve().parents[2] / "scripts" / "embed-server.ps1"
+    if SYSTEM != "Windows" or not script.is_file() or not _env_value("EMBED_MODEL_PATH"):
+        return False
+    try:
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)], cwd=str(script.parents[1]),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as exc:
+        print(f"Embedding server not started: {exc}")
+        return False
+    return True
 
 
 def main() -> None:

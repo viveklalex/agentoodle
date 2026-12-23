@@ -5,7 +5,7 @@ domain: world
 title: Public health
 description: Track outbreaks and public health advisories.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [outbreak, public health, pandemic, advisory]
 ---
@@ -21,7 +21,7 @@ Track outbreaks and public health advisories.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. WHO/CDC/national health sources; dated summaries.

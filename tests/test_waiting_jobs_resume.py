@@ -82,7 +82,7 @@ def test_reading_pages_needs_no_browser(monkeypatch):
     monkeypatch.setattr(prompt_planner.ollama, "chat", chat)
     monkeypatch.setattr(prompt_planner, "judge_needs", judged)
     monkeypatch.setattr("agentoodle.planning.prompt_planner.tool_gateway.catalog",
-                        lambda: [{"name": "web_fetch", "description": "Read a page", "server": "native", "parameters": {}}])
+                        lambda: [{"name": "web", "description": "Read a page", "server": "native", "parameters": {}}])
     assert not asyncio.run(prompt_planner.plan("Read the two pages and compare"))["unmet_requirements"]
     needs["web_forms"] = True
     assert any("Playwright" in u for u in asyncio.run(prompt_planner.plan("Log in to the page"))["unmet_requirements"])

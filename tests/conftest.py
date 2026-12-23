@@ -18,6 +18,8 @@ os.environ["EMBED_MODEL"] = "none"  # tests never call a real embedding model (s
 # Tests never reach a real model server: an unmocked call fails at once instead of waiting behind live jobs.
 os.environ["OLLAMA_BASE_URL"] = "http://127.0.0.1:9"
 os.environ["LLAMACPP_URL"] = "http://127.0.0.1:9"
+os.environ["OLLAMA_FALLBACK_URLS"] = "http://127.0.0.1:9"  # nor look for the developer's own Ollama ...
+os.environ["OLLAMA_AUTO_PULL"] = "false"  # ... and download gigabytes into it, as happened on 2026-12-23
 
 import pytest
 

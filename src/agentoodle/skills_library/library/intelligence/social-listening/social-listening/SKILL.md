@@ -5,7 +5,7 @@ domain: social
 title: Social listening
 description: Monitor public conversations about a topic or brand.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [social media, what people say, mentions]
 ---
@@ -21,7 +21,7 @@ Monitor public conversations about a topic or brand.
 - Private people or private groups — public information only.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Search public posts/forums for the topic and period.

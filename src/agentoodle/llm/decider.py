@@ -2,8 +2,8 @@
 
 Every routing choice (answer directly, run a job, build a board, board + schedule)
 is made by one small structured call so it is explainable and traceable. The model
-is configurable (DECISION_MODEL in .env, or from the UI); keyword heuristics are
-passed as hints and are the fallback if the model is unavailable or unsure.
+is configurable (DECISION_MODEL in .env, or from the UI). Without an answer from it nothing
+is started and the person is told so: no word list guesses what was meant.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from typing import Any
 
 from agentoodle.config import get_settings
 from agentoodle.llm import progress
+from agentoodle.llm import facts
 from agentoodle.llm.context import result_chars
 from agentoodle.llm.arithmetic import has_result, lines, note, worked_out
 from agentoodle.llm.ollama import OllamaClient
@@ -37,7 +38,8 @@ JUDGEMENTS = {
     "later_or_recurring": "it must happen later, on a schedule, or repeatedly",
     "own_local_data": "it is about the user's own data/documents that are listed under Local data",
     "chart_now": "the user wants charts/an overview of that data shown now in the chat",
-    "stored_app": "the user wants a dashboard/tracker/small app built and kept (an AI Board)",
+    "stored_app": "the user wants a SCREEN built and kept to look at or type into: a dashboard, a tracker, a small app (an AI Board). An "
+                  "assistant, agent, workflow or automation that does work and delivers results is NOT one",
     "new_work": "in a follow-up: the user's own words ask for NEW work rather than asking about the delivered output",
 }
 _SCHEMA = {
@@ -108,7 +110,7 @@ class Decision:
     reason: str
     confidence: float
     model: str
-    source: str  # model / heuristic
+    source: str  # model / none (it could not be asked)
     latency_ms: float = 0.0
     reply: str = ""
     hints: dict[str, bool] = field(default_factory=dict)
@@ -161,26 +163,43 @@ def route(j: dict[str, bool], facts: dict[str, Any], model_intent: str | None = 
     return intent, note
 
 
-def heuristic(hints: dict[str, bool]) -> Decision:
-    """Fallback ONLY when the decision model is unavailable: crude word signals."""
-    if hints.get("data_match") and not hints.get("schedule") and not hints.get("action_words"):
-        intent = "dashboard" if hints.get("dashboard_words") else "analyze"
-        return Decision(intent=intent, reason="The question matches local data the query engine knows.", confidence=0.6,
-                        model="keywords", source="heuristic", hints=hints)
-    if hints.get("board") and hints.get("schedule"):
-        intent = "board_and_job"
-    elif hints.get("board"):
-        intent = "board"
-    elif hints.get("task_words") or hints.get("schedule"):
-        intent = "job"
-    else:
-        intent = "answer"
-    return Decision(intent=intent, reason="Keyword rules (decision model unavailable or unsure).", confidence=0.5,
-                    model="keywords", source="heuristic", hints=hints)
+_MADE_SYSTEM = """Which things does MESSAGE ask to have made or changed? List each one named in MESSAGE.
+- "thing": the thing, in the words of MESSAGE, max 6 words
+- "it_is":
+  - "page": something on the screen the person opens to see or keep records: a dashboard, board, tracker, log, app, form, page (also when agents fill it)
+  - "worker": somebody who does a task: an assistant, agent, bot, workflow or routine
+  - "document": a report, file, text, picture or message"""
+_MADE_SCHEMA = {"type": "object", "required": ["made"], "properties": {"made": {"type": "array", "maxItems": 6, "items": {
+    "type": "object", "required": ["thing", "it_is"], "properties": {"thing": {"type": "string"}, "it_is": {"type": "string", "enum": ["worker", "document", "page"]}}}}}}
+
+
+async def _just_saved(learning: Any) -> str:
+    """What the platform has just stored about the person from this message, so that "I will remember that" is said only when it is true."""
+    if learning is None:
+        return ""
+    try:
+        patch = await asyncio.wait_for(asyncio.shield(learning), 12) or {}
+    except Exception:  # noqa: BLE001
+        patch = {}
+    kept = "; ".join(f"{k}: {', '.join(v) if isinstance(v, list) else v}" for k, v in patch.items())
+    return ("\nSaved to the person's profile just now (they can see and change it under Settings, Profile): " + kept if kept else
+            "\nNothing was saved about the person from this message; if they ask you to remember something, say that it is in this chat only.")
+
+
+async def _only_workers(prompt: str, model: str) -> bool:
+    """Before a board is built: are only helpers wanted? Asked yes or no, the router takes "build me an assistant" for an app every time; asked
+    for the list of things to be made, it tells them apart."""
+    try:
+        reply = await OllamaClient().chat([{"role": "system", "content": _MADE_SYSTEM}, {"role": "user", "content": f"MESSAGE: {prompt[:4000]}"}],
+                                          model=model, temperature=0.0, response_format=_MADE_SCHEMA, max_tokens=300)
+        kinds = {x.get("it_is") for x in json.loads(reply.get("content") or "{}").get("made") or []}
+    except Exception:  # noqa: BLE001 - the router's word stands
+        return False
+    return "worker" in kinds and "page" not in kinds
 
 
 async def decide_intent(prompt: str, history: list[dict[str, str]], context: str, hints: dict[str, bool], db=None,
-                        data_context: str = "", recall: str = "") -> Decision:
+                        data_context: str = "", recall: str = "", timezone_name: str | None = None, learning: Any = None) -> Decision:
     model = configured_decision_model(db)
     started = perf_counter()
     followup_note = ("\nThis is a FOLLOW-UP about a job that already finished: the user message ends with platform-provided context "
@@ -192,6 +211,7 @@ async def decide_intent(prompt: str, history: list[dict[str, str]], context: str
     # answer in the conversation, took a changing fact for something it knows.
     changing = None if hints.get("followup") else asyncio.create_task(_changes_over_time(prompt, history, model))
     counting = asyncio.create_task(worked_out(prompt, history, model))      # exact results for the answer, also at the same time
+    exact = asyncio.create_task(facts.needed(prompt, timezone_name, db, client=OllamaClient()))     # the clock, what the platform has: looked up, not remembered
     try:
         response = await OllamaClient().chat(
             [{"role": "system", "content": f"{_SYSTEM.replace('{judgements}', _JUDGEMENT_TEXT)}{followup_note}\nPlatform status: {context}"
@@ -204,6 +224,8 @@ async def decide_intent(prompt: str, history: list[dict[str, str]], context: str
         if intent not in INTENTS:
             raise ValueError("invalid intent")
         judged = {k: bool((data.get("judgements") or {}).get(k)) for k in JUDGEMENTS}
+        if judged["stored_app"] and await _only_workers(prompt, model):
+            judged["stored_app"], judged["needs_action"], intent = False, True, "job"
         routed, why = route(judged, hints, intent)
         reason = str(data.get("reason") or "")[:400] + (f" ({why})" if why else "")
         decision = Decision(intent=routed, reason=reason, confidence=max(0.0, min(confidence, 1.0)),
@@ -213,10 +235,24 @@ async def decide_intent(prompt: str, history: list[dict[str, str]], context: str
         counting.cancel()
         if changing:
             changing.cancel()
-        fallback = heuristic(hints)
-        fallback.reason = f"{fallback.reason} ({str(exc)[:120]})"
-        return fallback
+        exact.cancel()
+        # Nobody guesses by words what was meant: a wrong guess starts work that was never asked for.
+        return Decision(intent="unavailable", reason=f"The decision model gave no answer ({type(exc).__name__}: {str(exc)[:160]})", confidence=0.0, model=model, source="none")
     changes, wants, search, known = False, "", "", {}
+    if hints.get("followup"):
+        exact.cancel()
+        lines_, only = [], False
+    else:
+        try:
+            lines_, only = await exact
+        except Exception as exc:  # noqa: BLE001 - a look-up that failed never costs the answer
+            logger.warning("exact facts not looked up: %s", type(exc).__name__)
+            lines_, only = [], False
+    if only and decision.intent in {"answer", "job"}:                        # what was asked is known exactly: no search, no job
+        decision.intent, judged["needs_lookup"] = "answer", False
+        if changing:
+            changing.cancel()
+            changing = None
     if changing and decision.intent in {"answer", "job"}:
         changes, wants, search, known = await changing
         # One fact from the web is read right here in seconds; findings from several sources, or anything to be done, need a job.
@@ -239,7 +275,8 @@ async def decide_intent(prompt: str, history: list[dict[str, str]], context: str
             counting.cancel()
             return await _looked_up(decision, prompt, lookup_query, history, context, model, known)
         sums = await counting
-        better = await _answer(prompt, history, context + note(sums) + (
+        saved = await _just_saved(learning)
+        better = await _answer(prompt, history, context + note(sums) + "".join(f"\nExact, looked up just now: {x}" for x in lines_) + saved + (
             "\nMemories from earlier chats and jobs (other conversations; use only if they help with THIS question, they may be "
             "outdated; this conversation always wins):\n" + recall if recall else ""), model)
         decision.reply = better or decision.reply

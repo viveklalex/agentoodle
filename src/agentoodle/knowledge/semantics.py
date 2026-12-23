@@ -33,6 +33,8 @@ _READ = """You write the dictionary of a database or file for people who never s
  "column": its name, copied
  "holds": one short plain sentence on what the value says, with its unit when known; do not guess more than names, types and samples show
  "called": the usual name for it, 1 to 3 words, exact enough to tell it from the other columns
+ "is": what it is: "identifier" (a key or code of a thing), "date_or_time", "money", "percentage", "amount" (a count or measured figure that can be added up or averaged),
+  "group" (a sort, status or class many rows share), "place", "email", "link", "text" (names, notes)
  "also": up to 5 other words people use for exactly this. Never a word for something merely related: a city is not a country, an order date is not a delivery date, a price is not a profit"""
 
 
@@ -145,7 +147,7 @@ def sync(db: Session, only: UUID | None = None) -> int:
 
 
 def _unread(ds: KnowledgeDataset) -> bool:
-    return any(not c.get("holds") for c in ds.columns or [])
+    return any(not c.get("holds") or "is" not in c for c in ds.columns or [])
 
 
 async def read(db: Session, datasets: list[KnowledgeDataset]) -> int:
@@ -162,8 +164,8 @@ async def read(db: Session, datasets: list[KnowledgeDataset]) -> int:
                     or kind in {"dimension", "geo"} and 0 < (c.get("distinct") or 0) * 3 <= min(ds.row_count, SAMPLE) else {})} for c in (ds.columns or [])[:60]]
         text = {"type": "string"}
         r = await OllamaClient().chat([{"role": "system", "content": _READ}, {"role": "user", "content": json.dumps({"FROM": ds.path if ds.kind == TABLE else ds.name, "TABLE": ds.sheet or ds.name, "COLUMNS": cols}, ensure_ascii=False, default=str)}],
-                                      temperature=0.0, max_tokens=min(3500, 200 + 110 * len(cols)), response_format=_one(row=text, columns={"type": "array", "items": _one(
-                                          column={"type": "string", "enum": [c["column"] for c in cols]}, holds=text, called=text, also={"type": "array", "maxItems": 5, "items": text})}))
+                                      temperature=0.0, max_tokens=min(4000, 200 + 120 * len(cols)), response_format=_one(row=text, columns={"type": "array", "items": _one(
+                                          column={"type": "string", "enum": [c["column"] for c in cols]}, holds=text, called=text, **{"is": {"type": "string", "enum": list(ontology.IS)}}, also={"type": "array", "maxItems": 5, "items": text})}))
         return json.loads(r.get("content") or "{}")
 
     done = 0
@@ -173,8 +175,8 @@ async def read(db: Session, datasets: list[KnowledgeDataset]) -> int:
             continue
         said = {c.get("column"): c for c in got.get("columns") or []}
         clean = lambda v, n: " ".join(str(v or "").split())[:n]  # noqa: E731
-        ds.columns = [{**c, **({"holds": clean(w["holds"], 200) or c["name"], "called": clean(w["called"], 60), "also": [x for x in dict.fromkeys(clean(a, 40).lower() for a in w.get("also") or []) if x][:5]}
-                               if (w := said.get(c["name"])) else {"holds": c["name"].replace("_", " ")})} for c in ds.columns or []]
+        ds.columns = [{**c, **({"holds": clean(w["holds"], 200) or c["name"], "called": clean(w["called"], 60), "is": w.get("is") if w.get("is") in ontology.IS else "", "also": [x for x in dict.fromkeys(clean(a, 40).lower() for a in w.get("also") or []) if x][:5]}
+                               if (w := said.get(c["name"])) else {"holds": c["name"].replace("_", " "), "is": ""})} for c in ds.columns or []]
         ds.meta = {**(ds.meta or {}), "row": clean(got.get("row"), 60)}
         done += 1
     if done:

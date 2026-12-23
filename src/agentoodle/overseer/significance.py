@@ -29,10 +29,12 @@ _SCHEMA = {"type": "object", "additionalProperties": False, "required": ["items"
 
 def owner(db: Session) -> list[str]:
     from agentoodle.agents.fundamentals import load_profile
+    from agentoodle.agents.owner_model import learned_text
     from agentoodle.cognition.explorer import signals
 
     p = load_profile(db)
     about = [f"{k}: {p[k]}" for k in ("profession", "organization", "goals", "skills") if p.get(k)]
+    about += [line[2:] for line in learned_text(db).splitlines()]
     return about + [s for s in signals(db) if not s.startswith("In the news")]
 
 

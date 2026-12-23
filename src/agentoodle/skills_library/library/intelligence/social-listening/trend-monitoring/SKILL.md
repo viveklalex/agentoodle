@@ -5,7 +5,7 @@ domain: social
 title: Conversation trends
 description: Detect emerging topics in public conversations.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [trending, viral, emerging topic]
 ---
@@ -21,7 +21,7 @@ Detect emerging topics in public conversations.
 - Private people or private groups — public information only.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Compare topic volume across periods; report rising topics with examples.

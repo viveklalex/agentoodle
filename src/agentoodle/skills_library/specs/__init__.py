@@ -8,5 +8,5 @@ CF = "mcp__computer_files__files"   # the person's own folders (allowed folders 
 
 DESKTOP_LOOK = [f"{C}list_apps", f"{C}list_windows", f"{C}get_window_state"]
 DESKTOP_ACT = [f"{C}click", f"{C}type_text", f"{C}press_key", f"{C}hotkey", f"{C}set_value"]
-WEB = ["web_search", "web_fetch", "web_crawl", "wikipedia_search"]
+WEB = ["web", "web", "web"]
 MEMORY = ["work_memory_search", "work_memory_record", "knowledge_query"]

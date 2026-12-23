@@ -5,7 +5,7 @@ domain: world
 title: Global news
 description: Monitor and summarise major world events.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [world news, global events, headlines]
 ---
@@ -21,7 +21,7 @@ Monitor and summarise major world events.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Reputable outlets; group by story; date each.

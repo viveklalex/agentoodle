@@ -5,7 +5,7 @@ domain: world
 title: Technology
 description: Monitor emerging technologies and releases.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [new technology, ai news, release, launch]
 ---
@@ -21,7 +21,7 @@ Monitor emerging technologies and releases.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Official announcements, release notes; dates and versions.

@@ -59,7 +59,7 @@ def test_send_message_defaults_to_last_chat(monkeypatch):
 
     out = asyncio.run(service.send(DB(), conn, "", "Agentoodle is connected."))
     assert out["ok"] and sent == {"method": "sendMessage", "chat_id": "42", "text": "Agentoodle is connected."}
-    assert "chat_id" not in service.tool_schemas(SimpleNamespace(namespace="telegram_001", name="b", account={}))[
+    assert "chat_id" not in service.tool_schemas(SimpleNamespace(namespace="telegram_001", name="b", account={}, config={}))[
         "int__telegram_001__send_message"]["function"]["parameters"]["required"]
 
 

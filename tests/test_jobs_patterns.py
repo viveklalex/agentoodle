@@ -148,6 +148,7 @@ def test_map_runs_one_subagent_per_item_with_bounded_concurrency(monkeypatch):
 
     class Mgr:
         task = type("T", (), {"id": None, "prompt": "review all"})()
+        outputs = {"src": {"output": __import__("json").dumps([f"item-{i}" for i in range(2000)])}}
         def _agent_id(self, k): return None
         async def _run_with_deadline(self, node, trimmed, missing, model, t):
             live[0] += 1; peak[0] = max(peak[0], live[0])
@@ -162,7 +163,7 @@ def test_map_runs_one_subagent_per_item_with_bounded_concurrency(monkeypatch):
     items = [f"item-{i}" for i in range(2000)]
     pol = em.build_policies([{"key": "m", "name": "M", "map": {"from": "src", "max_items": 5000, "concurrency": 16}}])["m"]
     out = asyncio.run(em.AgentExecutionManager._run_map(Mgr(), "m", {"key": "m", "name": "M"}, pol,
-                                                         {"src": {"output": __import__("json").dumps(items)}}, [], None))
+                                                         Mgr.outputs, [], None))
     assert len(seen) == 2000 and peak[0] <= 16
     assert out["map"] == {"items": 2000, "done": 1999, "failed": 1} and out["unverified"]
 

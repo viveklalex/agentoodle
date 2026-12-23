@@ -5,7 +5,7 @@ domain: engineering
 title: Database design
 description: Design schemas, indexes and migrations.
 capabilities: []
-preferred_tools: [mcp__filesystem__read_text_file, mcp__filesystem__edit_file, mcp__filesystem__write_file, mcp__filesystem__search_files, mcp__terminal__run_command, mcp__python__run_python]
+preferred_tools: [workspace_read, workspace_write, mcp__computer_files__files, mcp__terminal__run_command, mcp__python__run_python]
 fallback_tools: []
 triggers: [schema, index, migration, normalize]
 ---
@@ -21,7 +21,7 @@ Design schemas, indexes and migrations.
 - You cannot run or test the code — say it is untested.
 
 ## Tools and dependencies
-- Preferred: `mcp__filesystem__read_text_file`, `mcp__filesystem__edit_file`, `mcp__filesystem__write_file`, `mcp__filesystem__search_files`, `mcp__terminal__run_command`, `mcp__python__run_python`
+- Preferred: `workspace_read`, `workspace_write`, `mcp__computer_files__files`, `mcp__terminal__run_command`, `mcp__python__run_python`
 
 ## Steps
 1. Model entities and relations.

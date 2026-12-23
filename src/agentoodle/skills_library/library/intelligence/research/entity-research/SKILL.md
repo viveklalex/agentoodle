@@ -5,7 +5,7 @@ domain: research
 title: Entity research (organisations, products, public figures)
 description: Build a profile of an organisation, product or public figure from public sources.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [who is, about company, profile]
 ---
@@ -21,7 +21,7 @@ Build a profile of an organisation, product or public figure from public sources
 - Private individuals — do not research them.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Confirm it is a public entity (company, product, public figure).

@@ -24,7 +24,7 @@ class WebConfigIn(BaseModel):
 
 
 class WebTestIn(BaseModel):
-    kind: str = "search"  # search | jobs | wikipedia | fetch | crawl
+    kind: str = "search"  # search | collect | wikipedia | fetch | crawl
     query: str = ""
     location: str | None = None
     max_pages: int = 3
@@ -50,8 +50,10 @@ def put_config(payload: WebConfigIn, db: Session = Depends(get_db)):
 
 @router.post("/test")
 async def test(payload: WebTestIn):
-    if payload.kind == "jobs":
-        return await web.job_search(payload.query, payload.location, 10)
+    if payload.kind == "collect":
+        from agentoodle.web.collect import collect
+
+        return await collect(payload.query, None, None, 24 * 7, 10)
     if payload.kind == "wikipedia":
         return await web.wikipedia_search(payload.query, 5)
     if payload.kind == "fetch":

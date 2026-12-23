@@ -293,7 +293,7 @@
       const p = await api('/api/v1/hitl/risk-policy');
       const modes = [
         ['approve', 'Ask me', 'Every high-risk action (computer and browser control, send, post, delete, payment) waits for you.'],
-        ['supervised', 'Free use, supervised', 'Agents use your computer, browser and tools freely. An AI supervisor checks each risky step against your request and your rules, and asks you only when it is unsure or the step goes beyond what you asked.'],
+        ['supervised', 'Free use, supervised', 'Agents read, search, browse, write files and use your apps without asking; everything is recorded, and a copy of a changed file is kept. Something suspicious is blocked and reported to you. You are asked only about what your constitution keeps for you: sending, deleting or moving files, installing, and commands on this computer.'],
         ['allow', 'Free use, unchecked', 'Nothing is checked. Only for trusted, closed setups.']];
       box.innerHTML = `<b>Access to your computer and outward actions</b>
         <div class="risk-modes">${modes.map(([v, l, d]) => `<label class="risk-mode ${p.high_risk === v ? 'on' : ''}"><input type="radio" name="apRiskMode" value="${v}" ${p.high_risk === v ? 'checked' : ''}><span><b>${l}</b><small>${d}</small></span></label>`).join('')}</div>

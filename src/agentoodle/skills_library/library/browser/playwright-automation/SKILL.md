@@ -6,7 +6,7 @@ title: Browser automation (Playwright)
 description: Drive a real browser: navigate, read the page structure, click, type and wait — DOM first, screenshots last.
 capabilities: [navigate, inspect_dom, interact, wait_for_state]
 preferred_tools: [mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_type, mcp__playwright__browser_fill_form, mcp__playwright__browser_select_option, mcp__playwright__browser_wait_for, mcp__playwright__browser_take_screenshot, mcp__playwright__browser_close]
-fallback_tools: [web_fetch]
+fallback_tools: [web]
 triggers: [browser, website, page, click, login page, web app]
 adapted_from: agentic-awesome-skills/playwright-skill (rewritten for the Playwright MCP tools)
 ---
@@ -19,12 +19,12 @@ Drive a real browser: navigate, read the page structure, click, type and wait �
 - A website must be operated (buttons, menus, forms) or read after JavaScript renders it.
 
 ## When not to use
-- Static pages you only need to read — web_fetch is faster.
+- Static pages you only need to read — web (fetch) is faster.
 - Desktop apps — use computer-use.
 
 ## Tools and dependencies
 - Preferred: `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_click`, `mcp__playwright__browser_type`, `mcp__playwright__browser_fill_form`, `mcp__playwright__browser_select_option`, `mcp__playwright__browser_wait_for`, `mcp__playwright__browser_take_screenshot`, `mcp__playwright__browser_close`
-- Fallback: `web_fetch`
+- Fallback: `web`
 
 ## Steps
 1. browser_navigate(url).

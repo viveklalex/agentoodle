@@ -5,7 +5,7 @@ domain: engineering
 title: API integration
 description: Call REST/GraphQL APIs and webhooks correctly and safely.
 capabilities: []
-preferred_tools: [mcp__python__run_python, web_fetch, capability_search, mcp__filesystem__read_text_file, mcp__filesystem__edit_file, mcp__filesystem__write_file, mcp__filesystem__search_files, mcp__terminal__run_command]
+preferred_tools: [mcp__python__run_python, web, capability_search, workspace_read, workspace_write, mcp__computer_files__files, mcp__terminal__run_command]
 fallback_tools: []
 triggers: [api, rest, graphql, webhook, endpoint]
 adapted_from: agentic-awesome-skills/api-integration
@@ -22,7 +22,7 @@ Call REST/GraphQL APIs and webhooks correctly and safely.
 - You cannot run or test the code — say it is untested.
 
 ## Tools and dependencies
-- Preferred: `mcp__python__run_python`, `web_fetch`, `capability_search`, `mcp__filesystem__read_text_file`, `mcp__filesystem__edit_file`, `mcp__filesystem__write_file`, `mcp__filesystem__search_files`, `mcp__terminal__run_command`
+- Preferred: `mcp__python__run_python`, `web`, `capability_search`, `workspace_read`, `workspace_write`, `mcp__computer_files__files`, `mcp__terminal__run_command`
 
 ## Steps
 1. Read the API docs; find auth, rate limits, pagination.

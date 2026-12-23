@@ -18,7 +18,7 @@ Open web pages in the person's real browser on their desktop — new tab or wind
 - The person asks to open a page in Edge/Chrome/Firefox or 'my browser' (they want to see it on their screen).
 
 ## When not to use
-- Reading or scraping a page for the job — use web_fetch or playwright-automation (the platform's own browser).
+- Reading or scraping a page for the job — use web or playwright-automation (the platform's own browser).
 - Signing in, paying or entering personal data in the person's browser — they do that.
 
 ## Tools and dependencies

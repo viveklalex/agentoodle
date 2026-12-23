@@ -5,7 +5,7 @@ domain: research
 title: Citations and provenance
 description: Track every source and format citations consistently.
 capabilities: []
-preferred_tools: [document_write, web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [document_write, web]
 fallback_tools: []
 triggers: [citation, references, bibliography, sources]
 adapted_from: agentic-awesome-skills/citation-management
@@ -22,7 +22,7 @@ Track every source and format citations consistently.
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `document_write`, `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `document_write`, `web`
 
 ## Steps
 1. Keep a source list: title, author, publisher, date, URL, accessed date.

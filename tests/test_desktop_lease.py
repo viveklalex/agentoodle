@@ -26,7 +26,9 @@ def test_critic_accepts_an_honest_report_of_an_owner_refusal():
     from agentoodle.orchestration import critic
 
     class Model:   # a strict model that marks the refused part not_done
-        async def chat(self, *a, **k):
+        async def chat(self, messages, **k):
+            if "said_done" in str(k.get("response_format")):
+                return {"content": json.dumps({"said_done": [w for w in ("have created the file",) if w in messages[-1]["content"]]})}
             return {"content": json.dumps({"parts": [{"part": "create the file", "evidence": "refused", "status": "not_done"}],
                                            "verdict": "revise", "problems": ["file not created"], "fix": "try the terminal"})}
 

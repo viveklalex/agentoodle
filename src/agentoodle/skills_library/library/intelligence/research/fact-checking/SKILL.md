@@ -5,7 +5,7 @@ domain: research
 title: Fact checking
 description: Check claims against independent sources and detect contradictions.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [fact check, is it true, verify claim]
 adapted_from: agentic-awesome-skills/fact-check-x-unified (workflow idea)
@@ -22,7 +22,7 @@ Check claims against independent sources and detect contradictions.
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Restate the claim precisely (who, what, when, number).

@@ -5,7 +5,7 @@ domain: research
 title: Relationship discovery
 description: Find and explain connections between public entities and facts.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search, knowledge_query]
+preferred_tools: [web, knowledge_query]
 fallback_tools: []
 triggers: [connection between, related to, link]
 ---
@@ -21,7 +21,7 @@ Find and explain connections between public entities and facts.
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`, `knowledge_query`
+- Preferred: `web`, `knowledge_query`
 
 ## Steps
 1. List entities; find documented links (ownership, partnerships, citations).

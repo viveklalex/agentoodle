@@ -5,7 +5,7 @@ domain: engineering
 title: MCP servers
 description: Build and use Model Context Protocol servers to add tools.
 capabilities: []
-preferred_tools: [capability_search, capability_install, tool_create, mcp__filesystem__read_text_file, mcp__filesystem__edit_file, mcp__filesystem__write_file, mcp__filesystem__search_files, mcp__terminal__run_command, mcp__python__run_python]
+preferred_tools: [capability_search, capability_install, tool_create, workspace_read, workspace_write, mcp__computer_files__files, mcp__terminal__run_command, mcp__python__run_python]
 fallback_tools: []
 triggers: [mcp, tool server, model context protocol]
 ---
@@ -21,7 +21,7 @@ Build and use Model Context Protocol servers to add tools.
 - You cannot run or test the code — say it is untested.
 
 ## Tools and dependencies
-- Preferred: `capability_search`, `capability_install`, `tool_create`, `mcp__filesystem__read_text_file`, `mcp__filesystem__edit_file`, `mcp__filesystem__write_file`, `mcp__filesystem__search_files`, `mcp__terminal__run_command`, `mcp__python__run_python`
+- Preferred: `capability_search`, `capability_install`, `tool_create`, `workspace_read`, `workspace_write`, `mcp__computer_files__files`, `mcp__terminal__run_command`, `mcp__python__run_python`
 
 ## Steps
 1. Search existing MCP servers first (capability_search / plugins discover).

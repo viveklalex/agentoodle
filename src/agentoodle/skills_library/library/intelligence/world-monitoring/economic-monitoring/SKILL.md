@@ -5,7 +5,7 @@ domain: world
 title: Economic indicators
 description: Track inflation, rates, GDP, jobs, markets.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [inflation, gdp, interest rates, economy, market]
 ---
@@ -21,7 +21,7 @@ Track inflation, rates, GDP, jobs, markets.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Official sources (central banks, statistics offices).

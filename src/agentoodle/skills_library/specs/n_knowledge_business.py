@@ -45,7 +45,7 @@ for name, title, d, trig, use, steps, verify, extra in [
     ("crm-management", "CRM", "Manage customer records and interactions in the connected CRM.", ["crm", "customer", "lead", "deal"], "Customer data tasks.",
      ["Read records; update with approval; log interactions."], "CRM shows the update.", {"approve": ["bulk updates", "deleting records"]}),
     ("sales-intelligence", "Sales intelligence", "Research public information about prospects (companies) for sales.", ["prospect", "sales lead", "sales pipeline", "account research"],
-     "Preparing for sales conversations.", ["Company facts, news, needs from public sources.", "Talking points."], "Facts cited.", {"tools": ["web_search", "web_fetch"]}),
+     "Preparing for sales conversations.", ["Company facts, news, needs from public sources.", "Talking points."], "Facts cited.", {"tools": ["web"]}),
     ("marketing-automation", "Marketing workflows", "Plan and draft campaigns; publishing needs approval.", ["marketing", "campaign", "newsletter"],
      "Marketing work.", ["Audience, message, channel, schedule.", "Draft content; publish only with approval."], "Drafts ready; nothing published without approval.",
      {"approve": ["publishing or sending campaigns"]}),

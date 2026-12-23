@@ -1,41 +1,47 @@
 """Chat facts, profile memory, capability catalog, the single files tool and honest job status."""
 from __future__ import annotations
 
+import asyncio
+import json
+
 from agentoodle.capabilities import installer
-from agentoodle.capabilities.registry import BY_ID, CATALOG, resolve
+from agentoodle.capabilities.registry import BY_ID, CATALOG
 from agentoodle.db import SessionLocal
 from agentoodle.llm import facts
 from agentoodle.orchestration.execution_manager import tools_failure
 
 
-def test_clock_questions_are_answered_from_the_clock_only():
-    assert "Asia/Kolkata" in facts.time_answer("what time is it ?", "Asia/Kolkata")
-    assert facts.time_answer("whats the date today", "Asia/Kolkata")
-    assert "Europe/London" in facts.time_answer("what time is it in london", "Asia/Kolkata")
-    assert facts.time_answer("what is time complexity of quicksort", "Asia/Kolkata") is None
-    assert facts.time_answer("what day is christmas", "Asia/Kolkata") is None
+def _facts(monkeypatch, prompt, said):
+    from agentoodle.llm import judge
 
+    async def ask(*a, **k):
+        return said
 
-def test_previous_question_comes_from_the_chat_itself():
-    history = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "Hi"},
-               {"role": "user", "content": "what time is it ?"}, {"role": "assistant", "content": "16:30"}]
-    assert "what time is it ?" in facts.previous_answer("what question i asked you before ?", history)
-    assert "hello" in facts.previous_answer("what was my first question", history)
-    assert "first message" in facts.previous_answer("what did I ask before?", [])
-
-
-def test_plugin_question_checks_the_catalog():
+    monkeypatch.setattr(judge, "ask", ask)
     with SessionLocal() as db:
-        answer = facts.capability_answer("Do we have clickup plugin?", db)
-    assert answer and "ClickUp" in answer and "Catalog" in answer
+        return asyncio.run(facts.needed(prompt, "Asia/Kolkata", db))
+
+
+def test_the_time_comes_from_the_clock(monkeypatch):
+    lines, only = _facts(monkeypatch, "what time is it in london, here", {"asks_time_now": True, "asks_only_that": True, "product": "", "places": [
+        {"place": "london", "zone": "Europe/London"}, {"place": "Paris", "zone": "Europe/Paris"}, {"place": "here", "zone": "Mars/Base"}]})
+    assert only and len(lines) == 1 and "Europe/London" in lines[0]            # a place nobody named and a zone that does not exist are left out
+    lines, _ = _facts(monkeypatch, "what time is it", {"asks_time_now": True, "places": [], "product": "", "asks_only_that": True})
+    assert "Asia/Kolkata" in lines[0]
+    assert _facts(monkeypatch, "what is time complexity", {"asks_time_now": False, "places": [], "product": "", "asks_only_that": True}) == ([], False)
+    assert _facts(monkeypatch, "what time is it", None) == ([], False)          # no answer from the model: nothing is claimed
+
+
+def test_plugin_question_checks_the_catalog(monkeypatch):
+    lines, only = _facts(monkeypatch, "Do we have clickup plugin?", {"asks_time_now": False, "places": [], "product": "ClickUp", "asks_only_that": True})
+    assert not only and "ClickUp" in lines[0] and "Catalog" in lines[0]
+    lines, _ = _facts(monkeypatch, "Do we have zorblat?", {"asks_time_now": False, "places": [], "product": "Zorblat", "asks_only_that": True})
+    assert "not in the catalog" in lines[0]
+    assert _facts(monkeypatch, "hello", {"asks_time_now": False, "places": [], "product": "ClickUp", "asks_only_that": True}) == ([], False)   # a name nobody wrote
 
 
 def test_profile_learns_what_the_user_says():
-    from agentoodle.agents.fundamentals import fundamentals, learn_from_message, load_profile
-
-    import asyncio
-    import json
-
+    from agentoodle.agents.fundamentals import fundamentals, load_profile
     from agentoodle.agents.fundamentals import extract_profile, save_profile
 
     def model_says(*said, says="yes"):
@@ -52,9 +58,6 @@ def test_profile_learns_what_the_user_says():
         return asyncio.run(extract_profile(text, model_says(*said, **k)))
 
     with SessionLocal() as db:
-        reply = learn_from_message(db, "remember that I prefer short answers with bullet points")
-        # Anything else about the person is understood by the model, not by word patterns.
-        assert learn_from_message(db, "my name is Vivek") is None
         patch = learned("my name is Vivek", note("my name is Vivek", "name", "Vivek"))
         assert patch == {"name": "Vivek"}
         # A passing state, a name given to a thing, what the message does not say, and what a second look denies: nothing is saved.
@@ -65,7 +68,6 @@ def test_profile_learns_what_the_user_says():
         save_profile(db, patch)
         db.commit()
         profile = load_profile(db)
-        assert reply and "remember" in reply.lower()
         assert profile["name"] == "Vivek"
         text = fundamentals(db, None, "Asia/Kolkata")
     assert "Vivek" in text and "Now:" in text and "capability_search" in text
@@ -76,8 +78,6 @@ def test_capability_catalog_levels_and_resolution():
     base = {c["id"] for c in CATALOG if c["level"] == "base"}
     assert {"ffmpeg", "tesseract", "pymupdf", "pandas", "duckdb", "pandoc", "7zip", "git", "jupyter-run"} <= base
     assert not {"blender", "gimp", "comfyui"} & base
-    assert [c["id"] for c in resolve("remove the background from this photo")] == ["rembg"]
-    assert resolve("hello") == [] and resolve("what is the capital of france") == []
     assert BY_ID["xcode"]["os"] == ["Darwin"]
     plan = installer.install_plan(BY_ID["conn-email"])
     assert "manual" in plan  # accounts are connected by the person, never installed
@@ -96,11 +96,31 @@ def test_single_files_tool(tmp_path, monkeypatch):
     assert "Unknown action" in lf.files_action("fly", config=cfg)["error"]
 
 
-def test_job_fails_honestly_when_every_tool_failed():
+def test_job_fails_honestly_when_every_tool_failed(monkeypatch):
+    from agentoodle.llm import judge
+
+    holds = {"holds": "only the failure"}
+
+    async def ask(*a, **k):
+        return holds
+
+    monkeypatch.setattr(judge, "ask", ask)
     used = [{"name": "mcp__filesystem__list_directory", "result": {"ok": False, "error": "ENOENT: no such file"}}]
-    assert "ENOENT" in tools_failure(used, "I was unable to read the folder.")
-    assert tools_failure(used, "Here is the summary of the folder.") is None
-    assert tools_failure([{"name": "x", "result": {"ok": True}}], "I was unable to ...") is None
+    assert "ENOENT" in asyncio.run(tools_failure(used, "The folder stayed closed to me."))
+    assert asyncio.run(tools_failure([{"name": "x", "result": {"ok": True}}], "I was unable to ...")) is None
+    holds = {"holds": "a result"}
+    assert asyncio.run(tools_failure(used, "Here is the summary of the folder.")) is None
+
+
+def test_only_words_that_stand_in_the_answer_count_as_a_claim():
+    from agentoodle.orchestration.critic import _claims_done
+
+    class Model:
+        async def chat(self, *a, **k):
+            return {"content": json.dumps({"said_done": ["I saved the file"]})}
+
+    assert asyncio.run(_claims_done(Model(), "m", "Done. I saved the file to the desktop."))
+    assert not asyncio.run(_claims_done(Model(), "m", "You refused, so nothing was written."))
 
 
 def test_dockerfile_base_python_matches_the_catalog():

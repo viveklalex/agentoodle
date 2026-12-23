@@ -5,7 +5,7 @@ domain: world
 title: Geospatial analysis
 description: Work with places, maps, distances and geographic data.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [map, distance, location, coordinates, route]
 ---
@@ -21,7 +21,7 @@ Work with places, maps, distances and geographic data.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Geocode public places; compute distances/areas with Python; cite map sources.

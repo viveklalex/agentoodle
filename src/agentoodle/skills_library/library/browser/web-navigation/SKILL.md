@@ -6,7 +6,7 @@ title: Navigating complex websites
 description: Find the right page in menus, search boxes, pagination and multi-step flows.
 capabilities: []
 preferred_tools: [mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_navigate_back, mcp__playwright__browser_find]
-fallback_tools: [web_fetch]
+fallback_tools: [web]
 triggers: [navigate, find page, menu, pagination]
 ---
 
@@ -22,10 +22,10 @@ Find the right page in menus, search boxes, pagination and multi-step flows.
 
 ## Tools and dependencies
 - Preferred: `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_click`, `mcp__playwright__browser_navigate_back`, `mcp__playwright__browser_find`
-- Fallback: `web_fetch`
+- Fallback: `web`
 
 ## Steps
-1. Try the site's own search or a `site:` web_search first.
+1. Try the site's own search or a `site:` web search first.
 2. Use snapshot link names to choose; note the path taken.
 3. For pagination, iterate pages until the item is found or a stated limit (e.g. 10 pages) is reached.
 

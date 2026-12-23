@@ -6,7 +6,7 @@ title: Browser debugging (console, network, errors)
 description: Find why a page misbehaves using console messages, network requests and the DOM.
 capabilities: []
 preferred_tools: [mcp__playwright__browser_console_messages, mcp__playwright__browser_network_requests, mcp__playwright__browser_network_request, mcp__playwright__browser_snapshot]
-fallback_tools: [web_fetch]
+fallback_tools: [web]
 triggers: [page error, console, network, not loading, broken page]
 ---
 
@@ -22,7 +22,7 @@ Find why a page misbehaves using console messages, network requests and the DOM.
 
 ## Tools and dependencies
 - Preferred: `mcp__playwright__browser_console_messages`, `mcp__playwright__browser_network_requests`, `mcp__playwright__browser_network_request`, `mcp__playwright__browser_snapshot`
-- Fallback: `web_fetch`
+- Fallback: `web`
 
 ## Steps
 1. Reproduce: navigate and perform the failing action.

@@ -42,6 +42,8 @@ from agentoodle.config import get_settings
 from agentoodle.db import SessionLocal
 from agentoodle.models import ExecutionCheckpoint
 from agentoodle.services.execution_events import add_execution_event
+from agentoodle.orchestration import handoff
+from agentoodle.orchestration import fan_in
 from agentoodle.orchestration.patterns import choose_routes, judge, map_items, map_spec, refine_spec
 from agentoodle.timeutil import now
 from agentoodle.turns import fair
@@ -266,20 +268,17 @@ def classify(exc: BaseException) -> str:
 
 
 # ----------------------------------------------------------------------------- outputs (Output Manager)
-def normalize_output(result: dict[str, Any]) -> dict[str, Any]:
+async def normalize_output(result: dict[str, Any]) -> dict[str, Any]:
     text = str(result.get("output") or "")
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
     if not text or any(marker in text for marker in EMPTY_MARKERS):
         raise InvalidOutput("The agent returned no usable output")
-    failure = tools_failure(result.get("tools_used") or [], text)
+    failure = await tools_failure(result.get("tools_used") or [], text)
     if failure:
         raise ToolsFailed(failure)
     result = dict(result)
     result["output"] = text
     return result
-
-
-INABILITY = re.compile(r"\b(unable to|could not|couldn't|cannot|can't|wasn't able|was not able|failed to|no access|don't have access|do not have access)\b", re.I)
 
 
 def _tool_error(item: dict[str, Any]) -> str | None:
@@ -294,16 +293,23 @@ def _tool_error(item: dict[str, Any]) -> str | None:
     return None
 
 
-def tools_failure(tools_used: list[dict[str, Any]], answer: str) -> str | None:
+_DELIVERED = """All tools an agent called had failed. ANSWER is what it wrote then. JSON "holds":
+- "a result": ANSWER gives what was asked for, for instance from the agent's own knowledge
+- "only the failure": ANSWER tells that it could not be done, could not be found or did not work, or what somebody should try, without the result itself"""
+
+
+async def tools_failure(tools_used: list[dict[str, Any]], answer: str) -> str | None:
     """A node "succeeded" in the past even when every tool failed and the agent wrote "I was unable to...". Then the
-    job looked green while doing nothing. Now: all tools failed + the answer admits it → the node fails with the real
-    tool error, so the person sees what actually went wrong."""
-    if not tools_used:
-        return None
+    job looked green while doing nothing. Now: all tools failed and the answer holds no result (judged by the model) → the
+    node fails with the real tool error, so the person sees what actually went wrong."""
+    from agentoodle.llm.judge import ask
+
     errors = [(str(item.get("name")), _tool_error(item)) for item in tools_used]
-    if any(err is None for _, err in errors):
+    if not errors or any(err is None for _, err in errors):
         return None
-    if not INABILITY.search(answer[:1500]):
+    said = await ask(_DELIVERED, f"ANSWER:\n{answer[:3000]}", {"type": "object", "required": ["holds"], "properties": {
+        "holds": {"type": "string", "enum": ["a result", "only the failure"]}}}, max_tokens=40)
+    if said and said.get("holds") == "a result":
         return None
     name, err = errors[-1]
     return f"Every tool call failed; last: {name}: {err}"
@@ -314,11 +320,7 @@ def compact_for_checkpoint(result: dict[str, Any]) -> dict[str, Any]:
     for item in result.get("tools_used") or []:
         tools.append({"name": item.get("name"), "arguments": item.get("arguments"),
                       "result": str(item.get("result"))[:1500]})
-    return {**{k: v for k, v in result.items() if k != "tools_used"}, "tools_used": tools}
-
-
-def handoff_budget(count: int) -> int:
-    return max(500, 14000 // max(1, count))
+    return {**{k: v for k, v in result.items() if k != "tools_used"}, "tools_used": tools, **handoff.kept(result)}
 
 
 # ----------------------------------------------------------------------------- the manager
@@ -519,8 +521,7 @@ class AgentExecutionManager:
         dep_outputs = {d: self.outputs[d] for d in policy.waits_for if d in self.outputs}
         missing = [f"{d} ({self.states.get(d)}: {self.reasons.get(d, '')[:160]})"
                    for d in policy.depends_on + policy.optional if self.states.get(d) in NOT_OK]
-        budget = handoff_budget(len(dep_outputs))
-        trimmed = {d: {**o, "output": str(o.get("output") or "")[:budget]} for d, o in dep_outputs.items()}
+        trimmed = handoff.give(await fan_in.for_step(dep_outputs, node), node.get("model"))
         attempts_plan: list[str | None] = [None] * policy.max_attempts
         if policy.fallback_model and policy.fallback_model != node.get("model"):
             attempts_plan.append(policy.fallback_model)
@@ -547,7 +548,7 @@ class AgentExecutionManager:
                 else:
                     async with self.semaphore:
                         result = await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds)
-                result = normalize_output(result)
+                result = await normalize_output(result)
                 if result.get("refused"):
                     # Everything this step had to do was refused by the owner: it reported that honestly, but it did
                     # none of its work. Blocked (the owner's decision), never "succeeded"; not retried.
@@ -557,12 +558,17 @@ class AgentExecutionManager:
                     return
                 if result.get("unverified") and attempt < len(attempts_plan):
                     # The independent check could not confirm the answer: re-plan and try again, keeping this one.
-                    best_unverified = result
+                    best_unverified = result if best_unverified is None or not result.get("no_result") else best_unverified
                     last_error = "The independent check could not confirm: " + "; ".join(map(str, result["unverified"]))[:1500]
                     last_class = "recoverable"
                     self.set_state(key, "retrying", reason=last_error[:300], attempt=attempt, error=last_error,
                                    error_class="unverified", level="warning")
                     continue
+                if result.get("no_result"):             # only announcements: what an earlier attempt brought is better, and nothing at all is a failure
+                    if best_unverified is None or best_unverified.get("no_result"):
+                        best_unverified = None
+                        raise RuntimeError("this step brought no result, only announcements of what it would do")
+                    result = best_unverified
                 if policy.refine:
                     result = await self._refine(key, node, policy, result, trimmed, missing, model)
                 if policy.route_to:
@@ -602,7 +608,7 @@ class AgentExecutionManager:
                 self.set_state(key, "retrying", reason=f"{last_class} error: {last_error[:200]} — retry in {backoff:.0f}s",
                                attempt=attempt, error=last_error, error_class=last_class, level="warning")
                 await asyncio.sleep(backoff)
-        if best_unverified is not None:
+        if best_unverified is not None and not best_unverified.get("no_result"):
             # Every retry failed, but an earlier answer exists: deliver it, with its "not confirmed" note, not nothing.
             self.outputs[key] = best_unverified
             self.unconfirmed[key] = [str(u) for u in best_unverified.get("unverified") or []][:10] or ["not confirmed"]
@@ -619,10 +625,16 @@ class AgentExecutionManager:
     async def _run_map(self, key, node, policy, trimmed, missing, model):
         """Fan-out at scale: one sub-agent run per item, bounded concurrency, partial failures tolerated."""
         spec = policy.map or {}
-        sources = {d: str(o.get("output") or "") for d, o in trimmed.items()}
+        behind = {d: self.outputs[d] for d in trimmed if d in self.outputs}
+        sources = {d: str(o.get("output") or "") for d, o in behind.items()}
+        # Every run gets its own entry with its item; all the others' would only be in the way.
+        trimmed = handoff.give({d: {**o, handoff.LINKED: handoff.linked(o), handoff.READ: handoff.files_read(o), "tools_used": []} for d, o in behind.items()}, node.get("model"))
         items = await map_items(node, spec, sources, str(getattr(self.task, "prompt", "") or ""))
+        if items is None:
+            raise RuntimeError(f"map: the list of '{spec.get('over')}' could not be read")
         if not items:
-            raise RuntimeError(f"map: no items of '{spec.get('over')}' were found to work on")
+            return {"output": f"There was nothing to do: the results so far hold no {spec.get('over') or 'items'}.", "tools_used": [],
+                    "map": {"items": 0, "done": 0, "failed": 0}}
         with SessionLocal() as db:
             add_execution_event(db, "node.map_started", f"{node.get('name', key)}: {len(items)} sub-agent runs "
                                 f"({spec.get('concurrency') or 'as many as the machine allows'} at a time)", task_id=self.task.id, agent_id=self._agent_id(key),
@@ -634,11 +646,11 @@ class AgentExecutionManager:
         errors: list[str] = []
 
         async def one(i: int, item: str) -> None:
-            sub = {**node, "description": f"{node.get('description', '')}\n\nYour item ({i + 1} of {len(items)}): {item}",
+            sub = {**node, "description": f"{node.get('description', '')}\n\nYour item ({i + 1} of {len(items)}; do this one only): {item}{handoff.of_item(item, behind)}",
                    "map_item": item}
             async with gate:
                 try:
-                    results[i] = normalize_output(await self._run_with_deadline(sub, trimmed, missing, model,
+                    results[i] = await normalize_output(await self._run_with_deadline(sub, trimmed, missing, model,
                                                                                 policy.timeout_seconds))
                 except asyncio.CancelledError:
                     raise
@@ -648,8 +660,8 @@ class AgentExecutionManager:
         done = [(items[i], r) for i, r in enumerate(results) if r]
         if not done:
             raise RuntimeError("map: every item failed — " + "; ".join(errors[:5]))
-        per = max(200, 60000 // len(done))
-        combined = "\n\n".join(f"### {it[:160]}\n{str(r.get('output') or '')[:per]}" for it, r in done)
+        rows = await fan_in.together([(it[:160], str(r.get("output") or "")) for it, r in done], 60000, str(getattr(self.task, "prompt", "") or ""), model or node.get("model"))
+        combined = "\n\n".join(f"### {it}\n{text}" for it, text in rows)
         tools = [t for _, r in done for t in (r.get("tools_used") or [])][:400]
         with SessionLocal() as db:
             add_execution_event(db, "node.map_finished", f"{node.get('name', key)}: {len(done)}/{len(items)} items done",
@@ -707,7 +719,7 @@ class AgentExecutionManager:
                                    f"Previous result:\n{str(result.get('output') or '')[:4000]}\nImprove it.")
             self.set_state(key, "running", attempt=round_no + 1, model=model, reason="improving after review")
             async with self.semaphore:
-                result = normalize_output(await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds))
+                result = await normalize_output(await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds))
         return result
 
     # ------------------------------------------------------------- scheduler (Execution Lifecycle Manager)

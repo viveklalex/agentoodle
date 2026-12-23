@@ -5,7 +5,7 @@ domain: media
 title: Understanding images
 description: Describe, read (OCR) and analyse images with the local vision model.
 capabilities: []
-preferred_tools: [mcp__filesystem__read_media_file, mcp__computer_files__files]
+preferred_tools: [mcp__computer_files__files]
 fallback_tools: []
 triggers: [image, photo, screenshot, ocr, what's in]
 ---
@@ -21,7 +21,7 @@ Describe, read (OCR) and analyse images with the local vision model.
 - A simpler skill already covers it.
 
 ## Tools and dependencies
-- Preferred: `mcp__filesystem__read_media_file`, `mcp__computer_files__files`
+- Preferred: `mcp__computer_files__files`
 
 ## Steps
 1. Open the image with read_media_file / computer files view.

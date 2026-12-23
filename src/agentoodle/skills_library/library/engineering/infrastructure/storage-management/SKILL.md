@@ -5,7 +5,7 @@ domain: cloud
 title: Disk and object storage
 description: Find what uses space and free it safely.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [disk space, storage, full, bucket]
 ---
@@ -21,7 +21,7 @@ Find what uses space and free it safely.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. Measure usage by folder (largest first).

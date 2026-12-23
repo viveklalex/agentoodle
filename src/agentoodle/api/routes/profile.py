@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from agentoodle import whereabouts
+from agentoodle.agents import owner_model
 from agentoodle.agents.fundamentals import PROFILE_FIELDS, load_profile, save_profile
 from agentoodle.db import get_db
 from agentoodle.security import require_api_key
@@ -16,6 +18,26 @@ router = APIRouter(prefix="/api/v1/profile", tags=["profile"], dependencies=[Dep
 @router.get("")
 def get_profile(db: Session = Depends(get_db)):
     return {"fields": PROFILE_FIELDS, **load_profile(db)}
+
+
+@router.post("/place")
+def place(payload: dict[str, Any], db: Session = Depends(get_db)):
+    """The owner's browser says which time zone it is in, each time a page is opened."""
+    changed = whereabouts.seen(db, str(payload.get("timezone") or ""))
+    return {"timezone": whereabouts.zone(), "country": whereabouts.country(whereabouts.zone()), "changed": changed}
+
+
+@router.get("/learned")
+def learned(db: Session = Depends(get_db)):
+    """What was learned about how the owner wants things, with the words it was learned from."""
+    return {"notes": [{**n, "used": owner_model.counts(n)} for n in owner_model.learned(db).get("notes") or []]}
+
+
+@router.delete("/learned/{note_id}")
+def strike(note_id: str, db: Session = Depends(get_db)):
+    if not owner_model.strike(db, note_id):
+        raise HTTPException(404, "This note is already gone")
+    return learned(db)
 
 
 @router.put("")

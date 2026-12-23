@@ -5,7 +5,7 @@ domain: world
 title: Energy
 description: Monitor energy markets and prices.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [oil price, energy market, energy price, electricity price, fuel price]
 ---
@@ -21,7 +21,7 @@ Monitor energy markets and prices.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Official/market sources; latest price with date.

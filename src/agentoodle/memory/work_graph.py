@@ -59,7 +59,32 @@ def record_work(db: Session, agent: Agent, task: Task | None, title: str, summar
     return node
 
 
-def search_work(db: Session, query: str = "", limit: int = 8) -> list[dict[str, Any]]:
+THIS_JOB = "this job"
+
+
+def jobs_of(db: Session, task_id: uuid.UUID | str | None) -> tuple[set[str], set[str]]:
+    """(the tasks of this job, with those it started; the tasks that were earlier runs of the same request)."""
+    from agentoodle.taint import _family
+
+    top, family = _family(db, task_id)
+    if top is None:
+        return set(), set()
+    mine = {str(t.id) for t in family}
+    same = Task.prompt == top.prompt if top.schedule_id is None else or_(Task.prompt == top.prompt, Task.schedule_id == top.schedule_id)
+    runs = [i for i in db.scalars(select(Task.id).where(same).order_by(Task.created_at.desc()).limit(200)) if str(i) not in mine]
+    below = db.scalars(select(Task.id).where(Task.trigger_json["parent_task_id"].as_string().in_([str(r) for r in runs]))) if runs else []
+    return mine, {str(r) for r in [*runs, *below]}
+
+
+def where_from(node: MemoryNode, mine: set[str], runs: set[str]) -> str:
+    """Which job a remembered thing is from. A new run took the two jobs and resumes of yesterday's run for its own and reported them as today's (2026-12-23)."""
+    if node.task_id is not None and str(node.task_id) in mine:
+        return THIS_JOB
+    day = f" of {node.created_at:%d %b %Y}" if node.created_at else ""
+    return f"{'an earlier run of this same request' if str(node.task_id) in runs else 'an earlier job'}{day}: what it found, chose or saved is NOT a result of this job"
+
+
+def search_work(db: Session, query: str = "", limit: int = 8, task_id: uuid.UUID | str | None = None) -> list[dict[str, Any]]:
     stmt = select(MemoryNode).where(MemoryNode.scope == "shared").order_by(MemoryNode.created_at.desc())
     words = [w for w in query.lower().split() if len(w) > 2][:6]
     if words:
@@ -67,10 +92,13 @@ def search_work(db: Session, query: str = "", limit: int = 8) -> list[dict[str, 
     rows = list(db.scalars(stmt.limit(max(1, min(limit, 30)) * 3)))
     if words:
         rows.sort(key=lambda n: -sum(w in (n.label + str(n.content)).lower() for w in words))
+    mine, runs = jobs_of(db, task_id)
+    if mine:                                            # what this job itself found comes first
+        rows.sort(key=lambda n: str(n.task_id) not in mine)
     out = []
     for node in rows[:limit]:
         prov = node.provenance or {}
-        out.append({"id": str(node.id), "kind": node.node_type, "title": node.label,
+        out.append({"id": str(node.id), **({"from": where_from(node, mine, runs)} if mine else {}), "kind": node.node_type, "title": node.label,
                     "summary": str((node.content or {}).get("summary") or (node.content or {}).get("prompt") or "")[:1200],
                     "by_agent": prov.get("agent_name"), "job_id": str(node.task_id) if node.task_id else None,
                     "created_at": node.created_at.isoformat() if node.created_at else None})

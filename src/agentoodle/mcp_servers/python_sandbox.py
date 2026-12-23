@@ -136,7 +136,7 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
         """Run Python 3 code in the isolated analysis environment (pandas, numpy, openpyxl installed).
         The working directory is the Agentoodle workspace, so relative paths like 'data/sales.csv' work.
         It runs in Agentoodle's own environment and CANNOT see files on the person's computer (C:\\…, ~/…, /Users/…):
-        read those with the computer files tool (it extracts text from PDF, Word, CSV, JSON…), or put data in the code.
+        read those with the files tool, or copy one to the outputs folder with it: code then sees it as outputs/<name>, in any format.
         Save files for the person under outputs/. print() every value you will report (e.g. print the whole grouped table, not just the top name) —
         only printed values come back. Return value is stdout, stderr and files created or changed."""
         return json.dumps(run(code, timeout_seconds), ensure_ascii=False)
@@ -181,16 +181,6 @@ out = {{"structure": structure,
 print(json.dumps(out, default=str))
 '''
         return json.dumps(run(code, 120), ensure_ascii=False)
-
-    @server.tool()
-    def list_files(subdirectory: str = ".") -> str:
-        """List data files in the workspace (path, size in bytes)."""
-        base = (workspace / subdirectory).resolve()
-        if base != workspace and workspace not in base.parents:
-            return json.dumps({"ok": False, "error": "Path escapes the workspace"})
-        items = [{"path": str(p.relative_to(workspace)), "bytes": p.stat().st_size}
-                 for p in sorted(base.rglob("*")) if p.is_file() and ".playwright-mcp" not in p.parts][:500]
-        return json.dumps({"ok": True, "files": items})
 
     @server.tool()
     def installed_packages() -> str:

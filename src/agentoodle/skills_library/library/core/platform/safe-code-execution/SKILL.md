@@ -5,7 +5,7 @@ domain: agentoodle
 title: Running code in the sandbox
 description: Use the isolated Python sandbox for calculations, data work and file generation.
 capabilities: []
-preferred_tools: [mcp__python__run_python, mcp__python__analyze_table, mcp__python__installed_packages, mcp__python__list_files]
+preferred_tools: [mcp__python__run_python, mcp__python__analyze_table, mcp__python__installed_packages, workspace_list]
 fallback_tools: []
 triggers: [calculate, compute, python, analyze data, chart]
 ---
@@ -22,7 +22,7 @@ Use the isolated Python sandbox for calculations, data work and file generation.
 - Code that needs the person's machine — use the terminal with approval.
 
 ## Tools and dependencies
-- Preferred: `mcp__python__run_python`, `mcp__python__analyze_table`, `mcp__python__installed_packages`, `mcp__python__list_files`
+- Preferred: `mcp__python__run_python`, `mcp__python__analyze_table`, `mcp__python__installed_packages`, `workspace_list`
 
 ## Steps
 1. installed_packages to know what's available.

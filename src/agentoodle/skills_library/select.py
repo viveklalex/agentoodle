@@ -1,46 +1,14 @@
-"""Pick the few library skills that fit an agent's task.
+"""Pick the few skills that fit an agent's task: from the library, and from those the owner added or an agent wrote.
 
-choose(): the skills are shortlisted by MEANING (local embedding model) and the model picks the ones that would
-actually help, with a reason. pick() — trigger words + tool fit — is only the fallback when no embedding or chat
-model is available.
+The skills are shortlisted by MEANING (local embedding model) and the model picks the ones that would actually help, with a reason.
+Nothing is matched by words: without an embedding model no playbook is attached, because a wrong one misleads the agent.
 """
 from __future__ import annotations
 
-import re
-from typing import Iterable
+import json
+from functools import lru_cache
 
 from agentoodle.skills_library.load import library
-
-
-def _short(tool: str) -> str:
-    return str(tool).split("__")[-1]
-
-
-def score(skill: dict, text: str, tools: set[str]) -> int:
-    hits = 0
-    for trig in skill.get("triggers") or []:
-        t = trig.lower().strip()
-        if t and t in text and re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?:s|es)?(?![a-z0-9])", text):
-            hits += 4 if " " in t else 3
-            if t.replace(" ", "-") in str(skill.get("name") or ""):     # names the skill itself (notion → notion-desktop)
-                hits += 3
-    if not hits:
-        return 0
-    fit = len({_short(t) for t in skill.get("preferred_tools") or []} & tools)
-    return hits + min(fit, 3)
-
-
-def pick(text: str, requested_tools: Iterable[str] = (), k: int = 3) -> list[str]:
-    text = re.sub(r"\b\w+__\w+\b", " ", (text or "").lower())     # tool names (mcp__cua__x) are not task words
-    tools = {_short(t) for t in requested_tools}
-    ranked = sorted(((score(s, text, tools), name) for name, s in library().items()), key=lambda x: (-x[0], x[1]))
-    top = ranked[0][0] if ranked else 0
-    return [name for sc, name in ranked if sc > 0 and (sc * 2 >= top or sc >= 6)][:k]     # drop weak one-word side matches
-
-
-# ---------------------------------------------------------------- meaning-based choice (the normal path)
-import json  # noqa: E402
-from functools import lru_cache  # noqa: E402
 
 
 def _card(skill: dict) -> str:
@@ -62,10 +30,40 @@ def _vectors(model_name: str | None) -> dict[str, list[float]] | None:
     return out
 
 
+def added() -> dict[str, dict]:
+    """The skills that are not the library's: the owner's own and those agents wrote. (What the platform learned from its jobs reaches agents as lessons.)"""
+    from sqlalchemy import select
+
+    from agentoodle.db import SessionLocal
+    from agentoodle.models import Skill
+    try:
+        with SessionLocal() as db:
+            return {s.name: {"name": s.name, "title": s.title, "description": s.description, "body": s.instructions}
+                    for s in db.scalars(select(Skill).where(Skill.source.in_(("written", "custom", "imported"))))}
+    except Exception:  # noqa: BLE001 — the library alone is still there
+        return {}
+
+
+@lru_cache(maxsize=2000)
+def _vector(model_name: str | None, card: str) -> tuple[float, ...] | None:
+    from agentoodle.llm import embeddings
+    got = embeddings.embed_many([card])
+    return tuple(got[0]) if got else None
+
+
+def read(text: str, k: int = 2) -> list[dict]:
+    """The k skills closest in meaning, with their instructions."""
+    every = {**library(), **added()}
+    return [{"name": n, "when_to_use": every[n].get("description") or "", "instructions": str(every[n].get("body") or "")[:4000]} for n in shortlist(text, k) or [] if n in every]
+
+
 def shortlist(text: str, k: int = 10) -> list[str] | None:
     """The k skills closest in meaning to the task, or None when no embedding model is available."""
     from agentoodle.llm import embeddings
     vectors = _vectors(embeddings.model())
+    if vectors:
+        own = {n: _vector(embeddings.model(), _card(s)) for n, s in added().items()}
+        vectors = {**vectors, **{n: v for n, v in own.items() if v}}
     query = embeddings.embed_many([text[:2000]]) if vectors else None
     if not vectors or not query:
         return None
@@ -73,13 +71,14 @@ def shortlist(text: str, k: int = 10) -> list[str] | None:
     return ranked[:k]
 
 
-async def choose(chat, text: str, requested_tools: Iterable[str] = (), k: int = 3) -> tuple[list[str], str]:
+async def choose(chat, text: str, k: int = 3) -> tuple[list[str], str]:
     """(skills, how they were chosen). chat(messages, schema) -> dict with "content"."""
     import asyncio
-    lib = library()
     cands = await asyncio.to_thread(shortlist, text)
     if not cands:
-        return pick(text, requested_tools, k), "trigger words (no embedding model)"
+        return [], "none: no embedding model to compare meanings with"
+    lib = {**library(), **await asyncio.to_thread(added)}
+    cands = [n for n in cands if n in lib]
     menu = "\n".join(f"- {n}: {_card(lib[n])[:220]}" for n in cands)
     schema = {"type": "object", "properties": {"skills": {"type": "array", "items": {"type": "string", "enum": cands}},
                                                "reason": {"type": "string"}}, "required": ["skills", "reason"]}
@@ -93,4 +92,4 @@ async def choose(chat, text: str, requested_tools: Iterable[str] = (), k: int = 
         chosen = [n for n in dict.fromkeys(data.get("skills") or []) if n in cands][:k]
         return chosen, "model: " + str(data.get("reason") or "")[:200]
     except Exception:  # noqa: BLE001
-        return pick(text, requested_tools, k), "trigger words (model unavailable)"
+        return cands[:1], "closest in meaning (the model gave no answer)"

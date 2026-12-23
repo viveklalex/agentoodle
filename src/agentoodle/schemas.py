@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from agentoodle.whereabouts import zone
+
 
 LifecycleType = Literal[
     "permanent", "persistent", "session", "task", "ephemeral", "scheduled", "event_driven"
@@ -57,7 +59,7 @@ class AgentRead(ORMModel):
 
 class PromptPlanCreate(BaseModel):
     prompt: str = Field(min_length=1, max_length=20000)
-    timezone: str = "Asia/Kolkata"
+    timezone: str = Field(default_factory=zone)
     run_now: bool | None = None
     retain_memory: bool = True
 
@@ -226,7 +228,7 @@ class FilesystemSourceCreate(BaseModel):
 class ChatRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=20000)
     source_ids: list[uuid.UUID] = Field(default_factory=list, max_length=12)
-    timezone: str = "Asia/Kolkata"
+    timezone: str = Field(default_factory=zone)
     retain_memory: bool = True
     create_workspace_if_needed: bool = True
     app_id: uuid.UUID | None = None

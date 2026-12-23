@@ -5,7 +5,7 @@ domain: world
 title: Environment
 description: Track air quality and environmental indicators.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [air quality, aqi, pollution]
 ---
@@ -21,7 +21,7 @@ Track air quality and environmental indicators.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Official monitors (CPCB, EPA, OpenAQ); value, time, station.

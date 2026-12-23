@@ -86,7 +86,7 @@
         </div>
         <div class="topbar-actions">
           <span class="updated-label">Updated <b id="updatedAt">—</b></span>
-          <span id="ollamaBadge" class="service-badge pending">Ollama checking</span>
+          <span id="ollamaBadge" class="service-badge pending">Checking model</span>
           <label class="api-key" title="Only needed when API_KEY is configured"><span>API key</span><input id="apiKey" type="password" placeholder="Optional" autocomplete="off"></label>
           <a class="icon-button" href="/docs" target="_blank" rel="noopener" title="API documentation" aria-label="API documentation"><svg><use href="#i-ext"/></svg></a>
         </div>
@@ -184,6 +184,8 @@
             <header class="card-head"><div><h3>Who you are</h3><p>Every agent, job and the chat read this before they work for you. It also grows by itself when you say “remember that …” or tell the chat about yourself. Edit anything here.</p></div></header>
             <div id="profileBody" class="profile-grid"><p class="empty-note">Loading…</p></div>
           </article>
+          <article class="card"><header class="card-head"><div><h3>Learned from working with you</h3><p>From your messages and corrections. Every agent follows it. It never gives an agent more rights.</p></div></header>
+            <div id="learnedBody" class="int-access"><p class="empty-note">Loading…</p></div></article>
         </section>
 
         <section class="page" data-page="dashboard" id="dashboardSection" data-title="Overview" data-subtitle="Your agent workspace at a glance." hidden>
@@ -432,7 +434,6 @@
         <label class="field">Display name <small class="muted">(optional)</small><input id="intName" placeholder="Support bot"></label>
         <label class="field">Data mode<select id="intMode"><option value="on_demand">On demand</option><option value="sync">Continuous sync</option></select></label>
         <label class="field">Sync every (seconds)<input id="intInterval" type="number" min="30" value="300"></label>
-        <label class="check-row int-check"><input id="intExtract" type="checkbox" checked> Extract knowledge (local Ollama)</label>
       </div>
       <p class="muted small">The token is verified with Telegram, encrypted (Fernet) in a separate credentials table and never shown again.</p>
       <div class="modal-actions"><p id="intMsg" class="form-message"></p><button id="intConnect" class="button primary" type="button">Verify &amp; connect</button></div>
@@ -443,11 +444,11 @@
       <div class="modal-heading"><div><p class="eyebrow">New workflow</p><h2>Give your agents a task</h2></div><button type="button" id="closeTaskDialog" class="icon-button" aria-label="Close">×</button></div>
       <label class="field" for="prompt">Objective<textarea id="prompt" rows="4" required placeholder="Compare graph-based memory approaches and summarize the trade-offs."></textarea></label>
       <div class="form-grid">
-        <label class="field" for="planTimezone">Schedule timezone<input id="planTimezone" type="text" value="Asia/Kolkata" placeholder="Asia/Kolkata"></label>
+        <label class="field" for="planTimezone">Schedule timezone<input id="planTimezone" type="text" placeholder="as on this device"></label>
         <label class="field" for="runNow">When should it run?<select id="runNow"><option value="">Let Agentoodle decide</option><option value="true">Run once now</option><option value="false">Schedule only</option></select></label>
       </div>
       <label class="check"><input id="retainMemory" type="checkbox" checked> Keep useful long-term learnings</label>
-      <p class="hint">Agentoodle plans agents with Ollama, uses only configured MCP tools, then asks you to approve tool access.</p>
+      <p class="hint">Agentoodle plans agents with your model, uses only configured MCP tools, then asks you to approve tool access.</p>
       <details class="def-import"><summary>Or import a workflow definition (JSON)</summary>
         <p class="hint">Skip planning: load a file with <code>summary</code> and <code>agents</code> (key, name, role, system_prompt, parent_key, depends_on, requested_tools). Same validation, approvals and lineage; up to 250 agents. CLI: <code>agentoodle import workflow.json</code></p>
         <input id="defFile" type="file" accept=".json,application/json">
@@ -501,25 +502,25 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=20"></script>
-  <script src="/static/chat.js?v=14"></script>
+  <script src="/static/app.js?v=22"></script>
+  <script src="/static/chat.js?v=15"></script>
   <script src="/static/viz.js?v=6"></script>
   <script src="/static/knowledge.js?v=7"></script>
   <script src="/static/board_sources.js?v=1"></script>
-  <script src="/static/lineage.js?v=13"></script>
+  <script src="/static/lineage.js?v=14"></script>
   <script src="/static/lineage_dash.js?v=4"></script>
   <script src="/static/memory.js?v=3"></script>
-  <script src="/static/plugins.js?v=15"></script>
+  <script src="/static/plugins.js?v=20"></script>
   <script src="/static/capabilities.js?v=1"></script>
   <script src="/static/models.js?v=3"></script>
-  <script src="/static/websearch.js?v=1"></script>
+  <script src="/static/websearch.js?v=2"></script>
   <script src="/static/access.js?v=1"></script>
   <script src="/static/dashboard.js?v=m4"></script>
   <script src="/static/jobs.js?v=2"></script>
   <script src="/static/approvals.js?v=6"></script>
-  <script src="/static/settings.js?v=93"></script>
+  <script src="/static/settings.js?v=94"></script>
   <script src="/static/executions.js?v=3"></script>
-  <script src="/static/integrations.js?v=9"></script>
+  <script src="/static/integrations.js?v=13"></script>
   <script src="/static/deliveries.js?v=3x"></script>
   <script src="/static/workflows.js?v=1x"></script>
   <script src="/static/notifications.js?v=5"></script>

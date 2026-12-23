@@ -5,7 +5,7 @@ domain: files
 title: Copy, move, rename and delete files
 description: Organise files safely: plan the changes, show them, then apply with a record that allows undo.
 capabilities: []
-preferred_tools: [mcp__filesystem__move_file, mcp__filesystem__create_directory, mcp__filesystem__write_file, mcp__computer_files__files, mcp__filesystem__list_directory]
+preferred_tools: [mcp__computer_files__files, workspace_write, workspace_list]
 fallback_tools: []
 triggers: [move, copy, rename, delete, organize files, clean up folder]
 ---
@@ -21,7 +21,7 @@ Organise files safely: plan the changes, show them, then apply with a record tha
 - You have not listed the files first.
 
 ## Tools and dependencies
-- Preferred: `mcp__filesystem__move_file`, `mcp__filesystem__create_directory`, `mcp__filesystem__write_file`, `mcp__computer_files__files`, `mcp__filesystem__list_directory`
+- Preferred: `mcp__computer_files__files`, `workspace_write`, `workspace_list`
 
 ## Steps
 1. List the files; write the plan as old path → new path.

@@ -5,7 +5,7 @@ domain: social
 title: Discussion analysis
 description: Extract insights, questions and pain points from public discussions.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [pain points, insights, discussion]
 ---
@@ -21,7 +21,7 @@ Extract insights, questions and pain points from public discussions.
 - Private people or private groups — public information only.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Read threads; list pain points/requests with counts and links.

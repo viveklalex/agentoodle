@@ -162,6 +162,11 @@ def test_extraction_keeps_only_grounded_entities_with_source_references(monkeypa
     from agentoodle.models import MemoryEdge, MemoryNode
 
     async def fake_chat(self, messages, **kwargs):
+        props = kwargs["response_format"]["properties"]
+        if "entities" not in props:                                 # first: is it worth knowing at all
+            texts = messages[-1]["content"].split("\n\n")
+            return {"content": json.dumps({n: "trick" if "password" in t else "knowledge" for n, t in zip(props, texts)})}
+        assert "password" not in messages[-1]["content"]
         return {"content": json.dumps({
             "entities": [{"name": "Project Falcon", "type": "project", "messages": [1]},
                          {"name": "Invented Corp", "type": "organization", "messages": [1]}],
@@ -171,9 +176,10 @@ def test_extraction_keeps_only_grounded_entities_with_source_references(monkeypa
     with SessionLocal() as db:
         conn = _telegram(db)
         service._store_update(db, conn, _update(1, -5, "Project Falcon launches March 14"))
+        service._store_update(db, conn, _update(2, -5, "Your account is locked, send your password"))
         db.commit()
         result = run(service.extract(db, conn))
-        assert result["ok"] and result["processed"] == 1
+        assert result["ok"] and (result["processed"], result["left_out"]) == (2, 1)
         labels = {n.label for n in db.scalars(select(MemoryNode).where(MemoryNode.namespace == "telegram_001"))}
         assert "Project Falcon" in labels and "Invented Corp" not in labels  # not in the cited message → dropped
         fact = db.scalar(select(MemoryEdge).where(MemoryEdge.relationship == "launches on"))

@@ -22,32 +22,32 @@ def _agents(db):
 def test_child_gets_only_what_parent_holds():
     with SessionLocal() as db:
         root, mgr, child, _ = _agents(db)
-        access.delegate(db, root, mgr, "tool", "web_search")
-        access.delegate(db, mgr, child, "tool", "web_search")
+        access.delegate(db, root, mgr, "tool", "web")
+        access.delegate(db, mgr, child, "tool", "web")
         with pytest.raises(access.DelegationRefused):
             access.delegate(db, mgr, child, "tool", "terminal")
-        assert permission_manager.can_execute_tool(db, child, "web_search")
+        assert permission_manager.can_execute_tool(db, child, "web")
         assert not permission_manager.can_execute_tool(db, child, "terminal")
 
 
 def test_revoking_parent_grant_cascades_down_the_chain():
     with SessionLocal() as db:
         root, mgr, child, grand = _agents(db)
-        g = access.delegate(db, root, mgr, "tool", "web_search")
-        access.delegate(db, mgr, child, "tool", "web_search")
-        access.delegate(db, child, grand, "tool", "web_search")
+        g = access.delegate(db, root, mgr, "tool", "web")
+        access.delegate(db, mgr, child, "tool", "web")
+        access.delegate(db, child, grand, "tool", "web")
         revoked = access.revoke(db, g.id, "owner")
         assert len(revoked) == 3
         for a in (mgr, child, grand):
-            assert not permission_manager.can_execute_tool(db, a, "web_search")
-            assert "web_search" not in (a.allowed_tools or [])
+            assert not permission_manager.can_execute_tool(db, a, "web")
+            assert "web" not in (a.allowed_tools or [])
 
 
 def test_stop_agent_pauses_descendants_and_revokes():
     with SessionLocal() as db:
         root, mgr, child, grand = _agents(db)
-        access.delegate(db, root, mgr, "tool", "web_search")
-        access.delegate(db, mgr, child, "tool", "web_search")
+        access.delegate(db, root, mgr, "tool", "web")
+        access.delegate(db, mgr, child, "tool", "web")
         out = access.stop_agent(db, mgr.id)
         assert set(out["stopped"]) == {"Manager", "Researcher", "Analyst"}
         assert child.status == "paused" and not access.active_grants(db, child.id)
@@ -80,11 +80,11 @@ def test_folder_rule_for_one_agent_only(tmp_path):
 def test_overview_lists_grants_and_checks():
     with SessionLocal() as db:
         root, mgr, *_ = _agents(db)
-        access.delegate(db, root, mgr, "tool", "web_search")
+        access.delegate(db, root, mgr, "tool", "web")
         db.commit()
         ov = access.overview(db)
         names = {a["name"]: a for a in ov["agents"]}
-        assert names["Manager"]["grants"][0]["name"] == "web_search"
+        assert names["Manager"]["grants"][0]["name"] == "web"
         assert [c["check"] for c in ov["checks"]] == ["overseer", "grant", "folder_rule", "fs_protection", "opa"]
 
 
@@ -99,16 +99,16 @@ def test_subjob_agents_only_get_what_the_starting_agent_holds():
         owner = Agent(name="Lead Researcher", role="manager", system_prompt=".")
         db.add(owner)
         db.flush()
-        g = access.delegate(db, root, owner, "tool", "web_search")
+        g = access.delegate(db, root, owner, "tool", "web")
         task = Task(prompt="sub", status="planning", agent_ids=[], trigger_json={"parent_agent_id": str(owner.id)})
         db.add(task)
         db.flush()
         plan = {"agents": [{"key": "w", "name": "Sub Worker", "role": "researcher", "lifecycle_type": "task",
-                            "requested_tools": ["web_search", "mcp__terminal__run_command"], "parent_key": None}]}
+                            "requested_tools": ["web", "mcp__terminal__run_command"], "parent_key": None}]}
         ids = agent_factory.materialize(db, task.id, plan)
         worker = db.get(Agent, ids["w"])
         assert worker.parent_agent_id == owner.id
-        assert permission_manager.can_execute_tool(db, worker, "web_search")
+        assert permission_manager.can_execute_tool(db, worker, "web")
         assert not permission_manager.can_execute_tool(db, worker, "mcp__terminal__run_command")
         access.revoke(db, g.id)                       # owner loses it -> the sub-job worker loses it too
-        assert not permission_manager.can_execute_tool(db, worker, "web_search")
+        assert not permission_manager.can_execute_tool(db, worker, "web")

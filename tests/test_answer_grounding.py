@@ -1,3 +1,6 @@
+import asyncio
+import json
+
 from agentoodle.knowledge.planner import QueryEngine
 
 
@@ -20,12 +23,19 @@ def test_table_summary_keeps_query_order():
     assert text.index("Noise-Cancel Headset") < text.index("Wireless Mouse") < text.index("Office Monitor 24")
 
 
-def test_two_part_question_is_split():
-    assert QueryEngine.split_question("What is our total revenue, and which 3 products sold the most?") == [
-        "What is our total revenue?", "which 3 products sold the most?"]
+def _split(results, questions):
+    class Model:
+        async def chat(self, *a, **k):
+            return {"content": json.dumps({"results": results, "questions": questions})}
+
+    engine = QueryEngine.__new__(QueryEngine)
+    engine.ollama = Model()
+    return asyncio.run(engine.split_question("What is our total revenue, and which 3 products sold the most?"))
 
 
-def test_dependent_or_single_questions_are_not_split():
-    assert QueryEngine.split_question("Show revenue by region and how it changed over time") is None
-    assert QueryEngine.split_question("What is the total revenue in the South region?") is None
-    assert QueryEngine.split_question("Top 3 products by revenue") is None
+def test_a_question_is_split_only_when_the_model_sees_several_results():
+    two = ["What is our total revenue?", "Which 3 products sold the most?"]
+    assert _split("several", two) == two
+    assert _split("one", two) is None
+    assert _split("several", two[:1]) is None          # one question left is no split
+    assert _split("several", []) is None

@@ -5,7 +5,7 @@ domain: world
 title: Disasters
 description: Monitor earthquakes, storms, floods and alerts.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [earthquake, cyclone, flood, disaster, alert]
 ---
@@ -21,7 +21,7 @@ Monitor earthquakes, storms, floods and alerts.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Official sources (USGS, IMD, GDACS); location, severity, time; safety guidance links.

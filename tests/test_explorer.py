@@ -1,3 +1,4 @@
+import asyncio
 """The platform finds things out on its own, tells the owner, learns from the answer, and notices when it goes quiet."""
 import json
 from datetime import timedelta
@@ -101,7 +102,7 @@ def test_a_finding_reaches_the_owner_with_its_source_and_can_be_answered():
         assert "HNSW is 5 times faster" in m.text and "https://example.org/bench" in m.text and "You are choosing one." in m.text
         assert proactive.run(db, []) == []                                          # said once
         from agentoodle.overseer.chat import _answer_question
-        done = _answer_question(db, "Useful", "discoveries", str(m.id))
+        done = asyncio.run(_answer_question(db, "Useful", "discoveries", str(m.id)))
         assert "more of this" in done["reply"] and db.get(InterestStat, explorer.kind_of("Vector databases")).accepted == 1
         assert db.scalar(select(Suggestion)).status == "accepted"
 
@@ -132,7 +133,7 @@ def test_an_area_found_useful_twice_is_offered_an_agent_and_a_yes_makes_it():
         from agentoodle.overseer.chat import _answer_question
         m = db.scalar(select(OverseerMessage).where(OverseerMessage.thread == "discoveries"))
         assert db.scalar(select(Agent).where(Agent.name == "Vector databases Watcher")) is None          # not before the yes
-        assert "Vector databases Watcher" in _answer_question(db, "Yes, keep an agent on it", "discoveries", str(m.id))["reply"]
+        assert "Vector databases Watcher" in asyncio.run(_answer_question(db, "Yes, keep an agent on it", "discoveries", str(m.id)))["reply"]
         s = db.scalar(select(AgentSchedule))
         assert db.scalar(select(Agent).where(Agent.name == "Vector databases Watcher")) and s.plan_json["cognition"]["read_only"] is True
         assert explorer.offers(db) == []

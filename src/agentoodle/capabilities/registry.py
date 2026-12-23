@@ -323,7 +323,7 @@ INTEGRATIONS: list[dict[str, Any]] = [
         ("tasks", "Task management (ClickUp, Todoist, Jira, Linear)", "task management, project management, clickup, jira, todo", "Tasks and projects.", "MCP & tools → Catalog"),
         ("crm", "CRM / ERP (HubSpot, Salesforce, Odoo)", "crm, sales management, erp, marketing automation", "Customers and deals.", "MCP & tools → Catalog"),
         ("shopping", "Shopping and booking", "shopping research, booking, reservations, travel apis, e-commerce", "Search products and bookings (you complete purchases).", "MCP & tools → Catalog"),
-        ("jobs", "Job platforms", "job search, job platform", "Job listings.", "built in: job_search"),
+        ("jobs", "Job platforms", "job search, job platform", "Job listings.", "built in: web_collect"),
     ]
 ]
 
@@ -368,12 +368,3 @@ def score(entry: dict[str, Any], text: str) -> float:
 def search(text: str, limit: int = 8, level: str | None = None) -> list[dict[str, Any]]:
     ranked = sorted(((score(c, text), c) for c in CATALOG if level in (None, c["level"])), key=lambda x: -x[0])
     return [c for s, c in ranked if s >= 1.2][:limit]
-
-
-def resolve(prompt: str, limit: int = 6) -> list[dict[str, Any]]:
-    """Capabilities a request needs (strongest matches only), for the planner and the "install when needed" flow."""
-    ranked = sorted(((score(c, prompt), c) for c in CATALOG), key=lambda x: -x[0])
-    if not ranked or ranked[0][0] < 2.5:
-        return []
-    top = ranked[0][0]
-    return [c for s, c in ranked if s >= max(2.5, top * 0.5)][:limit]

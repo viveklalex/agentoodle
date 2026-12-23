@@ -54,7 +54,7 @@ SKILLS = [
        ["api", "rest", "graphql", "webhook", "endpoint"], "Connecting to a web API.",
        ["Read the API docs; find auth, rate limits, pagination.", "Make a read call first; handle errors and retries with backoff.",
         "Keep keys in the integration/vault, never in code or output."], "A real call returned the expected shape.",
-       tools=[f"{PY}run_python", "web_fetch", "capability_search"], adapted_from="agentic-awesome-skills/api-integration"),
+       tools=[f"{PY}run_python", "web", "capability_search"], adapted_from="agentic-awesome-skills/api-integration"),
     _e("mcp-development", "MCP servers", "Build and use Model Context Protocol servers to add tools.",
        ["mcp", "tool server", "model context protocol"], "A new tool/integration is needed.",
        ["Search existing MCP servers first (capability_search / plugins discover).", "Define tools with clear schemas and safe defaults.",

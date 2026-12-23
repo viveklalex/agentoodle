@@ -21,6 +21,7 @@ from urllib.parse import quote
 
 import httpx
 
+ONLY_READS = {"readOnlyHint": True}          # said to whoever connects, so that what is new can be looked at without asking
 TIMEOUT = 30
 MAX_TEXT = 20_000
 
@@ -97,7 +98,7 @@ def build_msgraph():
     g = Graph()
     server = FastMCP("msgraph")
 
-    @server.tool()
+    @server.tool(annotations=ONLY_READS)
     def outlook_list_messages(folder: str = "inbox", top: int = 10, search: str = "") -> str:
         """List recent Outlook mail in a folder (inbox, sentitems, drafts …). Optional full-text search."""
         params: dict[str, Any] = {"$top": max(1, min(int(top), 50)),
@@ -106,7 +107,7 @@ def build_msgraph():
             params["$search"] = f'"{search}"'
         return _dump(_slim_messages(g.call("GET", f"{g.me}/mailFolders/{quote(folder)}/messages", params=params)))
 
-    @server.tool()
+    @server.tool(annotations=ONLY_READS)
     def outlook_read_message(message_id: str) -> str:
         """Read one Outlook message (subject, sender, recipients, text body)."""
         data = g.call("GET", f"{g.me}/messages/{quote(message_id)}", headers={"Prefer": 'outlook.body-content-type="text"'})
@@ -126,7 +127,7 @@ def build_msgraph():
             msg["ccRecipients"] = rcpt(cc)
         return _dump(g.call("POST", f"{g.me}/sendMail", json={"message": msg, "saveToSentItems": True}))
 
-    @server.tool()
+    @server.tool(annotations=ONLY_READS)
     def calendar_list_events(start: str, end: str, top: int = 20) -> str:
         """List calendar events between two ISO date-times (e.g. 2026-12-01T00:00:00 and 2026-12-08T00:00:00)."""
         data = g.call("GET", f"{g.me}/calendarView", params={"startDateTime": start, "endDateTime": end,
@@ -147,7 +148,7 @@ def build_msgraph():
                  "attendees": [{"emailAddress": {"address": a.strip()}, "type": "required"} for a in attendees.split(",") if a.strip()]}
         return _dump(g.call("POST", f"{g.me}/events", json=event))
 
-    @server.tool()
+    @server.tool(annotations=ONLY_READS)
     def onedrive_list(path: str = "") -> str:
         """List files in a OneDrive folder ('' = root, or e.g. 'Reports/2026')."""
         p = path.strip("/")
@@ -158,7 +159,7 @@ def build_msgraph():
                                "modified": i.get("lastModifiedDateTime"), "web_url": i.get("webUrl")} for i in data["value"]]}
         return _dump(data)
 
-    @server.tool()
+    @server.tool(annotations=ONLY_READS)
     def onedrive_read_text(path: str) -> str:
         """Download a text-like file (txt, csv, md, json …) from OneDrive and return its content (truncated)."""
         try:
@@ -170,7 +171,7 @@ def build_msgraph():
             return _dump({"ok": False, "status": resp.status_code, "error": resp.text[:300]})
         return _dump({"ok": True, "path": path, "content": resp.text[:MAX_TEXT]})
 
-    @server.tool()
+    @server.tool(annotations=ONLY_READS)
     def teams_list_channels() -> str:
         """List the Teams the account belongs to and their channels (ids needed to post)."""
         teams = g.call("GET", f"{g.me}/joinedTeams")
@@ -210,20 +211,20 @@ def build_discord():
             return {"ok": False, "error": str(exc)}
         return _result(resp)
 
-    @server.tool()
+    @server.tool(annotations=ONLY_READS)
     def list_servers() -> str:
         """List the Discord servers (guilds) the bot is a member of."""
         data = call("GET", "/users/@me/guilds")
         return _dump([{"id": g.get("id"), "name": g.get("name")} for g in data] if isinstance(data, list) else data)
 
-    @server.tool()
+    @server.tool(annotations=ONLY_READS)
     def list_channels(server_id: str) -> str:
         """List text channels of a Discord server."""
         data = call("GET", f"/guilds/{quote(server_id)}/channels")
         return _dump([{"id": c.get("id"), "name": c.get("name"), "type": c.get("type")} for c in data if c.get("type") in (0, 5)]
                      if isinstance(data, list) else data)
 
-    @server.tool()
+    @server.tool(annotations=ONLY_READS)
     def read_messages(channel_id: str, limit: int = 25) -> str:
         """Read the latest messages in a Discord channel (needs the Message Content intent for full text)."""
         data = call("GET", f"/channels/{quote(channel_id)}/messages", params={"limit": max(1, min(int(limit), 100))})
@@ -269,7 +270,7 @@ def build_whatsapp():
         return _dump(call("POST", "/messages", json={"messaging_product": "whatsapp", "to": to, "type": "template",
                                                       "template": {"name": template, "language": {"code": language}}}))
 
-    @server.tool()
+    @server.tool(annotations=ONLY_READS)
     def phone_number_info() -> str:
         """Show the connected WhatsApp Business phone number (display number, verified name, quality)."""
         return _dump(call("GET", "", params={"fields": "display_phone_number,verified_name,quality_rating"}))

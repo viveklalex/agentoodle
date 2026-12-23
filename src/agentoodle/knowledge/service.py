@@ -106,7 +106,7 @@ def scan(db: Session, source: KnowledgeSource, store: DuckStore | None = None) -
     return stats
 
 
-USER_COLUMN_KEYS = ("semantic_user", "concept_user", "description", "words_user", "holds", "called", "also")      # also the dictionary, see semantics.py
+USER_COLUMN_KEYS = ("semantic_user", "concept_user", "description", "words_user", "holds", "called", "is", "also")      # also the dictionary, see semantics.py
 
 
 def merge_user_columns(old: list[dict[str, Any]] | None, new: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -5,7 +5,7 @@ domain: finance
 title: Investment research
 description: Analyse public investment information neutrally — not advice.
 capabilities: []
-preferred_tools: [web_search, web_fetch, mcp__python__run_python]
+preferred_tools: [web, mcp__python__run_python]
 fallback_tools: []
 triggers: [stock, mutual fund, invest, portfolio]
 ---
@@ -21,7 +21,7 @@ Analyse public investment information neutrally — not advice.
 - The person did not ask — don't track or analyse personal life unprompted.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `mcp__python__run_python`
+- Preferred: `web`, `mcp__python__run_python`
 
 ## Steps
 1. Facts: what it is, fees, history, risks, from filings/official data.

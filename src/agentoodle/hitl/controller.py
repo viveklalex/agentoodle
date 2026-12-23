@@ -158,10 +158,20 @@ def is_high_risk(tool_name: str, arguments: dict[str, Any] | None = None) -> boo
         if arguments is None:  # listing tools: the tool can do risky things
             return True
         return str(arguments.get("action") or "").strip().lower() in ACTION_RISK[tool_name]
+    if (said := account_tool(tool_name)) is not None:    # in the person's own account everything that changes something counts
+        return not said["reads"]
     short = tool_name.split("__")[-1].lower()
     if short.startswith(("list_", "read_", "search_", "get_")):
         return False
     return any(fnmatch.fnmatch(short, p) or fnmatch.fnmatch(tool_name.lower(), p) for p in HIGH_RISK_PATTERNS)
+
+
+def account_tool(tool_name: str) -> dict[str, bool] | None:
+    """What a signed-in app says about this tool of it; None for every other tool."""
+    from agentoodle.integrations.mcp_bridge import mcp_bridge
+
+    said = (mcp_bridge.external_tools.get(tool_name) or {}).get("hints") or {}
+    return said if said.get("account") else None
 
 
 def risk_mode(db: Session) -> str:
@@ -186,6 +196,9 @@ def effective_tool_policy(db: Session, cfg: AgentHitlConfig | None, tool_name: s
     if is_owner_destination(db, tool_name, arguments):
         return "never", "message to the owner's own linked chat"
     mode = risk_mode(db)
+    said = account_tool(tool_name)
+    if said and mode == "supervised" and (said["reaches_others"] or said["destroys"]):
+        return "always", "it sends or deletes something in your own account"
     if is_high_risk(tool_name, arguments if tool_name in ACTION_RISK else None) and mode in ("approve", "supervised"):
         action = f" ({arguments.get('action')})" if tool_name in ACTION_RISK and arguments else ""
         return ("supervised" if mode == "supervised" else "always"), f"platform risk policy: high-risk action{action}"

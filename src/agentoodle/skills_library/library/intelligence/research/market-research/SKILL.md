@@ -5,7 +5,7 @@ domain: research
 title: Market research
 description: Size markets and find opportunities with cited data.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search, document_write, mcp__python__run_python]
+preferred_tools: [web, document_write, mcp__python__run_python]
 fallback_tools: []
 triggers: [market size, opportunity, industry, tam]
 ---
@@ -21,7 +21,7 @@ Size markets and find opportunities with cited data.
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`, `document_write`, `mcp__python__run_python`
+- Preferred: `web`, `document_write`, `mcp__python__run_python`
 
 ## Steps
 1. Define the market and geography.

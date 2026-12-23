@@ -5,7 +5,7 @@ domain: cloud
 title: Infrastructure as code
 description: Terraform and configuration management: plan, review, apply.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [terraform, iac, ansible, pulumi]
 adapted_from: agentic-awesome-skills/terraform-infrastructure
@@ -22,7 +22,7 @@ Terraform and configuration management: plan, review, apply.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. terraform plan; summarise adds/changes/destroys.

@@ -431,14 +431,6 @@ class Brain:
                 db.rollback()
             findings = detectors.run_all(db, detectors.recent_events(db))
             now = time.time()
-            if now - getattr(self, "last_updates", 0.0) > 60:
-                self.last_updates = now
-                try:
-                    from agentoodle.jobs.updates import tell
-                    tell(db)
-                except Exception:  # noqa: BLE001
-                    db.rollback()
-                    logger.exception("job updates failed")
             self.seen = {k: t for k, t in self.seen.items() if now - t < 1800}
             for f in findings:
                 if f.key in self.seen:
@@ -455,14 +447,30 @@ class Brain:
                     db.rollback()
             if now - self.last_heartbeat > self.s.heartbeat_minutes * 60:
                 self.last_heartbeat = now
-                await self.heartbeat(db)
+                self._aside("heartbeat", self._heartbeat_alone)
             if now - self.last_world > self.s.world_poll_minutes * 60:
                 self.last_world = now
-                try:
-                    from agentoodle.overseer.sensors.world import poll_all
-                    await asyncio.to_thread(poll_all)
-                except Exception:  # noqa: BLE001
-                    logger.exception("world poll failed")
+                from agentoodle.overseer.sensors.world import poll_all
+
+                self._aside("world poll", lambda: asyncio.to_thread(poll_all))
+
+    async def _heartbeat_alone(self) -> None:
+        with SessionLocal() as db:
+            await self.heartbeat(db)
+
+    def _aside(self, name: str, work: Any) -> None:
+        """Rounds that take minutes run beside the watching of findings, one of a kind at a time: a new mail and every
+        finding waited behind the news of the world (2026-12-23)."""
+        running = self.__dict__.setdefault("_beside", {})
+        if (last := running.get(name)) is not None and not last.done():
+            return
+
+        async def run() -> None:
+            try:
+                await work()
+            except Exception:  # noqa: BLE001
+                logger.exception("%s failed", name)
+        running[name] = asyncio.create_task(run())
 
     async def run(self) -> None:
         set_llm_priority("low")  # background loop: never ahead of a person waiting
@@ -473,6 +481,7 @@ class Brain:
         from agentoodle.cognition.sources import run_forever as live_history
 
         self._history = asyncio.create_task(live_history())     # coding-agent history live sync, every minute
+        self._apps = asyncio.create_task(attend_forever())      # what is new in the owner's apps and jobs, and what the owner showed
         self._core = asyncio.create_task(think_forever())       # the cognitive core, never behind news, findings or a briefing
         while True:
             try:
@@ -482,6 +491,32 @@ class Brain:
                     raise
                 await _dormant()
             await asyncio.sleep(self.s.observe_seconds)
+
+
+async def attend() -> None:
+    """One round for the owner: job updates, new entries in their apps, what they showed by words and decisions. One that fails leaves the others alone."""
+    from agentoodle.agents import owner_model
+    from agentoodle.jobs.updates import tell
+    from agentoodle.overseer import hands, watch
+
+    async def updates(db: Session) -> None:
+        tell(db)
+        hands.bring_back(db)
+
+    for name, work in (("job updates", updates), ("looking at what is new in the apps", watch.look), ("learning what matters in the apps", watch.learn),
+                       ("learning from the owner", owner_model.learn)):
+        try:
+            with SessionLocal() as db:
+                await work(db)
+        except Exception:  # noqa: BLE001
+            logger.exception("%s failed", name)
+
+
+async def attend_forever() -> None:
+    while True:
+        if not killswitch.is_engaged():
+            await attend()
+        await asyncio.sleep(60)
 
 
 async def think_forever() -> None:

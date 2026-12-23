@@ -52,7 +52,7 @@ async def question(text: str, history: list[dict[str, str]], person: str, model:
     """{"question", "options"} when it is worth asking, else None."""
     if os.environ.get("CHAT_ASK_PREFERENCES", "true").lower() in {"0", "false", "no", "off"}:
         return None
-    said = {"PERSON": person[:900], "EARLIER": [f"{h.get('role')}: {str(h.get('content') or '')[:240]}" for h in history[-4:]], "MESSAGE": text[:3000]}
+    said = {"PERSON": person[:2500], "EARLIER": [f"{h.get('role')}: {str(h.get('content') or '')[:240]}" for h in history[-4:]], "MESSAGE": text[:3000]}
     # The request is judged by itself: a profile beside it only distracts. Whether they answered it before is looked up below.
     got = await _ask(_OPEN, {**{k: v for k, v in said.items() if k != "PERSON"}, "ALREADY SETTLED": "Results are written in this chat. Delivery is not open."}, _SCHEMA, model, 320)
     options = [o for o in dict.fromkeys(" ".join(str(x).split())[:80] for x in got.get("options") or []) if o and o.lower() != DECIDE.lower()]

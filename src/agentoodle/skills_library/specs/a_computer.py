@@ -282,7 +282,7 @@ SKILLS = [
      "tools": [f"{C}list_apps", f"{C}list_windows", f"{C}launch_app", f"{C}get_window_state", f"{C}hotkey", f"{C}type_text"],
      "trig": ["edge", "microsoft edge", "chrome", "firefox", "external browser", "my browser", "new tab"],
      "use": ["The person asks to open a page in Edge/Chrome/Firefox or 'my browser' (they want to see it on their screen)."],
-     "not_": ["Reading or scraping a page for the job — use web_fetch or playwright-automation (the platform's own browser).",
+     "not_": ["Reading or scraping a page for the job — use web or playwright-automation (the platform's own browser).",
               "Signing in, paying or entering personal data in the person's browser — they do that."],
      "steps": ["Pick the browser the person named (default: Microsoft Edge on Windows).",
                "launch_app(name='Microsoft Edge', urls=['https://www.google.com']) — if Edge is already running this opens the URL in a NEW TAB of the existing window; it never closes their tabs.",

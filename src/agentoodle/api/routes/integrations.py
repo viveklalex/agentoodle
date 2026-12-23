@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
-from agentoodle.integrations.platform import service
+from agentoodle.integrations.platform import apps, service
 from agentoodle.models import (
     ActivityEvent, Agent, IntegrationConnection, IntegrationCredential, IntegrationItem, MemoryEdge, MemoryNamespace,
     MemoryNode, MemoryPermission,
@@ -26,7 +27,6 @@ class TelegramConnect(BaseModel):
     name: str = ""
     mode: str = "on_demand"
     sync_interval_seconds: int = 300
-    extract_knowledge: bool = True
     actor: str = "dashboard-user"
 
 
@@ -34,10 +34,34 @@ class ConnectionUpdate(BaseModel):
     name: str | None = None
     mode: str | None = None
     sync_interval_seconds: int | None = None
-    extract_knowledge: bool | None = None
+    only_read: bool | None = None      # agents may look, and change nothing in this account
     status: str | None = None          # connected | paused
     bot_token: str | None = None       # rotate credential
     actor: str = "dashboard-user"
+
+
+class Wishes(BaseModel):
+    own: str | None = Field(default=None, max_length=2000)    # the owner's words: what to tell them, and what not
+    forget: bool = False                                      # drop what was learned from their reactions
+
+
+@router.get("/wishes")
+def wishes(db: Session = Depends(get_db)):
+    """What the watcher over the connected apps knows about what matters to the owner."""
+    from agentoodle.overseer.watch import taste
+
+    t = taste(db)
+    return {"own": t.get("own") or "", "note": t.get("note") or "", "reactions": len(t.get("examples") or [])}
+
+
+@router.put("/wishes")
+def set_wishes(payload: Wishes, db: Session = Depends(get_db)):
+    from agentoodle.overseer.watch import set_taste
+
+    set_taste(db, **({"own": payload.own.strip()} if payload.own is not None else {}),
+              **({"note": "", "examples": [], "learned_from": 0, "reactions": 0} if payload.forget else {}))
+    db.commit()
+    return wishes(db)
 
 
 class AccessChange(BaseModel):
@@ -73,7 +97,7 @@ def list_connections(db: Session = Depends(get_db)):
 @router.post("/telegram/connect")
 async def connect_telegram(payload: TelegramConnect, db: Session = Depends(get_db)):
     conn = await service.connect_telegram(db, payload.bot_token, payload.name, payload.mode, payload.sync_interval_seconds,
-                                          payload.extract_knowledge, payload.actor)
+                                          actor=payload.actor)
     _refresh_tools(db)
     return service.connection_out(db, conn)
 
@@ -94,8 +118,10 @@ async def update_connection(ref: str, payload: ConnectionUpdate, db: Session = D
         conn.mode = changes["mode"] = payload.mode
     if payload.sync_interval_seconds:
         conn.sync_interval_seconds = changes["sync_interval_seconds"] = max(30, min(payload.sync_interval_seconds, 86400))
-    if payload.extract_knowledge is not None:
-        conn.extract_knowledge = changes["extract_knowledge"] = payload.extract_knowledge
+    if payload.only_read is not None:
+        db.refresh(conn, ["config"])
+        conn.config = {**(conn.config or {}), "only_read": payload.only_read}
+        changes["only_read"] = payload.only_read
     if payload.status in {"connected", "paused"}:
         conn.status = changes["status"] = payload.status
     if payload.bot_token:
@@ -146,11 +172,14 @@ def owner_channel(ref: str, payload: OwnerChannel, db: Session = Depends(get_db)
 
 
 @router.delete("/{ref}")
-def disconnect(ref: str, purge: bool = False, actor: str = "dashboard-user", db: Session = Depends(get_db)):
+async def disconnect(ref: str, purge: bool = False, actor: str = "dashboard-user", db: Session = Depends(get_db)):
     """Disconnect: delete the credential and revoke every agent. purge=true also deletes stored items and graph memory."""
     from agentoodle.plugins.service import revoke_tools
 
     conn = service.get_connection(db, ref)
+    ended_there = None
+    if apps.is_app(conn):
+        ended_there = await apps.disconnected(db, conn)
     for cred in db.scalars(select(IntegrationCredential).where(IntegrationCredential.connection_id == conn.id)):
         db.delete(cred)
     holders = {p.agent_id for p in db.scalars(select(MemoryPermission).where(MemoryPermission.namespace == conn.namespace))}
@@ -169,7 +198,7 @@ def disconnect(ref: str, purge: bool = False, actor: str = "dashboard-user", db:
                  actor_type="user", actor_id=actor)
     db.commit()
     _refresh_tools(db)
-    return {"namespace": conn.namespace, "status": "disconnected", **purged}
+    return {"namespace": conn.namespace, "status": "disconnected", "ended_at_the_app": ended_there, **purged}
 
 
 @router.post("/{ref}/sync")
@@ -238,7 +267,7 @@ def lineage(ref: str, db: Session = Depends(get_db)):
     agents = {a.id: a.name for a in db.scalars(select(Agent))}
     flows = [{"action": r[0], "agent": agents.get(r[1]) if r[1] else None, "agent_id": str(r[1]) if r[1] else None,
               "task_id": str(r[2]) if r[2] else None, "target": r[3], "count": r[4], "last_at": r[5]} for r in rows]
-    return {"namespace": conn.namespace, "provider": conn.provider, "api_host": service.TelegramClient("0:x").host, "flows": flows}
+    return {"namespace": conn.namespace, "provider": conn.provider, "api_host": urlsplit(conn.config.get("url") or "").netloc or conn.name if apps.is_app(conn) else service.TelegramClient("0:x").host, "flows": flows}
 
 
 @router.post("/{ref}/access/grant")

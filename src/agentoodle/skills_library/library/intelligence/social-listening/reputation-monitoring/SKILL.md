@@ -5,7 +5,7 @@ domain: social
 title: Reputation monitoring
 description: Track public mentions and reviews of a brand or product.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [reputation, reviews, brand]
 ---
@@ -21,7 +21,7 @@ Track public mentions and reviews of a brand or product.
 - Private people or private groups — public information only.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Collect reviews/mentions; trend over time; flag spikes.

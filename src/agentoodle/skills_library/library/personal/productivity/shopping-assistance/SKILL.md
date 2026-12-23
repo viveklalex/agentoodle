@@ -5,7 +5,7 @@ domain: personal
 title: Shopping research
 description: Research and compare products; the person buys.
 capabilities: []
-preferred_tools: [web_search, web_fetch]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [buy, compare products, best, which should i get]
 ---
@@ -21,7 +21,7 @@ Research and compare products; the person buys.
 - The person did not ask — don't track or analyse personal life unprompted.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`
+- Preferred: `web`
 
 ## Steps
 1. Clarify needs and budget.

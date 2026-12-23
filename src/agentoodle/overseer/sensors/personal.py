@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 from agentoodle.overseer.models import SensorStatus
 from agentoodle.timeutil import now as _now
 from agentoodle.overseer.sensors.computer import sensor_config as config
+from agentoodle.whereabouts import zone
 
 logger = logging.getLogger("agentoodle.overseer.personal")
 UA = {"User-Agent": "Agentoodle-Overseer/1.0 (local assistant)"}
@@ -293,10 +294,9 @@ def screen_observation(main_db: Session, image_b64: str, title: str = "") -> dic
 # ============================================================================================ the poll
 async def poll(main_db: Session, vdb: Session) -> dict[str, Any]:
     """Read every enabled source and teach the owner's memory what is new. Returns counts per source."""
-    from agentoodle.overseer.settings import get_overseer_settings
     from agentoodle.overseer.vault.memory_engine import ingest
     from agentoodle.overseer.vault.store import state_get, state_put
-    tz = get_overseer_settings().timezone or "UTC"
+    tz = zone()
     seen: dict[str, str] = state_get(vdb, "perceived", {}) or {}
     out: dict[str, Any] = {}
 

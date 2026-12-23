@@ -15,14 +15,13 @@ from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
 
 
-def _title_from_prompt(prompt: str) -> str:
-    """"Create a Data Engineer Jobs board that ..." -> "Data Engineer Jobs"."""
-    import re
+async def _title(prompt: str) -> str:
+    """A name for a board that the generator left without one."""
+    from agentoodle.llm.judge import ask
 
-    match = re.search(r"(?:create|build|make|set up|generate)\s+(?:a|an|the|me a)?\s*(.{3,60}?)\s+(?:board|dashboard|tracker|app)\b",
-                      prompt, flags=re.I)
-    title = (match.group(1) if match else "").strip(" .,'\"")
-    return " ".join(w if w.isupper() else w[:1].upper() + w[1:] for w in title.split())[:80]
+    said = await ask("Give the board that REQUEST asks for a name: 2 to 5 words, its subject, in the words of REQUEST, without the word board or dashboard.",
+                     f"REQUEST: {prompt[:1500]}", {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}, max_tokens=60) or {}
+    return " ".join(str(said.get("name") or "").split())[:80]
 
 
 async def _existing_source(prompt: str, db: Session) -> DataSource | None:
@@ -138,7 +137,7 @@ class AppCreationService:
                 "managed": bool((sources[0].config_json or {}).get("managed_app_data")) if sources else False,
             }
             if spec["title"] in {"Data overview", "AI Board", "Live API dashboard", "New AI Application"}:
-                spec["title"] = _title_from_prompt(prompt) or spec["title"]
+                spec["title"] = await _title(prompt) or spec["title"]
                 spec["description"] = prompt[:300]
             if provisioned_source is not None and provisioned_source.name.startswith("New AI Application"):
                 provisioned_source.name = f"{spec['title']} data"[:120]

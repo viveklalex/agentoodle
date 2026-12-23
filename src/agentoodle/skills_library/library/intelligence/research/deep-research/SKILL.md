@@ -5,7 +5,7 @@ domain: research
 title: Deep research
 description: Multi-source investigation that plans, searches, reads and synthesises into a report.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search, document_write, work_memory_record]
+preferred_tools: [web, document_write, work_memory_record]
 fallback_tools: []
 triggers: [deep research, investigate, comprehensive report, in-depth]
 adapted_from: agentic-awesome-skills/deep-research (API-specific parts replaced)
@@ -22,7 +22,7 @@ Multi-source investigation that plans, searches, reads and synthesises into a re
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`, `document_write`, `work_memory_record`
+- Preferred: `web`, `document_write`, `work_memory_record`
 
 ## Steps
 1. Break the question into 3–7 sub-questions.

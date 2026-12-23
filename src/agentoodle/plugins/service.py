@@ -44,6 +44,8 @@ def installed_server_configs(db: Session) -> dict[str, dict[str, Any]]:
         env = {**(config.get("env") or {}), **decrypt_env(plugin.secret_env)}
         if env:
             config["env"] = env
+        if plugin.secret_env:
+            config["account"] = True                    # works with a key of the owner: what changes something there is asked for
         out[plugin.name] = config
     return out
 

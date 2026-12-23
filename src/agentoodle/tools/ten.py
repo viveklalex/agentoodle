@@ -1,0 +1,210 @@
+"""The ten tools an agent sees. Everything the platform can do is an action of one of them.
+
+A model that is shown a long list of small tools gets lost in it: an agent that only had to compare jobs with a resume, both in front of it,
+made 39 calls to look things up and compared nothing (2026-12-23). So the small tools are no longer shown. They still do the work, and rights,
+approvals, the supervisor, the record and the checks still look at them one by one: a call of a shown tool is turned into the call of the
+small one before anything else happens (`real`).
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+TEN: dict[str, str] = {
+    "web": "The internet: search it, read pages, go through a site, collect many things of one kind",
+    "files": "Files and folders, on the person's computer and in the workspace: list, find, read, write, move, delete. A report, letter or other document, also as PDF or "
+             "Word, is made with the action document_write. Any format: what cannot be read here is opened with code",
+    "code": "Calculate, work with tables and data, write a program and run it. What no other tool can do is done by a program you write",
+    "browser": "A real web browser: open a page, click, type, fill in forms",
+    "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start a program, click, type, the clipboard",
+    "terminal": "Run a command in the shell of the person's computer. For files, the screen and the clipboard there are tools of their own",
+    "apps": "The person's connected accounts and apps, and their boards and records",
+    "memory": "What was learned and done before: look it up, write down what later work needs",
+    "message": "Tell the person something, or remind them at a time",
+    "team": "Ask or tell another agent of this job something, start agents for a part of the work, follow or stop them, find, use or save a skill, ask for a tool you do not have",
+}
+# By where a tool comes from; one of the platform's own is listed by name. Whatever is connected later is an app, what an agent wrote itself is code.
+_SERVERS = {"computer_files": "files", "python": "code", "playwright": "browser", "cua": "screen", "terminal": "terminal"}
+_OWN = {"web": "web", "web_collect": "web", "workspace_list": "files", "workspace_read": "files", "workspace_write": "files", "document_write": "files",
+        "workspace_query": "code", "knowledge_query": "code", "knowledge_catalog": "code", "database_query": "code", "time_now": "code",
+        "work_memory_search": "memory", "work_memory_record": "memory", "world_recall": "memory", "history_search": "memory",
+        "notify": "message", "reminder": "message",
+        "job_create": "team", "job_status": "team", "agent_stop": "team", "agent_message": "team", "skill_search": "team", "skill_run": "team", "skill_save": "team", "tool_create": "team",
+        "request_tool": "team", "capability_search": "team", "capability_install": "team"}
+MANY = 12              # more actions than this: their arguments are told when one is chosen, not all beforehand
+
+
+def of(name: str) -> str:
+    """Which of the ten a small tool belongs to."""
+    if name.startswith("mcp__"):
+        return _SERVERS.get(name.split("__")[1], "apps")
+    return "code" if name.startswith("custom__") else _OWN.get(name, "apps")
+
+
+def _fn(spec: dict[str, Any]) -> dict[str, Any]:
+    return spec.get("function") or {}
+
+
+def _short(name: str) -> str:
+    return name.split("__")[-1]
+
+
+def _inner(spec: dict[str, Any]) -> list[str]:
+    """The actions a small tool has itself: listed in its arguments, or told in its description ("- copy / move: …")."""
+    action = ((_fn(spec).get("parameters") or {}).get("properties") or {}).get("action")
+    if not isinstance(action, dict):
+        return []
+    told = re.findall(r"(?:^|\s)- ([a-z_]+(?: / [a-z_]+)*):", str(_fn(spec).get("description") or ""))
+    return list(action.get("enum") or dict.fromkeys(a for group in told for a in group.split(" / ")))
+
+
+def _actions(specs: list[dict[str, Any]]) -> dict[str, tuple[str, str | None]]:
+    """action as it is shown -> (small tool, its own action). Two of the same name are told apart by where they come from."""
+    out: dict[str, tuple[str, str | None]] = {}
+    for spec in specs:
+        name = _fn(spec)["name"]
+        for own in _inner(spec) or [None]:
+            shown = own or _short(name)
+            if shown in out:
+                shown = f"{name.split('__')[1] if name.startswith(('mcp__', 'int__')) else _short(name)}_{shown}"
+            if shown not in out:
+                out[shown] = (name, own)
+    return out
+
+
+def _first(text: Any, chars: int) -> str:
+    text = " ".join(str(text or "").split())
+    end = re.search(r"(?<=[.!?])\s", text)
+    text = text[:end.start()] if end and end.start() >= 20 else text
+    return text if len(text) <= chars else text[:chars].rsplit(" ", 1)[0] + "…"
+
+
+def groups(specs: list[dict[str, Any]] | None) -> dict[str, list[dict[str, Any]]]:
+    found: dict[str, list[dict[str, Any]]] = {}
+    for spec in specs or []:
+        found.setdefault(of(_fn(spec).get("name") or ""), []).append(spec)
+    return {k: found[k] for k in TEN if k in found}
+
+
+def shown(specs: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """What the model is given for the small tools an agent holds: at most ten."""
+    return [_one(k, have) for k, have in groups(specs).items()] or None
+
+
+def _one(name: str, specs: list[dict[str, Any]]) -> dict[str, Any]:
+    if len(specs) == 1:                                    # nothing to choose: its own words and arguments
+        fn = _fn(specs[0])
+        return {"type": "function", "function": {"name": name, "description": fn.get("description") or TEN[name], "parameters": fn.get("parameters") or {"type": "object", "properties": {}}}}
+    actions = _actions(specs)
+    by_name = {_fn(s)["name"]: _fn(s) for s in specs}
+    many = len(by_name) > MANY
+    lines, said = [], set()
+    for shown_as, (tool, own) in actions.items():
+        fn = by_name[tool]
+        if own is not None:
+            if tool not in said:
+                same = [a for a, (t, _) in actions.items() if t == tool]
+                lines.append(f"- {', '.join(same)}: {' '.join(str(fn.get('description') or '').split())[:1900]}")
+                said.add(tool)
+            continue
+        shape = fn.get("parameters") or {}
+        needs = list(shape.get("required") or [])
+        lines.append(f"- {shown_as}{'(' + ', '.join(needs) + ')' if needs else ''}: {_first(fn.get('description'), 110) if many else ' '.join(str(fn.get('description') or '').split())[:700]}")
+    props: dict[str, Any] = {"action": {"type": "string", "enum": list(actions)}}
+    if many:
+        props["arguments"] = {"type": "object", "description": "what the action needs, by name; called without it, the tool answers with what the action takes"}
+    else:
+        for fn in by_name.values():
+            for k, v in ((fn.get("parameters") or {}).get("properties") or {}).items():
+                if k != "action":
+                    props.setdefault(k, v)
+    return {"type": "function", "function": {"name": name, "description": f"{TEN[name]}. Choose an action:\n" + "\n".join(lines),
+                                             "parameters": {"type": "object", "properties": props, "required": ["action"]}}}
+
+
+def real(name: Any, arguments: Any, specs: list[dict[str, Any]] | None) -> tuple[str, Any, str]:
+    """(small tool, its arguments, what is wrong with the call or "") for a call of a shown tool. A small tool called by its own name is that tool."""
+    name = str(name or "")
+    if not isinstance(arguments, dict):
+        return name, arguments, ""
+    have = groups(specs).get(name)
+    if not have:
+        if any(_fn(s).get("name") == name for s in specs or []):
+            return name, arguments, ""
+        meant = _somewhere(name.split(".")[-1], specs)       # the action was called as if it were the tool
+        if not meant:
+            could = _places(name.split(".")[-1], specs)
+            return name, arguments, f"{name} is an action of {' and of '.join(could)}: call one of them and give the action." if could else ""
+        return real(meant, _with_action(name.split(".")[-1], arguments), specs)
+    if len(have) == 1:
+        return _fn(have[0])["name"], arguments, ""
+    actions = _actions(have)
+    given = dict(arguments)
+    action = str(given.pop("action", "") or "")
+    inside = given.pop("arguments", None)
+    if isinstance(inside, str):
+        try:
+            inside = json.loads(inside)
+        except ValueError:
+            inside = None
+    given = {**given, **(inside if isinstance(inside, dict) else {})}
+    if action not in actions:
+        exact = [k for k, h in groups(specs).items() if len(h) > 1 and action in _actions(h)] if action else []
+        meant = "" if exact else _which(action, actions)     # an action that is called just that is meant, not one that only sounds like it
+        other = exact[0] if len(exact) == 1 else _somewhere(action, specs) if action and not meant else ""
+        if other:
+            return real(other, arguments, specs)             # the right action, looked for in the wrong tool
+        action = meant
+    if action:
+        tool, own = actions[action]
+    elif not arguments.get("action") and (only := _only_one_for(given, have)):
+        tool, own = only, None                             # the action was left out, and there is one tool these arguments are for
+    else:
+        said = str(arguments.get("action") or "")
+        return name, arguments, (f"{name} has no action \"{said}\" for you now. It has: {', '.join(actions)}. For anything else use another tool of yours or ask with request_tool."
+                                 if said else f"{name} needs an action, one of: {', '.join(actions)}.")
+    shape = next(_fn(s) for s in have if _fn(s)["name"] == tool).get("parameters") or {}
+    takes = shape.get("properties") or {}
+    if takes and not shape.get("additionalProperties"):
+        given = {k: v for k, v in given.items() if k in takes}
+    if own is not None:
+        given["action"] = own
+    missing = [k for k in shape.get("required") or [] if k not in given]
+    return tool, given, f"{name}, action {action or tool}, needs {', '.join(missing)}. It takes: {json.dumps(takes, ensure_ascii=False)[:2500]}" if missing else ""
+
+
+def _which(said: str, actions: dict[str, tuple[str, str | None]]) -> str:
+    """The action that is meant by a name that is not quite its own, or "" when none or several could be."""
+    if not said:
+        return ""
+    if said in actions:
+        return said
+    for fits in (lambda t: said in (t, _short(t)), lambda t: _short(t).endswith("_" + said) or _short(t).startswith(said + "_")):
+        found = [a for a, (t, own) in actions.items() if own is None and fits(t)]
+        if found:
+            return found[0] if len(found) == 1 else ""
+    return ""
+
+
+def _somewhere(said: str, specs: list[dict[str, Any]] | None) -> str:
+    """The one tool of those an agent holds that has this action, or ""."""
+    found = _places(said, specs)
+    return found[0] if len(found) == 1 else ""
+
+
+def _places(said: str, specs: list[dict[str, Any]] | None) -> list[str]:
+    each = {k: _actions(have) for k, have in groups(specs).items() if len(have) > 1}
+    return [k for k, actions in each.items() if said in actions] or [k for k, actions in each.items() if _which(said, actions)]
+
+
+def _with_action(said: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The call as it should have been made. An argument that is itself called "action" stays with the tool it is for."""
+    return {**arguments, "action": said} if "action" not in arguments else {"action": said, "arguments": arguments}
+
+
+def _only_one_for(given: dict[str, Any], have: list[dict[str, Any]]) -> str:
+    """The one small tool that takes all these arguments and has all it needs, or ""."""
+    fits = [s for s in have if given and set(given) <= set((_fn(s).get("parameters") or {}).get("properties") or {})
+            and set((_fn(s).get("parameters") or {}).get("required") or []) <= set(given)]
+    return _fn(fits[0])["name"] if len(fits) == 1 else ""

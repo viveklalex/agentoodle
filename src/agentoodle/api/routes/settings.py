@@ -63,9 +63,5 @@ async def set_decision_model(payload: DecisionModelUpdate, db: Session = Depends
 
 @router.post("/decision-model/test")
 async def test_decision(payload: DecisionTest, db: Session = Depends(get_db)):
-    from agentoodle.api.routes.chat import _TASK_WORDS, _is_automation_request, _is_board_request
-
-    hints = {"board": _is_board_request(payload.prompt), "schedule": _is_automation_request(payload.prompt),
-             "task_words": bool(_TASK_WORDS.search(payload.prompt))}
-    decision = await decide_intent(payload.prompt, [], "test", hints, db=db)
+    decision = await decide_intent(payload.prompt, [], "test", {}, db=db)
     return decision.as_dict()

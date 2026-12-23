@@ -122,7 +122,7 @@ class AppGenerator:
         try:
             value = json.loads(raw)
         except json.JSONDecodeError as exc:
-            raise AppGenerationError(f"Ollama did not return a valid JSON AI Board specification: {exc}") from exc
+            raise AppGenerationError(f"The model did not return a valid JSON AI Board specification: {exc}") from exc
         if not isinstance(value, dict):
             raise AppGenerationError("AI Board specification must be a JSON object.")
         return value

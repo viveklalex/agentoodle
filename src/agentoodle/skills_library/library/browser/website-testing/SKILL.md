@@ -6,7 +6,7 @@ title: Website testing (UI and regression)
 description: Test web apps: key flows, responsive views, broken links and errors, with evidence.
 capabilities: []
 preferred_tools: [mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_resize, mcp__playwright__browser_take_screenshot, mcp__playwright__browser_console_messages]
-fallback_tools: [web_fetch]
+fallback_tools: [web]
 triggers: [test website, ui test, regression, e2e, responsive]
 adapted_from: agentic-awesome-skills/webapp-testing (reconnaissance-then-action kept)
 ---
@@ -23,7 +23,7 @@ Test web apps: key flows, responsive views, broken links and errors, with eviden
 
 ## Tools and dependencies
 - Preferred: `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_click`, `mcp__playwright__browser_resize`, `mcp__playwright__browser_take_screenshot`, `mcp__playwright__browser_console_messages`
-- Fallback: `web_fetch`
+- Fallback: `web`
 
 ## Steps
 1. List the flows to test with expected results.

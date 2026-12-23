@@ -95,3 +95,20 @@ def test_a_job_notice_is_not_something_the_assistant_said():
 
     assert "Job started" not in _said("Job started. Follow it in Executions", {"kind": "workflow", "task": {"id": "1"}})
     assert _said("Paris.", {"kind": "answer"}) == "Paris." and _said("hi", None) == "hi"
+
+
+@pytest.mark.parametrize("made, only", [
+    ([("job assistant", "worker"), ("resume", "document")], True), ([("job assistant", "worker"), ("dashboard", "page")], False),
+    ([("expense tracker", "document")], False), ([], False)])
+def test_an_assistant_is_no_board(monkeypatch, made, only):
+    import asyncio
+    import json
+
+    from agentoodle.llm import decider
+
+    class Client:
+        async def chat(self, *a, **k):
+            return {"content": json.dumps({"made": [{"thing": t, "it_is": k} for t, k in made]})}
+
+    monkeypatch.setattr(decider, "OllamaClient", Client)
+    assert asyncio.run(decider._only_workers("x", "m")) is only

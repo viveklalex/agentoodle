@@ -17,6 +17,7 @@ from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
 from agentoodle.timeutil import now
 from agentoodle.workflow.engine import plan_summary, topological_levels
+from agentoodle.whereabouts import zone
 
 
 class PlanSubmissionService:
@@ -41,7 +42,7 @@ class PlanSubmissionService:
             if definition is not None:
                 from agentoodle.planning.prompt_planner import definition_to_plan
 
-                return definition_to_plan(definition, timezone_name or prompt_planner.settings.default_timezone, run_now)
+                return definition_to_plan(definition, timezone_name or zone(), run_now)
             return await prompt_planner.plan(prompt, timezone_name=timezone_name, run_now=run_now, resource_context=resource_context)
 
         # The ethics review and the planner do not depend on each other, so they run at the same time (one model
@@ -77,7 +78,7 @@ class PlanSubmissionService:
         db.flush()
         if again is None:
             activity_manager.record_prompt(db, prompt, task.id)
-        add_execution_event(db, "plan.created", "Workflow definition imported" if definition is not None else "Ollama created a workflow plan", task_id=task.id,
+        add_execution_event(db, "plan.created", "Workflow definition imported" if definition is not None else "The model made a workflow plan", task_id=task.id,
                             details={"summary": plan.get("summary"), **summary, "planner_model": plan.get("planner_model")})
 
         spec = plan.get("schedule") or {}
@@ -116,12 +117,12 @@ class PlanSubmissionService:
 
         if plan.get("schedule"):
             schedule_spec = plan["schedule"]
-            next_run = natural_language_scheduler.next_run(schedule_spec["cron_expression"], schedule_spec.get("timezone", "Asia/Kolkata"),
+            next_run = natural_language_scheduler.next_run(schedule_spec["cron_expression"], schedule_spec.get("timezone") or zone(),
                                                            schedule_spec.get("run_at"))
             schedule = AgentSchedule(
                 name=str(plan.get("summary") or "Agentoodle scheduled workflow")[:140],
                 cron_expression=schedule_spec["cron_expression"],
-                timezone=schedule_spec.get("timezone", "Asia/Kolkata"),
+                timezone=schedule_spec.get("timezone") or zone(),
                 prompt=prompt,
                 agent_ids=task.agent_ids,
                 execution_mode="dag",

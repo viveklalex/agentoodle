@@ -9,7 +9,7 @@ import socket
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, select
 
 from agentoodle.config import get_settings
 from agentoodle.db import SessionLocal, init_db
@@ -90,7 +90,9 @@ class TaskWorker:
             stmt = (
                 select(Task)
                 .where(Task.status == "queued", Task.available_at <= now)
-                .order_by(Task.created_at.asc())
+                # What a person asked for goes first; the platform's own work waits behind it, for an hour at most.
+                .order_by(and_(func.coalesce(Task.trigger_json["type"].as_string(), "") == "overseer", Task.created_at > now - timedelta(hours=1)).asc(),
+                          Task.created_at.asc())
                 .limit(1)
                 .with_for_update(skip_locked=True)
             )
@@ -138,8 +140,7 @@ class TaskWorker:
             for conn in integrations.due_for_sync(db):
                 result = await integrations.sync(db, conn, actor_type="worker", actor=self.worker_id)
                 logger.info("Integration %s sync: %s", conn.namespace, result)
-            for conn in db.scalars(_select(IntegrationConnection).where(IntegrationConnection.extract_knowledge.is_(True),
-                                                                       IntegrationConnection.status != "disconnected")):
+            for conn in db.scalars(_select(IntegrationConnection).where(IntegrationConnection.status.not_in(("paused", "disconnected")))):
                 pending = db.scalar(_select(IntegrationItem.id).where(IntegrationItem.connection_id == conn.id,
                                                                      IntegrationItem.extracted_at.is_(None)).limit(1))
                 if pending:
@@ -159,6 +160,14 @@ class TaskWorker:
                 logger.info("Plugin changes applied: %s", changed)
         except Exception:
             logger.exception("Plugin sync failed")
+        try:
+            from agentoodle.db import SessionLocal
+            from agentoodle.integrations.platform import apps
+
+            with SessionLocal() as db:
+                apps.adopt(db)
+        except Exception:
+            logger.exception("Connected apps could not be taken up")
         try:
             from agentoodle.tools.gateway import tool_gateway as _gw
             _gw.refresh_custom_tools()

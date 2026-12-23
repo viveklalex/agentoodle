@@ -5,7 +5,7 @@ domain: cloud
 title: Firewalls
 description: Review and (with approval) change firewall rules.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [firewall, port, allow, block]
 ---
@@ -21,7 +21,7 @@ Review and (with approval) change firewall rules.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. List/describe current state first (read-only commands).

@@ -5,7 +5,7 @@ domain: social
 title: Sentiment analysis
 description: Measure positive/negative sentiment in public text with evidence.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [sentiment, opinion, positive or negative]
 ---
@@ -21,7 +21,7 @@ Measure positive/negative sentiment in public text with evidence.
 - Private people or private groups — public information only.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Collect a sample (state size).

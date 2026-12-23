@@ -5,7 +5,7 @@ domain: business
 title: Sales intelligence
 description: Research public information about prospects (companies) for sales.
 capabilities: []
-preferred_tools: [web_search, web_fetch]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [prospect, sales lead, sales pipeline, account research]
 ---
@@ -21,7 +21,7 @@ Research public information about prospects (companies) for sales.
 - A quick answer is enough — don't build structure nobody asked for.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`
+- Preferred: `web`
 
 ## Steps
 1. Company facts, news, needs from public sources.

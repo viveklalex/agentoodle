@@ -27,6 +27,7 @@ from agentoodle.models import (
 from agentoodle.security import require_api_key
 from agentoodle.tools.gateway import tool_gateway
 from agentoodle.observability import system_metrics, tracing_status
+from agentoodle.whereabouts import zone as owner_zone
 
 router = APIRouter(prefix="/api/v1/ops", tags=["operations"], dependencies=[Depends(require_api_key)])
 
@@ -64,7 +65,7 @@ def _job_numbers(db: Session, now: datetime, tz: str = "") -> dict:
     """What the Overview says about jobs, counted over every job of the last seven days (in the reader's time zone). All of it comes from this one set,
     so the parts add up: the days, the outcomes and the success rate speak of the same jobs."""
     try:
-        zone = ZoneInfo(tz or get_settings().default_timezone)
+        zone = ZoneInfo(tz or owner_zone())
     except (KeyError, ValueError, OSError):
         zone = timezone.utc
     aware = lambda t: t if t is None or t.tzinfo else t.replace(tzinfo=timezone.utc)  # noqa: E731

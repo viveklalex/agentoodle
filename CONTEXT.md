@@ -1,6 +1,6 @@
 # CONTEXT.md — Agentoodle: where things stand (read this first in a new session)
 
-Last updated: 2026-12-22 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
+Last updated: 2026-12-23 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
 
 > **Newest status is §14 at the bottom (2026-12-22). Update this file with every change.** Older: §11 (2026-12-15): what changed, what was found, and the agreed to-do list in order.**
 > §§5–10 are history from 2026-12-09/10 and may be out of date.
@@ -449,7 +449,7 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
 ### 14.1 Models
 - **Model registry** (page Models; platform_settings["model_registry"]): any provider and model, adapters `openai` and
   `ollama`, one choice per role (main, plan, coding, decision, critic, vision, embedding). The key is given by the NAME of an env
-  variable, never by value. Main model for every text role: `nvidia/nemotron-3.5-lightning-30b-a3b` (44 calls/minute, shared
+  variable, never by value. Main model for every role, pictures too: `nvidia/nemotron-3.5-super-vl-120b-a12b` since 23 December (44 calls/minute, shared
   budget). Embeddings: small local llama.cpp server on 127.0.0.1:18082. Prompts, files read and memories used by a
   job therefore go to NVIDIA.
 - Vision on NVIDIA answered 503 on their side: vision is optional, a failing vision model never fails a job.
@@ -777,14 +777,220 @@ Looked at as an attacker would, and measured on the real record of this computer
   screen is looked at anew. The step that was running is told to the model ("look first whether it took effect"), never repeated by code. The browser opens its page again and says that fields filled
   in but not sent are empty.
 
-### 14.12 Open
+### 14.12 Decided by the model, not by word lists; collecting from the web; agents that pass work on (2026-12-23)
+Asked for by the owner: a daily job assistant, built once by one prompt and once by hand as a workflow, and "no hard-coding in the entire platform".
+- **One way to ask (`llm/judge.py`).** `ask` (facts about a text as JSON), `which` (sort many texts into kinds described in words, many in one call, answers kept). None = no answer; then the caller does the
+  careful thing and never guesses by words. What the small model is good at: single true/false facts, copied words, picking numbers from a list. Bad at: one label out of seven, bare yes/no. So: let it
+  state facts, let code choose the route from them and check copied words against the text.
+- **Word lists that are gone:** routing of a chat message (the emergency word rules: without a model the chat now says so with HTTP 503 and starts nothing), automation and board requests, "remember this", time and product
+  questions (`llm/facts.py`), what an Overseer message wants and its plans with dates (`overseer/chat.py` `_FACTS`, `overseer/plans.py` `read`), "it says it did it" (`critic._claims_done`), refusals in answers, saved
+  workflows, capabilities by keyword, news words, splitting data questions, which table a question needs and which names it holds (`knowledge/planner.py` `read`), dashboards from a request, what a
+  column is (`semantics.py` "is"; the lexicon in `ontology.py` is gone), skills by trigger words, and in the vault: how long a fact stays true, names worth following, places, causes (`vault/labels.py`, judged once and
+  kept encrypted, only for facts the owner lets the Overseer analyse).
+- **Lists kept on purpose:** safety and privacy rules (secrets, risky tools, protected files): they must not depend on a model's mood. Technical facts (file types, date formats, abbreviations in column names, service addresses).
+  Starting settings that can be changed in the interface (the default news feeds).
+- **`web_collect` (`web/collect.py`)**: many single things of one kind from the open web (jobs, offers, events, papers). No site is named anywhere. Search (`service.newer_pages`, paced: 3 s between searches, 180 s rest
+  after a refusal) -> the model says which results to open first (`_promising`) -> a list: the model picks the links to single things; `rel=next` or the pager link the model picks is followed while a list delivers
+  (4 pages at most); without a next page it is scrolled in the connected browser (`research.browser_html`, 4 lists) -> each single page is read for schema.org data, date and place -> code decides on the
+  date, the model on fit ("is", "place", then the verdict). Lists that delivered are remembered per kind (`web/good_lists.py`) and forgotten after 4 empty visits. Pages that need a click come
+  back as `for_the_browser`; the agent holds browser_navigate, snapshot and click for them, never typing or forms. robots.txt is respected; a refusal ends the visit. Live: 13 fresh fitting
+  jobs in India in 118 s from 220 pages.
+- **Agents pass work on (`planning/wiring.py`, `orchestration/handoff.py`)**: who needs whose result, "for each ..." (one run of an agent per item, at most as many as the plan allows), files one agent makes reach the next one.
+  `document_write` (`tools/documents.py`) writes a PDF or Word file from text. The planner's `also_now` starts a first run next to a schedule.
+- **Nothing found gets lost (`handoff.give`)**: what a step's tools found and its answer does not mention goes to the next step too, marked "ALSO FOUND". Seen live: a collector found 7 fresh jobs and wrote down 2.
+  Once another step has chosen among the entries, what it left out stays out.
+- **Each to its own step (`tool_requests.later_step`)**: an agent that asks for a tool to do the work of a step after it is told so, and no person is asked. In doubt the person decides, as before.
+  An agent that asked for a tool and did not get it cannot build or install one of its own to the same end (`engine.py` `not_given`; seen live).
+- **A document is read before it is saved and before the owner is asked (`orchestration/draft.py`)**. Seen live: two resumes with "Match Score: 78/100" in them, a skill taken from the job ad, and one without telephone and mail.
+  Code finds the text a document is made of (the one at least 60% of its lines come from) and which words of the other lines are new; only those few lines go to the model (two looks, then the kind of the
+  line), and missing ways to reach somebody are checked word for word. Sent back twice at most (`draft.sent_back`), then the owner is told in the permission question what is still wrong.
+  A document drawn from many sources is not measured this way. What did not work with the small model: "point at the wrong lines" (it always finds some), "which text is the source".
+  Known gaps: a cover letter's "I apply for ..." may be doubted, and a well reworded extra claim ("regulatory compliance") is missed about every second time.
+- **Wider searches (`collect._searches`)**: 5 searches in other words are added to the agent's own, 7 at most.
+- **Free use means free use (owner's decision of 2026-12-23: "only suspicious things are blocked by the overseer, then report to me").** The mode "Free use, supervised" was on, but `fsguard.py` never looked at it: in one week
+  it asked 23 times about writing a file and 17 times about the desktop. Now, in that mode:
+  - creating and changing files is done and recorded (`FsDecision`, Access > Folders > recent); before a file on the computer is written over or added to, the computer tool copies it to `~/.agentoodle-undo/<day>/`
+    (no copy possible -> the owner is asked). Reading the web needs no question either, also when an agent asks for such a tool in the middle of a job (`READS_WEB`).
+  - the desktop, scripts in the sandbox, and writing where a file starts something or holds settings (`free_to_write`: system folders, dot folders, startable files, network shares) are judged by the supervisor
+    (`hitl/supervisor.judged`, a no is asked twice). Fine -> done. Suspicious -> blocked, reported as a notification (`supervisor.blocked`), and the job goes on without it. Nobody could judge -> the owner is asked.
+  - still asked, because the signed constitution keeps it for the owner (class C): sending, publishing, deleting, installing, commands on this computer; also moving files, and more rights for an agent. To change
+    that, the owner edits and signs the constitution. After reading untrusted pages, anything aimed at somebody the owner did not name is still asked.
+- **Apps connect with one click (2026-12-23).** Integrations > Connect opens the app's OWN sign-in page; the person allows access there and the app is connected.
+  - `integrations/signin.py` knows no app: the app's MCP address says where its sign-in is (RFC 9728 / 8414), most let Agentoodle register itself (RFC 7591), always PKCE and a one-time state, callback
+    `/api/v1/signin/callback` on localhost only. Google and GitHub do not allow that: the owner makes a key there once (Google: "personal mode", desktop client, own account only), after that every app of
+    that maker is one click. Tokens are encrypted in `integration_credentials`, the makers' keys in the platform setting `signin_keys`. Renewal holds a row lock, because API and worker share one sign-in.
+  - The owner's keys can be deleted (2026-12-23): "Delete saved key" on the app's card, and the list "Saved sign-in keys" on top of Apps (`GET /signin/keys`, `DELETE /signin/key?issuer=`, audited, the secret
+    is never shown). Connect then asks for a new key. An account that is already connected keeps the key it was connected with. A key works only for the Google account that made it
+    (`client_user_mismatch`), so Google always shows its account choice and the card offers "Use another key".
+- **Tests never reach the developer's own Ollama (2026-12-23).** The start-up search for an Ollama used the default addresses and pulled a model of gigabytes; `tests/conftest.py` pins the addresses and turns pulling off.
+  - `integrations/platform/apps.py`: each account gets a namespace (`google_gmail_001`), which is also the name of its tool server and of its memory. What is new is copied every 15 minutes, one page, with a
+    tool the app itself calls read-only, never the past; failures double the pause up to 6 hours. The model picks the tool and the fields once (it sees field names, never contents). Extraction into the
+    knowledge graph always runs (owner, 2026-12-23: "it should be default behaviour, no ticks"); it sends sender, title and preview to the configured model, which the page says. "Pause" stops everything for an app.
+    Before that the model sorts each entry (`_WORTH_KEEPING`): adverts, digests and deceptions never become knowledge (a fake "your account is locked" had). Both ends of a fact must stand in the entry; the sender is
+    linked by code. A due date is only told when it stands in the entry ("by Friday" had become a Saturday's date).
+  - **Every connected app, not only those with a sign-in** (`apps.adopt`, called on install and by the worker): an app connected with the owner's key (Slack, Microsoft 365, Discord, own MCP servers) gets the same
+    connection, sync, memory, knowledge graph and watcher. Before, only its tools were there for agents. `is_app` = `url` or `plugin` in the connection's config; "account" in its server config makes changing tools ask first.
+    How an app is read (`apps.learn`, way 3) knows no app: per tool the model names what ONE entry is, then what kind of thing that is (`_ENTRY`, `_THINGS`; facts of several tools at once were mixed up: a calendar was
+    read by its list of calendars). Ids are never thought up: they come from another list (`_source`, servers -> channels -> messages, 10 places a look, then the next 10) and code tries which field the app accepts.
+    Times are kept as a distance from today (`$day`). Up to 4 lists of one app are read (`more`: mail, calendar, files). An empty app is looked at again after 6 h, an unreadable one after 7 days. An appointment that
+    was moved counts as new. Checked with the real model on the real tool lists of nine Google apps and our Discord and Microsoft 365 adapters with made-up answers: calendar, chat, tasks, drive, Discord and 365 are read;
+    Docs, Sheets, Slides and Contacts have no list of what is new (their changes show in Drive). Tools that do not declare themselves read-only are never called by the sync.
+    Such apps show their stored entries on their card, like Gmail. The remaining "Ollama" words in the job log and in error messages now say "the model".
+  - **Reading is no missing part** (`proof.not_only_read`): the checker sent an agent back because its answer "leaves out: Reads the user's resume PDF"; the resume was read five times over nine minutes. A part that asks
+    only for reading something is done when a successful call opened it AND the model says it is finished once read. Asked alone, six wordings of the question were each wrong for some parts.
+  - **What an earlier job found is not what this one found** (`work_graph.jobs_of`, `where_from`, `proof.from_earlier`). The job assistant collected ten real jobs, and its shortlister then took two jobs and resumes of an
+    earlier run from the common memory and reported them as today's, with paths of files that do not exist; the checker passed it. Now earlier runs of the same request are not handed to a run as memory, every hit of
+    `work_memory_search` says "this job" or from which earlier one it is (its own first), and links or files that only an earlier job had are sent back, in answers and before a document is saved, unless the request
+    asks for the past (`wants_earlier`, the model's word). A named file that no call of the job made or read is asked about once.
+  - **A saved step keeps its entries** (`handoff.kept`). A step's tool results are saved cut to 1,500 characters each, so a job that went on after a restart handed the next agent a list without links or texts. The entries
+    (at most 200, 4,000 characters of text each) are now saved beside them.
+  - The first choice of the reading tool was wrong for Gmail: it copied the DRAFTS, so no new mail would ever have been noticed. Now three single facts per tool decide (its content, unfinished things, things around
+    it), code picks; `READS` is the version of that choice, and a connection with an older one chooses anew, replaces its copies, and what is older than the connection is not reported as news.
+  - "Read only" per app (`config.only_read`): the gateway refuses every tool that changes something there, for every agent. The owner's Gmail is set to it.
+  - The Overseer gets CONNECTED APPS (`apps.overview`) first in its records, and the records now stand right before the question: an old wrong "I have no access" in the chat was repeated 4 of 4 times, now 0 of 4.
+  - Rights: the Main Orchestrator may read; other agents get access with a job. What an app's own tool list (`hints` in `mcp_bridge`) marks as reaching others or destroying always asks the owner; what it only
+    changes goes to the supervisor; everything read there counts as untrusted (`taint.py`). Disconnect also ends the access at the app.
+  - Slack, Microsoft 365, Discord and WhatsApp still need their keys by hand.
+- **What is new in ANY connected app is judged, told, remembered and learned from (owner's request of 2026-12-23).** `overseer/watch.py`, once a minute, over the entries the gentle copy stored; it knows no app.
+  - First look (`judge.which`, many at once): for the owner / wanted / sent to everyone / notice. Second look only at the first two: single facts plus what the vault holds about it; code decides (`matters`).
+    Told on Telegram and in the notifications, one by one up to 5, the rest in one message. What was there before connecting is never news. Without a model an app waits, after 3 rounds the entry is shown unjudged.
+  - Remembered through the memory engine as an observation (it updates existing facts, holds back sensitive ones). What looks like a deception is told with a warning and never remembered.
+  - Learning: the owner's own words (Integrations > app > "What matters to you", for all apps) come first; "Useful / Not important" under each Telegram message is kept as an example, and after 3 new ones the
+    watcher rewrites its own note. The new note is only taken when it explains the examples at least as well as the old one. The owner sees it there and can delete it. Settings `app_watch_taste`, `app_watch_place`.
+  - It sends sender, title and preview to the configured model. There is no switch to find first; "Pause" on the app stops it.
+  - It has its own loop (`brain.attend_forever`), like the heartbeat and the world poll (`Brain._aside`): in one line they held it, and every safety finding, back for 4 minutes.
+- **News of the world reaches the owner only when it matters (2026-12-23).** `quality.worth_telling`: names what happened, then single facts, twice; the same event is told once. Before, a beauty routine, courses
+  and one outage four times were researched and reported.
+- **Documents and reports (2026-12-23), found with the job assistant, nothing in it is about jobs:** each document has its own two chances to be put right (one counter for all let a resume through without its telephone
+  number); lines that are mostly new are always looked at a second time (notes like "Tailored for ..."); a report about the work is not measured against one text. The critic knows what the other agents of the job
+  did (`_done_by_others`), so the leader is not sent back for files another agent saved; a review that broke off is asked for once more, shorter.
+- **Links of earlier jobs are known (2026-12-23).** `taint.py` keeps the hashes of addresses pages showed (`shown_addresses`, 30 days); before, a job link from yesterday was refused as smuggled data, even in a local
+  file. Texts saved here may also hold whole addresses from the person's own files. Opening such an address, or one an agent put together, is refused as before.
+- **Collecting from the web (2026-12-23):** the wish is copied from what the person wrote (`own_words`), not from what an agent made of it ("India or remote" had become "India remote", nothing fitted); pages the model
+  calls useless are opened last instead of never; a list with recent things that did not fit is not forgotten. In free use a tool asked for in the middle of a job is granted without a question unless it changes an account.
+- **Learning how the owner wants things, from every message, used by every agent (owner's request of 2026-12-23).** Before this only self-descriptions in one message were kept (`learn_profile`: one fact in all);
+  corrections and wishes were lost. `agents/owner_model.py`, called by the Overseer every minute, reads what the owner wrote in chat, to the Overseer and on Telegram, and the reasons of what they turned down.
+  - Exact words are copied (code checks them); `judge.which` sorts them into once / taste / always / complaint / told, single facts sort out guesses, permissions and private matters; a new note is compared
+    pair by pair with the closest known ones: same (counted), changed (replaces the old one) or new. Only seen and not told: used after the second time.
+  - `owner_text(db)` = profile + these notes; it goes to every agent (`fundamentals`), the chat, the questions before long work, the news judge and the app watcher. NOT to the supervisor, the engine's safety
+    judgement or skills: a learned wish is never a permission (a test keeps it that way).
+  - Profile page: "Learned from working with you", each note with the words behind it and "Not right", which strikes it out for good. Starts on the day it is installed: older chats are mostly test prompts.
+- **A person's jobs go first**: the worker takes the Overseer's own jobs after them (for one hour at most), and their model calls have the lowest rank.
+- **After a restart of the computer** the desktop helper starts the small embedding server too (`desktop_host.start_embedding_server`); without it memory and tool search silently compared words.
+
+### 14.13 Ten tools, one model, skills agents write themselves (2026-12-23, evening)
+- **An agent sees at most ten tools** (`tools/ten.py`): web, files, code, browser, screen, terminal, apps, memory, message, team. The small tools are still there and do the work, as actions of
+  these ten. `ten.shown` groups them right before the model is asked, `ten.real` turns the call back into the small tool before anything else looks at it, so rights, approvals, the supervisor, the
+  outside-content rule, the record and the checks are unchanged. More than 12 actions in one tool: their arguments are told when one is chosen. What is connected later becomes an app by itself.
+  - Reason: an agent that only had to compare jobs with a resume made 39 look-ups and no list. Who is given no tool is now shown none (`permission_manager.in_sight`); looking back
+    (`work_memory_search`, `world_recall`, ...) is requested by the plan for the agents that need it.
+  - An action called as if it were a tool, or looked for in the wrong tool, is found when only one can be meant; otherwise the agent is told, nothing is guessed.
+  - Measured with the real model, first call right or not: 30B model 62 of 76 before, 64 of 76 with an early version, which was WORSE on the tasks it was not tuned for (25 against 30 of 32) and was
+    not shipped. After clearer descriptions, on the 120B model: 53 of 58 with the old list, 56 of 58 with the ten, half the prompt (5,976 against 11,456 tokens). One run: at least as good, not proven better.
+- **Duplicates are gone** (`tools/replaced.py`): web_search, web_fetch, web_crawl, wikipedia_search (now actions of `web`), a second file server for the same workspace, a second file list.
+  Old names in plans, schedules, skills and grants are translated; nobody gets the person's own folders that way. A tool its maker calls DEPRECATED is not offered.
+- **Not offered to agents:** what a server has for its own upkeep (`not_offered` in its configuration; for the screen program its pointer's looks, recording, settings, updates, sessions).
+- **Any file:** a packed document (slides, sheets, books, open documents) is read without knowing its format; for an unknown format the answer says how to go on (view, a program, the terminal).
+  The computer's own file helper has this after its next start.
+- **Skills agents write themselves** (`plugins/written.py`, action `skill_save`): a way of working, never a password. From a job that read outside content it is refused when it names an address the
+  owner did not, or when the model does not see a way of working in it, or cannot be asked. Before, skills of the owner were only handed out when they listed matching tools; now all are chosen by meaning.
+- **Found by a test before it went live:** the check for false claims skipped agents that are shown no tools, which now exist. It always runs, whoever answers.
+
+### 14.14 Questions are answered from the app itself; replies are noticed; the place is found out (2026-12-23, night)
+Reported by the owner: "did we get any mail from Clarkson Research?" was answered "No" while the mail was there. Three causes, each fixed where all apps share it:
+- **Both chats answered from the copy** of the newest entries and stated its gaps as facts. `integrations/platform/ask.py`: the model says whether a message asks for
+  something in a connected app (four facts, no word list), gets only the *reading* tools of that app, looks (up to 8 calls) and then answers. An answer without a look is
+  sent back once. Where it looked is added by code. An app that fails is reported as failed, never as empty. Messages that want something *done* take their usual way.
+  Used by the Overseer (page and Telegram) and the main chat. What the platform copied itself (Telegram) is read as the owner; the permissions of agents did not change.
+- **Replies in older conversations were never copied**, so never noticed or told: Gmail lists conversations by their first message. `apps._since`: the model says how this
+  app is asked for "changed since a day"; it is kept only if the plain list proves that it hides nothing. It is stored as a distance from today in `config.reads.since`; pages are followed.
+  On the real mailbox it found exactly the one conversation that was missing. What was there before the app was connected is copied but is no news.
+- **"Yesterday" was counted in UTC** where no time zone was given.
+**The place is found out, not set** (`whereabouts.py`): the browser tells its time zone when a page is opened (`POST /api/v1/profile/place`), the country follows from the zone
+(table in `tzdata`; nobody outside is asked, no position is taken). Order: what the owner said in the profile, the device, `DEFAULT_TIMEZONE`, this computer. All fixed "Asia/Kolkata"
+defaults are gone. The town is not known: agents are told so and must not guess it. Existing schedules keep their own zone.
+
+### 14.15 The checker sees what an agent was handed (2026-12-23, night)
+The job assistant's rerun failed by a fault of the same evening: since the checker reviews every agent, the shortlister's right answer (5 jobs compared with the resume) was sent back
+four times for "no tool calls". Its last version was only "let me check the file", that was handed on, and the resume agent went looking in the old application folders. The run was cancelled.
+- `critic.review(handed=, has_tools=)`: what earlier steps brought is evidence; an agent without tools is judged by its answer and told to write it again, not to use tools.
+- `proof.outside_the_answer`: "keep only the relevant ones" is done in the answer; only what happens outside of it needs a tool call. The model decides, no word list.
+- `critic.best_of`: when no version was confirmed, the last one that holds a result is kept, not simply the last. A step that brought only announcements fails (`no_result`) instead of
+  "succeeding", so that the next step does not make something up.
+- A tool is taken away after three failures *in a row*, no longer after three in all (many actions share one name since the ten tools). Reading a folder lists it.
+- Live with the real hand-offs of that run, 4 of 4 each: good shortlist passes, announcement is sent back, "I also saved and e-mailed it" is caught.
+
+### 14.16 Told in words that fit, and an Overseer that gets work done (2026-12-23, night)
+The confirmation of an interview was never told to the owner, for three reasons: Gmail's list hid the reply inside an older conversation (14.14), the reply was
+older than the connection of Gmail and so counted as "no news", and a message was only ever a dry list of fields.
+- `overseer/watch.py`: entries from up to 14 days before an app was connected are looked through once for every app. The model judges `ahead` (still lies ahead of
+  now, or still waits for the owner); only those are told. Without an answer from the model it is tried again a few times. Kept in `app_watch_place[..].open`.
+- `_say` opens the entry in the app itself (reading tools only, `ask.look`), and writes the message: congratulates on good news, is calm about bad news, says when it
+  is and what is worth preparing. Code takes out links and pictures and refuses a text with a number that stands nowhere in the entry; then the plain facts are told.
+  Something that looks like a trick always gets the plain words and the warning.
+- Good news may come with emojis; an emoji on a line of its own is sent as its own message, which Telegram plays as an animation (`watch.mood`). None with bad news or a trick.
+- An old entry is judged once more after it was read whole (`_LIES_AHEAD`): live, an expired sign-in code and two page invitations were dropped, the interview and a test with
+  a deadline were told. `telegram_channel.step` saves how far it is after every message, so a broken line repeats nothing.
+- "many" now means "for everybody alike"; a mail about the owner's own application written from a template no longer counts as mass mail.
+- `overseer/hands.py`: an order to the Overseer (page or Telegram) goes word for word to the main assistant, which has every tool, skill, plugin, app and agent, with the same
+  rules and approvals as an order typed on the Chat page. The outcome, also of a job that takes hours, comes back into the same conversation (`hands.bring_back`, every minute). Live: a file ordered in the Overseer chat was written within two minutes. The Overseer's own process still holds no tool that changes
+  anything, and a "yes" in its chat still approves nothing. Its records now also name plugins, apps, repeating jobs, skills that fit and finished work from the memory.
+- `mcp_bridge.resume_server` learns of apps installed since the process started (the Overseer opens apps only when it needs one).
+
+### 14.17 Nothing found gets lost, links stay, one document per purpose (2026-12-23, night)
+The job assistant ran through in 13 minutes, but: 33 fitting jobs had been collected and the checker wrote down three; three resumes "for" three firms were one text; no link of
+the master resume was left. All of it is fixed where every job passes, nothing knows about jobs or resumes.
+- `proof.passed_over` (part of every review that passes): code works out which entries (own tool results, or handed over: `handoff.laid_out`) an answer does not name; the
+  model says whether the task wants a list of such things, whether the answer gives a reason, and which of them belong. Then the answer goes back with their names and links.
+  Live 18 of 18 right (six cases, three times each), among them a question and a text for which the entries are only sources.
+- `patterns.map_items`: the model points at line numbers and code copies the lines; its own count and its list must agree. Before, it wrote the items itself and returned one instead of three, or
+  the resume as an item. Live 6 of 6, also with 25 items.
+- `files/pdf.py` is the one reader of PDFs (computer files, uploads, knowledge): the address behind a word stands behind it, `(Verify) <https://...>`. `documents.with_links` makes
+  plain addresses in a document clickable; names like Node.js stay words.
+- A link that a step leaves out when it retells a file goes on with its result (`handoff.linked`, `_links_behind`), and `draft.lost_links` sends a document back when it has the words
+  of a linked line but not the address. Code only, for every document; no prompt has to ask for it. What is left out on purpose needs no link.
+- Every agent of a job gets the person's own words as background, not as its task (`engine._whole_request`), then the results of the steps it depends on, then its own part. Browser and
+  desktop agents used to see only the first 1,500 characters. An agent that works alone gets the request as its task.
+- `draft.twin`: a document with the text of one saved before is sent back when the names say that it is meant for something else; copies and other formats are fine.
+- `web_collect` says that its items were opened and dated just now, and how many more fit than were returned.
+- The desktop helper renews its own file server after an update at their next call (`Upstream._renew`), but only once it runs with this version: from the next logon on.
+- Two word lists that decided things are gone: the capability catalog is read whole by the decision model (`capabilities/decide.py`), and whether a fact is about the owner's own safety or about
+  software is said by the model (`memory_engine._is_sensitive`). Word lists that remain only protect: passwords and keys are blacked out, health and similar words hold a memory back,
+  and `overseer/policy.py` classes a tool by its name so that sending, paying and deleting stay under the rules when no model answers.
+
+### 14.18 Agents that talk to each other, and hundreds of results at one agent (2026-12-23, night)
+How others do it was read first: Claude Code agent teams (a mailbox per agent, delivery by itself, a finished one can still be written to), AutoGen (direct messages and topics),
+Anthropic's research system (briefs with goal, form and limits; originals instead of retelling; agents "distracting each other with excessive updates"), the MAST study of why such systems fail.
+- **Mail** (`communication/mail.py`, table `agent_messages`, tool `agent_message`, one of the actions of `team`): a running agent finds new messages before its next step; a finished one answers
+  at once from what it handed in and what its tools brought it, without being started again. Before an agent finishes it gets the answers to its own questions, waiting at most a minute. Only
+  within one job; 12 messages per step; never the same twice; no broadcast on purpose. A message is information, gives no rights and is recorded (`agent.message.*`). Desktop and browser
+  loops do not read mail while they run; they are asked afterwards. Test: 300 agents, 900 messages, 13 s, nobody got another's mail (model calls faked).
+- **Fan-in of hundreds** (`orchestration/fan_in.py`): when the results do not fit in front of one agent they are shortened in groups, side by side, with the next step in view; code keeps
+  every one. Before, what came after the first hundred or so was cut off without a word. Live: 60 results to a third of their length, 59 with price and link.
+- **Originals**: short files that a step read go along whole (`handoff.files_read`), so the next one works from the file and not from a retelling.
+- **What nobody writes down** (`wiring.expected`): asked as the complaints a person would have about the finished work, sorted into "granted", "said", "extra"; the granted ones stand in the
+  agent's task and are looked at in the review (`proof.falls_short`, only plain breaches with a named case). Asked for "expectations" the model only repeated the request.
+- **Found things are added by code** (`proof.all_found`): the checker collected 25 jobs and typed out ten, with "link in original collection data"; what its own tools found, fits and is missing
+  is now put behind its answer word for word. What earlier steps handed over still goes back to the agent (`passed_over`), because leaving out is its decision.
+- **The reviewer** saw a cut list and called four of six right findings invented, and blamed a shortlist for the documents a later agent makes. Now it is shown what the answer names out of
+  what was handed over, it knows what the others do (`rest`), a fault that is somebody else's work is dropped (`critic._whose`), and links that stand nowhere are found by code
+  (`proof.strange_links`). Live: a good shortlist passes, an empty one and one with an invented entry are sent back.
+- **One run per item**: the reviewer never saw which item a run had (`_own_part` ended at the first blank line), so every run was sent back for not bringing all the others. And
+  `draft.twin` now compares with everything the job saved, also by the other runs, and takes 90 % the same words in the same order for one document: two resumes differed in one sentence.
+- Seen live with the first part of this: both resumes one page, 7 of 7 links kept, no number that is not in the master resume; still nearly one text (hence the line above).
+- **The computer ran out of room** that evening (C: 0.07 GB free, 0.4 GB of memory): long test runs now stop when less than 600 MB are free.
+- Live since 2026-12-23 22:37 IST: 972 tests passed.
+- Agents that work with tools now also see memory (search, record) and skills (search, run); one without tools can ask a colleague or ask for a tool.
+- Patterns there are: sequence, parallel, fan-out, fan-in, one run per item, router, critic and improve, leader with sub-jobs, person in between, and now peers that ask each other.
+
+### 14.19 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is
   temporarily unavailable").
 - PC sensors and the independent hotkey kill switch are off: `python -m agentoodle.overseer.host_agent` is not running.
 - No person entities outside the encrypted vault; cog_goals and compiled skills are still empty.
 - A specialist's queue of about 77 is real: at most 8 start a day.
-- Telegram cannot be reached from this network (ConnectError). osquery is not installed, so the sensor for it stays red.
+- Telegram drops out of reach at times (ConnectError). osquery is not installed, so the sensor for it stays red.
 - The preference question and the meaning question are judged by a small model: they miss about 1 in 10 to 1 in 5.
 - Measure next: how many discoveries are marked Useful, and whether the explorer finishes a whole round (question, specialist, answer, interest learned) unattended.
 - Not checked with a real window: going on after a restart in the desktop and browser loops (tested with stand-ins for the driver).

@@ -121,3 +121,16 @@ def test_a_failed_connection_reports_its_reason(monkeypatch):
 def test_a_desktop_action_that_hangs_is_noticed_soon():
     from agentoodle.integrations.mcp_bridge import call_timeout
     assert call_timeout("click", "cua") <= 60 < call_timeout("click", "other")
+
+
+def test_the_embedding_server_comes_back_with_the_helper(monkeypatch):
+    from agentoodle import desktop_host
+
+    started = []
+    monkeypatch.setattr(desktop_host, "SYSTEM", "Windows")
+    monkeypatch.setattr(desktop_host.subprocess, "Popen", lambda args, **kw: started.append(args))
+    monkeypatch.setattr(desktop_host, "_env_value", lambda name: "")
+    assert not desktop_host.start_embedding_server() and not started              # nothing set up: nothing started
+    monkeypatch.setattr(desktop_host, "_env_value", lambda name: "x.gguf")
+    monkeypatch.setattr(desktop_host.Path, "is_file", lambda self: True)
+    assert desktop_host.start_embedding_server() and started[0][-1].endswith("embed-server.ps1")

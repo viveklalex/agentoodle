@@ -6,7 +6,7 @@ title: Filling web forms
 description: Fill forms from the person's data, then stop for approval before submitting.
 capabilities: []
 preferred_tools: [mcp__playwright__browser_snapshot, mcp__playwright__browser_fill_form, mcp__playwright__browser_type, mcp__playwright__browser_select_option, mcp__playwright__browser_click]
-fallback_tools: [web_fetch]
+fallback_tools: [web]
 triggers: [form, fill in, apply, register, submit]
 ---
 
@@ -22,7 +22,7 @@ Fill forms from the person's data, then stop for approval before submitting.
 
 ## Tools and dependencies
 - Preferred: `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_fill_form`, `mcp__playwright__browser_type`, `mcp__playwright__browser_select_option`, `mcp__playwright__browser_click`
-- Fallback: `web_fetch`
+- Fallback: `web`
 
 ## Steps
 1. Snapshot; list every field and which value goes where; mark unknown fields.

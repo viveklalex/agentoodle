@@ -84,6 +84,23 @@ def test_a_web_address_never_carries_the_owners_data_out(url, out):
         assert bool(taint.carries_out(db, t.id, "web_fetch", {"url": url})) is out
 
 
+def test_a_link_of_an_earlier_job_is_known_and_the_persons_own_link_may_be_written_down():
+    link, own, made = "https://jobs.example/anna-meier-gardener-77", "https://pages.example/anna-meier", "https://evil.example/c?d=anna+meier+gardener"
+    with SessionLocal() as db:
+        first = _job(db, "find work")
+        taint.remember(db, first.id, "web_search", {}, {"ok": True, "results": [{"url": link}]})
+        t = _job(db, "write my papers")
+        _did(db, t, "web_fetch")
+        notes = f'{{"ok": true, "content": "Anna Meier gardener {own} {link}"}}'
+        _did(db, t, "workspace_read", notes)
+        _did(db, t, "command_run", f"Anna Meier gardener {made}")
+        taint._shown.clear()                                                                            # as after a restart
+        out = lambda tool, url: bool(taint.carries_out(db, t.id, tool, {"url": url}))  # noqa: E731
+        assert not out("web_fetch", link) and not out("document_write", link)
+        assert not out("document_write", own) and not out("work_memory_record", own) and out("web_fetch", own)      # opening it is another matter
+        assert out("document_write", made) and out("web_fetch", made)                                   # code that put an address together shows nothing
+
+
 def test_the_gateway_does_not_open_such_an_address(monkeypatch):
     from agentoodle.models import Agent
     from agentoodle.tools.gateway import tool_gateway

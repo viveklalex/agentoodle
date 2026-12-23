@@ -5,7 +5,7 @@ domain: files
 title: Creating documents and reports
 description: Produce well-structured DOCX/PDF/Markdown documents saved to the output folder.
 capabilities: []
-preferred_tools: [document_write, mcp__python__run_python, mcp__filesystem__write_file]
+preferred_tools: [document_write, mcp__python__run_python, workspace_write]
 fallback_tools: []
 triggers: [write report, create document, docx, pdf report, memo, letter]
 ---
@@ -21,7 +21,7 @@ Produce well-structured DOCX/PDF/Markdown documents saved to the output folder.
 - A short answer in chat is enough.
 
 ## Tools and dependencies
-- Preferred: `document_write`, `mcp__python__run_python`, `mcp__filesystem__write_file`
+- Preferred: `document_write`, `mcp__python__run_python`, `workspace_write`
 
 ## Steps
 1. Outline: title, sections, the facts each section needs (from tools, not invented).

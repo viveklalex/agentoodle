@@ -21,6 +21,7 @@ let activeAiBoardTimer = null;
 let aiCatalogBusy = false;
 let lastAiCatalogRefresh = 0;
 
+const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;      // where this device is
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (apiKeyInput.value) headers['X-API-Key'] = apiKeyInput.value;
@@ -198,7 +199,7 @@ function renderAgentDetail(data) {
     $('detailContent').innerHTML = `
       <div class="progress-wrap"><div class="progress-label"><span>Execution progress</span><b>${agent.progress == null ? 'working' : `${agent.progress}%`}</b></div><div class="progress-track"><i style="width:${Math.max(0, Math.min(100, Number(agent.progress || 0)))}%"></i></div></div>
       <div class="detail-kv">
-        <div><span>MODEL</span><strong>${escapeHtml(agent.model || 'Ollama')}</strong></div>
+        <div><span>MODEL</span><strong>${escapeHtml(agent.model || 'default model')}</strong></div>
         <div><span>LATENCY</span><strong>${latency}</strong></div>
         <div><span>INPUT TOKENS</span><strong>${compactNumber(usage.prompt_tokens)}</strong></div>
         <div><span>OUTPUT TOKENS</span><strong>${compactNumber(usage.completion_tokens)}</strong></div>
@@ -258,7 +259,7 @@ function renderHealth(data) {
   const mcpConfigured = mcp.length;
   const rows = [
     { label: 'PostgreSQL', value: 'ONLINE', cls: 'good', pct: 100 },
-    { label: 'Ollama · ' + (health.ollama_model || 'local model'), value: ollamaOk ? 'CONNECTED' : (ollamaStatus?.connected ? 'MODEL MISSING' : 'OFFLINE'), cls: ollamaOk ? 'good' : 'warn', pct: ollamaOk ? 100 : 22 },
+    { label: 'Model · ' + (ollamaStatus?.configured_model || health.ollama_model || 'none'), value: ollamaOk ? 'CONNECTED' : (ollamaStatus?.connected ? 'MODEL MISSING' : 'OFFLINE'), cls: ollamaOk ? 'good' : 'warn', pct: ollamaOk ? 100 : 22 },
     { label: 'MCP connectivity', value: mcpConfigured ? `${mcpOnline}/${mcpConfigured} ONLINE` : 'NOT CONFIGURED', cls: mcpConfigured && mcpOnline === mcpConfigured ? 'good' : 'warn', pct: mcpConfigured ? (mcpOnline / mcpConfigured) * 100 : 0 },
     { label: 'Tool availability', value: `${data.metrics?.total_tools ?? 0} TOOLS`, cls: 'good', pct: data.metrics?.total_tools ? 100 : 0 },
   ];
@@ -488,7 +489,7 @@ $('defImport').addEventListener('click', async () => {
   setMessage('defMsg', `Creating ${(definition.agents || []).length} agents…`);
   try {
     const data = await api('/api/v1/plans/import', { method: 'POST', headers: { 'X-Agentoodle-Client': 'ui' },
-      body: JSON.stringify({ definition, timezone: $('planTimezone').value || 'Asia/Kolkata', retain_memory: $('retainMemory').checked }) });
+      body: JSON.stringify({ definition, timezone: $('planTimezone').value || HERE, retain_memory: $('retainMemory').checked }) });
     const pending = (data.approval_requests || []).filter(item => item.status === 'pending').length;
     $('taskDialog').close();
     await refresh(true);
@@ -502,7 +503,7 @@ document.getElementById('taskForm').addEventListener('submit', async event => {
   const button = event.submitter;
   const message = $('taskMessage');
   button.disabled = true;
-  message.textContent = 'Planning with Ollama and creating agent hierarchy…';
+  message.textContent = 'Planning and creating agent hierarchy…';
   try {
     const runNowValue = $('runNow').value;
     const data = await api('/api/v1/plans', {
@@ -510,7 +511,7 @@ document.getElementById('taskForm').addEventListener('submit', async event => {
       headers: { 'X-Agentoodle-Client': 'ui' },
       body: JSON.stringify({
         prompt: $('prompt').value,
-        timezone: $('planTimezone').value || 'Asia/Kolkata',
+        timezone: $('planTimezone').value || HERE,
         run_now: runNowValue === '' ? null : runNowValue === 'true',
         retain_memory: $('retainMemory').checked,
       }),
@@ -764,7 +765,7 @@ async function generateAiBoard() {
   const sourceIds = Array.from(document.querySelectorAll('.source-pick:checked')).map(input => input.value);
   if (!prompt) { setMessage('appGenerateMessage', 'Describe the dashboard you want.', 'error'); return; }
   const button = $('generateBoardBtn'); button.disabled = true;
-  setMessage('appGenerateMessage', sourceIds.length ? 'Ollama is designing the dashboard and validating its data queries…' : 'Ollama is designing a workspace schema and dashboard…');
+  setMessage('appGenerateMessage', sourceIds.length ? 'Designing the dashboard and validating its data queries…' : 'Designing a workspace schema and dashboard…');
   try {
     const app = await api('/api/v1/apps/generate', { method: 'POST', body: JSON.stringify({ prompt, source_ids: sourceIds }) });
     $('appPrompt').value = '';
@@ -982,7 +983,7 @@ async function sendChatRequest() {
       await refreshAiBoardCatalog(true);
     }
     const result = await api('/api/v1/chat', { method: 'POST', body: JSON.stringify({
-      prompt, source_ids: sourceIds, timezone: 'Asia/Kolkata', retain_memory: true, create_workspace_if_needed: true, app_id: $('chatTargetApp').value || null
+      prompt, source_ids: sourceIds, timezone: HERE, retain_memory: true, create_workspace_if_needed: true, app_id: $('chatTargetApp').value || null
     }) });
     renderChatResult(result);
     $('chatPrompt').value = '';
@@ -1024,6 +1025,11 @@ setInterval(() => refreshAiBoardCatalog(false), 8000);
 refresh(true);
 setInterval(() => refresh(false), 2000);
 setInterval(() => pollOllama(true), 15000);
+
+if (HERE) {
+  $('planTimezone').value ||= HERE;
+  api('/api/v1/profile/place', { method: 'POST', body: JSON.stringify({ timezone: HERE }) }).catch(console.warn);
+}
 
 // Render the page named in the URL once every module-level variable is initialised.
 showRoute();

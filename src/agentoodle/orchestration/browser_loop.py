@@ -27,7 +27,7 @@ ACTIONS = {
             "answer (facts, numbers, names) with the page addresses they came from\"}",
     "give_up": "Stop because it cannot be done (or needs the person, e.g. a login): {\"reason\": \"...\"}",
 }
-NEEDS = {"search": "web_search", "navigate": "browser_navigate", "click": "browser_click", "type": "browser_type", "key": "browser_press_key",
+NEEDS = {"search": "web", "navigate": "browser_navigate", "click": "browser_click", "type": "browser_type", "key": "browser_press_key",
          "select": "browser_select_option", "back": "browser_navigate_back", "read_screen": "browser_snapshot"}
 PAGE_CHARS = 3500
 READ_CHARS = 9000
@@ -39,8 +39,10 @@ def wants(agent) -> bool:
     question was driven through a search engine's page and its robot check.)"""
     requested = ({str(t) for t in ((getattr(agent, "metadata_json", None) or {}).get("requested_tools") or [])}
                  | {str(t) for t in (getattr(agent, "allowed_tools", None) or [])})
+    if "web_collect" in requested:            # it collects many pages at once; the browser is its second way in, not its only one
+        return False
     browser = {t[len(PW):] for t in requested if t.startswith(PW)}
-    if browser <= {"browser_navigate", "browser_snapshot", "browser_navigate_back"} and requested & {"web", "web_search", "web_fetch"}:
+    if browser <= {"browser_navigate", "browser_snapshot", "browser_navigate_back"} and "web" in requested:
         return False
     return bool(browser)
 
@@ -70,7 +72,7 @@ class BrowserLoop(DesktopLoop):
     PREFIX = PW
     ACTION_SET = ACTIONS
     TOOL_NEEDS = NEEDS
-    PLATFORM_TOOLS = frozenset({"web_search"})
+    PLATFORM_TOOLS = frozenset({"web"})
     KIND = "browser"
     INTRO = "You operate a web browser for the person"
     GUIDANCE = (
@@ -157,7 +159,7 @@ class BrowserLoop(DesktopLoop):
                         "check, sign-in or consent page. Leave it alone; use search, or a different site.")
             return f"CONFIRMED: the page is now {self.url} (\"{self.title}\")."
         if action == "search":
-            r = await self.call("web_search", {"query": str(a.get("query") or "")[:300]})
+            r = await self.call("web", {"action": "search", "query": str(a.get("query") or "")[:300]})
             found = [x for x in (r.get("results") or []) if isinstance(x, dict)] if isinstance(r, dict) else []
             if not found:
                 return "The search found nothing: " + _short(r)

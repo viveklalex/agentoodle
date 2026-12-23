@@ -12,6 +12,7 @@ from agentoodle.api.routes import access as access_routes
 from agentoodle.api.routes import jobs as jobs_routes
 from agentoodle.api.routes import agents, approvals, activity, memory, ops, plans, schedules, system, tasks, tools, apps, data_sources, chat, lineage, lineage_dashboard, events, plugins, executions, settings as settings_routes, integrations as integrations_routes, workflows as workflows_routes, web_search as web_search_routes, hitl as hitl_routes, knowledge as knowledge_routes, deliveries as deliveries_routes, desktop as desktop_routes, capabilities as capabilities_routes, profile as profile_routes, notifications as notifications_routes
 from agentoodle.api.routes import overseer as overseer_routes
+from agentoodle.api.routes import signin as signin_routes
 from agentoodle.api.routes import cognition as cognition_routes
 from agentoodle.api.routes import model_registry as model_registry_routes
 from agentoodle.config import get_settings
@@ -37,6 +38,11 @@ async def lifespan(_: FastAPI):
         seed_default_agents(db)
         repair_board_ids(db)
         seed_skills(db)
+        try:
+            from agentoodle.tools.replaced import move_grants
+            move_grants(db)
+        except Exception:  # noqa: BLE001 — never block startup on this
+            db.rollback()
         try:
             from agentoodle.jobs.self_improve import ensure as ensure_self_improve
             ensure_self_improve(db)
@@ -92,6 +98,7 @@ app.add_middleware(OwnPageOnly)
 static_dir = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 app.include_router(system.router)
+app.include_router(signin_routes.router)
 app.include_router(agents.router)
 app.include_router(tasks.router)
 app.include_router(plans.router)

@@ -5,7 +5,7 @@ domain: research
 title: News monitoring
 description: Track current events on public topics and summarise what changed.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search, work_memory_record]
+preferred_tools: [web, work_memory_record]
 fallback_tools: []
 triggers: [news, latest, today, headlines, what happened]
 ---
@@ -21,7 +21,7 @@ Track current events on public topics and summarise what changed.
 - The answer is already in memory or the person's files — check there first.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`, `work_memory_record`
+- Preferred: `web`, `work_memory_record`
 
 ## Steps
 1. Search with date terms; prefer reputable outlets.

@@ -34,21 +34,10 @@ On macOS/Linux, replace `cmd` + `/c` with `npx` and remove `/c` from `args`.
 
 Playwright MCP can be run headless. If the browser binary is missing, follow the Playwright MCP installation notes for the compatible browser runtime. The provider runs with the same OS user identity as the Agentoodle process.
 
-### Filesystem MCP
+### Files
 
-The server is explicitly rooted to Agentoodle's `workspace` directory:
-
-```json
-{
-  "filesystem": {
-    "transport": "stdio",
-    "command": "cmd",
-    "args": ["/c", "npx", "-y", "@modelcontextprotocol/server-filesystem", "./workspace"]
-  }
-}
-```
-
-Do not replace `./workspace` with a drive root or user profile unless you deliberately want that broader access and understand the risk. Prefer a dedicated output folder. Filesystem MCP has the effective permissions of the user running Agentoodle.
+No file server is needed: the platform's own `files` tool works in the workspace and on the computer. A file server that only opens Agentoodle's own `workspace` is a
+second way to do the same and is left out when the platform starts. One for other folders can be added as before; it has the permissions of the user running Agentoodle.
 
 ### TryCua CUA Driver MCP
 
@@ -118,11 +107,13 @@ python -m agentoodle.scheduler
 
 ## 4. MCP server configuration in `.env`
 
-`MCP_SERVERS_JSON` must be one JSON object encoded as a single environment variable. The provided `.env.windows.example` includes all three integrations. Example (Windows):
+`MCP_SERVERS_JSON` must be one JSON object encoded as a single environment variable. The provided `.env.windows.example` includes both. Example (Windows):
 
 ```env
-MCP_SERVERS_JSON='{"playwright":{"transport":"stdio","command":"cmd","args":["/c","npx","-y","@playwright/mcp@latest","--headless","--isolated"]},"filesystem":{"transport":"stdio","command":"cmd","args":["/c","npx","-y","@modelcontextprotocol/server-filesystem","./workspace"]},"cua":{"transport":"stdio","command":"cua-driver","args":["mcp"]}}'
+MCP_SERVERS_JSON='{"playwright":{"transport":"stdio","command":"cmd","args":["/c","npx","-y","@playwright/mcp@latest","--headless","--isolated"]},"cua":{"transport":"stdio","command":"cua-driver","args":["mcp"]}}'
 ```
+
+A server can name tools that agents should not be shown: `"not_offered": ["tool_name"]`.
 
 Restart API and Worker after changing server configuration. The dashboard's Tools/MCP view shows discovered tools and provider status. The API also exposes `POST /api/v1/tools/refresh` to re-discover servers within the current process. On native Windows mode, restart both API and Worker after changing server definitions so both processes reload their sessions.
 

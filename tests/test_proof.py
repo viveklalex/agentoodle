@@ -176,6 +176,29 @@ def test_a_report_that_only_looks_like_the_one_to_send_was_not_sent():
     assert asyncio.run(proof.not_carried_out(Reader([], steps=[forbidden, {**SEND, "kind": "tell"}]), None, GOAL, [])) == []
 
 
+def test_what_another_agent_of_the_job_did_is_done():
+    review = lambda **k: asyncio.run(critic.review(Reader([SERVICES, PORTS], steps=[SEND], leaves="deliver", closest="C1"), GOAL, REPORT, [{"name": "job_status", "result": {"ok": True}}], **k))  # noqa: E731
+    assert not any("No tool call" in p for p in review(others=[{"name": "notify", "arguments": {"to": "owner"}, "result": {"ok": True}}])["problems"])
+
+
+def test_who_answers_for_the_job_knows_what_the_others_did():
+    from agentoodle.db import SessionLocal
+    from agentoodle.models import Agent, ExecutionEvent, Task
+    from agentoodle.orchestration.engine import _done_by_others
+
+    with SessionLocal() as db:
+        top, me, maker = Task(prompt="x", agent_ids=[], status="running"), Agent(name="Leader", role="r"), Agent(name="Maker", role="r")
+        db.add_all([top, me, maker])
+        db.flush()
+        sub = Task(prompt="y", agent_ids=[], status="running", trigger_json={"parent_task_id": str(top.id)})
+        db.add(sub)
+        db.flush()
+        for task, who, tool, kind in ((sub, maker, "document_write", "tool.completed"), (top, maker, "web_fetch", "tool.completed"), (top, maker, "notify", "tool.failed"), (top, me, "job_status", "tool.completed")):
+            db.add(ExecutionEvent(task_id=task.id, agent_id=who.id, event_type=kind, message=tool, level="info", details={"tool": tool, "arguments": {"title": "a"}}))
+        db.commit()
+        assert [c["name"] for c in _done_by_others(db, top, me)] == ["document_write"]
+
+
 def test_one_call_named_for_two_steps_counts_for_the_one_it_did():
     save = {"step": "save the file", "wanted": "do_it", "kind": "change"}
     reader = Reader([], steps=[SEND, save], leaves="change", which=["S2"])
@@ -360,3 +383,18 @@ def test_a_file_saved_twice_with_one_text_keeps_its_place(monkeypatch, tmp_path)
     monkeypatch.setattr(fsguard, "_workspace_target", lambda _raw: str(file))
     out = fsguard.nothing_to_ask("workspace_write", {"path": "outputs/r.md", "content": "hello"})
     assert out["unchanged"] and out["path_on_computer"] == "C:/Users/a/Agentoodle/r.md"
+
+
+def test_reading_a_file_is_done_by_reading_it_and_stands_in_no_answer():
+    from agentoodle.llm import judge
+
+    class Says:
+        async def chat(self, messages, **k):
+            return {"content": json.dumps({n: "when_read" if "Reads" in messages[-1]["content"] else "when_told" for n in k["response_format"]["properties"]})}
+    judge._known.clear()
+    call = [{"name": "files", "arguments": {"action": "read", "path": "C:\\\\x\\\\master_resume_v2.pdf"}, "result": {"ok": True}}]
+    part = "Reads the user's master resume PDF"
+    assert asyncio.run(proof.not_only_read(Says(), [part, "the two addresses"], call)) == ["the two addresses"]
+    assert asyncio.run(proof.not_only_read(Says(), [part], [])) == [part]                                         # nobody opened it
+    assert asyncio.run(proof.not_only_read(Says(), [part], [{**call[0], "result": {"ok": False}}])) == [part]
+    assert asyncio.run(proof.not_only_read(Says(), ["Summary of the master resume"], call)) == ["Summary of the master resume"]

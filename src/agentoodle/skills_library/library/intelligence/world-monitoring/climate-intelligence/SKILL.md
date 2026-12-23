@@ -5,7 +5,7 @@ domain: world
 title: Climate
 description: Track climate science and policy developments.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [climate, emissions, global warming]
 ---
@@ -21,7 +21,7 @@ Track climate science and policy developments.
 - Personal location tracking — never.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. IPCC/official/peer-reviewed sources; dates.

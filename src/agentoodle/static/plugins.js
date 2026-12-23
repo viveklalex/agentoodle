@@ -194,12 +194,12 @@
         <div class="pl-actions">
           <button class="small-button" data-pl-access="${esc(p.name)}" ${p.tools.length ? '' : 'disabled'}>Manage agent access</button>
           ${p.status === 'stopped' ? `<button class="small-button success" data-pl-resume="${esc(p.name)}">Resume</button>` : `<button class="small-button" data-pl-stop="${esc(p.name)}">Stop</button>`}
-          ${p.removable ? `<button class="small-button danger" data-pl-remove="${esc(p.name)}">Uninstall</button>` : '<span class="muted small">Edit .env to remove</span>'}
+          ${p.removable ? `<button class="small-button danger" data-pl-remove="${esc(p.name)}">Uninstall</button>` : (p.source === 'signin' ? '<a class="small-button" href="#/integrations">Manage under Integrations</a>' : '<span class="muted small">Edit .env to remove</span>')}
         </div>
       </article>`).join('')}</div>`;
   }
 
-  const CAT_ORDER = ['Email & calendar', 'Messaging', 'Files & docs', 'Productivity', 'Databases & APIs', 'Data lakes & warehouses', 'File stores & cloud'];
+  const CAT_ORDER = ['Email & calendar', 'Messaging', 'Files & docs', 'Productivity', 'Databases & APIs', 'Data lakes & warehouses', 'File stores & cloud', 'Developer'];
   // App logos: drawn here (brand colour + a simple glyph), so the page needs nothing from the internet.
   const G = {
     mail: '<rect x="3.5" y="6" width="17" height="12" rx="2"/><path d="m4 7 8 6 8-6"/>',
@@ -261,6 +261,7 @@
     const badge = `<span class="pl-impl ${implClass(c.implementation)}">${esc(c.implementation || '')}</span>`;
     const status = c.placeholder ? chip('planned') : c.installed ? chip('installed') : missing.length ? chip('missing') : chip('ready');
     let action;
+    if (c.one_click && !c.installed) return signinCard(c, badge, secrets);
     if (c.placeholder) action = '<span class="muted small">Placeholder — not available yet</span>';
     else if (c.managed_in) action = `<a class="button small" href="${esc(c.managed_in)}">${esc(c.managed_label || 'Connect on Integrations page')}</a>`;
     else if (c.installed) action = '<span class="muted">Installed — manage it under Installed</span>';
@@ -277,6 +278,92 @@
         : `<div class="pl-actions">${action}<span class="form-message" data-pl-msg="${esc(c.id)}"></span></div>`}
     </article>`;
   }
+  // The keys the owner made at a maker. Deleting one makes Connect ask for a new one.
+  const keyOf = c => (state.keys || []).find(k => k.page && k.page === c.key_page);
+  const keyButton = k => k ? `<button class="small-button danger" type="button" data-key-delete="${esc(k.issuer)}">Delete saved key</button>` : '';
+  const keyList = () => (state.keys || []).length ? `<section class="card"><strong>Saved sign-in keys</strong>
+      <p class="muted small">Delete a key to sign in with a new one. Accounts that are already connected stay connected.</p>
+      ${state.keys.map(k => `<div class="pl-actions"><span>${esc(k.maker)} · <code>${esc(k.key)}</code> · ${k.accounts} connected ${k.accounts === 1 ? 'account' : 'accounts'}</span>${keyButton(k)}</div>`).join('')}</section>` : '';
+  // One click: the app's own sign-in page opens, the person allows access there, and the app is connected.
+  function signinCard(c, badge, secrets) {
+    return `<article class="card pl-card" data-catalog="${esc(c.id)}" style="--brand:${brand(c)}">
+      <div class="pl-card-head"><div class="pl-title">${appLogo(c)}<div><strong>${esc(c.title)}</strong><small>${esc(c.publisher || '')}</small></div></div>${chip('ready')}</div>
+      <div>${badge}</div><p class="pl-desc">${esc(c.description)}</p>
+      <div class="pl-actions"><button class="button primary small" type="button" data-signin="${esc(c.id)}">Connect</button>${keyButton(keyOf(c))}<span class="form-message" data-signin-msg="${esc(c.id)}" role="status"></span></div>
+      ${secrets ? `<details class="pl-log"><summary>Use a token instead</summary><div class="pl-secrets">${secrets}</div><div class="pl-actions"><button class="small-button" data-pl-install="${esc(c.id)}">Connect with token</button><span class="form-message" data-pl-msg="${esc(c.id)}"></span></div></details>` : ''}
+    </article>`;
+  }
+  async function signIn(ask, say) {
+    const page = window.open('', '_blank', 'popup,width=560,height=760');        // opened by the click itself, or the browser blocks it
+    if (page) page.document.title = 'Opening the sign-in page…';
+    say('Opening the sign-in page…');
+    let begun;
+    try { begun = await api('/api/v1/signin/start', { method: 'POST', body: JSON.stringify(ask) }); } catch (error) { page?.close(); say(error.message, 'error'); return; }
+    if (begun.needs_key) { page?.close(); say(''); askForKey(begun.needs_key, { ...ask, new_key: false }, say); return; }
+    if (page) { page.opener = null; page.location.href = begun.open; say('Sign in and allow access in the window that opened.', '', '', begun.own_key); }
+    else say('Your browser blocked the window.', '', begun.open, begun.own_key);       // a link the person clicks is never blocked
+    for (let i = 0, shut = 0; i < 450; i++) {
+      await new Promise(r => setTimeout(r, 2000));
+      const how = await api(`/api/v1/signin/ended?state=${encodeURIComponent(begun.state)}`).catch(() => ({ status: 'waiting' }));
+      if (how.status === 'connected') { say(`${how.name} is connected.`, 'good'); await refresh(); await window.AgentoodleIntegrations?.refresh(); return; }
+      if (how.status === 'failed') { say(how.why, 'error'); return; }
+      if (how.status === 'unknown') { say('This sign-in is no longer open. Click Connect again.', 'error'); return; }
+      if (page?.closed && ++shut === 5) say('The window was closed. If you did not finish, click Connect again.', '', '', begun.own_key);
+    }
+  }
+  function askForKey(need, ask, say) {
+    const box = document.createElement('dialog');
+    box.className = 'modal';
+    const steps = need.steps || [`Make a key for a program ("OAuth client") at ${need.maker}, with the callback address below.`, 'Paste its client ID and client secret here.'];
+    box.innerHTML = `<form method="dialog" class="modal-card"><div class="modal-heading"><div><p class="eyebrow">Once for ${esc(need.maker)}</p><h2>${esc(need.title)} needs your own key first</h2></div>
+        <button type="button" class="icon-button" aria-label="Close" data-shut>×</button></div>
+      <p>This maker does not let a program introduce itself. You make the key once; after that every app from there is one click.</p>
+      <ol class="int-steps">${steps.map(t => `<li>${esc(t)}</li>`).join('')}</ol>
+      ${need.open ? `<p><a class="button secondary small" href="${esc(need.open)}" target="_blank" rel="noopener noreferrer">Open the page ↗</a></p>` : ''}
+      <p class="muted small">Callback address, if it is asked for: <code>${esc(need.redirect)}</code></p>
+      <label class="field">Key file (.json)<input type="file" accept=".json,application/json" data-key-file></label>
+      <div class="form-grid"><label class="field">or client ID<input data-key-id autocomplete="off"></label><label class="field">and client secret<input type="password" data-key-secret autocomplete="off"></label></div>
+      <p class="muted small">Stored encrypted on this computer.</p>
+      <div class="modal-actions"><p class="form-message" data-key-msg role="status"></p><button type="button" class="button primary" data-key-save>Save key</button></div></form>`;
+    document.body.appendChild(box);
+    box.addEventListener('close', () => box.remove());
+    box.querySelector('[data-shut]').addEventListener('click', () => box.close());
+    const save = box.querySelector('[data-key-save]'), msg = box.querySelector('[data-key-msg]');
+    save.addEventListener('click', async () => {
+      if (save.dataset.ready) { box.close(); signIn(ask, say); return; }
+      const file = box.querySelector('[data-key-file]').files[0];
+      try {
+        await api('/api/v1/signin/key', { method: 'POST', body: JSON.stringify({ issuer: need.issuer, page: need.open || '', file: file ? await file.text() : '',
+          client_id: box.querySelector('[data-key-id]').value, client_secret: box.querySelector('[data-key-secret]').value }) });
+        state.keys = (await api('/api/v1/signin/keys')).keys; save.dataset.ready = '1'; save.textContent = 'Sign in now'; msg.className = 'form-message good'; msg.textContent = 'Key saved.';
+      } catch (error) { msg.className = 'form-message error'; msg.textContent = error.message; }
+    });
+    box.showModal();
+  }
+  function bindSignIn(root) {
+    const sayIn = (el, ask) => (text, kind = '', link = '', ownKey = '') => {
+      if (!el) return;
+      el.textContent = text; el.className = `form-message ${kind}`;
+      if (link) el.insertAdjacentHTML('beforeend', ` <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open the sign-in page ↗</a>`);
+      if (!ownKey) return;
+      el.insertAdjacentHTML('beforeend', `<br><span class="muted small">${esc(ownKey)}</span> <button type="button" class="small-button" data-new-key>Use another key</button>`);
+      el.querySelector('[data-new-key]').addEventListener('click', async () => {
+        try { askForKey((await api('/api/v1/signin/start', { method: 'POST', body: JSON.stringify({ ...ask, new_key: true }) })).needs_key, ask, sayIn(el, ask)); }
+        catch (error) { sayIn(el, ask)(error.message, 'error'); }
+      });
+    };
+    root.querySelectorAll('[data-signin]').forEach(b => b.addEventListener('click', () =>
+      signIn({ catalog_id: b.dataset.signin }, sayIn(b.parentElement.querySelector('[data-signin-msg]'), { catalog_id: b.dataset.signin }))));
+    root.querySelectorAll('[data-key-delete]').forEach(b => b.addEventListener('click', async () => {
+      if (!confirm(`Delete the saved key for ${new URL(b.dataset.keyDelete).hostname}? Connect will ask for a new one. Accounts already connected stay connected.`)) return;
+      b.disabled = true;
+      try { state.keys = (await api(`/api/v1/signin/key?issuer=${encodeURIComponent(b.dataset.keyDelete)}`, { method: 'DELETE' })).keys; if (state.appsEl?.isConnected) renderApps(state.appsEl, true); }
+      catch (error) { alert(error.message); b.disabled = false; }
+    }));
+    root.querySelectorAll('[data-signin-again]').forEach(b => b.addEventListener('click', () =>
+      signIn({ connection: b.dataset.signinAgain }, sayIn(b.parentElement.querySelector('[data-signin-msg]'), { connection: b.dataset.signinAgain }))));
+  }
+
   function discoverHtml() {
     const groups = {};
     state.catalog.forEach(c => { const k = CAT_ORDER.includes(c.category) ? c.category : 'Agent tools (MCP)'; (groups[k] = groups[k] || []).push(c); });
@@ -293,7 +380,7 @@
         </div>
         <label class="field">Arguments (one per line)<textarea id="plcArgs" rows="2" placeholder="mcp-server-weather"></textarea></label>
         <label class="field">Secret environment (KEY=value per line, stored encrypted)<textarea id="plcEnv" rows="2" placeholder="API_KEY=..."></textarea></label>
-        <div class="row-end"><p id="plcMsg" class="form-message"></p><button id="plcInstall" class="button primary" type="button">Install custom server</button></div>
+        <div class="row-end"><p id="plcMsg" class="form-message"></p><button id="plcSignin" class="button secondary" type="button">Sign in to this address</button><button id="plcInstall" class="button primary" type="button">Install custom server</button></div>
       </article>`;
   }
 
@@ -446,6 +533,7 @@
   }
 
   function bind(root) {
+    bindSignIn(root);
     root.querySelectorAll('[data-open-agent]').forEach(a => a.addEventListener('click', ev => { ev.preventDefault(); window.openAgentTrace?.(a.dataset.openAgent); }));
     root.querySelectorAll('[data-pl-install]').forEach(b => b.addEventListener('click', async () => {
       const card = b.closest('[data-catalog]');
@@ -517,6 +605,10 @@
       if (!confirm('Delete this skill? Agents that have it lose it.')) return;
       act(b, () => api(`/api/v1/skills/${b.dataset.skDelete}`, { method: 'DELETE' }));
     }));
+    byId('plcSignin')?.addEventListener('click', () => {
+      if (!byId('plcCommand').value.trim().startsWith('http')) { setMessage('plcMsg', 'Enter the https address of the app under "Command or URL".', 'error'); return; }
+      signIn({ url: byId('plcCommand').value.trim(), title: byId('plcTitle').value.trim() || byId('plcName').value.trim() }, (text, kind) => setMessage('plcMsg', text, kind));
+    });
     byId('plcInstall')?.addEventListener('click', async () => {
       const transport = byId('plcTransport').value;
       const target = byId('plcCommand').value.trim();
@@ -577,29 +669,43 @@
   });
 
   // ----------------------------------------------------------- business-app catalog (also shown on the Integrations page)
+  const signedInCard = (c, list) => `<article class="card pl-card pl-connected" data-catalog="${esc(c.id)}" style="--brand:${brand(c)}">
+      <div class="pl-card-head"><div class="pl-title">${appLogo(c)}<div><strong>${esc(c.title)}</strong><small>${esc(c.publisher || '')}</small></div></div><span class="status-chip s-completed">connected</span></div>
+      <div class="tg-accounts">${window.AgentoodleIntegrations?.accounts(list.map(p => p.name)) || ''}</div>
+      <div class="pl-actions"><button class="small-button" type="button" data-signin="${esc(c.id)}">Connect another account</button>${keyButton(keyOf(c))}<span class="form-message" data-signin-msg="${esc(c.id)}" role="status"></span></div></article>`;
+
   async function renderApps(el, cached) {
     state.appsEl = el;
     if (!cached) {
-      const [plugins, catalog, agents] = await Promise.all([api('/api/v1/plugins'), api('/api/v1/plugins/catalog'), api('/api/v1/agents')]);
-      Object.assign(state, { plugins, catalog, agents: (Array.isArray(agents) ? agents : agents.agents || []).filter(a => a.status !== 'retired') });
+      const [plugins, catalog, agents, saved] = await Promise.all([api('/api/v1/plugins'), api('/api/v1/plugins/catalog'), api('/api/v1/agents'), api('/api/v1/signin/keys').catch(() => ({ keys: [] }))]);
+      Object.assign(state, { plugins, catalog, keys: saved.keys, agents: (Array.isArray(agents) ? agents : agents.agents || []).filter(a => a.status !== 'retired') });
     }
     const tg = window.AgentoodleTelegram;          // Telegram's card (linked accounts) comes from the Integrations page
     const apps = state.catalog.filter(c => CAT_ORDER.includes(c.category) && (c.id !== 'telegram' || tg));
+    const entriesOf = names => window.AgentoodleIntegrations?.accounts(names) || '';
     const byCatalog = Object.fromEntries(state.plugins.filter(p => p.catalog_id).map(p => [p.catalog_id, p]));
     const card = c => {
       if (c.id === 'telegram') return tg.card(c, appLogo(c), brand(c));
       const p = byCatalog[c.id];
       if (!p) return catalogCard(c);
+      if (p.source === 'signin') return signedInCard(c, state.plugins.filter(x => x.catalog_id === c.id));
       return `<article class="card pl-card pl-connected" data-catalog="${esc(c.id)}" style="--brand:${brand(c)}">
         <div class="pl-card-head"><div class="pl-title">${appLogo(c)}<div><strong>${esc(c.title)}</strong><small>${esc(c.official_api || '')}</small></div></div><span class="status-chip s-${esc(statusMap[p.status] || 'queued')}">${p.status === 'online' ? 'connected' : esc(p.status)}</span></div>
         <div><span class="pl-impl ${implClass(c.implementation)}">${esc(c.implementation)}</span></div>
         ${p.error ? `<div class="chat-error">${esc(p.error.slice(0, 300))}</div>` : `<p class="pl-desc">${p.tools.length} tools · ${p.agents.length} agents with access</p>`}
+        <div class="tg-accounts">${entriesOf([p.name])}</div>
         <div class="pl-actions">
           <button class="small-button" data-pl-access="${esc(p.name)}" ${p.tools.length ? '' : 'disabled'}>Agent access</button>
           ${p.status === 'stopped' ? `<button class="small-button success" data-pl-resume="${esc(p.name)}">Resume</button>` : ''}
           <button class="small-button danger" data-pl-remove="${esc(p.name)}">Disconnect</button>
         </div></article>`;
     };
+    state.plugins.filter(p => p.source === 'signin' && !state.catalog.some(c => c.id === p.catalog_id)).forEach(p =>
+      apps.push({ id: p.catalog_id, title: p.title, category: 'Productivity', implementation: 'Connected by its address' }));
+    state.plugins.filter(p => !p.catalog_id && entriesOf([p.name])).forEach(p => {      // your own server, connected with a key
+      byCatalog[p.name] = p;
+      apps.push({ id: p.name, title: p.title || p.name, category: 'Productivity', implementation: 'Connected by its address' });
+    });
     const cats = CAT_ORDER.filter(k => apps.some(c => c.category === k));
     const connected = apps.filter(c => byCatalog[c.id] || (c.id === 'telegram' && tg.linked() > 0)).length;
     const planned = apps.filter(c => c.placeholder).length;
@@ -608,13 +714,14 @@
         <div><h3>Apps</h3><p class="muted small">Official MCP where the vendor has one · Agentoodle adapter over the official API otherwise · placeholders are planned</p></div>
         <div class="apps-hero-stats"><span><b>${connected}</b>connected</span><span><b>${apps.length - connected - planned}</b>available</span><span><b>${planned}</b>planned</span></div>
       </div>
+      ${keyList()}
       ${cats.map(k => `<h4 class="pl-group">${esc(k)}<span>${apps.filter(c => c.category === k).length}</span></h4><div class="pl-grid">${apps.filter(c => c.category === k).map(card).join('')}</div>`).join('')}`;
     bind(el);
     tg?.bind(el);
   }
 
   document.querySelectorAll('[data-pl-tab]').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.plTab; render(); }));
-  window.AgentoodlePlugins = { refresh, renderApps, appLogo };
+  window.AgentoodlePlugins = { refresh, renderApps, appLogo, signIn };
   window.addEventListener('hashchange', () => { if (location.hash.startsWith('#/tools')) refresh(); });
   if (!byId('toolsSection').hidden) refresh();
 })();

@@ -6,7 +6,7 @@ title: CAPTCHAs and bot challenges
 description: Recognise CAPTCHAs/bot checks and hand them to the person — never solve them.
 capabilities: []
 preferred_tools: [mcp__playwright__browser_snapshot, notify, mcp__playwright__browser_wait_for]
-fallback_tools: [web_fetch]
+fallback_tools: [web]
 triggers: [captcha, i'm not a robot, verify you are human, cloudflare]
 ---
 
@@ -22,7 +22,7 @@ Recognise CAPTCHAs/bot checks and hand them to the person — never solve them.
 
 ## Tools and dependencies
 - Preferred: `mcp__playwright__browser_snapshot`, `notify`, `mcp__playwright__browser_wait_for`
-- Fallback: `web_fetch`
+- Fallback: `web`
 
 ## Steps
 1. Stop interacting.

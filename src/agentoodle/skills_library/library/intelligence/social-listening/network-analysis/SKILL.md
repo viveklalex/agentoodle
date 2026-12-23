@@ -5,7 +5,7 @@ domain: social
 title: Public network analysis
 description: Analyse public relationships between organisations/accounts.
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [network, who follows, connections]
 ---
@@ -21,7 +21,7 @@ Analyse public relationships between organisations/accounts.
 - Private people or private groups — public information only.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Collect documented public links; build a graph; describe clusters.

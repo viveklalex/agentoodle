@@ -446,6 +446,15 @@ class Skill(Base, TimestampMixin):
     created_by: Mapped[str] = mapped_column(String(120), default="user")
 
 
+class ShownAddress(Base):
+    """A web address a page or an outside service once showed (only its hash): following it later, in another job, is reading, not sending."""
+
+    __tablename__ = "shown_addresses"
+
+    address_hash: Mapped[str] = mapped_column(String(40), primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
 class PlatformSetting(Base, TimestampMixin):
     """Runtime settings changed from the UI (e.g. the decision model); overrides .env defaults."""
 
@@ -513,7 +522,7 @@ class IntegrationConnection(Base, TimestampMixin):
     config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     mode: Mapped[str] = mapped_column(String(20), default="on_demand")         # on_demand | sync
     sync_interval_seconds: Mapped[int] = mapped_column(Integer, default=300)
-    extract_knowledge: Mapped[bool] = mapped_column(Boolean, default=True)
+    extract_knowledge: Mapped[bool] = mapped_column(Boolean, default=True)      # no longer a choice: every connected app's entries become knowledge
     status: Mapped[str] = mapped_column(String(24), default="connected", index=True)  # connected | error | paused | disconnected
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str] = mapped_column(String(120), default="user")
@@ -622,6 +631,26 @@ class AgentWorkingState(Base):
     step: Mapped[str] = mapped_column(String(40), primary_key=True)
     state: Mapped[dict[str, Any]] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), onupdate=func.now())
+
+
+class AgentMessage(Base):
+    """What one agent of a job writes to another (communication/mail.py)."""
+
+    __tablename__ = "agent_messages"
+    __table_args__ = (Index("ix_agent_messages_inbox", "task_id", "recipient_agent_id", "read_at"), Index("ix_agent_messages_sent", "task_id", "sender_agent_id"))
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    task_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"))
+    sender_agent_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("agents.id", ondelete="CASCADE"))
+    sender_step: Mapped[str] = mapped_column(Text, default="")            # which run of it: an agent may run once per item
+    recipient_agent_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("agents.id", ondelete="CASCADE"))
+    recipient_step: Mapped[str] = mapped_column(Text, default="")         # "" = whichever run looks first
+    text: Mapped[str] = mapped_column(Text)
+    question: Mapped[bool] = mapped_column(Boolean, default=False)
+    reply_to: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ExecutionCheckpoint(Base):

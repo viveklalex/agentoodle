@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
 from agentoodle.integrations.mcp_bridge import mcp_bridge
-from agentoodle.models import Agent, PluginInstall, Skill
+from agentoodle.models import Agent, IntegrationConnection, PluginInstall, Skill
 from agentoodle.plugins import service
 from agentoodle.plugins.catalog import CATALOG, PLACEHOLDERS, requirement_status
 from agentoodle.security import require_api_key
@@ -74,7 +74,8 @@ def plugin_catalog(db: Session = Depends(get_db)):
     for entry in CATALOG:
         reqs = requirement_status(entry.get("requires", []))
         cfg = entry.get("config") or {}
-        out.append({**{k: v for k, v in entry.items() if k != "config"},
+        out.append({**{k: v for k, v in entry.items() if k not in {"config", "signin"}}, "one_click": entry.get("signin") is not None,
+                    "key_page": ((entry.get("signin") or {}).get("key_page") or {}).get("open", ""),
                     "implementation": entry.get("implementation") or ("Official MCP (reference)" if entry.get("publisher") in {"Model Context Protocol", "Microsoft"} else "MCP server"),
                     "transport": cfg.get("transport", "stdio"),
                     "command_preview": cfg.get("url") or " ".join([cfg.get("command", "")] + cfg.get("args", [])),
@@ -102,7 +103,7 @@ def list_plugins(db: Session = Depends(get_db)):
             "name": name, "title": (row.title if row else name), "description": row.description if row else "Configured in MCP_SERVERS_JSON (.env)",
             "source": row.source if row else "env", "catalog_id": row.catalog_id if row else None,
             "transport": cfg.get("transport", "stdio"), "command": " ".join([str(cfg.get("command") or cfg.get("url") or "")] + [str(a) for a in cfg.get("args", [])]),
-            "has_secrets": bool(row and row.secret_env), "removable": bool(row),
+            "has_secrets": bool(row and row.secret_env), "removable": bool(row) and row.source != "signin",
             "installed_at": row.created_at if row else None, "installed_by": row.installed_by if row else "configuration",
             **_server_status(name), "agents": list(agents.values()),
         })
@@ -112,6 +113,9 @@ def list_plugins(db: Session = Depends(get_db)):
 async def _activate(db: Session, plugin: PluginInstall, actor: str) -> dict[str, Any]:
     db.commit()
     await mcp_bridge.sync_installed()
+    from agentoodle.integrations.platform import apps
+
+    apps.adopt(db)                                      # an app of the owner: its news is noticed and remembered from now on
     state = _server_status(plugin.name)
     record_audit(db, "plugin.installed", "plugin", plugin.name, {"source": plugin.source, "status": state["status"], "tools": len(state["tools"])}, actor_type="user", actor_id=actor)
     add_execution_event(db, "plugin.installed", f"Plugin {plugin.title or plugin.name} installed ({state['status']}, {len(state['tools'])} tools)",
@@ -186,11 +190,15 @@ async def uninstall_plugin(name: str, db: Session = Depends(get_db)):
     plugin = db.scalar(select(PluginInstall).where(PluginInstall.name == name))
     if not plugin:
         raise HTTPException(404, "Only plugins installed from this page can be uninstalled here")
+    if plugin.source == "signin":
+        raise HTTPException(400, "This app is connected by signing in. Disconnect it under Integrations, so that its access ends at the app as well.")
     tools = _tool_names(name)
     for agent in db.scalars(select(Agent)):
         if set(agent.allowed_tools or []) & set(tools):
             service.revoke_tools(db, agent, tools)
     db.delete(plugin)
+    if (conn := db.scalar(select(IntegrationConnection).where(IntegrationConnection.namespace == name))) is not None:
+        conn.status = "disconnected"
     record_audit(db, "plugin.uninstalled", "plugin", name, {"revoked_tools": len(tools)}, actor_type="user")
     add_execution_event(db, "plugin.uninstalled", f"Plugin {name} uninstalled; access revoked from all agents", details={"plugin": name})
     db.commit()

@@ -5,7 +5,7 @@ domain: engineering
 title: GitHub
 description: Issues, pull requests, Actions and releases via the gh CLI or integration.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, int__github, mcp__filesystem__read_text_file, mcp__filesystem__edit_file, mcp__filesystem__write_file, mcp__filesystem__search_files, mcp__python__run_python]
+preferred_tools: [mcp__terminal__run_command, int__github, workspace_read, workspace_write, mcp__computer_files__files, mcp__python__run_python]
 fallback_tools: []
 triggers: [github, pull request, issue, pr, actions]
 adapted_from: agentic-awesome-skills/github
@@ -22,7 +22,7 @@ Issues, pull requests, Actions and releases via the gh CLI or integration.
 - You cannot run or test the code — say it is untested.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `int__github`, `mcp__filesystem__read_text_file`, `mcp__filesystem__edit_file`, `mcp__filesystem__write_file`, `mcp__filesystem__search_files`, `mcp__python__run_python`
+- Preferred: `mcp__terminal__run_command`, `int__github`, `workspace_read`, `workspace_write`, `mcp__computer_files__files`, `mcp__python__run_python`
 
 ## Steps
 1. Use gh with --json for reading.

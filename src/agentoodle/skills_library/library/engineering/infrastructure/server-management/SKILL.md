@@ -5,7 +5,7 @@ domain: cloud
 title: Servers
 description: Operate Linux and Windows servers: services, updates, logs.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [server, service, systemd, uptime]
 adapted_from: agentic-awesome-skills/server-management
@@ -22,7 +22,7 @@ Operate Linux and Windows servers: services, updates, logs.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. List/describe current state first (read-only commands).

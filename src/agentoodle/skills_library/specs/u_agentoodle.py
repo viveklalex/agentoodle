@@ -5,9 +5,9 @@ DEFAULTS = {"domain": "agentoodle", "folder": "core/platform"}
 
 SKILLS = [
     {"name": "job-search", "title": "Job search", "d": "Find current job openings that match role, location and level, with links.",
-     "tools": ["job_search", "web_search", "web_fetch", "document_write"], "trig": ["job", "jobs", "hiring", "openings", "vacancy"],
+     "tools": ["web_collect", "web", "document_write"], "trig": ["job", "jobs", "hiring", "openings", "vacancy"],
      "use": ["The person looks for job openings."], "not_": ["Applying to jobs on their behalf — that is their action."],
-     "steps": ["Confirm role, location, experience, remote/onsite.", "job_search; if thin, web_search on job boards with location words.",
+     "steps": ["Confirm role, location, experience, remote/onsite.", "web_collect with several search wordings and within_hours for fresh ones; read a posting whole with web (fetch) when its text is cut.",
                "Filter out wrong locations/levels; dedupe.", "Table: title, company, location, posted date, link; save if asked."],
      "fail": ["Results in wrong country → add the country/city explicitly and filter; say how many were removed."],
      "verify": ["Every listed job matches the requested location and has a working link."]},

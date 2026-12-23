@@ -5,7 +5,7 @@ domain: files
 title: Finding and navigating files
 description: Locate files by name, type, date or content in the workspace and the person's allowed folders.
 capabilities: []
-preferred_tools: [mcp__computer_files__files, mcp__filesystem__search_files, mcp__filesystem__list_directory, mcp__filesystem__directory_tree, mcp__filesystem__get_file_info, workspace_list]
+preferred_tools: [mcp__computer_files__files, workspace_list]
 fallback_tools: []
 triggers: [find file, where is, folder, downloads, documents]
 ---
@@ -21,7 +21,7 @@ Locate files by name, type, date or content in the workspace and the person's al
 - System folders outside allowed directories.
 
 ## Tools and dependencies
-- Preferred: `mcp__computer_files__files`, `mcp__filesystem__search_files`, `mcp__filesystem__list_directory`, `mcp__filesystem__directory_tree`, `mcp__filesystem__get_file_info`, `workspace_list`
+- Preferred: `mcp__computer_files__files`, `workspace_list`
 
 ## Steps
 1. Know where you may look: list_allowed_directories / computer files roots.

@@ -5,7 +5,7 @@ domain: cloud
 title: Production incidents
 description: Handle outages: stabilise, diagnose, communicate, learn.
 capabilities: []
-preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web_fetch]
+preferred_tools: [mcp__terminal__run_command, mcp__python__run_python, web]
 fallback_tools: []
 triggers: [outage, incident, down, sev]
 adapted_from: agentic-awesome-skills/incident-response
@@ -22,7 +22,7 @@ Handle outages: stabilise, diagnose, communicate, learn.
 - No credentials are configured for that cloud — explain how to connect instead of guessing.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web_fetch`
+- Preferred: `mcp__terminal__run_command`, `mcp__python__run_python`, `web`
 
 ## Steps
 1. Assess impact and severity.

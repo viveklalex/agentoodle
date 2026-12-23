@@ -45,8 +45,8 @@ def _plan():
 
 
 def test_tools_follow_the_models_judgement_not_words():
-    names = {"web", "job_search", "knowledge_query", "knowledge_catalog"}
-    needs = {k: False for k in ("web_search", "web_pages", "job_listings", "own_local_data", "web_forms", "screenshot",
+    names = {"web", "web_collect", "knowledge_query", "knowledge_catalog"}
+    needs = {k: False for k in ("web_search", "web_pages", "collect_many", "own_local_data", "web_forms", "screenshot",
                                 "save_output", "local_files")}
     # "find the total" contains search/data words, but the model judged it needs nothing: no tools are added.
     plan = _plan()
@@ -56,8 +56,8 @@ def test_tools_follow_the_models_judgement_not_words():
     # A request with none of the words, judged to need job listings and the web, gets both.
     plan = _plan()
     PromptPlanner()._apply_web_policy(plan, "who wants a data engineer in Pune", names, {"worker": []},
-                                      {**needs, "job_listings": True, "web_search": True})
-    assert {"job_search", "web"} <= set(plan.agents[0].requested_tools)
+                                      {**needs, "collect_many": True, "web_search": True})
+    assert {"web_collect", "web"} <= set(plan.agents[0].requested_tools)
 
 
 def test_integration_apps_come_from_the_judgement():
@@ -110,7 +110,8 @@ def test_request_tool_offers_the_closest_tools_and_grants_only_after_approval(mo
         task = Task(prompt="read a pdf", agent_ids=[str(agent.id)], status="running")
         db.add(task)
         db.commit()
-        tool = next(i["name"] for i in tool_gateway.catalog() if i["name"] not in {*(agent.allowed_tools or []), "web", "web_fetch", "web_search", "web_crawl"})
+        from agentoodle.permission_manager import BASELINE_TOOLS
+        tool = next(i["name"] for i in tool_gateway.catalog() if i["name"] not in {*(agent.allowed_tools or []), "web", *BASELINE_TOOLS})
         asked: list[str] = []
         found, granted = asyncio.run(tool_requests.handle(db, task, agent, {"need": "search the web"}, hitl_cfg=None,
                                                           check_cancel=lambda: None, asked=asked))

@@ -16,7 +16,8 @@ import os
 import re
 import time
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urlparse
+from urllib.parse import urljoin as _join
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -43,8 +44,6 @@ PROVIDERS: list[dict[str, Any]] = [
      "site": "https://mwmbl.org"},
     {"id": "news", "name": "News feed (Bing News)", "kind": "search", "needs": None, "free": "public feed, no key", "default": True},
     {"id": "wikipedia", "name": "Wikipedia", "kind": "knowledge", "needs": None, "free": "no key", "default": True},
-    {"id": "remotive", "name": "Remotive jobs API", "kind": "jobs", "needs": None, "free": "no key", "default": True},
-    {"id": "arbeitnow", "name": "Arbeitnow jobs API", "kind": "jobs", "needs": None, "free": "no key", "default": True},
     {"id": "jina_reader", "name": "Jina Reader", "kind": "fetch", "needs": None, "free": "no key (rate-limited)", "default": False,
      "site": "https://jina.ai/reader"},
     {"id": "crawler", "name": "Built-in site crawler", "kind": "crawl", "needs": None, "free": "built-in, respects robots.txt", "default": True},
@@ -226,6 +225,40 @@ async def _searxng(client, q, n, cfg):
     r = await _get(client, f"{cfg['searxng_url']}/search", params={"q": q, "format": "json", "categories": "general,it"}, headers={"User-Agent": BOT_UA})
     r.raise_for_status()
     return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("content") or "")[:400]} for i in r.json().get("results", [])[:n] if urlparse(i.get("url") or "").netloc]
+
+
+PACE = 3.0                                # seconds between two searches limited to a time
+_timed: dict[str, float] = {"next": 0.0}
+
+
+async def newer_pages(query: str, days: float, n: int = 20) -> list[dict[str, Any]]:
+    """Pages that appeared in the last days, from the platform's own search engine (the other free sources cannot be asked for a time).
+    One engine stands behind it. It takes several searches at once for a robot and then answers none, so they go out one after the other,
+    and after a refusal it is left alone for a while instead of being asked again."""
+    cfg = load_config()
+    if not (cfg["enabled"].get("searxng") and cfg.get("searxng_url")):
+        return (await web_search(query, max_results=n)).get("results") or []
+    span = "day" if days <= 1 else "week" if days <= 7 else "month" if days <= 31 else "year"
+    rows: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        for page in range(1, 4):
+            wait = _timed["next"] - time.monotonic()
+            if wait > PACE * 12:                                             # resting after a refusal
+                break
+            _timed["next"] = max(time.monotonic(), _timed["next"]) + PACE    # the next one in line, also across agents
+            await asyncio.sleep(max(0.0, wait))
+            try:
+                r = await _get(client, f"{cfg['searxng_url']}/search", params={"q": query, "format": "json", "time_range": span, "pageno": page}, headers={"User-Agent": BOT_UA})
+                said = r.json() if r.status_code == 200 else {}
+            except (httpx.HTTPError, ValueError, RuntimeError):
+                break
+            found = said.get("results") or []
+            rows += found
+            if not found and said.get("unresponsive_engines"):
+                _timed["next"] = time.monotonic() + 180
+            if not found or len(rows) >= n:
+                break
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("content") or "")[:400]} for i in rows[:n] if urlparse(i.get("url") or "").netloc]
 
 
 async def _bing(client, q, n, cfg):
@@ -534,6 +567,16 @@ def _part(text: str, max_chars: int, start: int = 0, find: str = "") -> dict[str
             **({"page_chars": len(text), "next_start": end, "note": "This is only a part of the page. Read on with start, or give find the words you look for."} if len(text) > end else {})}
 
 
+def _link(base: str, href: str) -> str:
+    """The full address of a link; "" for one that is no address. One broken link on a page made the whole page unreadable ("Invalid IPv6 URL")."""
+    try:
+        full = _join(base, href)
+        urlparse(full).port
+        return full
+    except ValueError:
+        return ""
+
+
 def _page(url: str, body: str, max_chars: int, start: int = 0, find: str = "") -> dict[str, Any]:
     title = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.S | re.I)
     name = unquote(urlparse(url).fragment)
@@ -547,7 +590,7 @@ def _page(url: str, body: str, max_chars: int, start: int = 0, find: str = "") -
                  else re.sub(r"<(nav|footer|header|aside)[^>]*>.*?</\1>", " ", body, flags=re.S | re.I))
     links = []
     for href, label in re.findall(r'<a[^>]+href="([^"#]+)"[^>]*>(.*?)</a>', body, flags=re.S | re.I):
-        full = urljoin(url, htmllib.unescape(href))
+        full = _link(url, htmllib.unescape(href))
         if full.startswith("http"):
             links.append({"url": full, "text": _text(label)[:80]})
     return {"url": url, "title": _text(title.group(1)) if title else url, **_part(text, max_chars, start, find), "links": links}
@@ -645,74 +688,3 @@ async def web_crawl(url: str, max_pages: int = 10, same_domain: bool = True, pat
     return {"ok": True, "start": start, "pages": pages, "count": len(pages), "skipped_by_robots": skipped, "saved_site": bool(saved),
             "engine": "nutch" if listed else "built-in", **({"note": note} if note else {})}
 
-
-# ---------------------------------------------------------------- jobs
-async def job_search(query: str, location: str | None = None, limit: int = 15) -> dict[str, Any]:
-    cfg = load_config()
-    limit = max(1, min(int(limit or 15), 50))
-    words = [w for w in re.findall(r"[a-z0-9+#]+", (query or "").lower()) if w not in {"jobs", "job", "in", "the", "for", "and", "remote"}]
-    loc = (location or "").lower().strip()
-    jobs, errors = [], []
-    async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": BROWSER_UA}) as client:
-        if cfg["enabled"].get("remotive"):
-            try:
-                r = await client.get("https://remotive.com/api/remote-jobs", params={"search": query, "limit": 60})
-                for j in r.json().get("jobs", []):
-                    jobs.append({"title": j.get("title"), "company": j.get("company_name"), "location": j.get("candidate_required_location") or "Remote",
-                                 "url": j.get("url"), "posted_at": j.get("publication_date"), "type": j.get("job_type"),
-                                 "description": _text(j.get("description") or "")[:400], "source": "remotive"})
-            except Exception as exc:
-                errors.append(f"remotive: {str(exc)[:120]}")
-        if cfg["enabled"].get("arbeitnow"):
-            try:
-                r = await client.get("https://www.arbeitnow.com/api/job-board-api")
-                for j in r.json().get("data", []):
-                    jobs.append({"title": j.get("title"), "company": j.get("company_name"), "location": j.get("location") or ("Remote" if j.get("remote") else ""),
-                                 "url": j.get("url"), "posted_at": j.get("created_at"), "type": ", ".join(j.get("job_types") or []),
-                                 "description": _text(j.get("description") or "")[:400], "source": "arbeitnow"})
-            except Exception as exc:
-                errors.append(f"arbeitnow: {str(exc)[:120]}")
-
-    def score(job: dict[str, Any]) -> int:
-        title = (job.get("title") or "").lower()
-        body = title + " " + (job.get("description") or "").lower()
-        return sum(3 if w in title else 1 if w in body else 0 for w in words)
-
-    def in_title(job: dict[str, Any]) -> bool:
-        title = (job.get("title") or "").lower()
-        return all(re.search(rf"\b{re.escape(w)}s?\b", title) for w in words)
-
-    phrase = " ".join(words)
-    # A role search must match the job title ("data engineer" ≠ a software engineer post that mentions data);
-    # only when titles give too few hits does the exact phrase in the description count.
-    matched = [j for j in jobs if not words or in_title(j)]
-    if len(matched) < 3 and phrase:
-        matched += [j for j in jobs if j not in matched and phrase in (j.get("description") or "").lower()]
-    if loc in {"any", "anywhere", "all", "worldwide", "global", "everywhere", "none"}:
-        loc = ""
-    note = None
-    if loc and "remote" not in loc:
-        # Only jobs open to that place. (Before: when none matched, every job came back — India searches returned
-        # LATAM/Europe/USA-only remote posts.) Worldwide remote posts count, and are labelled as such.
-        open_anywhere = ("anywhere", "worldwide", "global")
-        matched = [j for j in matched if loc in (j.get("location") or "").lower()
-                   or any(w in (j.get("location") or "").lower() for w in open_anywhere)]
-        if not matched:
-            note = f"The free job boards had no {query} posts open to {location}; the results below come from a web search."
-    matched.sort(key=lambda j: (score(j), str(j.get("posted_at") or "")), reverse=True)
-    if len(matched) < 3:  # fall back to the web for jobs the free boards do not carry
-        web = await web_search(f"{query} jobs {location or ''}".strip(), max_results=10)
-        for r in web.get("results", []):
-            matched.append({"title": r["title"], "company": urlparse(r["url"]).netloc, "location": location or "", "url": r["url"],
-                            "posted_at": None, "description": r.get("snippet", ""), "source": f"web:{web.get('engine')}"})
-    seen, out = set(), []
-    for j in matched:
-        if j["url"] and j["url"] not in seen:
-            seen.add(j["url"])
-            out.append(j)
-    result = {"ok": bool(out), "query": query, "location": location, "count": min(len(out), limit), "jobs": out[:limit], "errors": errors}
-    if note:
-        result["note"] = note
-    if not out:
-        result["error"] = f"No {query} jobs found for {location or 'any location'} (job boards and web search)."
-    return result

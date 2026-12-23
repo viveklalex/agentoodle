@@ -5,7 +5,7 @@ domain: social
 title: Public professional information
 description: Research companies and public professional info (company pages, public posts).
 capabilities: []
-preferred_tools: [web_search, web_fetch, web_crawl, wikipedia_search]
+preferred_tools: [web]
 fallback_tools: []
 triggers: [linkedin, company page, hiring]
 ---
@@ -21,7 +21,7 @@ Research companies and public professional info (company pages, public posts).
 - Private people or private groups — public information only.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `web_crawl`, `wikipedia_search`
+- Preferred: `web`
 
 ## Steps
 1. Public company pages and posts only; no scraping behind login.

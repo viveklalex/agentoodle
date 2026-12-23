@@ -90,8 +90,8 @@ def test_each_agent_gets_only_its_own_tools():
         db.commit()
         research, writer = db.get(Agent, ids["research"]), db.get(Agent, ids["writer"])
         assert permission_manager.can_execute_tool(db, research, "mcp__playwright__browser_navigate")
-        assert not permission_manager.can_execute_tool(db, research, "mcp__filesystem__write_file")
-        assert permission_manager.can_execute_tool(db, writer, "mcp__filesystem__write_file")
+        assert not permission_manager.can_execute_tool(db, research, "workspace_write")
+        assert permission_manager.can_execute_tool(db, writer, "workspace_write")
         assert not permission_manager.can_execute_tool(db, writer, "mcp__playwright__browser_navigate")
         # Granted with the job, so the agents can run right away (the engine refuses inactive agents).
         assert research.status == "active" and writer.status == "active"

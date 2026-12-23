@@ -5,8 +5,8 @@ domain: browser
 title: Monitoring web pages for changes
 description: Watch a page for a change (price, stock, status, new post) and notify when it happens.
 capabilities: []
-preferred_tools: [web_fetch, reminder, notify, work_memory_record, work_memory_search]
-fallback_tools: [web_fetch]
+preferred_tools: [web, reminder, notify, work_memory_record, work_memory_search]
+fallback_tools: [web]
 triggers: [monitor, watch, tell me when, price drop, back in stock]
 adapted_from: agentic-awesome-skills/uptime-monitoring (content checks idea)
 ---
@@ -22,8 +22,8 @@ Watch a page for a change (price, stock, status, new post) and notify when it ha
 - Checking more often than every 15 minutes (be polite to sites).
 
 ## Tools and dependencies
-- Preferred: `web_fetch`, `reminder`, `notify`, `work_memory_record`, `work_memory_search`
-- Fallback: `web_fetch`
+- Preferred: `web`, `reminder`, `notify`, `work_memory_record`, `work_memory_search`
+- Fallback: `web`
 
 ## Steps
 1. Define the exact condition (e.g. price < ₹5000) and the page section to read.

@@ -5,7 +5,7 @@ domain: personal
 title: Travel planning
 description: Plan trips: itinerary, transport, stays and budget — research only, no booking.
 capabilities: []
-preferred_tools: [web_search, web_fetch, document_write]
+preferred_tools: [web, document_write]
 fallback_tools: []
 triggers: [trip, travel, itinerary, vacation, holiday]
 adapted_from: agentic-awesome-skills/travel-planner
@@ -22,7 +22,7 @@ Plan trips: itinerary, transport, stays and budget — research only, no booking
 - The person did not ask — don't track or analyse personal life unprompted.
 
 ## Tools and dependencies
-- Preferred: `web_search`, `web_fetch`, `document_write`
+- Preferred: `web`, `document_write`
 
 ## Steps
 1. Ask budget, dates, travellers, preferences if missing.

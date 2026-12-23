@@ -33,7 +33,7 @@ _add(P, PT, "travel-planning", "Travel planning", "Plan trips: itinerary, transp
      ["trip", "travel", "itinerary", "vacation", "holiday"], "Planning a trip.",
      ["Ask budget, dates, travellers, preferences if missing.", "Research options with current prices and links.",
       "Day-by-day itinerary with times and costs.", "Booking is done by the person."], "Prices/times have sources and dates.",
-     tools=["web_search", "web_fetch", "document_write"], adapted_from="agentic-awesome-skills/travel-planner")
+     tools=["web", "document_write"], adapted_from="agentic-awesome-skills/travel-planner")
 _add(P, PT, "booking-management", "Bookings", "Track existing bookings and prepare new ones; the person pays and confirms.",
      ["booking", "reservation", "ticket", "hotel"], "Organising bookings.",
      ["Collect booking confirmations (email/files) into a list.", "Remind before check-in/departure.", "For new bookings: prepare options; the person books."],
@@ -41,7 +41,7 @@ _add(P, PT, "booking-management", "Bookings", "Track existing bookings and prepa
 _add(P, PP, "shopping-assistance", "Shopping research", "Research and compare products; the person buys.",
      ["buy", "compare products", "best", "which should i get"], "Choosing a product.",
      ["Clarify needs and budget.", "Compare 3–5 options: price, specs, reviews, source links.", "Recommend with reasons."], "Prices are current with links.",
-     tools=["web_search", "web_fetch"], never=["add to cart, checkout or pay (class D)"])
+     tools=["web"], never=["add to cart, checkout or pay (class D)"])
 _add(P, "personal/finance", "subscription-management", "Subscriptions", "Find and track recurring subscriptions and renewal dates.",
      ["subscriptions", "recurring charges", "cancel subscription"], "Reviewing subscriptions.",
      ["Find recurring charges in statements/emails the person provides.", "List name, cost, cycle, renewal date.", "Remind before renewals; cancelling is the person's action."],
@@ -74,7 +74,7 @@ for name, title, d, trig, use, steps, verify, extra in [
     ("health-research", "Health research", "Research medical topics from authoritative sources — general information only.",
      ["symptoms", "condition", "medication", "side effects"], "General medical questions.",
      ["Use authoritative sources (WHO, NHS, CDC, peer-reviewed).", "Explain plainly with citations.", "Always: this is not medical advice; see a clinician."],
-     "Sources are authoritative and cited.", {"tools": ["web_search", "web_fetch"]}),
+     "Sources are authoritative and cited.", {"tools": ["web"]}),
     ("appointment-preparation", "Appointment preparation", "Prepare questions and a symptom timeline for a clinician visit.",
      ["doctor appointment", "questions for doctor", "clinic visit"], "Before a medical appointment.",
      ["Build a timeline of symptoms/medications from the person's notes.", "List questions.", "Reminder before the appointment."],
@@ -106,10 +106,10 @@ for name, title, d, trig, use, steps, verify, extra in [
      "Monthly/annual summaries.", ["Aggregate income/expenses/balances.", "Charts; plain-language notes."], "Figures reconcile with sources.",
      {"tools": ["mcp__python__run_python", "document_write"]}),
     ("financial-research", "Financial research", "Research public financial information (rates, products, companies).", ["interest rate", "loan", "fd rates", "financial news"],
-     "Finding public financial info.", ["Use official/regulator and reputable sources.", "Compare with dates."], "Rates have source and date.", {"tools": ["web_search", "web_fetch"]}),
+     "Finding public financial info.", ["Use official/regulator and reputable sources.", "Compare with dates."], "Rates have source and date.", {"tools": ["web"]}),
     ("investment-research", "Investment research", "Analyse public investment information neutrally — not advice.", ["stock", "mutual fund", "invest", "portfolio"],
      "Understanding an investment.", ["Facts: what it is, fees, history, risks, from filings/official data.", "Neutral pros/cons; no buy/sell advice.",
-                                       "Say clearly you're not a licensed advisor."], "Data has sources.", {"tools": ["web_search", "web_fetch", "mcp__python__run_python"]}),
+                                       "Say clearly you're not a licensed advisor."], "Data has sources.", {"tools": ["web", "mcp__python__run_python"]}),
     ("financial-risk-analysis", "Financial risks", "Spot risks in the person's finances (concentration, upcoming large payments, fraud signs).",
      ["financial risk", "fraud", "suspicious transaction"], "Reviewing financial health.", ["Check concentration, cash buffer, upcoming large bills, unusual transactions.",
                                                                                         "Report with evidence; suggest talking to a professional."],

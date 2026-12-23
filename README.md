@@ -289,7 +289,7 @@ Open **Integrations** (or **MCP & tools → Discover**) and click **Connect…**
 | Server | Default | What agents get |
 |---|---|---|
 | `terminal`: Terminal Execution | **on** | `run_command` (PowerShell, cmd, bash or sh), `start_process` / `read_process_output` / `send_process_input` / `stop_process` for servers and long jobs, `list_processes`, `shell_info` |
-| `filesystem`, `playwright`, `python` | **on** | workspace files, a headless web browser, sandboxed Python |
+| `playwright`, `python` | **on** | a headless web browser, sandboxed Python |
 | `cua`: CUA Driver desktop automation | **off** | screenshots (`get_desktop_state`), windows, apps, mouse, keyboard, accessibility trees, browser pages, on Windows, macOS and Linux |
 
 Switch a server off and no agent can use it, even an agent that was granted it. Turn off what you don't want agents near, for example Files or Terminal if agents shouldn't touch your folders. Switching on grants nothing by itself, because each agent still needs approval per tool. The switch is saved (`platform_settings.mcp_server_toggles`) and the worker applies it within about 15 seconds.
@@ -432,7 +432,7 @@ All settings live in `.env`. Templates: `.env.windows.example` (native) and `.en
 | `CUA_AUTO` | `false` | start with CUA switched on (otherwise switch it on in MCP & tools) |
 | `CUA_DRIVER_PATH` | empty | path to `cua-driver` when it isn't on PATH |
 | `COMPUTER_USE` | `false` | Agentoodle's minimal fallback computer server; CUA is preferred |
-| `DEFAULT_TIMEZONE` | `Asia/Kolkata` | schedules |
+| `DEFAULT_TIMEZONE` | empty | only used until a browser has told its time zone (`whereabouts.py`) |
 | `MAX_PLANNED_AGENTS` / `MAX_AGENT_DELEGATION_DEPTH` | `12` / `3` | limits on plan size and hierarchy depth |
 | `MAX_PARALLEL_AGENTS` / `MAX_TOOL_ROUNDS` | `4` / `4` | concurrency / tool-call rounds per agent |
 | `AGENT_MAX_ATTEMPTS` / `AGENT_TIMEOUT_SECONDS` | `2` / `900` | retries and timeout per agent |

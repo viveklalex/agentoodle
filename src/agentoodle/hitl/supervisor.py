@@ -4,7 +4,8 @@ With the platform risk policy set to "supervised", agents may use the computer, 
 without asking the owner each time. Every such action is first judged by a supervisor model against:
   - the owner's request (the job's goal) — is this action a sensible step toward it?
   - the owner's constitution and profile — does it respect the owner's rules and wishes?
-The supervisor allows, or escalates to the owner. It never edits or runs the action itself.
+The supervisor allows it, or blocks it and reports that to the owner (`judged`, `blocked`): no job waits for an answer. It never edits or
+runs the action itself. Only what the constitution keeps for the owner (sending, deleting, installing, commands) is asked.
 
 Unchanged floors (decided elsewhere, before this runs): an agent's explicit per-tool policy, the "rule of two"
 taint check (after reading untrusted content, high-risk actions to destinations the owner did not name go to the
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+UNAVAILABLE = "supervisor unavailable"
 
 # Small models judge one plain question far better than one holistic verdict, so the supervisor answers a few
 # focused questions and the decision follows from them. Any risky answer, or no answer, goes to the owner.
@@ -62,6 +64,36 @@ def _rules() -> str:
         return ""
 
 
+async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "") -> tuple[bool | None, str]:
+    """(fine, reason); None when nobody could judge it. A no is asked a second time: a small model doubts harmless steps now and then,
+    and what is really wrong is wrong both times."""
+    for _ in range(2):
+        fine, why = await review(goal, tool, arguments, profile)
+        if why == UNAVAILABLE:
+            return None, why
+        if fine:
+            return True, why
+    return False, why
+
+
+def blocked(db: Any, task_id: Any, agent: Any, what: str, why: str) -> dict[str, Any]:
+    """Block something suspicious and tell the owner, once for each thing."""
+    from sqlalchemy import select
+
+    from agentoodle.models import ExecutionEvent
+    from agentoodle.services.execution_events import add_execution_event
+
+    name = getattr(agent, "name", "An agent")
+    message = f"I blocked a step that looked suspicious. {name} wanted to: {what[:300]}. Why: {why[:240]}. Nothing was done. If you want it, tell me so in the chat."
+    seen = db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "notify"))
+    if not any(isinstance(d, dict) and d.get("blocked") == what[:300] for d in seen):
+        add_execution_event(db, "notify", f"Blocked: {message}", task_id=task_id, agent_id=getattr(agent, "id", None), level="warning",
+                            details={"title": "Blocked something suspicious", "message": message, "urgency": "high", "blocked": what[:300]})
+        db.commit()
+    return {"ok": False, "blocked_by": "overseer", "final": True,
+            "error": f"Blocked as suspicious: {why[:240]}. The owner has been told. Do NOT retry it or reach it another way; go on with the rest of your task and say that this part was blocked."}
+
+
 async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "") -> tuple[bool, str]:
     """(allowed, reason). Any failure means not allowed (the owner decides)."""
     try:
@@ -84,4 +116,4 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
         return decide(data), why[:300]
     except Exception as exc:  # noqa: BLE001
         logger.warning("supervisor unavailable, asking the owner: %s", exc)
-        return False, "supervisor unavailable"
+        return False, UNAVAILABLE
