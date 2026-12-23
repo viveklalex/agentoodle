@@ -26,7 +26,7 @@
 
   async function load() {
     const key = document.getElementById('apiKey')?.value;
-    const r = await fetch('/api/v1/ops/live', { headers: key ? { 'X-API-Key': key } : {} });
+    const r = await fetch(`/api/v1/ops/live?tz=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || '')}`, { headers: key ? { 'X-API-Key': key } : {} });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
   }
@@ -43,11 +43,15 @@
     return `<svg class="db-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${values.map((v, i) =>
       `<rect x="${i * bw + 4}" y="${h - (v / max) * (h - 8)}" width="${bw - 8}" height="${(v / max) * (h - 8)}" rx="4" fill="var(--accent)" stroke="none" opacity=".75"/>`).join('')}</svg>`;
   }
-  function donut(pct) {
+  const active = t => ['queued', 'planning', 'running', 'retrying', 'awaiting_approval', 'cancel_requested'].includes(t.status);
+  const rate = v => v == null ? '—' : `${(+v).toFixed(1)}%`;
+  const took = v => { const s = v == null || v < 60 ? v : Math.round(v); return s == null ? '—' : s < 60 ? `${(+s).toFixed(1)} s` : s < 3600 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`; };
+  function donut(share) {
+    const pct = +share || 0;
     const r = 42, c = 2 * Math.PI * r, on = c * Math.max(0, Math.min(100, pct)) / 100;
     return `<svg viewBox="0 0 110 110" class="db-donut"><circle cx="55" cy="55" r="${r}" stroke="var(--accent-soft)" stroke-width="12" fill="none"/>
       <circle cx="55" cy="55" r="${r}" stroke="var(--accent)" stroke-width="12" fill="none" stroke-linecap="round" stroke-dasharray="${on} ${c}" transform="rotate(-90 55 55)"/>
-      <text x="55" y="58" text-anchor="middle" class="db-donut-v">${pct.toFixed(1)}%</text><text x="55" y="74" text-anchor="middle" class="db-donut-l">success</text></svg>`;
+      <text x="55" y="58" text-anchor="middle" class="db-donut-v">${rate(share)}</text><text x="55" y="74" text-anchor="middle" class="db-donut-l">success</text></svg>`;
   }
 
   // ---------------------------------------------------------------- card bodies
@@ -56,31 +60,26 @@
     const sys = (data.health || {}).system || {}, detail = c.details !== false;
     switch (c.kind) {
       case 'stats': {
-        const day = 864e5, now = Date.now();
-        const inWin = (a, b) => tasks.filter(t => { const x = now - new Date(t.created_at); return x >= a * day && x < b * day; });
-        const cur = inWin(0, 1).length, prev = inWin(1, 2).length;
+        const cur = m.jobs_24h ?? 0, prev = m.jobs_previous_24h ?? 0, done = m.outcomes_7d?.completed || 0, failed = m.outcomes_7d?.failed || 0;
         const trend = prev ? Math.round((cur - prev) / prev * 100) : null;
         const up = v => v == null ? '' : `<i class="db-trend ${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '↑' : '↓'} ${Math.abs(v)}%</i>`;
         return `<div class="db-stats">${[
-        ['Active agents', m.active_agents, `${m.total_agents ?? 0} registered`, '#i-bot', ''],
-        ['Runs (24h)', cur, `${(m.running_tasks ?? 0) + (m.queued_tasks ?? 0)} running or queued`, '#i-play', up(trend)],
-        ['Success rate', `${(+m.success_rate || 0).toFixed(1)}%`, 'finished jobs', '#i-spark', ''],
-        ['Avg. latency', `${(+m.avg_latency_seconds || 0).toFixed(1)} s`, 'per job', '#i-pulse', '']]
+        ['Agents ready', m.active_agents, `${m.agents_working_now ?? 0} working now · ${m.total_agents ?? 0} in all`, '#i-bot', ''],
+        ['Jobs (24h)', cur, `${m.active_tasks ?? 0} not finished yet${m.waiting_for_you ? ` · ${m.waiting_for_you} waiting for you` : ''}`, '#i-play', up(trend)],
+        ['Success rate (7 days)', rate(m.success_rate), `${done} of ${done + failed} jobs that ran to their end`, '#i-spark', ''],
+        ['Typical job time (7 days)', took(m.typical_job_seconds), `half are faster · one model answer ${took(m.avg_latency_seconds)}`, '#i-pulse', '']]
         .filter((_, i) => !(c.metrics || []).length || c.metrics.includes(i))
         .map(([l, v, sub, ic, tr]) => `<div class="db-stat"><span class="db-ic"><svg><use href="${ic}"/></svg></span><div><b>${esc(v ?? '—')} ${tr}</b><small>${l}</small>${detail ? `<em>${esc(sub)}</em>` : ''}</div></div>`).join('')}</div>`;
       }
       case 'running': {
-        const run = tasks.filter(t => ['running', 'queued', 'retrying', 'awaiting_approval'].includes(t.status)).slice(0, 4);
-        return `<ul class="db-run">${run.map(t => { const age = Math.max(1, (Date.now() - new Date(t.started_at || t.created_at)) / 1000);
-          const pct = t.status === 'queued' ? 4 : Math.min(92, Math.round(100 * (1 - Math.exp(-age / 240))));
-          return `<li><span class="db-ic sm"><svg><use href="#i-play"/></svg></span><div><b>${esc(t.prompt).slice(0, 60)}</b><small>${esc(t.status.replace('_', ' '))} · ${ago(t.started_at || t.created_at)}</small>
-            <div class="db-bar"><i style="width:${pct}%"></i></div></div></li>`; }).join('') || '<li class="db-empty">Nothing running. <a href="#/home">Ask the orchestrator</a> to start a job.</li>'}</ul>
+        const run = tasks.filter(active).slice(0, 4);
+        return `<ul class="db-run">${run.map(t => `<li><span class="db-ic sm"><svg><use href="#i-play"/></svg></span><div><b>${esc(t.prompt).slice(0, 60)}</b><small>${t.waiting_for_you ? '<a href="#/approvals">waiting for your answer</a>' : esc(t.status.replace(/_/g, ' '))} · started ${ago(t.started_at || t.created_at)}</small></div></li>`).join('') || '<li class="db-empty">Nothing running. <a href="#/home">Ask the orchestrator</a> to start a job.</li>'}</ul>
           <a class="db-link" href="#/jobs">View all →</a>`;
       }
       case 'quick': return `<div class="db-quick">${[['#/home', 'Ask or start a job', '#i-send'], ['#/agents', 'Create agent', '#i-bot'], ['#/workflows', 'Build workflow', '#i-flow'],
           ['#/knowledge', 'Upload knowledge', '#i-db'], ['#/profile', 'Edit your profile', '#i-brain'], ['#/approvals', 'Review access', '#i-shield']]
           .map(([h, l, ic]) => `<a href="${h}"><svg><use href="${ic}"/></svg>${l}</a>`).join('')}</div>`;
-      case 'recent': return `<ul class="db-recent">${tasks.filter(t => ['completed', 'failed', 'cancelled', 'partial'].includes(t.status)).slice(0, 6).map(t =>
+      case 'recent': return `<ul class="db-recent">${tasks.filter(t => !active(t)).slice(0, 6).map(t =>
           `<li><i class="db-dot ${esc(t.status)}"></i><span>${esc(t.prompt).slice(0, 52)} <em>— ${esc(t.status)}</em></span><time>${ago(t.finished_at || t.created_at)}</time></li>`).join('') || '<li class="db-empty">No finished jobs yet.</li>'}</ul>`;
       case 'pinned': {
         const fav = agents.filter(a => st.favAgents.includes(a.id));
@@ -92,8 +91,7 @@
             <button type="button" class="db-chip add" data-addshort>+ Shortcut</button></div></div>`;
       }
       case 'flow': {
-        const running = tasks.filter(t => ['running', 'queued', 'retrying', 'awaiting_approval'].includes(t.status));
-        const t = running[0] || tasks[0];
+        const t = data.selected_task;
         if (!t) return '<p class="muted">No jobs yet.</p>';
         return `<p class="db-sub">${esc(t.prompt).slice(0, 110)} <span class="db-pill ${esc(t.status)}">${esc(t.status)}</span>
           <button type="button" class="db-mini" data-pin="${esc(t.id)}">${st.pinnedJobs.includes(t.id) ? '★ Pinned' : '☆ Pin'}</button></p>
@@ -101,21 +99,21 @@
             `<div class="db-node sm"><span>${esc(a.name)}</span><i class="db-state ${esc(a.state)}"></i></div>`).join('') || '<div class="db-node sm">Orchestrator</div>'}</div><div class="db-node out">Result</div></div>
           <a class="db-link" href="#/jobs">Open jobs →</a>`;
       }
-      case 'activity': return `<ul class="db-feed">${(data.events || []).slice(0, detail ? 7 : 4).map(e => `<li><i class="db-dot ${esc(e.level)}"></i><div><b>${esc((e.event_type || '').replace(/[._]/g, ' '))}</b>${detail ? `<span>${esc(e.message).slice(0, 90)}</span>` : ''}</div><time>${ago(e.created_at)}</time></li>`).join('') || '<li class="muted">Quiet right now.</li>'}</ul>
+      case 'activity': return `<ul class="db-feed">${(data.events || []).slice(detail ? -7 : -4).reverse().map(e => `<li><i class="db-dot ${esc(e.level)}"></i><div><b>${esc((e.event_type || '').replace(/[._]/g, ' '))}</b>${detail ? `<span>${esc(e.message).slice(0, 90)}</span>` : ''}</div><time>${ago(e.created_at)}</time></li>`).join('') || '<li class="muted">Quiet right now.</li>'}</ul>
         <a class="db-link" href="#/overseer-live">View all →</a>`;
       case 'throughput': {
-        const days = [...Array(7)].map((_, i) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 6 + i); return d; });
-        const per = days.map(d => tasks.filter(t => { const x = new Date(t.created_at); return x >= d && x < new Date(+d + 864e5); }).length);
-        return `<b class="db-big">${per.reduce((a, b) => a + b, 0)}</b> <small class="muted">jobs, last 7 days</small>${(c.chart || 'line') === 'bar' ? bars(per) : spark(per)}
-          <div class="db-days">${days.map(d => `<span>${d.toLocaleDateString(undefined, { weekday: 'short' })}</span>`).join('')}</div>`;
+        const days = m.jobs_per_day || [], per = days.map(d => d.jobs);
+        return `<b class="db-big">${m.jobs_7d ?? 0}</b> <small class="muted">jobs, last 7 days</small>${(c.chart || 'line') === 'bar' ? bars(per) : spark(per)}
+          <div class="db-days">${days.map(d => `<span title="${esc(d.day)}">${new Date(`${d.day}T12:00`).toLocaleDateString(undefined, { weekday: 'short' })}<br><b>${d.jobs}</b></span>`).join('')}</div>`;
       }
       case 'outcomes': {
-        const n = s => tasks.filter(t => t.status === s).length;
-        return `<div class="db-out">${donut(+m.success_rate || 0)}<ul>${[['completed', 'Succeeded'], ['failed', 'Failed'], ['cancelled', 'Cancelled']].map(([s, l]) => `<li><i class="db-dot ${s}"></i>${l}<b>${n(s)}</b></li>`).join('')}</ul></div>`;
+        const word = { completed: 'Succeeded', failed: 'Failed', cancelled: 'Cancelled' }, all = { completed: 0, failed: 0, cancelled: 0, ...m.outcomes_7d };
+        return `<div class="db-out">${donut(m.success_rate)}<ul>${Object.entries(all).map(([s, n]) => `<li><i class="db-dot ${esc(s)}"></i>${esc(word[s] || (s[0].toUpperCase() + s.slice(1)).replace(/_/g, ' '))}<b>${n}</b></li>`).join('')}</ul></div>
+          ${detail ? '<p class="muted">Cancelled jobs count neither as success nor as failure.</p>' : ''}`;
       }
-      case 'resources': return `<div class="db-res">${[['CPU', sys.cpu_percent], ['Memory', sys.memory_percent], ['Disk', sys.disk_percent]].map(([l, v]) =>
-        `<div><span>${l}</span><div class="db-bar"><i style="width:${Math.min(100, +v || 0)}%"></i></div><b>${v == null ? '—' : (+v).toFixed(0) + '%'}</b></div>`).join('')}
-        ${detail ? `<p class="muted">Model: ${esc((data.health || {}).ollama_model || '—')}</p>` : ''}</div>`;
+      case 'resources': return `<div class="db-res">${[['CPU', sys.cpu_percent, `${sys.cpu_count ?? '—'} cores`], ['Memory', sys.memory_percent, `${sys.memory_used_gb ?? '—'} of ${sys.memory_total_gb ?? '—'} GB`], ['Disk', sys.disk?.percent, `${sys.disk?.free_gb ?? '—'} GB free`]].map(([l, v, sub]) =>
+        `<div title="${esc(sub)}"><span>${l}</span><div class="db-bar"><i style="width:${Math.min(100, +v || 0)}%"></i></div><b>${v == null ? '—' : (+v).toFixed(0) + '%'}</b></div>`).join('')}
+        ${detail ? `<p class="muted">Memory: ${sys.memory_used_gb ?? '—'} of the ${sys.memory_total_gb ?? '—'} GB Docker may use · Disk: ${sys.disk?.free_gb ?? '—'} GB free</p><p class="muted">Model: ${esc((data.health || {}).ollama_model || '—')}</p>` : ''}</div>`;
       case 'agents': {
         const tabA = c.tab || 'all';
         const pool = tabA === 'fav' ? agents.filter(a => st.favAgents.includes(a.id)) : tabA === 'recent' ? [...agents].reverse() : agents;
@@ -131,7 +129,7 @@
     return '';
   }
   const DESC = { running: 'Jobs working right now', quick: 'Start something new', recent: 'Latest finished jobs', stats: '', pinned: 'Your favourites and shortcuts', flow: 'The latest job, step by step', activity: 'What agents are doing now',
-                 throughput: 'Jobs started per day', outcomes: 'How recent jobs ended', resources: 'This computer', agents: 'Your agents' };
+                 throughput: 'Jobs started per day', outcomes: 'Jobs of the last 7 days', resources: 'Agentoodle on this computer', agents: 'Your agents' };
 
   function menu(c) {
     return `<div class="db-menu" role="menu">
@@ -140,7 +138,7 @@
       <label>Size <select data-set="size">${['s', 'm', 'l', 'full'].map(v => `<option value="${v}" ${(c.size || SIZE[c.kind]) === v ? 'selected' : ''}>${{ s: 'Small', m: 'Medium', l: 'Large', full: 'Full width' }[v]}</option>`).join('')}</select></label>
       <label>Refresh <select data-set="refresh">${[0, 10, 30, 60, 300].map(v => `<option value="${v}" ${(+c.refresh || 0) === v ? 'selected' : ''}>${v ? `every ${v < 60 ? v + ' s' : v / 60 + ' min'}` : 'with the page'}</option>`).join('')}</select></label>
       ${c.kind === 'throughput' ? `<label>Chart <select data-set="chart">${['line', 'bar'].map(v => `<option ${(c.chart || 'line') === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}
-      ${c.kind === 'stats' ? `<label>Metrics <span>${['Agents', 'Jobs', 'Success', 'Latency'].map((l, i) => `<label class="db-inl"><input type="checkbox" data-metric="${i}" ${!(c.metrics || []).length || c.metrics.includes(i) ? 'checked' : ''}>${l}</label>`).join('')}</span></label>` : ''}
+      ${c.kind === 'stats' ? `<label>Metrics <span>${['Agents', 'Jobs', 'Success', 'Job time'].map((l, i) => `<label class="db-inl"><input type="checkbox" data-metric="${i}" ${!(c.metrics || []).length || c.metrics.includes(i) ? 'checked' : ''}>${l}</label>`).join('')}</span></label>` : ''}
       <label class="db-inl"><input type="checkbox" data-set="details" ${c.details !== false ? 'checked' : ''}> Show details</label>
       <div class="db-menu-actions"><button type="button" data-dup>Duplicate</button><button type="button" data-del>Remove</button><button type="button" data-close>Close</button></div></div>`;
   }
@@ -155,7 +153,7 @@
     const m0 = data.metrics || {};
     root.innerHTML = `<div class="db-hero" data-scene="${th}">${window.AgentoodleAppearance?.scene(th, { w: 1400, h: 340, id: 'hero', orbX: .72, orbY: .5 }) || ''}
         <div class="db-hero-in"><div class="db-search"><svg><use href="#i-spark"/></svg><input id="dbSearch" placeholder="Search agents, jobs, pages, or ask anything…" autocomplete="off"><kbd>Ctrl K</kbd><ul id="dbSearchList" hidden></ul></div>
-        <h2>${esc(greet)} <span class="wave">👋</span></h2><p>${m0.running_tasks ? `${m0.running_tasks} job${m0.running_tasks > 1 ? 's' : ''} running · ` : ''}Your agent workspace is ${m0.active_agents ? 'active' : 'ready'}${m0.success_rate ? ` · ${(+m0.success_rate).toFixed(0)}% success` : ''}.</p>
+        <h2>${esc(greet)} <span class="wave">👋</span></h2><p>${m0.running_tasks ? `${m0.running_tasks} job${m0.running_tasks > 1 ? 's' : ''} running${m0.waiting_for_you ? `, ${m0.waiting_for_you} waiting for your answer` : ''} · ` : ''}Your agent workspace is ${m0.active_agents ? 'active' : 'ready'}${m0.success_rate == null ? '' : ` · ${rate(m0.success_rate)} of the last 7 days’ jobs succeeded`}.</p>
         <div class="db-hero-actions"><a class="button primary" href="#/home">Ask the orchestrator</a>
         <button type="button" class="button secondary" id="dbEdit">${editing ? 'Done' : 'Customize'}</button></div></div></div>
       <div class="db-views">${Object.keys(st.views).map(n => `<button type="button" data-view="${esc(n)}" class="${n === st.current ? 'active' : ''}">${esc(n)}</button>`).join('')}

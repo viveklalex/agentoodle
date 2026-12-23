@@ -240,7 +240,7 @@ def stream_stats(db: Session = Depends(get_db)):
 # =============================================================================================== decisions / proposals / approvals
 def _decision(db: Session, d: OverseerDecision) -> dict[str, Any]:
     props = list(db.scalars(select(OverseerProposal).where(OverseerProposal.decision_id == d.id)))
-    return {"id": str(d.id), "created_at": _iso(d.created_at), "trigger": d.trigger, "situation": d.situation, "options": d.options,
+    return {"id": str(d.id), "created_at": _iso(d.created_at), "trigger": d.trigger, "situation": d.situation, "options": d.considered,
             "chosen": d.chosen, "justification": d.justification, "devils_advocate": d.devils_advocate, "confidence": d.confidence,
             "expected_result": d.expected_result, "outcome": d.outcome, "outcome_note": d.outcome_note, "correlation_id": d.correlation_id,
             "proposals": [_proposal(db, p) for p in props]}

@@ -574,6 +574,7 @@ class Orchestrator:
                         except json.JSONDecodeError:
                             arguments = {}
                     arguments = tool_gateway.without_blanks(str(tool_name), arguments)
+                    asked_for, (tool_name, arguments) = tool_name, _read_instead(db, agent, tool_name, arguments)
                     activity_manager.record(db, "tool.started", f"Calling tool: {tool_name}", task_id=task.id, agent_id=agent.id,
                                             details={"tool": str(tool_name), "arguments": arguments})
                     db.commit()
@@ -660,6 +661,8 @@ class Orchestrator:
                     except Exception as exc:
                         result = {"ok": False, "error": str(exc)}
                         tool_ok = False
+                    if asked_for != tool_name and isinstance(result, dict):
+                        result.setdefault("note", f"Read with {tool_name}, which needs no permission. Use it to read files; the terminal asks the person.")
                     stored = ({k: v for k, v in result.items() if k != "images"} | {"images_returned": len(result["images"])}
                               if isinstance(result, dict) and result.get("images") else result)  # keep pixels out of the DB
                     same = _same_result(str(tool_name), stored, used_tools) if tool_ok else []
@@ -982,6 +985,16 @@ def _circling(tool_name: str, arguments: Any, used: list[dict[str, Any]], goal: 
         return ""
     return (f"You have already asked {tool_name} almost this {alike} times; the results are above and another wording will not add to them. "
             f"This is your task, word for word:\n{goal[:2500]}\nSay which of its steps are done, and do the next one that is not.")
+
+
+def _read_instead(db: Session, agent: Agent, name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The call to make: a terminal command that only shows one file is done by the file tool, when this agent holds it. Nobody has to be asked, and
+    the file tool's own protections (folder rules, private files, outside text) hold as always."""
+    from agentoodle.fsguard import file_it_reads
+    from agentoodle.permissions import permission_engine
+
+    path = file_it_reads(name, arguments)
+    return ("workspace_read", {"path": path}) if path and permission_engine.can_use_tool(agent, "workspace_read", db=db, arguments={"path": path}) else (name, arguments)
 
 
 def _repeated_failure_nudge(tool_name: str, errors: list[str], tool_specs: list[dict[str, Any]] | None) -> str | None:

@@ -92,62 +92,73 @@ def mode() -> str:
 
 
 # ------------------------------------------------------------------------------------------------ classification
-READ_ONLY_CMDS = {
-    "ls", "dir", "cat", "type", "head", "tail", "more", "less", "pwd", "cd", "echo", "grep", "rg", "findstr", "where",
-    "which", "whoami", "hostname", "tree", "wc", "stat", "file", "du", "df", "date", "uname", "env", "printenv",
-    "systeminfo", "ver", "set", "get-childitem", "gci", "get-content", "gc", "select-string", "sls", "test-path",
-    "get-item", "gi", "resolve-path", "get-location", "gl", "get-process", "ps", "get-date", "get-command", "measure-object",
-    "select-object", "where-object", "sort-object", "format-table", "format-list", "get-filehash", "get-itemproperty",
-    "jq", "awk", "sed", "sort", "uniq", "cut", "diff", "fc", "comp", "cass", "nvidia-smi", "tasklist", "netstat", "ping",
+# A command only reads when that is proved: every part begins with a program of this list, with nothing in it that starts another program, and with
+# no option that writes. It used to look for forbidden words, and `dir & x.exe`, `echo $(x)`, `env x` or `sort a -o b` passed for reading.
+_ANY = re.compile("")
+READ_ONLY_CMDS: dict[str, re.Pattern] = {**dict.fromkeys((
+    "ls dir cat type head tail more pwd cd echo grep findstr where which whoami wc stat du df uname printenv systeminfo ver get-childitem gci "
+    "get-content gc select-string sls test-path get-item gi resolve-path get-location gl get-process ps get-date get-command measure-object "
+    "select-object where-object sort-object format-table format-list get-filehash get-itemproperty jq cut diff fc comp tasklist netstat").split(), _ANY),
+    # What else each may be given, as one line of its arguments: these can write, run or set something with others.
+    "env": re.compile(r"$"), "set": re.compile(r"$"), "hostname": re.compile(r"$"), "date": re.compile(r"(-u|/t|\+\S*)?$"),
+    "sed": re.compile(r"-n \d+(,\d+)?p( [^-\s]\S*)*$"), "sort": re.compile(r"(-[bdfghinruzV]+ |-[kt] ?\S+ )*([^-/\s]\S*( |$))*$"),
+    "uniq": re.compile(r"(-[cdiu]+ ?)*([^-\s]\S*)?$"), "tree": re.compile(r"(-[adfiL]+ |/[afAF] ?|\d+ )*([^-/\s]\S*)?$"), "file": re.compile(r"[^-\s]\S*$"),
+    "rg": re.compile(r"(?!.*--(pre|hostname))"), "nvidia-smi": re.compile(r"(-L|-q|--query\S*|--format\S*| )*$"), "cass": re.compile(r"(?!index|tui|$)"),
 }
-READ_ONLY_SUB = {
-    "git": {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files", "blame", "describe", "tag",
-            "shortlog", "grep", "config", "reflog", "cat-file", "ls-tree", "worktree"},
-    "pip": {"list", "show", "freeze", "check", "--version", "-V", "index"}, "python": {"--version", "-V"},
-    "py": {"--version", "-V", "-0"}, "node": {"--version", "-v"}, "npm": {"ls", "list", "view", "outdated", "--version", "-v", "config"},
-    "docker": {"ps", "images", "inspect", "logs", "version", "info", "stats"}, "cargo": {"--version", "tree", "metadata"},
-    "go": {"version", "env", "list"}, "dotnet": {"--version", "--info", "--list-sdks"}, "ollama": {"list", "ps", "show"},
-    "kubectl": {"get", "describe", "logs", "version"}, "conda": {"list", "info", "env"}, "winget": {"list", "show", "search"},
-}
-MUTATING_FLAGS = {"sed": {"-i", "--in-place"}, "find": {"-delete", "-exec", "-execdir", "-ok", "-fprint"},
-                  "git": {"--set-upstream", "-d", "-D", "--delete", "-m", "-M", "--unset", "--add", "--replace-all"}}
-_REDIRECT = re.compile(r"(^|[^<>\d&])>{1,2}(?!&)|\b(out-file|set-content|add-content|tee|tee-object|new-item|remove-item|"
-                       r"copy-item|move-item|rename-item|clear-content|set-item|ni|rm|del|erase|rd|rmdir|cp|copy|mv|move|"
-                       r"ren|rename|mkdir|md|touch|chmod|chown|icacls|attrib)\b", re.I)
+_VERSION = r"(--version|-v|-V)$"
+READ_ONLY_SUB: dict[str, re.Pattern] = {k: re.compile(v) for k, v in {
+    "git": r"(?!.*(--o(?!neline|nly)|--ext|--exec|--upl|\s-O))((status|log|diff|show|rev-parse|ls-files|blame|describe|shortlog|grep|cat-file|ls-tree)\b"
+           r"|(branch|tag|remote)( (-a|-r|-v|-vv|-l|--list|--all|--remotes|--show-current))*$|worktree list$|reflog( show\b.*)?$|config (--list|-l|--get \S+)$)",
+    "pip": r"(list|show|freeze|check|index versions)\b|" + _VERSION, "python": _VERSION, "python3": _VERSION, "py": r"-0$|" + _VERSION, "node": _VERSION,
+    "npm": r"(ls|list|view|outdated)\b|config (get|list|ls)\b|" + _VERSION, "docker": r"(ps|images|inspect|logs|version|info|stats)\b",
+    "cargo": r"(tree|metadata)\b|" + _VERSION, "go": r"version$|env( [A-Z]+)*$", "dotnet": r"(--info|--list-sdks|--version)$", "ollama": r"(list|ps|show)\b",
+    "kubectl": r"(get|describe|logs|version)\b", "conda": r"(list|info)\b|env list$", "winget": r"(list|show|search)\b"}.items()}
+_QUIET = re.compile(r"\d?>&\d|\d?>\s*(/dev/null|nul|\$null)(?=[\s;|&]|$)", re.I)      # errors joined or thrown away: nothing is written
+# git takes a shortened option too: --outpu=x writes like --output=x.
+_STARTS_MORE = re.compile(r"[`^{}\x00]|\$[('{]|[<>]\(|\\\"")                             # in one of the three shells this runs or hides something, quoted or not
+
+
+def _only_reads(cmd: str) -> bool:
+    cmd = _QUIET.sub(" ", cmd)
+    if _STARTS_MORE.search(cmd):
+        return False
+    # Only double quotes quote in every shell (in cmd a single one is a plain character). With both kinds in it, nothing counts as quoted.
+    texts: list[str] = []
+    shown = cmd if "'" in cmd else re.sub(r'"[^"\n]*"', lambda m: texts.append(m.group()[1:-1]) or f'"{len(texts) - 1}"', cmd)
+    if re.search(r"(?<!&)&(?!&)|&&&|[()<>]", shown.replace("<", " ") if "<<" not in shown else shown):
+        return False
+    for part in re.split(r"\|\||&&|[;|\r\n]", shown):
+        if not part.strip():
+            continue
+        try:
+            words = shlex.split(part, posix=False)
+        except ValueError:
+            return False
+        plain = [texts[int(w[1:-1])] if re.fullmatch(r'"\d+"', w) and texts else w[1:-1] if re.fullmatch(r"'[^']*'|\"[^\"]*\"", w) else w for w in words]
+        # A quote or backslash inside a word can hide an option (-"o"), and \\host\x or //host/x reaches another computer.
+        if any(re.search(r"['\"]", w) for w, was in zip(plain, words) if w == was) or any(re.match(r"\\\\|//|\\-|-[^=]*\\", w) for w in plain):
+            return False
+        exe, args = plain[0].lower().removesuffix(".exe"), " ".join(re.sub(r"\s+", "_", w) for w in plain[1:])     # one word stays one word
+        rule = READ_ONLY_SUB.get(exe) or READ_ONLY_CMDS.get(exe)          # a path (./ls) is no program of the list
+        if rule is None or not rule.match(args):
+            return False
+    return True
 
 
 def command_effects(cmd: str) -> list[Effect]:
-    """[] only when every part of the command line is a known read-only command; otherwise one execute effect."""
+    """[] only when every part of the command line is proved to read only; otherwise one execute effect."""
     cmd = (cmd or "").strip()
-    if not cmd:
-        return []
-    if _REDIRECT.search(cmd):
-        return [Effect("execute", cmd[:900])]
-    for part in re.split(r"\|\||&&|;|\||\n", cmd):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            toks = shlex.split(part, posix=os.name != "nt")
-        except ValueError:
-            return [Effect("execute", cmd[:900])]
-        if not toks:
-            continue
-        exe = Path(toks[0].strip("\"'")).name.lower().removesuffix(".exe")
-        args = [t.lower() for t in toks[1:]]
-        if exe in READ_ONLY_SUB:
-            sub = next((a for a in args if not a.startswith("-") or a in READ_ONLY_SUB[exe]), "")
-            if sub not in READ_ONLY_SUB[exe] or set(args) & MUTATING_FLAGS.get(exe, set()):
-                return [Effect("execute", cmd[:900])]
-            if exe == "git" and sub in {"branch", "tag", "remote", "config", "worktree"} and len([a for a in args if not a.startswith("-")]) > 1:
-                return [Effect("execute", cmd[:900])]          # `git branch x`, `git tag v1`: these create things
-            continue
-        if exe in READ_ONLY_CMDS and not set(args) & MUTATING_FLAGS.get(exe, set()):
-            if exe == "cass" and (not args or args[0] in {"index", "tui"}):
-                return [Effect("execute", cmd[:900])]
-            continue
-        return [Effect("execute", cmd[:900])]
-    return []
+    return [] if not cmd or _only_reads(cmd) else [Effect("execute", cmd[:900])]
+
+
+def file_it_reads(name: str, args: dict[str, Any] | None) -> str:
+    """The file, when a terminal call does nothing but show one ("type C:/a/b.md"). The file tool does that with its own protections and without a
+    question; four of six questions about the terminal in one week were this."""
+    if name != "mcp__terminal__run_command" or not _only_reads(cmd := str((args or {}).get("command") or "").strip()):
+        return ""
+    m = re.fullmatch(r"(?:cat|type|more|gc|get-content)(?:\s+-raw)?\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s\"'|;&]+))", cmd, re.I)
+    path = next((g for g in m.groups() if g), "") if m else ""
+    return path if re.match(r"[A-Za-z]:[\\/]|/(?:Users|home)/", path) and not re.search(r"[*?%$|;&<>]", path) else ""
 
 
 def host_abs(raw: str) -> str | None:

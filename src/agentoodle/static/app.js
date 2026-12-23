@@ -196,7 +196,7 @@ function renderAgentDetail(data) {
   const tools = agent.tools || [];
   if (detailTab === 'overview' || detailTab === 'metrics') {
     $('detailContent').innerHTML = `
-      <div class="progress-wrap"><div class="progress-label"><span>Execution progress</span><b>${agent.progress ?? 0}%</b></div><div class="progress-track"><i style="width:${Math.max(0, Math.min(100, Number(agent.progress || 0)))}%"></i></div></div>
+      <div class="progress-wrap"><div class="progress-label"><span>Execution progress</span><b>${agent.progress == null ? 'working' : `${agent.progress}%`}</b></div><div class="progress-track"><i style="width:${Math.max(0, Math.min(100, Number(agent.progress || 0)))}%"></i></div></div>
       <div class="detail-kv">
         <div><span>MODEL</span><strong>${escapeHtml(agent.model || 'Ollama')}</strong></div>
         <div><span>LATENCY</span><strong>${latency}</strong></div>

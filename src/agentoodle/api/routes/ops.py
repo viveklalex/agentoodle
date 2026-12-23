@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from statistics import median
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
@@ -10,10 +13,12 @@ from sqlalchemy.orm import Session
 from agentoodle.config import get_settings
 from agentoodle.db import get_db
 from agentoodle.integrations.mcp_bridge import mcp_bridge
+from agentoodle.jobs.service import ACTIVE
 from agentoodle.models import (
     Agent,
     AgentInstance,
     AgentSchedule,
+    ApprovalRequest,
     AuditLog,
     ExecutionEvent,
     MemoryNode,
@@ -54,6 +59,36 @@ def _as_number(value) -> float:
     except (TypeError, ValueError):
         return 0.0
 
+
+def _job_numbers(db: Session, now: datetime, tz: str = "") -> dict:
+    """What the Overview says about jobs, counted over every job of the last seven days (in the reader's time zone). All of it comes from this one set,
+    so the parts add up: the days, the outcomes and the success rate speak of the same jobs."""
+    try:
+        zone = ZoneInfo(tz or get_settings().default_timezone)
+    except (KeyError, ValueError, OSError):
+        zone = timezone.utc
+    aware = lambda t: t if t is None or t.tzinfo else t.replace(tzinfo=timezone.utc)  # noqa: E731
+    today = now.astimezone(zone).date()
+    days = [today - timedelta(days=6 - i) for i in range(7)]
+    since = datetime.combine(days[0], datetime.min.time(), zone).astimezone(timezone.utc)
+    rows = [(status, aware(created), aware(started), aware(finished)) for status, created, started, finished in
+            db.execute(select(Task.status, Task.created_at, Task.started_at, Task.finished_at).where(Task.created_at >= since))]
+    per_day = Counter(created.astimezone(zone).date() for _, created, _, _ in rows)
+    outcomes = Counter(status for status, *_ in rows)
+    took = [(finished - (started or created)).total_seconds() for status, created, started, finished in rows if status == "completed" and finished]
+    decided = outcomes["completed"] + outcomes["failed"]                  # a job somebody stopped neither succeeded nor failed
+    day = timedelta(hours=24)
+    return {
+        "jobs_24h": sum(created >= now - day for _, created, _, _ in rows),
+        "jobs_previous_24h": sum(now - 2 * day <= created < now - day for _, created, _, _ in rows),
+        "jobs_per_day": [{"day": d.isoformat(), "jobs": per_day[d]} for d in days],
+        "jobs_7d": len(rows),
+        "outcomes_7d": dict(outcomes),
+        "success_rate": round(outcomes["completed"] / decided * 100, 1) if decided else None,
+        "typical_job_seconds": round(median(took), 1) if took else None,
+    }
+
+
 @router.get("/overview")
 def operations_overview(db: Session = Depends(get_db)):
     task_counts = {status: count for status, count in db.execute(select(Task.status, func.count()).group_by(Task.status)).all()}
@@ -77,45 +112,36 @@ def operations_overview(db: Session = Depends(get_db)):
 
 
 @router.get("/live")
-def live_dashboard(task_id: UUID | None = None, db: Session = Depends(get_db)):
+def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session = Depends(get_db)):
     """Dashboard snapshot. The browser polls this endpoint every two seconds."""
     now = datetime.now(timezone.utc)
     agents = list(db.scalars(select(Agent).order_by(Agent.created_at.asc())))
-    tasks = list(db.scalars(select(Task).order_by(Task.created_at.desc()).limit(40)))
-    running_tasks = [task for task in tasks if task.status == "running"]
-    queued_tasks = [task for task in tasks if task.status == "queued"]
+    # A job that is still going is shown however long ago it began; the rest are the newest ones.
+    active_tasks = list(db.scalars(select(Task).where(Task.status.in_(ACTIVE)).order_by(Task.created_at.desc()).limit(100)))
+    tasks = active_tasks + list(db.scalars(select(Task).where(Task.status.not_in(ACTIVE)).order_by(func.coalesce(Task.finished_at, Task.created_at).desc()).limit(20)))
+    active_counts = Counter(dict(db.execute(select(Task.status, func.count()).where(Task.status.in_(ACTIVE)).group_by(Task.status)).all()))
+    running_tasks = [task for task in active_tasks if task.status == "running"]
+    waiting_for_you = set(db.scalars(select(ApprovalRequest.task_id).where(ApprovalRequest.status == "pending", ApprovalRequest.task_id.in_([t.id for t in active_tasks]))))
 
-    selected = next((task for task in tasks if task.id == task_id), None) if task_id else None
+    selected = db.get(Task, task_id) if task_id else None
     if selected is None:
         selected = running_tasks[0] if running_tasks else (tasks[0] if tasks else None)
 
-    completed_or_failed = list(
-        db.scalars(
-            select(Task)
-            .where(Task.status.in_(["completed", "failed"]), Task.finished_at.is_not(None))
-            .order_by(Task.finished_at.desc())
-            .limit(100)
-        )
-    )
-    finished_count = len(completed_or_failed)
-    success_count = sum(1 for item in completed_or_failed if item.status == "completed")
-    success_rate = round((success_count / finished_count) * 100, 1) if finished_count else None
-
-    since = now - timedelta(hours=24)
-    usage_24h: dict[str, int | float] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "latency_ms": 0.0}
-    llm_events_24h = list(db.scalars(
-        select(ExecutionEvent).where(ExecutionEvent.event_type == "llm.response", ExecutionEvent.created_at >= since)
-    ))
-    for event in llm_events_24h:
-        details = event.details or {}
-        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-            usage_24h[key] += _as_number(details.get(key))
-        usage_24h["latency_ms"] += _as_number(details.get("latency_ms"))
-    latency_samples = [_as_number((event.details or {}).get("latency_ms")) for event in llm_events_24h if (event.details or {}).get("latency_ms") is not None]
+    answers_24h = db.execute(
+        select(ExecutionEvent.details["total_tokens"].as_string(), ExecutionEvent.details["latency_ms"].as_string())
+        .where(ExecutionEvent.event_type == "llm.response", ExecutionEvent.created_at >= now - timedelta(hours=24))
+    ).all()
+    tokens_24h = int(sum(_as_number(tokens) for tokens, _ in answers_24h))
+    latency_samples = [_as_number(latency) for _, latency in answers_24h if latency is not None]
     avg_model_latency = round(sum(latency_samples) / len(latency_samples) / 1000, 2) if latency_samples else None
     task_status_counts = {status: count for status, count in db.execute(select(Task.status, func.count()).group_by(Task.status)).all()}
     memory_breakdown = {kind: count for kind, count in db.execute(select(MemoryNode.memory_type, func.count()).group_by(MemoryNode.memory_type)).all()}
-    instance_counts = {state: count for state, count in db.execute(select(AgentInstance.state, func.count()).group_by(AgentInstance.state)).all()}
+    # An agent works only while its job does: one left "running" by a job that ended long ago is not counted as working.
+    instance_counts: Counter[str] = Counter()
+    for state, job, count in db.execute(select(AgentInstance.state, Task.status, func.count()).outerjoin(Task, Task.id == AgentInstance.task_id).group_by(AgentInstance.state, Task.status)):
+        instance_counts[state if job in ACTIVE or state not in ("created", "initialized", "running") else "terminated"] += count
+    working_now = db.scalar(select(func.count(func.distinct(AgentInstance.agent_id))).join(Task, Task.id == AgentInstance.task_id)
+                            .where(AgentInstance.state == "running", Task.status.in_(ACTIVE))) or 0
 
     tools = [
         {"name": name, "description": schema["function"]["description"], "provider": "built-in"}
@@ -149,10 +175,10 @@ def live_dashboard(task_id: UUID | None = None, db: Session = Depends(get_db)):
             db.scalars(
                 select(ExecutionEvent)
                 .where(ExecutionEvent.task_id == selected.id)
-                .order_by(ExecutionEvent.created_at.asc())
+                .order_by(ExecutionEvent.created_at.desc())
                 .limit(250)
             )
-        )
+        )[::-1]
         selected_task = {
             "id": str(selected.id),
             "prompt": selected.prompt,
@@ -213,7 +239,7 @@ def live_dashboard(task_id: UUID | None = None, db: Session = Depends(get_db)):
                 "started_at": _iso(instance.started_at) if instance else None,
                 "finished_at": _iso(instance.finished_at) if instance else None,
                 "last_event": latest_event.message if latest_event else None,
-                "progress": 100 if state == "completed" else (65 if state == "running" else (0 if state in {"queued", "pending", "created"} else 100)),
+                "progress": 100 if state == "completed" else (None if state == "running" else (0 if state in {"queued", "pending", "created"} else 100)),
                 "order": index,
             })
 
@@ -248,11 +274,14 @@ def live_dashboard(task_id: UUID | None = None, db: Session = Depends(get_db)):
             "mcp_online": mcp_online,
             "mcp_tools": sum(1 for tool in tools if tool["provider"] == "mcp"),
             "total_tools": len(tools),
-            "running_tasks": len(running_tasks),
-            "queued_tasks": len(queued_tasks),
-            "success_rate": success_rate,
+            "agents_working_now": working_now,
+            "running_tasks": active_counts["running"],
+            "queued_tasks": active_counts["queued"],
+            "active_tasks": sum(active_counts.values()),
+            "waiting_for_you": len(waiting_for_you),
+            **_job_numbers(db, now, tz),
             "avg_latency_seconds": avg_model_latency,
-            "tokens_24h": int(usage_24h["total_tokens"]),
+            "tokens_24h": tokens_24h,
             "memory_nodes": all_memory_nodes,
             "enabled_schedules": db.scalar(select(func.count()).select_from(AgentSchedule).where(AgentSchedule.enabled.is_(True))) or 0,
             "task_status_counts": task_status_counts,
@@ -268,8 +297,8 @@ def live_dashboard(task_id: UUID | None = None, db: Session = Depends(get_db)):
         "tasks": [
             {"id": str(task.id), "prompt": task.prompt, "status": task.status, "execution_mode": task.execution_mode,
              "created_at": _iso(task.created_at), "started_at": _iso(task.started_at), "finished_at": _iso(task.finished_at),
-             "error": task.error, "usage": _task_usage(task)}
-            for task in tasks[:20]
+             "error": task.error, "usage": _task_usage(task), "waiting_for_you": task.id in waiting_for_you}
+            for task in tasks
         ],
         "events": events_payload,
         "tools": tools,
@@ -278,7 +307,7 @@ def live_dashboard(task_id: UUID | None = None, db: Session = Depends(get_db)):
             "database": "online",
             "ollama_model": get_settings().ollama_model,
             "ollama_base_url": get_settings().ollama_base_url,
-            "queue": "busy" if running_tasks else ("pending" if queued_tasks else "idle"),
+            "queue": "busy" if running_tasks else ("pending" if active_counts["queued"] else "idle"),
             "system": system_metrics(),
             "tracing": tracing_status(),
         },

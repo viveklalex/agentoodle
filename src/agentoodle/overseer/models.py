@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import BigInteger, Boolean, DateTime, Float, Index, Integer, JSON, String, Text, Uuid, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from agentoodle.db import Base
 from agentoodle.models import _utcnow
@@ -63,7 +63,7 @@ class OverseerDecision(Base):
     playbook: Mapped[str | None] = mapped_column(String(80), nullable=True)
     correlation_id: Mapped[str] = mapped_column(String(64), index=True)
     situation: Mapped[str] = mapped_column(Text, default="")
-    options: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    options: Mapped[list[Any]] = mapped_column(JSON, default=list)       # what the model wrote; read it with `considered`
     chosen: Mapped[str] = mapped_column(Text, default="")
     justification: Mapped[str] = mapped_column(Text, default="")
     devils_advocate: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -73,6 +73,15 @@ class OverseerDecision(Base):
     outcome: Mapped[str | None] = mapped_column(String(20), nullable=True)   # worked | failed | overturned | unknown
     outcome_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
+    @validates("options")
+    def _as_list(self, _key: str, value: Any) -> list[Any]:
+        """A model that writes its options as one sentence has given one option, not a broken record."""
+        return value if isinstance(value, list) else [value] if value else []
+
+    @property
+    def considered(self) -> list[Any]:
+        return self._as_list("options", self.options)
 
 
 class OverseerProposal(Base):

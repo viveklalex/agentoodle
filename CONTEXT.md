@@ -748,8 +748,21 @@ Looked at as an attacker would, and measured on the real record of this computer
 - **Simpler:** 16 copies of small helpers (time, number settings, vector comparison, addresses) are one each now, 75 unused imports are gone; the same 83 tables and 403 routes as before. The Guardian and
   the file protection keep their own copies on purpose.
 - Already right when looked at: the same message is not sent twice and messages per job are limited; the request stays at the top of a long conversation when it is shortened.
+- **Commands that only read are proved to, not guessed** (`fsguard.command_effects`). The old word lists let through `dir & python x.py`, `echo $(...)`, `env python x.py`, `sort -o`, `git diff --output`,
+  `rg --pre` and more without a question. Now a command is free only when every piece is a known reading program with options known to be harmless; anything else asks. `tests/test_terminal_reads.py`
+  holds the table of both kinds; a new reading program goes into `READ_ONLY_CMDS` with the pattern of its harmless options.
+- **Reading one file through the terminal asks nobody:** `type "C:/a/r.md"` is done by `workspace_read` when the agent holds it (`fsguard.file_it_reads`, `engine._read_instead`), under that tool's
+  folder rules. 4 of 6 terminal questions in a week were only this.
+- **The Overview counts all jobs** (`api/routes/ops.py: _job_numbers`). The browser used to count the 20 newest jobs it was sent: 20 jobs in 24 h instead of 113, 20 in 7 days instead of 141. Now
+  days, outcomes, success rate and typical (median) job time all come from one set: jobs begun in the last 7 days, in the reader's time zone (`?tz=`). Cancelled jobs are neither success nor failure.
+  "Avg. latency per job" was the time of one model answer; it is named so now. Invented progress bars are gone. Active jobs are listed however old they are, with "waiting for your answer".
+  Live activity shows the newest events first (it showed the oldest). Disk is the drive the files are saved on. An agent instance counts as working only while its job does.
+- **One odd record no longer empties the Decisions tab:** a model wrote its options as one sentence (`d.options.map is not a function`). `OverseerDecision` keeps options as a list and reads older
+  rows with `considered`; "80%" or "high" as confidence no longer costs the decision (`brain._share`).
 
 ### 14.12 Open
+- AI Boards: a model that gives every widget the same id (`widget-1` eight times on "Agentoodle Activity Dashboard", three times on "Shop Orders Dashboard") passes `validate_spec`; a later change
+  or removal by id then hits all of them. Not fixed: the owner asked for the Overview only.
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is
   temporarily unavailable").

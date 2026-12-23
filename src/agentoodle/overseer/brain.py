@@ -65,6 +65,15 @@ Return JSON only: {"answers": [{"label": "...", "means": "proceed|choice|decline
 DEFAULT_ANSWERS = [{"label": "Yes, go ahead", "means": "proceed"}, {"label": "No, leave it", "means": "decline"}]
 
 
+def _share(value: Any) -> float:
+    """How sure the model says it is, between 0 and 1. It may write 80, "80%" or "high"; no answer of that kind may cost the decision."""
+    try:
+        number = float(str(value).strip().rstrip("%"))
+    except ValueError:
+        return 0.5
+    return min(1.0, max(0.0, number / 100 if number > 1 else number)) if number == number else 0.5
+
+
 def _clean_answers(raw: Any) -> list[dict[str, str]]:
     out = []
     for a in (raw or {}).get("answers") or [] if isinstance(raw, dict) else []:
@@ -234,16 +243,16 @@ class Brain:
                 a["params"]["answers"] = _clean_answers(raw)
         d = OverseerDecision(trigger=f.detector, playbook=f.detector, correlation_id=corr, situation=f"[{f.key}] {f.summary}",
                              options=plan.get("options") or [], chosen="; ".join(f"{a['action']} {a['target']}".strip() for a in actions) or "no intervention",
-                             justification=plan.get("assessment") or plan.get("no_action_reason") or "",
+                             justification=str(plan.get("assessment") or plan.get("no_action_reason") or ""),
                              devils_advocate=json.dumps(critique) if critique else None,
-                             confidence=float(plan.get("confidence") or 0.5), expected_result=str(plan.get("expected_result") or ""),
+                             confidence=_share(plan.get("confidence")), expected_result=str(plan.get("expected_result") or ""),
                              event_ids=f.event_ids, model=self.s.model)
         db.add(d)
         db.commit()
         emit(db, source="overseer", kind="decision", stream="decision", actor="Overseer", severity=f.severity,
              message=f"{plan.get('assessment') or f.summary}"[:600] + (f" → {d.chosen}" if actions else f" No intervention required. {plan.get('no_action_reason') or ''}"),
              subject_type="decision", subject_id=str(d.id), correlation_id=corr,
-             data={"options": d.options, "confidence": d.confidence, "devils_advocate": critique})
+             data={"options": d.considered, "confidence": d.confidence, "devils_advocate": critique})
         for a in actions:
             if a["action"] == "notify_owner":
                 a["params"].setdefault("message", f"{f.summary}\n\n{plan.get('assessment') or ''}".strip())

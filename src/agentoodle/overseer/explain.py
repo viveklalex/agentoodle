@@ -188,7 +188,7 @@ def why_decision(main_db: Session, did: uuid.UUID) -> dict[str, Any]:
         raise LookupError("decision not found")
     props = [{"action": p.action, "target": p.target, "status": p.status, "reason": p.reason, "class": p.permission_class, "risk": p.risk}
              for p in main_db.scalars(select(OverseerProposal).where(OverseerProposal.decision_id == did))]
-    because = [f"Situation: {d.situation[:300]}", f"Playbook: {d.playbook}; options considered: {', '.join(map(str, d.options or [])) or 'none'}",
+    because = [f"Situation: {d.situation[:300]}", f"Playbook: {d.playbook}; options considered: {', '.join(map(str, d.considered)) or 'none'}",
                f"Chose: {d.chosen} — {d.justification[:300]}", f"Confidence {d.confidence:.0%}; expected: {d.expected_result or '—'}"]
     if d.devils_advocate:
         because.append(f"Devil's advocate: {d.devils_advocate[:300]}")

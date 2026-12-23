@@ -125,8 +125,11 @@ def system_metrics() -> dict[str, Any]:
         return {"available": False}
     proc = psutil.Process()
     vm = psutil.virtual_memory()
-    try:
-        disk = psutil.disk_usage(os.getcwd())
+    from agentoodle.config import get_settings
+
+    try:                                        # in Docker the program's own folder lies on a virtual disk; the files are saved on the computer's drive
+        saved = get_settings().workspace_dir / "outputs"
+        disk = psutil.disk_usage(str(saved if saved.exists() else os.getcwd()))
         disk_info = {"percent": disk.percent, "free_gb": round(disk.free / 2**30, 1)}
     except OSError:
         disk_info = {}
