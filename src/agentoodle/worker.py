@@ -1,18 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import signal
 import socket
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from agentoodle.config import get_settings
 from agentoodle.db import SessionLocal, init_db
-from agentoodle.models import MemoryNode, Task
+from agentoodle.models import ExecutionCheckpoint, ExecutionEvent, MemoryNode, Task
+from agentoodle.hitl.controller import withdraw_questions
 from agentoodle.services.execution_events import add_execution_event
+from agentoodle.orchestration import working_state
 from agentoodle.orchestration.engine import orchestrator
 from agentoodle.services.agents import seed_default_agents
 from agentoodle.tools.gateway import tool_gateway
@@ -31,6 +35,24 @@ class TaskWorker:
     def __init__(self) -> None:
         self.settings = get_settings()
         self.worker_id = f"{socket.gethostname()}-{os.getpid()}"
+        self.stopping = False
+        self.running: set[asyncio.Task] = set()
+
+    def stop(self) -> None:
+        """The platform is being stopped or updated: take no new job and hand the running ones back (see _hand_back)."""
+        self.stopping = True
+        for job in self.running:
+            job.cancel()
+
+    def _hand_back(self, task_id: UUID) -> None:
+        """A job this worker had to let go is next in line again, at once and without costing it a try: it did nothing wrong. It used to lie for five
+        minutes until its lease ran out, and a job of several days would have failed for good at the third restart."""
+        with SessionLocal.begin() as db:
+            task = db.get(Task, task_id, with_for_update=True)
+            if task and task.status == "running" and task.locked_by == self.worker_id:
+                task.status, task.locked_by, task.locked_at = "queued", None, None
+                task.attempts, task.available_at = max(0, task.attempts - 1), datetime.now(timezone.utc)
+                add_execution_event(db, "task.handed_back", "The platform is restarting; this job goes on from its last finished step", task_id=task.id)
 
     def claim_one(self) -> UUID | None:
         now = datetime.now(timezone.utc)
@@ -55,6 +77,8 @@ class TaskWorker:
             for stale in stale_tasks:
                 stale.locked_by = None
                 stale.locked_at = None
+                if self._got_further(db, stale.id):
+                    stale.attempts = 0          # tries are there for a job that makes its worker die; this one finished steps since it was taken
                 if stale.attempts < stale.max_attempts:
                     stale.status = "queued"
                     stale.available_at = now
@@ -81,6 +105,12 @@ class TaskWorker:
             task.error = None
             add_execution_event(db, "task.claimed", "Worker claimed task from PostgreSQL queue", task_id=task.id, details={"worker_id": self.worker_id, "attempt": task.attempts})
             return task.id
+
+    @staticmethod
+    def _got_further(db, task_id: UUID) -> bool:
+        taken = select(func.max(ExecutionEvent.created_at)).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "task.claimed")
+        return bool(db.scalar(select(ExecutionCheckpoint.id).where(ExecutionCheckpoint.task_id == task_id, ExecutionCheckpoint.state == "succeeded",
+                                                                   ExecutionCheckpoint.finished_at > taken.scalar_subquery()).limit(1)))
 
     async def _keep_task_lease(self, task_id: UUID) -> None:
         """Refresh the PostgreSQL worker lease while a long Ollama run is active."""
@@ -152,6 +182,11 @@ class TaskWorker:
                     with span("job.run", **{"agentoodle.task_id": str(task_id), "agentoodle.trigger": (task.trigger_json or {}).get("type")}):
                         await orchestrator.execute_task(db, task)
                 logger.info("Completed task %s", task_id)
+            except asyncio.CancelledError:
+                if not self.stopping:
+                    raise
+                self._hand_back(task_id)
+                logger.info("Handed task %s back", task_id)
             except Exception as exc:  # Worker must survive individual failed task runs.
                 logger.exception("Task %s failed: %s", task_id, exc)
                 with SessionLocal.begin() as db:
@@ -180,6 +215,9 @@ class TaskWorker:
                     if task:
                         task.locked_by = None
                         task.locked_at = None
+                        if task.status in {"completed", "failed", "cancelled"}:
+                            withdraw_questions(db, task_id, "the job ended before this was decided.", waited_for_only=True)
+                            working_state.clear(task_id)
             return True
         finally:
             from agentoodle.orchestration import desktop_lease
@@ -212,15 +250,17 @@ class TaskWorker:
         # Several jobs at once: a job waiting for the owner (an approval, a reply) must not stall the whole queue.
         # Desktop control stays one job at a time (orchestration/desktop_lease.py).
         concurrency = max(1, int(os.environ.get("WORKER_CONCURRENCY", "3")))
-        running: set[asyncio.Task] = set()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with contextlib.suppress(NotImplementedError):          # Windows has no such handlers; there a lease that runs out does it
+                loop.add_signal_handler(sig, self.stop)
         try:
-            while True:
-                running = {t for t in running if not t.done()}
+            while not self.stopping:
+                self.running = {t for t in self.running if not t.done()}
                 found = False
-                if len(running) < concurrency:
+                if len(self.running) < concurrency:
                     claimed = self.claim_one()
                     if claimed:
-                        running.add(asyncio.create_task(self.run_claimed(claimed)))
+                        self.running.add(asyncio.create_task(self.run_claimed(claimed)))
                         found = True
                 if (getattr(self, "_sync_task", None) is None or self._sync_task.done()) and loop.time() - last_plugin_sync > 15:
                     # Plugin sync reconnects MCP servers and can take minutes; it runs beside job claiming so a
@@ -234,6 +274,8 @@ class TaskWorker:
                     last_cleanup = loop.time()
                 if not found:
                     await asyncio.sleep(self.settings.worker_poll_seconds)
+            if self.running:
+                await asyncio.wait(self.running, timeout=7)          # Docker waits ten seconds
         finally:
             await mcp_bridge.close()
 

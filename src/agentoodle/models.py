@@ -613,6 +613,17 @@ class ActivityEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True)
 
 
+class AgentWorkingState(Base):
+    """The talk and the results of an agent in the middle of its step (orchestration/working_state.py)."""
+
+    __tablename__ = "agent_working_states"
+
+    task_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
+    step: Mapped[str] = mapped_column(String(40), primary_key=True)
+    state: Mapped[dict[str, Any]] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), onupdate=func.now())
+
+
 class ExecutionCheckpoint(Base):
     """Per-agent execution state of a job (Checkpoint Manager). Lets an interrupted or partly failed job resume
     without re-running agents that already succeeded, and lets a person cancel one agent and its dependents."""

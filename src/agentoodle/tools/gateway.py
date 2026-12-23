@@ -603,7 +603,7 @@ class ToolGateway:
                              "lost it). Use request_tool to ask for it, or continue without it. The owner manages "
                              "grants in Access."}
         if refused_as_read_only(db, task_id, name, arguments):
-            return {"ok": False, "error": "This job is a read-only investigation: it may analyse and report, not change "
+            return {"ok": False, "not_run": True, "error": "This job is a read-only investigation: it may analyse and report, not change "
                                           "anything. Your answer itself is the report: write the result there, with any change you recommend."}
         # Strict filesystem protection (fsguard.py): anything that would create, change, move or delete a file or
         # folder, run a command that is not provably read-only, control the desktop or install software needs the
@@ -1313,12 +1313,7 @@ class ToolGateway:
         with path.open("w" if overwrite else "x", encoding="utf-8") as handle:
             handle.write(content)
         rel = path.relative_to(self.workspace).as_posix()
-        out = {"ok": True, "path": rel, "bytes_written": len(content.encode("utf-8"))}
-        host = _output_dir_on_computer()
-        if host and (rel == "outputs" or rel.startswith("outputs/")):
-            # Tell the agent where the file really is on the person's computer, not a container path.
-            out["path_on_computer"] = host.rstrip("/\\") + "/" + rel[len("outputs/"):]
-        return out
+        return {"ok": True, "path": rel, "bytes_written": len(content.encode("utf-8")), **place_on_computer(rel)}
 
     async def _document_write(self, args: dict[str, Any]) -> dict[str, Any]:
         if not str(args.get("markdown") or args.get("content") or "").strip():
@@ -1553,6 +1548,12 @@ def _output_dir_on_computer() -> str:
     return value.replace("\\", "/")
 
 
+def place_on_computer(rel: str) -> dict[str, str]:
+    """Where a file of the workspace really is on the person's computer (not a container path), as a part of a tool's result."""
+    host = _output_dir_on_computer()
+    return {"path_on_computer": host.rstrip("/") + "/" + rel[len("outputs/"):]} if host and rel.startswith("outputs/") else {}
+
+
 def _map_computer_path(raw_path: str) -> str:
     """A path on the person's computer must never be folded into the container workspace (bug #10a: 'C:/Users/...'
     became /app/workspace/C:/Users/... and was reported as saved). Paths inside the outputs folder map to the mounted
@@ -1563,7 +1564,11 @@ def _map_computer_path(raw_path: str) -> str:
     norm = text.replace("\\", "/")
     host = _output_dir_on_computer().rstrip("/")
     if host and norm.lower().startswith(host.lower() + "/"):
-        return "outputs/" + norm[len(host) + 1:]
+        inside = norm[len(host) + 1:]
+        # That folder is "outputs" for the agents, so they write ".../Agentoodle/outputs/report.md" for a file in ".../Agentoodle" (seen live).
+        if inside.lower().startswith("outputs/") and not (Path(get_settings().workspace_dir) / "outputs" / inside).exists():
+            inside = inside[len("outputs/"):]
+        return "outputs/" + inside
     if host and norm.lower() == host.lower():
         return "outputs"
     raise ComputerPath(text)

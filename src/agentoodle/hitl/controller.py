@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import SessionLocal
@@ -30,7 +30,10 @@ from agentoodle.models import (Agent, AgentEvaluationRule, AgentHitlConfig, Agen
                                ApprovalRequest, EvaluationRule, OutputEvaluation, Task)
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
+from agentoodle.timeutil import env_number
 
+OPEN_PER_JOB = int(env_number("OPEN_QUESTIONS_PER_JOB", 5))      # questions to the person at one time; the others wait for their turn
+OPEN_IN_ALL = int(env_number("OPEN_QUESTIONS", 15))
 HITL_KINDS = ("hitl_tool", "hitl_output", "hitl_final")
 TOOL_POLICIES = ("always", "never")
 TIMEOUT_ACTIONS = ("reject", "approve", "fail")
@@ -342,54 +345,63 @@ class Decision:
         return self.status in {"approved", "modified"} or (self.status == "timed_out" and self.on_timeout == "approve")
 
 
+def _open_questions(db: Session, task_id: UUID | None = None) -> int:
+    asked = select(func.count()).select_from(ApprovalRequest).where(ApprovalRequest.status == "pending", ApprovalRequest.request_type.in_(HITL_KINDS))
+    return db.scalar(asked.where(ApprovalRequest.task_id == task_id) if task_id else asked) or 0
+
+
+def _asked_before(db: Session, task_id: UUID, node_key: str | None, kind: str, resource: str, payload: dict[str, Any]) -> ApprovalRequest | None:
+    """The very same question of the same step of this job, when it is still open, was answered while nobody waited for the answer (the platform was
+    restarted), or was answered with no. A yes counts for one call: once its answer was taken it is asked again."""
+    for row in db.scalars(select(ApprovalRequest).where(ApprovalRequest.task_id == task_id, ApprovalRequest.request_type == kind,
+                                                        ApprovalRequest.resource_name == resource[:200], ApprovalRequest.node_key == node_key)
+                          .order_by(ApprovalRequest.created_at.desc()).limit(20)):
+        had = row.payload or {}
+        if any(had.get(k) != v for k, v in payload.items()):
+            continue
+        person = row.decided_by not in {None, "system", "timeout"}
+        if row.status == "pending" or person and (row.status == "rejected" or row.status in {"approved", "modified"} and not had.get("answer_taken")):
+            return row
+    return None
+
+
+def _patience(db: Session, task_id: UUID) -> int:
+    """How long a question of this job waits for the person: half an hour, and half of that after each one in a row that nobody answered. A job at
+    night stood still for hours over questions to somebody who was asleep."""
+    unanswered = 0
+    for status in db.scalars(select(ApprovalRequest.status).where(ApprovalRequest.task_id == task_id, ApprovalRequest.request_type.in_(HITL_KINDS),
+                                                                  ApprovalRequest.status != "pending").order_by(ApprovalRequest.created_at.desc()).limit(5)):
+        if status != "timed_out":
+            break
+        unanswered += 1
+    return max(120, 1800 // 2 ** unanswered)
+
+
+def withdraw_questions(db: Session, task_id: UUID, why: str, waited_for_only: bool = False) -> int:
+    """A job that ended needs no decisions any more: its open questions go, so the inbox stays truthful. `waited_for_only`: a proposal the job left
+    behind (a new tool) is still to be decided."""
+    asked = select(ApprovalRequest).where(ApprovalRequest.task_id == task_id, ApprovalRequest.status == "pending")
+    rows = list(db.scalars(asked.where(ApprovalRequest.request_type.in_(HITL_KINDS)) if waited_for_only else asked))
+    for row in rows:
+        row.status, row.decided_by, row.decided_at = "rejected", "system", datetime.now(timezone.utc)
+        row.decision_reason = f"Withdrawn: {why}"
+    if rows:
+        record_audit(db, "approvals.withdrawn", "task", str(task_id), {"count": len(rows)})
+    return len(rows)
+
+
 async def request_and_wait(*, task_id: UUID, agent: Agent, kind: str, resource: str, description: str,
                            payload: dict[str, Any], cfg: AgentHitlConfig | None,
                            check_cancel: Callable[[], None] | None = None, poll_seconds: float = 1.5) -> Decision:
     """Create a HITL request for this execution and wait (pausing the node clock) until a person decides."""
-    timeout = cfg.timeout_seconds if cfg else 1800
     on_timeout = cfg.on_timeout if cfg else "reject"
     node_key = (agent.metadata_json or {}).get("agent_key")
-    with SessionLocal() as db:
-        request = ApprovalRequest(
-            task_id=task_id, agent_id=agent.id, request_type=kind, resource_name=resource[:200], permission="review",
-            description=description[:4000], scope_json={"node": node_key}, status="pending",
-            requested_by=f"agent:{agent.name}"[:120], node_key=node_key,
-            payload={**payload, "allow_modify": bool(cfg.allow_modify) if cfg else True,
-                     "instructions": cfg.instructions if cfg else ""},
-            expires_at=datetime.now(timezone.utc) + timedelta(seconds=timeout), on_timeout=on_timeout,
-        )
-        db.add(request)
-        db.flush()
-        history(db, request, "requested", f"agent:{agent.name}", description[:500], {"kind": kind})
-        add_execution_event(db, "hitl.requested", f"{agent.name} waits for a person: {resource}",
-                            task_id=task_id, agent_id=agent.id, level="warning",
-                            details={"request_id": str(request.id), "node": node_key, "kind": kind,
-                                     "expires_in_s": timeout})
-        if node_key:
-            add_execution_event(db, "node.awaiting_human", f"{agent.name} is waiting for human review ({resource})",
-                                task_id=task_id, agent_id=agent.id,
-                                details={"node": node_key, "state": "awaiting_human",
-                                         "reason": f"waiting for a person: {description[:160]}"})
-        db.commit()
-        request_id = request.id
     clock = HITL_PAUSE.get()
     if clock:
         clock.start()
     try:
-        while True:
-            if check_cancel:
-                check_cancel()
-            with SessionLocal() as db:
-                expire_overdue(db)
-                db.commit()
-                row = db.get(ApprovalRequest, request_id)
-                if row is not None and row.status != "pending":
-                    decision = Decision(status=row.status, reason=row.decision_reason,
-                                        modified=(row.payload or {}).get("modified"), request_id=str(row.id),
-                                        on_timeout=row.on_timeout or "reject",
-                                        extra={"decided_by": row.decided_by or ""})
-                    break
-            await asyncio.sleep(poll_seconds)
+        request_id = await _ask(task_id, agent, kind, resource, description, payload, cfg, on_timeout, node_key, check_cancel, poll_seconds)
+        decision = await _answer(request_id, check_cancel, poll_seconds)
     finally:
         if clock:
             clock.stop()
@@ -399,6 +411,70 @@ async def request_and_wait(*, task_id: UUID, agent: Agent, kind: str, resource: 
                                 task_id=task_id, agent_id=agent.id, details={"node": node_key, "state": "running"})
             db.commit()
     return decision
+
+
+async def _ask(task_id: UUID, agent: Agent, kind: str, resource: str, description: str, payload: dict[str, Any], cfg: AgentHitlConfig | None,
+               on_timeout: str, node_key: str | None, check_cancel: Callable[[], None] | None, poll_seconds: float) -> UUID:
+    """Put the question to the person, unless it is there already. Only a few are open at a time (a thousand agents can run in one job, and
+    somebody who gets a thousand questions says yes to all of them); the others wait for their turn, and their time to be answered starts then."""
+    while True:
+        if check_cancel:
+            check_cancel()
+        with SessionLocal() as db:
+            timeout = cfg.timeout_seconds if cfg else _patience(db, task_id)
+            known = _asked_before(db, task_id, node_key, kind, resource, payload)
+            if known is not None:
+                if known.status == "pending":
+                    known.expires_at = datetime.now(timezone.utc) + timedelta(seconds=timeout)
+                    db.commit()
+                return known.id
+            expire_overdue(db)
+            db.commit()
+            if _open_questions(db, task_id) < OPEN_PER_JOB and _open_questions(db) < OPEN_IN_ALL:
+                return _put(db, task_id, agent, kind, resource, description, payload, cfg, on_timeout, node_key, timeout)
+        await asyncio.sleep(poll_seconds)
+
+
+def _put(db: Session, task_id: UUID, agent: Agent, kind: str, resource: str, description: str, payload: dict[str, Any], cfg: AgentHitlConfig | None,
+         on_timeout: str, node_key: str | None, timeout: int) -> UUID:
+    request = ApprovalRequest(
+        task_id=task_id, agent_id=agent.id, request_type=kind, resource_name=resource[:200], permission="review",
+        description=description[:4000], scope_json={"node": node_key}, status="pending",
+        requested_by=f"agent:{agent.name}"[:120], node_key=node_key,
+        payload={**payload, "allow_modify": bool(cfg.allow_modify) if cfg else True,
+                 "instructions": cfg.instructions if cfg else ""},
+        expires_at=datetime.now(timezone.utc) + timedelta(seconds=timeout), on_timeout=on_timeout,
+    )
+    db.add(request)
+    db.flush()
+    history(db, request, "requested", f"agent:{agent.name}", description[:500], {"kind": kind})
+    add_execution_event(db, "hitl.requested", f"{agent.name} waits for a person: {resource}",
+                        task_id=task_id, agent_id=agent.id, level="warning",
+                        details={"request_id": str(request.id), "node": node_key, "kind": kind,
+                                 "expires_in_s": timeout})
+    if node_key:
+        add_execution_event(db, "node.awaiting_human", f"{agent.name} is waiting for human review ({resource})",
+                            task_id=task_id, agent_id=agent.id,
+                            details={"node": node_key, "state": "awaiting_human",
+                                     "reason": f"waiting for a person: {description[:160]}"})
+    db.commit()
+    return request.id
+
+
+async def _answer(request_id: UUID, check_cancel: Callable[[], None] | None, poll_seconds: float) -> Decision:
+    while True:
+        if check_cancel:
+            check_cancel()
+        with SessionLocal() as db:
+            expire_overdue(db)
+            db.commit()
+            row = db.get(ApprovalRequest, request_id)
+            if row is not None and row.status != "pending":
+                row.payload = {**(row.payload or {}), "answer_taken": True}
+                db.commit()
+                return Decision(status=row.status, reason=row.decision_reason, modified=row.payload.get("modified"), request_id=str(row.id),
+                                on_timeout=row.on_timeout or "reject", extra={"decided_by": row.decided_by or ""})
+        await asyncio.sleep(poll_seconds)
 
 
 # ----------------------------------------------------------------------------- output evaluation (engine hook)

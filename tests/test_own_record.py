@@ -20,9 +20,37 @@ def test_without_a_number_the_record_of_the_last_day_is_counted():
         got = service.job_status(db)
     assert got["jobs_by_status"] == {"failed": 1, "completed": 2, "cancelled": 1}
     assert [f["about"] for f in got["failed_jobs"]] == ["Write the report"] and "usable answer" in got["failed_jobs"][0]["why"]
-    assert got["causes_most_frequent_first"] == [{"cause": "Stopped: the model kept replying without a usable answer", "jobs": 1, "examples": [got["failed_jobs"][0]["job_id"]]}]
+    cause = got["causes_most_frequent_first"][0]
+    assert (cause["cause"], cause["jobs"], cause["examples"]) == ("Stopped: the model kept replying without a usable answer", 1, [got["failed_jobs"][0]["job_id"]])
     assert [p["about"] for p in got["partly_done_jobs"]] == ["Read the file"]
-    assert got["tools_that_failed_most_affected_jobs_first"] == [{"tool": "web_search", "times": 3, "in_jobs": 1, "last_error": "No search engine returned results"}]
+    tool = got["tools_that_failed_most_affected_jobs_first"][0]
+    assert (tool["tool"], tool["times"], tool["in_jobs"], tool["error"]) == ("web_search", 3, 1, "No search engine returned results") and not got["already_solved_nothing_to_do"]
+
+
+def test_each_cause_is_counted_by_itself_and_what_stopped_stands_apart():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        task = Task(prompt="p", status="completed", result={"final_output": "done"})
+        db.add(task)
+        db.flush()
+        call = lambda tool, hours, shown="": db.add(ExecutionEvent(task_id=task.id, event_type="tool.failed" if shown else "tool.completed", message="m", level="info",  # noqa: E731
+                                                                   created_at=now - timedelta(hours=hours), details={"tool": tool, "result_preview": shown}))
+        for n in range(20):
+            call("web_search", 12 + n / 10, '{"ok": false, "error": "No search engine returned results"}' if n % 2 else "")
+            call("web_search", 5 + n / 10)
+        call("web_search", 1, '{"ok": false, "blocked_by": "grant", "error": "Agent 2 holds no active grant"}')
+        call("web_search", 1, '{"ok": false, "not_run": true, "error": "You have already asked web_search almost this 3 times"}')
+        for window in (1250208, 790302):
+            call("look", 2, '{"ok": false, "content": ["No window with window_id %d exists. Call x"], "images": []}' % window)
+        db.commit()
+        got = service.job_status(db)
+    assert [(t["tool"], t["times"]) for t in got["tools_that_failed_most_affected_jobs_first"]] == [("look", 2)]            # two windows, one cause
+    solved, = got["already_solved_nothing_to_do"]
+    assert solved.startswith("web_search, No search engine returned results: 10 time(s)") and "none in the 21 calls since" in solved
+    assert sorted(h.split("rule: ")[1][:12] for h in got["rules_that_worked_as_intended"]) == ["You have alr", "grant"]
+    assert service._stopped(54, 100, 10) and not service._stopped(1, 100, 10) and not service._stopped(3, 3, 0)
 
 
 def test_equal_causes_are_counted_together_whatever_the_agent_was_called():

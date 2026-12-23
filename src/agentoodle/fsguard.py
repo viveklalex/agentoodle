@@ -244,7 +244,7 @@ def nothing_to_ask(name: str, args: dict[str, Any] | None) -> dict[str, Any] | N
     The owner is not asked about it (seen live: asked three times for one report, and the approved write failed). Nothing is written here."""
     if name not in {"workspace_write", "document_write"}:
         return None
-    from agentoodle.tools.gateway import what_is_written
+    from agentoodle.tools.gateway import place_on_computer, what_is_written
 
     raw, text = what_is_written(name, args or {})
     file = Path(_workspace_target(raw))
@@ -255,7 +255,7 @@ def nothing_to_ask(name: str, args: dict[str, Any] | None) -> dict[str, Any] | N
     except (OSError, ValueError):
         return None
     if same:
-        return {"ok": True, "path": raw, "unchanged": True, "note": "This file is already saved with exactly this text. Nothing was written; go on with your task."}
+        return {"ok": True, "path": raw, **place_on_computer(raw), "unchanged": True, "note": "This file is already saved with exactly this text. Nothing was written; go on with your task."}
     if (args or {}).get("overwrite"):
         return None
     return {"ok": False, "path": raw, "error": f"{raw} already exists with another text, and nothing was changed. To replace it, call again with overwrite: true "

@@ -198,7 +198,26 @@ def _code_names(text: str) -> list[str]:
 
 
 def _stands(name: str, text: str) -> bool:
-    return re.search(rf"(?<!\w){re.escape(flat(name).strip())}(?!\w)", text) is not None
+    # A name ends where its word ends; "[T]" or "outputs/" has no word at that end, and stands in "max[T](x)" and "outputs/report.md".
+    whole = lambda x: (r"(?<!\w)" if x[:1].isalnum() else "") + re.escape(x) + (r"(?!\w)" if x[-1:].isalnum() else "")  # noqa: E731
+    name = flat(name).strip()
+    if re.search(whole(name), text):
+        return True
+    # Code with other blanks in it is the same code: "max[T](x)" and "max [ T ] ( x )".
+    tight = lambda x: re.sub(r"\s*([()\[\]{}<>=,:;|&+*])\s*", r"\1", x)  # noqa: E731
+    return re.search(r"[()\[\]{}<>=]", name) is not None and re.search(whole(tight(name)), tight(text)) is not None
+
+
+async def rest_of_pages(used_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The whole text of the pages this agent read only a part of, in the form of tool calls. Looked up here before an agent is sent back for a name:
+    seen live, one read 17 more pieces of a page, a model call for each, for what one look in code tells."""
+    from agentoodle.web.service import whole_page
+
+    parts = [str(r["url"]) for u in used_tools if u.get("name") in {"web", "web_fetch"} and isinstance(r := u.get("result"), dict)
+             and r.get("ok") and r.get("truncated") and str(r.get("url") or "").startswith("http")]
+    urls = list(dict.fromkeys(parts))[:5]
+    texts = await asyncio.gather(*[whole_page(u) for u in urls], return_exceptions=True)
+    return [{"name": "web_fetch", "arguments": {"url": u}, "result": {"ok": True, "url": u, "text": t}} for u, t in zip(urls, texts) if isinstance(t, str) and t]
 
 
 def outdated(text: str, request: str, used_tools: list[dict[str, Any]]) -> list[str]:

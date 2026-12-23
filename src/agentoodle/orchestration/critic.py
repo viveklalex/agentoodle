@@ -181,23 +181,31 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
             data["fix"] = (("Do what no tool call did yet, now, with the tool for it; when you have none, say plainly that it was not done. " if idle else "") +
                            "Write the whole answer again with this put right. Read again only what you need for it, and do not repeat actions that "
                            "are already done. If something cannot be found, say so and why.")
-    from agentoodle.orchestration.proof import other_page, outdated, saved_texts, unseen
+    from agentoodle.orchestration.proof import other_page, outdated, real_places, rest_of_pages, saved_texts, unseen
 
     # What was saved is what the person keeps: it is checked like the answer (seen live: the answer was put right, and the file kept the module
     # that does not exist).
     saved = saved_texts(used_tools)
-    texts = [answer, *(t for _, t in saved.values())]
-    made_up = list(dict.fromkeys(x for t in texts for x in unseen(t, given, used_tools)))[:8]
-    elsewhere = list(dict.fromkeys(x for t in texts for x in other_page(t, used_tools)))[:6]
-    wrong_in = {p: len(used_tools) for p, (_, t) in saved.items() if unseen(t, given, used_tools) or other_page(t, used_tools)}
-    late = [p for p, n in (owed or {}).items() if p in saved and saved[p][0] <= n]
+    texts = [real_places(answer, given, used_tools), *(t for _, t in saved.values())]      # a wrong folder is put right by code, nobody has to look it up
+
+    def doubtful(looked: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+        return (list(dict.fromkeys(x for t in texts for x in unseen(t, given, looked)))[:8],
+                list(dict.fromkeys(x for t in texts for x in other_page(t, looked)))[:6])
+
+    looked = used_tools
+    made_up, elsewhere = doubtful(looked)
+    if (made_up or elsewhere) and (more := await rest_of_pages(used_tools)):
+        looked = [*used_tools, *more]
+        made_up, elsewhere = doubtful(looked)
+    wrong_in = {p: len(used_tools) for p, (_, t) in saved.items() if unseen(t, given, looked) or other_page(t, looked)}
+    late = [p for p, n in (owed or {}).items() if p in wrong_in and saved[p][0] <= n]        # what was looked up meanwhile and stands needs no new text
     denied = refused_files(used_tools)                      # the person said no to the new text: said with the answer, not asked for again
     left_as_is, late = [p for p in late if _tail(p) in denied], [p for p in late if _tail(p) not in denied]
     if (made_up or elsewhere) and not again:                # asked about once; what then still stands is marked as remembered (from_memory_note)
         data["verdict"] = "revise"
         data["problems"] = [*(f"\"{x}\" stands on nothing you looked up" for x in made_up), *elsewhere, *(data.get("problems") or [])]
-        data["fix"] = ("Look these up: read further in the page (start) or for these words (find), and correct what you wrote about them. Leave out what you "
-                       "cannot find, and tell each finding under the page it stands on. ") + str(data.get("fix") or "Then give the whole answer again.")
+        data["fix"] = ("Look these up: give the web tool the page and these words (find: it searches the whole page at once), and correct what you wrote about them. Leave out what you "
+                       "cannot find, and tell each finding under the page it stands on. A name you propose yourself needs no search: say that it is your proposal. ") + str(data.get("fix") or "Then give the whole answer again.")
         if wrong_in:
             data["fix"] = f"It also stands in what you saved: {', '.join(wrong_in)}. Look it up first, then save the corrected text there again (same path, overwrite: true). " + data["fix"]
     if late:

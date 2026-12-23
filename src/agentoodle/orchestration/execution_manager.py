@@ -719,6 +719,15 @@ class AgentExecutionManager:
                 self._propagate_cancel(dependent, reason)
 
     async def run(self) -> dict[str, Any]:
+        try:
+            return await self._run()
+        except asyncio.CancelledError:          # the worker is stopping: no agent goes on behind the back of a job that was handed over
+            for agent in self.running.values():
+                agent.cancel()
+            await asyncio.gather(*self.running.values(), return_exceptions=True)
+            raise
+
+    async def _run(self) -> dict[str, Any]:
         self.recover()
         announced_wait: dict[str, str] = {}
         while True:

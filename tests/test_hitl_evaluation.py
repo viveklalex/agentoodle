@@ -107,6 +107,84 @@ def test_request_waits_for_a_person_and_applies_modification():
         assert actions == ["requested", "modified"]
 
 
+def _ask(task, agent, args, **kw):
+    return hitl.request_and_wait(task_id=task.id, agent=agent, kind="hitl_tool", resource="send_email", description="send",
+                                 payload={"tool": "send_email", "arguments": args}, cfg=None, poll_seconds=0.02, **kw)
+
+
+def _requests():
+    with SessionLocal() as db:
+        return list(db.scalars(select(ApprovalRequest).order_by(ApprovalRequest.created_at)))
+
+
+def _answer(status, by="owner"):
+    with SessionLocal() as db:
+        for row in db.scalars(select(ApprovalRequest).where(ApprovalRequest.status == "pending")):
+            row.status, row.decided_by = status, by
+        db.commit()
+
+
+def test_a_question_outlives_a_restart_and_a_no_is_not_asked_again():
+    agent, task, _ = _agent_and_task()
+
+    async def cut_off():
+        going = asyncio.create_task(_ask(task, agent, {"to": "a@x"}))
+        await asyncio.sleep(0.1)
+        going.cancel()
+
+    asyncio.run(cut_off())
+    asyncio.run(cut_off())                                                       # asked by the restarted job: the same question, not a second one
+    assert len(_requests()) == 1
+    _answer("approved")                                                          # answered while nobody waited
+    assert asyncio.run(_ask(task, agent, {"to": "a@x"})).proceed and len(_requests()) == 1
+
+    async def refused():
+        going = asyncio.create_task(_ask(task, agent, {"to": "a@x"}))            # the yes counted for one call
+        await asyncio.sleep(0.1)
+        _answer("rejected")
+        return await going
+
+    assert not asyncio.run(refused()).proceed and len(_requests()) == 2
+    assert not asyncio.run(_ask(task, agent, {"to": "a@x"})).proceed and len(_requests()) == 2
+
+
+def test_a_thousand_agents_do_not_ask_a_thousand_questions_at_once(monkeypatch):
+    agent, task, _ = _agent_and_task()
+    monkeypatch.setattr(hitl, "OPEN_PER_JOB", 3)
+    most = []
+
+    async def scenario():
+        going = [asyncio.create_task(_ask(task, agent, {"to": f"{n}@x"})) for n in range(12)]
+        while not all(g.done() for g in going):
+            await asyncio.sleep(0.05)
+            most.append(sum(r.status == "pending" for r in _requests()))
+            _answer("approved")
+        return [g.result().proceed for g in going]
+
+    assert asyncio.run(scenario()) == [True] * 12 and max(most) == 3 and len(_requests()) == 12
+
+
+def test_a_person_who_does_not_answer_is_waited_for_less_long():
+    from datetime import datetime, timedelta, timezone
+
+    agent, task, _ = _agent_and_task()
+    asked = lambda n: datetime.now(timezone.utc) + timedelta(minutes=n)  # noqa: E731 - rows written at once can carry one time
+    with SessionLocal() as db:
+        assert hitl._patience(db, task.id) == 1800
+        for n in range(3):
+            db.add(ApprovalRequest(task_id=task.id, agent_id=agent.id, request_type="hitl_tool", resource_name=str(n), status="timed_out", created_at=asked(n)))
+            db.commit()
+        assert hitl._patience(db, task.id) == 225
+        db.add(ApprovalRequest(task_id=task.id, agent_id=agent.id, request_type="hitl_tool", resource_name="back", status="approved", decided_by="owner", created_at=asked(9)))
+        db.commit()
+        assert hitl._patience(db, task.id) == 1800
+        db.add_all([ApprovalRequest(task_id=task.id, agent_id=agent.id, request_type=kind, resource_name=kind) for kind in ("hitl_tool", "tool_creation")])
+        db.commit()
+        assert hitl.withdraw_questions(db, task.id, "the job ended", waited_for_only=True) == 1        # a proposed tool is still to be decided
+        db.commit()
+        assert hitl.withdraw_questions(db, task.id, "the job was stopped") == 1
+
+
 def test_timeout_applies_on_timeout_action():
     agent, task, cfg = _agent_and_task()
     cfg.timeout_seconds = 0  # already overdue

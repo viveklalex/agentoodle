@@ -18,16 +18,17 @@ NAME = "Daily self-improvement"
 PROMPT = (
     "Improve this agent platform from its own experience. Read-only review first, then report.\n"
     "1. Call job_status without a job_id: it is the counted record of the last 24 hours, the biggest cause and the "
-    "worst tool first. Look at one job of each of these two with its number.\n"
+    "worst tool first. What stands there as already solved, or as held back by a rule, is no problem of today and nothing to improve. Look at one job of each of the first two with its number.\n"
     "2. For the cause or tool that hit the most jobs, search the web for how others solve exactly that, and read the pages you use. Then one search "
     "for what is new for personal AI agents.\n"
-    "3. Decide the 3 improvements with the highest value for the owner, each with: the problem seen (how many times, "
-    "in which jobs), the change, how to check it worked, and the risk. No problem without a number from the record.\n"
-    "4. Your answer is the report: short, the three improvements first. The owner gets it by itself, so send nothing. Do not change code, settings or permissions yourself — "
+    "3. Decide up to 3 improvements with the highest value for the owner, each with: the problem seen (how many times, in which jobs, when last), its "
+    "cause in the words of the record, the change, how to check it worked, and the risk. No problem without a number from the record; one good "
+    "improvement is better than three, and when nothing that matters still happens, say so.\n"
+    "4. Your answer is the report: short, the improvements first. The owner gets it by itself, so send nothing. Do not change code, settings or permissions yourself — "
     "propose them; the owner approves.")
 
 
-_EARLIER = {"a9b6dc2eee2a506a", "e2fa97b47e08e764", "129d36644d6e3fd8"}                                             # the texts this job was delivered with before, by fingerprint
+_EARLIER = {"585af26b7c099eae", "a9b6dc2eee2a506a", "e2fa97b47e08e764", "129d36644d6e3fd8"}                                             # the texts this job was delivered with before, by fingerprint
 
 
 def ensure(db: Session) -> None:

@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
+from agentoodle.hitl.controller import withdraw_questions
 from agentoodle.models import Agent, ApprovalRequest, Task
 from agentoodle.schemas import TaskCreate, TaskRead
 from agentoodle.security import require_api_key
@@ -60,18 +61,6 @@ def get_task(task_id: UUID, db: Session = Depends(get_db)):
     return task
 
 
-def _close_pending_approvals(db: Session, task: Task) -> int:
-    """A stopped job no longer needs decisions: withdraw its pending approval requests so the inbox stays truthful."""
-    now = datetime.now(timezone.utc)
-    rows = list(db.scalars(select(ApprovalRequest).where(ApprovalRequest.task_id == task.id, ApprovalRequest.status == "pending")))
-    for row in rows:
-        row.status, row.decided_by, row.decided_at = "rejected", "system", now
-        row.decision_reason = "Withdrawn: the job was stopped before this was decided."
-    if rows:
-        record_audit(db, "approvals.withdrawn", "task", str(task.id), {"count": len(rows)})
-    return len(rows)
-
-
 @router.post("/{task_id}/stop", response_model=TaskRead)
 @router.post("/{task_id}/cancel", response_model=TaskRead, include_in_schema=False)
 def stop_task(task_id: UUID, db: Session = Depends(get_db)):
@@ -84,13 +73,13 @@ def stop_task(task_id: UUID, db: Session = Depends(get_db)):
         task.status = "cancel_requested"
         record_audit(db, "task.stop_requested", "task", str(task.id))
         add_execution_event(db, "task.stop_requested", "Stop requested; waiting for the active step to finish", task_id=task.id, level="warning")
-        _close_pending_approvals(db, task)
+        withdraw_questions(db, task.id, "the job was stopped before this was decided.")
     elif task.status in {"queued", "awaiting_approval", "scheduled", "blocked", "needs_configuration", "cancel_requested"}:
         task.status = "cancelled"
         task.finished_at = datetime.now(timezone.utc)
         record_audit(db, "task.cancelled", "task", str(task.id))
         add_execution_event(db, "task.cancelled", "Workflow stopped before execution", task_id=task.id, level="warning")
-        _close_pending_approvals(db, task)
+        withdraw_questions(db, task.id, "the job was stopped before this was decided.")
     else:
         raise HTTPException(status_code=409, detail=f"Task cannot be stopped while status is '{task.status}'")
     db.commit()

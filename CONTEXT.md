@@ -718,6 +718,31 @@ Looked at as an attacker would, and measured on the real record of this computer
 - **A note about a saved file no longer hides the saving:** the check took the agent's own memory note for the closest call and reported the file as never saved (6 of 6 replays of a real job, now
   0 of 6; 21 of 21 cases right). It looks once more without the calls that left nothing.
 - **`web` tells that it can look for words on a page** (`find`, `start`): it could, its description did not say so, and an agent leafed through one page 15 times.
+- **A restart costs a job nothing** (`worker.stop`, `_hand_back`; seen live: a job cut off by a rebuild lay for 4 min 17 s and lost one of its three tries, so a job of several days would have failed for
+  good at the third restart). On SIGTERM the worker takes no new job, stops its agents and puts its jobs back in line at once with their try; agents that were done stay done. After a crash the lease
+  still has to run out, and tries are counted afresh when the job finished a step since it was taken.
+- **An agent that is cut off goes on with the very call it was at** (`orchestration/working_state.py`, table `agent_working_states`). Handing the job back was not enough (seen live): the agent began
+  its step anew, wrote the report in other words and asked again although the person had said yes; it could have sent a mail twice. The talk, the results and the open calls are kept before every
+  model call and every tool call. A call that only reads is made again; one that waited for the person too; one that changes something and was running is not: the agent is told that the outcome is
+  unknown and looks first. Costs 7 ms of computing per agent. Rows go with the step. Not covered: the desktop and browser loops (they look at the screen anew).
+  Checked live on 23 Dec: worker restarted while a question was open and answered meanwhile: asked once, 1 result kept, went on with that call. The same job had lain for 5 hours before
+  (all containers off) and came back by itself.
+- **The first unattended night run took solved problems for today's** (23 Dec; due 03:30 UTC, made up for 14 s after the platform came back). `job_status` told a total and the last error of a
+  tool, so one missing permission passed for the reason of 65 failed searches; 54 were empty searches, mended 9 hours before. All three proposals were about things that had stopped. Now
+  `jobs/service.overview` counts each cause by itself, says when it was last seen and how often it went well since, and puts apart what stopped (`_stopped`: not coming back would be luck in less
+  than one case in twenty) and what a rule of the platform held back (`not_run`, `blocked_by`, `grounding`: a protection that worked). The night job may say that nothing that matters still happens.
+  Said as numbers with examples, the small model read "none of 69 jobs since" and proposed to mend it all the same; so solved things are one line each and leave `failed_jobs`. Asked six times with
+  the real record it then named the wrong output folder in five, a fault that was really there (next point), and nothing that was solved. It still likes to put a single failure first.
+- **".../Agentoodle/outputs/x.md" is ".../Agentoodle/x.md"** (`gateway._map_computer_path`): the agents know that folder as `outputs`, wrote both, and got files in `outputs/outputs` or "no such file".
+  A file that really is in such a folder is still found.
+- **Code on a web page is read as it was written** (`web.service._text`): each colour in a code block is a tag, and a blank for each made `max [ T ]( args` of `max[T](args`, without indentation.
+  The checker then called a right quote made up, and the agent read 17 more pieces of the page. `proof._stands` also takes code with other blanks for the same code, and finds `[T]` in `max[T](x)`.
+- **The checker looks up the rest of a page itself** (`proof.rest_of_pages`, `web.whole_page`) before it sends an agent back for a name: one page load in code for up to 17 model calls. Only when
+  something is in doubt and only pages the agent opened, under the same rules (robots.txt, no inside addresses). A wrong folder in an answer is put right before the check, and a saved text that turns
+  out right is not asked for again. Not covered: a code example that is wrong but uses no unknown name (seen live: the old way to write a generic function shown as the new one of Python 3.12).
+- **Questions to the person** (`hitl.request_and_wait`): the same question is not asked twice in one job: an open one is taken over after a restart, an answer nobody was there to take is used, a no
+  stays a no; a yes counts for one call. At most 5 open per job and 15 in all (`OPEN_QUESTIONS_PER_JOB`, `OPEN_QUESTIONS`); others wait for their turn and hold no connection. After each question in
+  a row that nobody answered, the next waits half as long (30 min down to 2), so a night is not spent on them. Open questions of a job that ended go; a proposed tool stays to be decided.
 - **Tried and dropped:** asking the model to sort the parts of a request into "to give", "background" and "way to work" gave more false alarms (2 instead of 1 of 16 real reports) and found fewer cut-off
   reports (4 instead of 5).
 - **Simpler:** 16 copies of small helpers (time, number settings, vector comparison, addresses) are one each now, 75 unused imports are gone; the same 83 tables and 403 routes as before. The Guardian and

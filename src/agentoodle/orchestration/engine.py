@@ -305,7 +305,8 @@ class Orchestrator:
                 try:
                     return await self._run_agent(agent_db, task_record, agent_record, "\n\n".join(context),
                                                  previous_texts[-1] if previous_texts else None,
-                                                 model_override=model_override, strict_output=True)
+                                                 model_override=model_override, strict_output=True,
+                                                 step=f"{node['key']}|{node.get('map_item', '')}|{node.get('replan_note', '')}")
                 except BaseException:
                     agent_db.rollback()
                     instance = agent_db.scalar(select(AgentInstance).where(AgentInstance.task_id == task.id,
@@ -341,12 +342,23 @@ class Orchestrator:
         previous_output: str | None,
         model_override: str | None = None,
         strict_output: bool = False,
+        step: str = "",
     ) -> dict[str, Any]:
+        """`step`: which piece of the job this is; an agent cut off by a restart goes on in it where it was."""
         from agentoodle.observability import span
+        from agentoodle.orchestration import working_state
+
+        step = working_state.step_key(agent.id, step)
 
         with span("agent.run", **{"agentoodle.agent": agent.name, "agentoodle.role": agent.role,
                                   "agentoodle.task_id": str(task.id)}):
-            return await released(self._run_agent_inner(db, task, agent, user_input, previous_output, model_override, strict_output), db)
+            try:
+                result = await released(self._run_agent_inner(db, task, agent, user_input, previous_output, model_override, strict_output, step), db)
+            except Exception:           # it failed: the next try begins anew. A cut-off (CancelledError) is no failure and keeps its place.
+                working_state.clear(task.id, step)
+                raise
+            working_state.clear(task.id, step)
+            return result
 
     async def _run_agent_inner(
         self,
@@ -357,6 +369,7 @@ class Orchestrator:
         previous_output: str | None,
         model_override: str | None = None,
         strict_output: bool = False,
+        step_key: str = "",
     ) -> dict[str, Any]:
         now_started = datetime.now(timezone.utc)
         instance = db.scalar(
@@ -486,11 +499,34 @@ class Orchestrator:
         most = max(every, int(getattr(self.settings, "max_tool_rounds_total", 0) or 0))
         seen_calls: set[tuple[str, str]] = set()
         owed: dict[str, int] = {}       # files the critic found wrong: they are written again, not only the answer
-        for attempt in range(0 if direct else critic_limit + 1):
+        from agentoodle.orchestration import working_state
+        from agentoodle.tools.gateway import _changes_things
+
+        open_calls: list[dict[str, Any]] = []       # calls the model had asked for when the platform was stopped
+        resumed = working_state.load(task.id, step_key) if step_key and not direct else None
+        if resumed:
+            messages, used_tools, open_calls = resumed["messages"], resumed["used_tools"], resumed["open_calls"]
+            messages[0]["content"] += f"\n\nThe platform was restarted meanwhile. This talk goes on where it stopped; it is now {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC."
+            failures, asked_tools, owner_blocked, owed, usage = (resumed[k] for k in ("failures", "asked_tools", "owner_blocked", "owed", "usage"))
+            last_verdict, seen_calls = resumed["verdict"], {(a, b) for a, b in resumed["seen_calls"]}
+            tool_specs = [t for t in tool_specs if len(failures.get((t.get("function") or {}).get("name"), [])) < 3]
+            add_execution_event(db, "agent.resumed", f"{agent.name} goes on where it was: {len(used_tools)} tool result(s) kept", task_id=task.id, agent_id=agent.id)
+            db.commit()
+
+        def keep_place(calls: list[dict[str, Any]]) -> None:
+            if step_key:
+                working_state.save(task.id, step_key, {
+                    "messages": messages, "used_tools": used_tools, "open_calls": calls, "attempt": attempt, "failures": failures, "asked_tools": asked_tools,
+                    "owner_blocked": owner_blocked, "owed": owed, "usage": usage, "verdict": last_verdict, "seen_calls": [list(c) for c in seen_calls]})
+
+        for attempt in range(resumed["attempt"] if resumed else 0, 0 if direct else critic_limit + 1):
             idle = 0                    # steps in a row that brought nothing new
             for step in range(1, most + 2):
                 self._check_cancel_requested(task.id, agent.id)
-                response = await self.ollama.chat(
+                cut_off, open_calls = open_calls, []
+                if not cut_off:
+                    keep_place([])
+                response = {"tool_calls": cut_off} if cut_off else await self.ollama.chat(
                     messages=messages,
                     model=model,
                     tools=tool_specs if tool_specs else None,
@@ -524,9 +560,11 @@ class Orchestrator:
                 if not tool_calls:
                     answer = content.strip()
                     break
-                messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
-                for call in tool_calls:
+                if not cut_off:
+                    messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
+                for n, call in enumerate(tool_calls):
                     self._check_cancel_requested(task.id, agent.id)
+                    keep_place(tool_calls[n:])
                     function = call.get("function", {})
                     tool_name = function.get("name")
                     arguments = function.get("arguments") or {}
@@ -552,6 +590,11 @@ class Orchestrator:
 
                         if refused_as_read_only(db, task.id, str(tool_name), arguments) or nothing_to_ask(str(tool_name), arguments):
                             policy = "never"          # the gateway answers it right away: nothing to ask a person about
+                    # It was running when the platform stopped: what changes something is not simply done a second time.
+                    unsure = bool(cut_off) and n == 0 and _changes_things(str(tool_name), arguments) and not working_state.was_asking(
+                        task.id, (agent.metadata_json or {}).get("agent_key"))
+                    if unsure:
+                        policy = "never"
                     if policy == "supervised":
                         # Free use under supervision: an AI supervisor judges this step against the request and the
                         # owner's rules; it runs at once when allowed, otherwise the owner is asked as usual.
@@ -575,7 +618,9 @@ class Orchestrator:
 
                             fsguard.note_approved(task.id, str(tool_name), arguments)
                     try:
-                        if str(tool_name) == "request_tool" and not owner_blocked:
+                        if unsure:
+                            result = dict(working_state.UNSURE)
+                        elif str(tool_name) == "request_tool" and not owner_blocked:
                             # A missing capability mid-run: find it by meaning, a person approves it, the run continues.
                             from agentoodle.orchestration import tool_requests
 
@@ -607,7 +652,7 @@ class Orchestrator:
                                 add_execution_event(db, "agent.circling", f"{agent.name} kept asking {tool_name} almost the same: sent back to its task",
                                                     task_id=task.id, agent_id=agent.id, level="warning", details={"tool": str(tool_name)})
                             old = _from_last_run(arguments, task.prompt or "", used_tools)
-                            result = (refusal(str(tool_name), bad) if bad else {"ok": False, "error": old} if old else {"ok": False, "error": circling} if circling else
+                            result = (refusal(str(tool_name), bad) if bad else {"ok": False, "not_run": True, "error": old or circling} if old or circling else
                                       await tool_gateway.execute(db, agent, str(tool_name), arguments, task_id=task.id))
                         if isinstance(result, dict) and result.get("blocked_by") in {"overseer", "owner"} and not owner_blocked:
                             owner_blocked = str(result.get("error") or "")[:160]

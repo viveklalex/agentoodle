@@ -268,3 +268,95 @@ def test_a_name_from_memory_is_sent_back_once_and_then_marked(monkeypatch):
     second = asyncio.run(critic.review(Model(), "what is new?", "It uses `$name`.", PAGE, again=True))
     assert second["verdict"] == "pass" and "`$name`" in critic.from_memory_note(second)
     assert critic.from_memory_note(asyncio.run(critic.review(Model(), "what is new?", "It uses `string.templatelib`.", PAGE))) == ""
+
+
+DOCS = ('<main><p>Now <em>gen</em>eric:</p><div class="highlight"><pre><span class="k">def</span> <span class="nf">max</span><span class="p">[</span>'
+        '<span class="n">T</span><span class="p">](</span>args<span class="p">:</span> Iterable<span class="p">[</span>T<span class="p">])</span> -&gt; T:\n'
+        '    <span class="o">...</span>\n</pre></div><p>See <code class="x"><span class="pre">typing.</span><span class="pre">override()</span></code>, <a>new</a><a>old</a></p></main>')
+
+
+def test_code_on_a_page_is_read_as_it_was_written():
+    from agentoodle.web.service import _text
+
+    text = _text(DOCS)
+    assert "def max[T](args: Iterable[T]) -> T:\n    ..." in text and "typing.override()" in text and "new old" in text
+
+
+def test_code_with_other_blanks_is_the_same_code():
+    shown = proof.flat("def max [ T ]( args : Iterable [ T ]) -> T : \n ... \n type Point = tuple [ float , float ]. Use json. Loads of it")
+    for name in ("def max[T](args: Iterable[T]) -> T: ...", "type Point = tuple[float, float]"):
+        assert proof._stands(name, shown), name
+    assert proof._stands("[T]", shown) and proof._stands("outputs/", "saved in outputs/report.md") and not proof._stands("arg", shown)
+    assert not proof._stands("max[U](args", shown) and not proof._stands("json.loads", shown)
+
+
+def test_the_rest_of_a_page_is_looked_up_before_an_agent_is_sent_back(monkeypatch):
+    from agentoodle.web import service as web
+
+    read = []
+
+    async def whole(url):
+        read.append(url)
+        return "Beginning. Much further down: `far.away` is new."
+
+    async def nothing(*_a, **_k):
+        return []
+
+    class Model:
+        async def chat(self, *_a, **_k):
+            return {"content": json.dumps({"verdict": "pass", "problems": [], "fix": "", "parts": []})}
+
+    monkeypatch.setattr(web, "whole_page", whole)
+    for name in ("left_out", "not_carried_out", "contradicted"):
+        monkeypatch.setattr(proof, name, nothing)
+    part = {"name": "web", "arguments": {"url": "https://a.org/new"}, "result": {"ok": True, "url": "https://a.org/new", "text": "Beginning.", "truncated": True}}
+    review = lambda answer, *calls, **k: asyncio.run(critic.review(Model(), "what is new?", answer, [*calls], **k))  # noqa: E731
+    assert review("`Beginning` it is.", part)["verdict"] == "pass" and read == []                    # nothing in doubt, nothing loaded
+    assert review("New is `far.away`.", part)["verdict"] == "pass" and read == ["https://a.org/new"]
+    assert "`made.up`" not in str(review("New is `far.away`.", part)) and review("New is `made.up`.", part)["verdict"] == "revise"
+    read.clear()
+    whole_read = {**part, "result": {**part["result"], "truncated": False}}
+    assert review("New is `far.away`.", whole_read)["verdict"] == "revise" and read == []            # all of it was read: there is no rest
+
+
+def test_a_saved_text_that_turns_out_right_is_not_asked_for_again(monkeypatch):
+    async def nothing(*_a, **_k):
+        return []
+
+    class Model:
+        async def chat(self, *_a, **_k):
+            return {"content": json.dumps({"verdict": "pass", "problems": [], "fix": "", "parts": []})}
+
+    for name in ("left_out", "not_carried_out", "contradicted"):
+        monkeypatch.setattr(proof, name, nothing)
+    saved = {"name": "document_write", "arguments": {"title": "r", "markdown": "It is `far.away`."}, "result": {"ok": True, "path_on_computer": "C:/a/r.md"}}
+    first = asyncio.run(critic.review(Model(), "what is new?", "It is `far.away`, saved as `C:/a/outputs/r.md`.", [*PAGE, saved]))
+    assert first["wrong_in"] and "outputs/r.md" not in str(first["problems"])                      # the folder is put right by code
+    found = {"name": "web", "arguments": {"url": "https://b.org/x"}, "result": {"ok": True, "url": "https://b.org/x", "text": "far.away is new"}}
+    again = asyncio.run(critic.review(Model(), "what is new?", "It is `far.away`.", [*PAGE, saved, found], again=True, owed=first["wrong_in"]))
+    assert again["verdict"] == "pass"
+
+
+def test_the_output_folder_is_not_made_once_more_inside_itself(monkeypatch, tmp_path):
+    from agentoodle.config import get_settings
+    from agentoodle.tools import gateway
+
+    monkeypatch.setenv("AGENTOODLE_OUTPUT_DIR", "C:/Users/a/Agentoodle")
+    monkeypatch.setattr(get_settings(), "workspace_dir", str(tmp_path))
+    said = "C:/Users/a/Agentoodle/outputs/r.md"
+    assert gateway._map_computer_path(said) == gateway._map_computer_path("C:/Users/a/Agentoodle/r.md") == "outputs/r.md"
+    (tmp_path / "outputs" / "outputs").mkdir(parents=True)
+    assert gateway._map_computer_path(said) == "outputs/r.md"
+    (tmp_path / "outputs" / "outputs" / "r.md").write_text("x")                  # a file that is really there is meant
+    assert gateway._map_computer_path(said) == "outputs/outputs/r.md"
+
+
+def test_a_file_saved_twice_with_one_text_keeps_its_place(monkeypatch, tmp_path):
+    from agentoodle import fsguard
+
+    monkeypatch.setenv("AGENTOODLE_OUTPUT_DIR", "C:/Users/a/Agentoodle")
+    file = tmp_path / "r.md"
+    file.write_text("hello", encoding="utf-8")
+    monkeypatch.setattr(fsguard, "_workspace_target", lambda _raw: str(file))
+    out = fsguard.nothing_to_ask("workspace_write", {"path": "outputs/r.md", "content": "hello"})
+    assert out["unchanged"] and out["path_on_computer"] == "C:/Users/a/Agentoodle/r.md"

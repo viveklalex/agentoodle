@@ -275,9 +275,27 @@ def _cause(error: str) -> str:
     return (parts[0] if " " in parts[0] or len(parts) == 1 else f"{parts[0]}: {parts[1]}")[:90]      # "Stopped" alone says nothing
 
 
+def _stopped(times: int, before: int, since: int) -> bool:
+    """Did something that went wrong `times` in `before` tries stop, when it did not come back in `since` more? Yes when that would be luck in less
+    than one case in twenty. So a frequent fault counts as gone soon, and a rare one, or one out of few tries, only after a long time."""
+    return (1 - times / (before + 2)) ** since < 0.05
+
+
+def _tool_error(details: dict[str, Any]) -> tuple[str, bool]:
+    """(why a tool call did not succeed, was it held back by a rule of the platform and never ran)."""
+    shown = str(details.get("result_preview") or "")
+    m = re.search(r'\\?"(?:error|answer)\\?":\s*\\?"(.+?)(?:\\?"\s*[,}]|$)', shown)
+    if rule := re.search(r'"blocked_by": "(\w+)"', shown):
+        return rule.group(1), True
+    m = m or re.search(r'"content": \["(.+?)(?<!\\)"', shown)               # tools of other servers put the reason there
+    return re.sub(r"\\+", r"\\", (m.group(1) if m else str(details.get("error") or "")).split("\\n")[0]), bool(re.search(r'"(not_run|grounding)":', shown))
+
+
 def overview(db: Session, hours: int = 24) -> dict[str, Any]:
     """What really happened lately, counted from the records: jobs by outcome, why they failed, what kept failing.
-    Before this, an agent asked to review the last day had no way to see it, and wrote about its own run instead."""
+    Before this, an agent asked to review the last day had no way to see it, and wrote about its own run instead.
+    Each cause is counted by itself, and what stopped stands apart: with a total and the last error of a tool, the nightly review took one missing
+    permission for the reason of 65 failed searches, of which 54 had another reason that was mended hours before."""
     from agentoodle.cognition.scrub import scrub
     from agentoodle.models import ExecutionEvent
 
@@ -287,10 +305,15 @@ def overview(db: Session, hours: int = 24) -> dict[str, Any]:
     counts: dict[str, int] = {}
     failed, partial, refused = [], [], []
     causes: dict[str, list[str]] = {}
+    now, ended, seen = datetime.now(timezone.utc), [], {}
+    aware = lambda t: t if t.tzinfo else t.replace(tzinfo=timezone.utc)  # noqa: E731
+    ago = lambda t: round((now - t).total_seconds() / 3600, 1)  # noqa: E731
     for t in db.scalars(select(Task).where(Task.created_at > since).order_by(Task.created_at.desc()).limit(2000)):
         counts[t.status] = counts.get(t.status, 0) + 1
         entry = {"job_id": str(t.id)[:8], "about": line(t.prompt, 110)}
         output = str((t.result or {}).get("final_output") or "")
+        if t.status in {"failed", "blocked", "completed"}:
+            ended.append(aware(t.created_at))
         if t.status in {"failed", "blocked"}:
             why, cause = line(t.error or output, 260), _cause(t.error or output)
             if cause.lower().startswith("the owner refused"):          # the owner's decision is no fault of the platform
@@ -298,23 +321,46 @@ def overview(db: Session, hours: int = 24) -> dict[str, Any]:
                 continue
             failed.append({**entry, "why": why})
             causes.setdefault(cause, []).append(entry["job_id"])
+            seen.setdefault(cause, aware(t.created_at))
         elif t.status == "completed" and (output.startswith("⚠") or not output.strip()):
             partial.append({**entry, "why": line(output, 200) or "it finished without an answer"})
-    tools: dict[str, dict[str, Any]] = {}
+    faults: dict[tuple[str, str], dict[str, Any]] = {}
+    held: dict[tuple[str, str], dict[str, Any]] = {}
     for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type == "tool.failed", ExecutionEvent.created_at > since)
                         .order_by(ExecutionEvent.created_at.desc()).limit(3000)):
         d = e.details if isinstance(e.details, dict) else {}
-        row = tools.setdefault(str(d.get("tool") or "?"), {"failed": 0, "jobs": set(), "last_error": ""})
-        row["failed"] += 1
-        row["jobs"].add(str(e.task_id))
-        if not row["last_error"]:
-            m = re.search(r'\\?"error\\?":\s*\\?"(.+?)\\?"\s*[,}]', str(d.get("result_preview") or ""))
-            row["last_error"] = line(m.group(1) if m else d.get("error") or "", 180)
-    worst = sorted(tools.items(), key=lambda kv: (-len(kv[1]["jobs"]), -kv[1]["failed"]))[:10]
+        error, by_rule = _tool_error(d)
+        cause = re.sub(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b|\d{4,}", "N", line(_cause(error), 90))          # window 1250208 or 790302 is gone: one cause
+        row = (held if by_rule else faults).setdefault((str(d.get("tool") or "?"), cause), {"times": 0, "jobs": [], "last": aware(e.created_at), "error": line(error, 180)})
+        row["times"] += 1
+        row["jobs"] += [j for j in [str(e.task_id)[:8]] if j not in row["jobs"]]
+    calls: dict[str, list[datetime]] = {}
+    for tool, at in db.execute(select(ExecutionEvent.details["tool"].as_string(), ExecutionEvent.created_at).where(
+            ExecutionEvent.event_type == "tool.completed", ExecutionEvent.created_at > since)):
+        calls.setdefault(str(tool or "?"), []).append(aware(at))
+    gone, causes_now, tools_now, over = [], [], [], set()
+    for cause, ids in sorted(causes.items(), key=lambda kv: -len(kv[1])):
+        later = sum(at > seen[cause] for at in ended)
+        if _stopped(len(ids), len(ended) - later, later):
+            gone.append(f"{cause}: {len(ids)} job(s), the last {ago(seen[cause])} hours ago, and none of the {later} jobs since")
+            over.update(ids)
+        else:
+            causes_now.append({"cause": cause, "jobs": len(ids), "examples": ids[:4], "last": f"{ago(seen[cause])} hours ago; {later} other jobs ended since and did not have it"})
+    for (tool, cause), v in sorted(faults.items(), key=lambda kv: (-len(kv[1]["jobs"]), -kv[1]["times"])):
+        later = sum(at > v["last"] for at in calls.get(tool, []))
+        if _stopped(v["times"], v["times"] + len(calls.get(tool, [])) - later, later):
+            gone.append(f"{tool}, {cause}: {v['times']} time(s), the last {ago(v['last'])} hours ago, and none in the {later} calls since")
+        else:
+            tools_now.append({"tool": tool, "times": v["times"], "in_jobs": len(v["jobs"]), "examples": v["jobs"][:3], "error": v["error"] or cause,
+                              "last": f"{ago(v['last'])} hours ago; {later} calls of this tool went well since"})
     return {"ok": True, "hours": hours, "jobs_by_status": counts,
-            "causes_most_frequent_first": [{"cause": k, "jobs": len(v), "examples": v[:4]} for k, v in sorted(causes.items(), key=lambda kv: -len(kv[1]))[:10]],
-            "failed_jobs": failed[:20], "refused_by_the_owner": refused[:10], "partly_done_jobs": partial[:10],
-            "tools_that_failed_most_affected_jobs_first": [{"tool": k, "times": v["failed"], "in_jobs": len(v["jobs"]), "last_error": v["last_error"]} for k, v in worst]}
+            "causes_most_frequent_first": causes_now[:10],
+            "tools_that_failed_most_affected_jobs_first": tools_now[:10],
+            "already_solved_nothing_to_do": gone[:8],          # only a line each: with numbers and examples a small model proposed to mend them again
+            "rules_that_worked_as_intended": [f"{tool} held back {v['times']} time(s) by the rule: {rule}" for (tool, rule), v in sorted(held.items(), key=lambda kv: -kv[1]["times"])[:6]],
+            "failed_jobs": [f for f in failed if f["job_id"] not in over][:20], "refused_by_the_owner": refused[:10], "partly_done_jobs": partial[:10],
+            "note": "Each error is counted by itself. What stands under already_solved_nothing_to_do has not come back since: no problem of today. "
+                    "What stands under rules_that_worked_as_intended is a protection, no fault."}
 
 
 def job_status(db: Session, job_id: str = "", hours: int = 24) -> dict[str, Any]:

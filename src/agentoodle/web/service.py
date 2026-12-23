@@ -160,13 +160,24 @@ def save_config(db, patch: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- helpers
+# A ">" inside a quoted attribute does not end the tag: page code leaked into the text.
+_TAG = re.compile(r"""<(?:[^<>"']|"[^"]*"|'[^']*')*>|<[^>]+>""")
+
+
 def _text(fragment: str) -> str:
     fragment = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", fragment or "", flags=re.S | re.I)
     fragment = re.sub(r"<br\s*/?>|</p>|</div>|</li>|</h\d>|</tr>", "\n", fragment, flags=re.I)
-    # A ">" inside a quoted attribute does not end the tag: page code leaked into the text.
-    text = htmllib.unescape(re.sub(r"""<(?:[^<>"']|"[^"]*"|'[^']*')*>|<[^>]+>""", " ", fragment))
-    text = re.sub(r"[ \t\r\f\v]+", " ", text)
-    return re.sub(r"\n\s*\n+", "\n", text).strip()
+    out = []
+    # Code stands as it was written: its colours are tags too, and a blank for each made "max [ T ]( args" of "max[T](args" (seen live: the
+    # agent copied it right and was told that it stands nowhere), and Python lost its indentation.
+    for piece in re.split(r"(<pre\b[^>]*>.*?</pre>|<code\b[^>]*>.*?</code>)", fragment, flags=re.S | re.I):
+        if piece[:4].lower() == "<pre":
+            out.append("\n" + htmllib.unescape(_TAG.sub("", piece)).replace("\r", "") + "\n")
+        elif piece[:5].lower() == "<code":
+            out.append(re.sub(r"\s+", " ", htmllib.unescape(_TAG.sub("", piece))))
+        else:
+            out.append(re.sub(r"[ \t\r\f\v]+", " ", htmllib.unescape(_TAG.sub(" ", piece))))
+    return re.sub(r"\n\s*\n+", "\n", "".join(out)).strip()
 
 
 def _bing_url(href: str) -> str:
@@ -552,6 +563,17 @@ async def web_fetch(url: str, max_chars: int = 6000, reader: bool = False, start
             return await _fetch(client, url, max_chars, reader, cfg, start, find)
     except Internal as exc:
         return {"ok": False, "error": str(exc), "url": url}
+
+
+async def whole_page(url: str) -> str:
+    """All text of a page an agent read a part of, for checks made in code. The same rules as for the agent: no inside addresses, robots.txt."""
+    cfg = load_config()
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT, event_hooks={"request": [_outside_only(cfg)]}) as client:
+            page = await _fetch(client, url, 3_000_000, False, cfg)
+    except (Internal, httpx.HTTPError):
+        return ""
+    return str(page.get("text") or page.get("json") or "")
 
 
 async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int, reader: bool, cfg: dict[str, Any], start: int = 0, find: str = "") -> dict[str, Any]:
