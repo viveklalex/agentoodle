@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from agentoodle.permission_manager import BASELINE_TOOLS
+import asyncio
+import time
+from collections.abc import Generator
 from datetime import datetime, timezone
-
 from typing import Any
 from uuid import UUID
 
@@ -10,14 +11,36 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.models import Agent, AgentDelegation, ApprovalRequest
+from agentoodle.permission_manager import BASELINE_TOOLS
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
+from agentoodle.turns import ROUND
 
 
 class AgentFactory:
     """Materializes LLM-planned agent definitions; tool access remains ungranted until approval."""
 
     def materialize(self, db: Session, task_id: UUID, plan: dict[str, Any], tool_scopes: dict[str, dict[str, Any]] | None = None) -> dict[str, UUID]:
+        steps = self._steps(db, task_id, plan, tool_scopes)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as done:
+                return done.value
+
+    async def materialize_in_turns(self, db: Session, task_id: UUID, plan: dict[str, Any], tool_scopes: dict[str, dict[str, Any]] | None = None) -> dict[str, UUID]:
+        """The same, and between two agents the process answers others: creating 200 of them takes two seconds."""
+        steps, began = self._steps(db, task_id, plan, tool_scopes), time.perf_counter()
+        while True:
+            try:
+                next(steps)
+            except StopIteration as done:
+                return done.value
+            if time.perf_counter() - began > ROUND:
+                await asyncio.sleep(0)
+                began = time.perf_counter()
+
+    def _steps(self, db: Session, task_id: UUID, plan: dict[str, Any], tool_scopes: dict[str, dict[str, Any]] | None) -> Generator[None, None, dict[str, UUID]]:
         nodes = plan.get("agents") or []
         by_key: dict[str, Agent] = {}
         system_agent = db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active"))
@@ -38,6 +61,7 @@ class AgentFactory:
             if _owner is not None and _owner.status == "active":
                 system_agent = _owner
         for item in nodes:
+            yield
             key = item["key"]
             name = self._unique_name(db, item["name"])
             agent = Agent(
@@ -76,6 +100,7 @@ class AgentFactory:
 
         by_plan_key = {node["key"]: node for node in nodes}
         for item in nodes:
+            yield
             child = by_key[item["key"]]
             parent_key = item.get("parent_key")
             parent = by_key.get(parent_key) if parent_key else system_agent
@@ -112,6 +137,7 @@ class AgentFactory:
         skills = list(db.scalars(select(Skill)))
         library_skills = {s.name: s for s in skills if s.created_by == CREATED_BY}
         for item in nodes:
+            yield
             agent = by_key[item["key"]]
             wanted = {str(t).split("__")[-1] for t in item.get("requested_tools") or []}
             # Library skills (250+): only the few whose trigger words fit this agent's work, not every tool overlap.
@@ -136,6 +162,7 @@ class AgentFactory:
         from agentoodle.access import service as access
 
         for item in nodes:
+            yield
             agent = by_key[item["key"]]
             tools = list(dict.fromkeys(item.get("requested_tools") or []))
             # The plan is the issuer's decision: the orchestrator for a normal job (it holds every tool), or the agent

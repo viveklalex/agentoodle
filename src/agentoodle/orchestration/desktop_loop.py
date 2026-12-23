@@ -283,6 +283,30 @@ class DesktopLoop:
         self.vision_cache: tuple[str, str] = ("", "")   # (window fingerprint, vision reading): reuse while unchanged
         self.apps: list[str] = []             # apps touched, so the learned procedure is found per app
 
+    # ------------------------------------------------------------------ a restart of the platform
+    # What was done and seen, and which windows are whose. What the screen shows now is looked at again, never remembered.
+    KEEP = ("numbers", "theirs", "own_place", "before", "tries", "seen", "failed", "asked", "parts", "current", "wrote", "closed", "confirmed", "actions", "apps")
+    keep: Callable[[dict[str, Any]], None] | None = None
+
+    def state(self, **where: Any) -> dict[str, Any]:
+        """Where this loop is, as JSON. Of the tool results only what a later look needs (they hold whole windows, and this is saved at every step)."""
+        plain = lambda v: sorted(v) if isinstance(v, set) else dict(v) if isinstance(v, dict) else v  # noqa: E731
+        used = [{**u, "result": {"ok": _ok(u.get("result")), "text": _short(u.get("result"))}} for u in self.used]
+        return {"loop": self.KIND, "used": used, **{k: plain(getattr(self, k)) for k in self.KEEP}, **where}
+
+    def restore(self, kept: dict[str, Any]) -> None:
+        self.used = list(kept["used"])
+        for k in self.KEEP:
+            setattr(self, k, kept[k])
+        self.numbers, self.own_place = ({int(i): v for i, v in d.items()} for d in (self.numbers, self.own_place))
+        self.failed = {k: (int(n), str(why)) for k, (n, why) in self.failed.items()}
+        self.theirs, self.asked = (None if x is None else set(x) for x in (self.theirs, self.asked))
+        self.wrote = set(self.wrote)
+
+    async def come_back(self) -> str:
+        """Find the place again; what the model has to know about it. The windows of the computer were not touched by the restart."""
+        return ""
+
     def offered(self) -> dict[str, str]:
         """The actions this agent may take: its own tool permissions decide, through the permission engine."""
         try:
@@ -803,7 +827,8 @@ class DesktopLoop:
         return re.sub(r"<think>.*?</think>", "", r.get("content") or "", flags=re.S).strip()
 
     # ------------------------------------------------------------------ run
-    async def run(self, goal: str, context: str) -> dict[str, Any]:
+    async def run(self, goal: str, context: str, kept: dict[str, Any] | None = None) -> dict[str, Any]:
+        """`kept`: the state of this loop when the platform was stopped in the middle of it; it goes on there."""
         system = (
             self.INTRO + ". Each turn you get an "
             "observation of the screen; reply with ONLY a JSON object {\"thought\": \"max 12 words\", \"actions\": [{\"action\": \"<name>\", "
@@ -826,8 +851,18 @@ class DesktopLoop:
         note, judged, checks = "", 0, 0      # refused "done"s, and the loop's own checks after a confirmed action
         self.pending_check = None
         self.goal = goal
-        limit, self.open_parts, open_before, open_said = STAGE_STEPS, None, None, None
-        for step in range(1, MAX_STEPS + 1):
+        limit, self.open_parts, open_before, open_said, first = STAGE_STEPS, None, None, None, 1
+        if kept:
+            self.restore(kept)
+            messages += kept["messages"]
+            first, limit, judged, checks, open_before, open_said, note = (kept[k] for k in ("step", "limit", "judged", "checks", "open_before", "open_said", "note"))
+            note += "\nThe platform was restarted meanwhile. What you did before still counts: " + ("; ".join(self.actions[-6:]) or "nothing yet") + ". " + await self.come_back()
+            if kept["doing"]:                           # nobody knows whether it still took effect: never simply done a second time
+                note += f"\nThis step was running when it stopped, so look first whether it took effect, and do it only if it clearly did not: {kept['doing']}"
+        self.tell = lambda doing, at: self.keep and self.keep(self.state(
+            messages=messages[1:], step=at, limit=limit, judged=judged, checks=checks, open_before=open_before, open_said=open_said, note=note[-3000:], doing=doing))
+        for step in range(first, MAX_STEPS + 1):
+            self.tell("", step)
             if step > limit:
                 ok, missing = await self.judge(goal)
                 self.event(f"{self.KIND}.judge", ("Verified: " if ok else f"After {limit} steps still open: ") + (missing or "all parts are done")[:300],
@@ -936,6 +971,7 @@ class DesktopLoop:
                 messages, queue = messages[:1], []
                 continue
             sig_before = self.last_sig
+            self.tell(f"{action} {json.dumps(args, ensure_ascii=False)[:300]}", step + 1)
             outcome = await self.act(action, args)
             await self.follow_place(action)
             self.actions.append(f"{action} {json.dumps(args, ensure_ascii=False)[:160]} → {outcome[:200]}")

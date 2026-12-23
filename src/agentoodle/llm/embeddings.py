@@ -6,6 +6,9 @@ import logging
 import math
 import os
 import time
+from array import array
+from collections.abc import Callable, Hashable, Iterable
+from operator import mul
 
 logger = logging.getLogger("agentoodle.llm.embeddings")
 _cache: tuple[float, str | None] = (0.0, None)
@@ -56,6 +59,9 @@ def embed_many(texts: list[str]) -> list[list[float]] | None:
     try:
         if target is not None and target.adapter == "openai":
             from agentoodle.llm import registry
+            from agentoodle.llm.veil import leaves_computer, one_way
+            if leaves_computer(target.base_url):
+                texts = [one_way(t) for t in texts]
             if time.monotonic() < _down_until.get(name, 0):
                 return None
             _down_until[name] = time.monotonic() + 60
@@ -78,6 +84,35 @@ def cosine(a: list[float], b: list[float]) -> float:
     """Vectors from different embedding models (different sizes) never match, instead of comparing a cut-off part."""
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
-    na, nb = math.sqrt(sum(x * x for x in a)), math.sqrt(sum(y * y for y in b))
-    return dot / (na * nb) if na and nb else 0.0
+    na, nb = math.sqrt(sum(map(mul, a, a))), math.sqrt(sum(map(mul, b, b)))
+    return sum(map(mul, a, b)) / (na * nb) if na and nb else 0.0
+
+
+_kept: dict[str, dict[Hashable, array]] = {}
+KEPT = 12_000                # vectors of one kind held in memory (4 KB each with 1,024 numbers)
+
+
+def _unit(v: Iterable[float]) -> array:
+    v = array("f", v)
+    size = math.sqrt(sum(map(mul, v, v)))
+    return array("f", (x / size for x in v)) if size else array("f")
+
+
+def likeness(kind: str, query: list[float], keys: list[Hashable], load: Callable[[list], Iterable[tuple[Hashable, list[float] | None]]]) -> dict[Hashable, float]:
+    """The cosine of `query` with the stored vector of each key. A vector is read from the database once per process (reading and parsing thousands of
+    them for every question took seconds), so a key has to name a vector that never changes: a row that gets one only once, or the hash of its text."""
+    kept = _kept.setdefault(kind, {})
+    if missing := [k for k in keys if k not in kept]:
+        kept.update({k: _unit(v) for k, v in load(missing) if v})
+    if len(kept) > KEPT:
+        _kept[kind] = kept = {k: kept[k] for k in keys if k in kept}
+    q = _unit(query)
+    return {k: sum(map(mul, q, v)) for k in keys if (v := kept.get(k)) is not None and len(v) == len(q)} if q else {}
+
+
+def stored(db, row, ids: list) -> Iterable[tuple[Hashable, list[float] | None]]:
+    """(id, embedding) of these rows, for `likeness`; a thousand at a time."""
+    from sqlalchemy import select
+
+    for i in range(0, len(ids), 1000):
+        yield from db.execute(select(row.id, row.embedding).where(row.id.in_(ids[i:i + 1000])))

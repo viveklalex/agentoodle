@@ -44,6 +44,7 @@ from agentoodle.models import ExecutionCheckpoint
 from agentoodle.services.execution_events import add_execution_event
 from agentoodle.orchestration.patterns import choose_routes, judge, map_items, map_spec, refine_spec
 from agentoodle.timeutil import now
+from agentoodle.turns import fair
 
 TERMINAL = {"succeeded", "failed", "timed_out", "blocked", "skipped", "cancelled"}
 NOT_OK = {"failed", "timed_out", "blocked", "cancelled"}
@@ -468,7 +469,7 @@ class AgentExecutionManager:
         clock = PauseClock()
         token = HITL_PAUSE.set(clock)
         try:
-            job = asyncio.ensure_future(self.run_once(node, trimmed, missing, model))  # copies the context (clock)
+            job = asyncio.ensure_future(fair(self.run_once(node, trimmed, missing, model)))  # copies the context (clock)
         finally:
             HITL_PAUSE.reset(token)
         started = time.monotonic()
@@ -643,7 +644,7 @@ class AgentExecutionManager:
                     raise
                 except Exception as exc:  # noqa: BLE001 — one item failing never fails the whole map
                     errors.append(f"item {i + 1}: {(str(exc) or type(exc).__name__)[:200]}")   # never a blank reason
-        await asyncio.gather(*(one(i, it) for i, it in enumerate(items)))
+        await asyncio.gather(*(fair(one(i, it)) for i, it in enumerate(items)))
         done = [(items[i], r) for i, r in enumerate(results) if r]
         if not done:
             raise RuntimeError("map: every item failed — " + "; ".join(errors[:5]))
@@ -763,7 +764,7 @@ class AgentExecutionManager:
                             self.set_state(key, "waiting", reason=reason, log=self.states[key] != "waiting")
                         continue
                     if verdict == "ready":
-                        self.running[key] = asyncio.create_task(self._run_node(key), name=f"agent:{key}")
+                        self.running[key] = asyncio.create_task(fair(self._run_node(key)), name=f"agent:{key}")
                         self.states[key] = "starting"
                     else:
                         self.set_state(key, verdict, reason=reason, error_class="dependency" if verdict == "blocked" else None,

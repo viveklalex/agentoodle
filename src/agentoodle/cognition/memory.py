@@ -221,11 +221,11 @@ def _seed_by_name(db: Session, text: str, limit: int = 40) -> dict[uuid.UUID, fl
     if not words:
         return {}
     seeds: dict[uuid.UUID, float] = {}
-    for e in db.scalars(select(Entity).where(Entity.merged_into.is_(None)).order_by(Entity.last_seen.desc()).limit(4000)):
-        name = (e.name or "").lower()
-        base = name.rsplit("/", 1)[-1]
-        if name and (name in text.lower() or base in words):
-            seeds[e.id] = max(seeds.get(e.id, 0.0), 1.0)
+    low = text.lower()
+    for eid, name in db.execute(select(Entity.id, Entity.name).where(Entity.merged_into.is_(None)).order_by(Entity.last_seen.desc()).limit(4000)):
+        name = (name or "").lower()
+        if name and (name in low or name.rsplit("/", 1)[-1] in words):
+            seeds[eid] = 1.0
         if len(seeds) >= limit:
             break
     return seeds
@@ -239,12 +239,10 @@ def _seed_by_meaning(db: Session, text: str, limit: int = 20) -> dict[uuid.UUID,
     q = embeddings.embed_many([text[:2000]])
     if not q:
         return {}
-    scored = []
-    for e in db.scalars(select(Entity).where(Entity.embedding.is_not(None), Entity.merged_into.is_(None))
-                        .order_by(Entity.last_seen.desc()).limit(3000)):
-        scored.append((embeddings.cosine(q[0], e.embedding), e.id))
-    scored.sort(reverse=True)
-    return {eid: s for s, eid in scored[:limit] if s >= 0.45}
+    ids = list(db.scalars(select(Entity.id).where(Entity.embedding.is_not(None), Entity.merged_into.is_(None))
+                          .order_by(Entity.last_seen.desc()).limit(3000)))
+    alike = embeddings.likeness("entity", q[0], ids, lambda missing: embeddings.stored(db, Entity, missing))
+    return {eid: s for eid, s in sorted(alike.items(), key=lambda x: -x[1])[:limit] if s >= 0.45}
 
 
 def spread(db: Session, seeds: dict[uuid.UUID, float], hops: int = 2, decay: float = 0.5, cap: int = 60) -> dict[uuid.UUID, float]:
@@ -279,10 +277,10 @@ def recall(db: Session, text: str, limit: int = 12) -> list[dict[str, Any]]:
     ranked = list(spread(db, seeds).items())[:limit]
     wanted = {str(eid) for eid, _ in ranked}
     episodes: dict[str, list[str]] = {}
-    for ep in db.scalars(select(Episode).order_by(Episode.ts.desc()).limit(1500)):   # JSON lists: filtered here, portably
-        for eid in set(ep.entities or []) & wanted:
+    for named, summary in db.execute(select(Episode.entities, Episode.summary).order_by(Episode.ts.desc()).limit(1500)):   # JSON lists: filtered here, portably
+        for eid in set(named or []) & wanted:
             if len(episodes.setdefault(eid, [])) < 3:
-                episodes[eid].append(ep.summary[:200])
+                episodes[eid].append(summary[:200])
     out = []
     for eid, score in ranked:
         e = db.get(Entity, eid)

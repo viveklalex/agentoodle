@@ -88,6 +88,23 @@ class BrowserLoop(DesktopLoop):
         self.walls: set[tuple[str, str]] = set()        # pages sites put in front of the one asked for
         self.found = ""                     # the latest search results
 
+    KEEP = (*DesktopLoop.KEEP, "url", "title", "walls", "found")
+
+    def restore(self, kept: dict[str, Any]) -> None:
+        super().restore(kept)
+        self.walls = {tuple(w) for w in self.walls}
+
+    async def come_back(self) -> str:
+        """The browser starts empty after a restart: open the page again. What was typed there and not sent is gone, and has to be typed again."""
+        was = self.url
+        await self.read_page()
+        if self.url == was or not was.startswith(("http://", "https://")):
+            return ""
+        self.confirmed = []
+        await self.call("browser_navigate", {"url": was})
+        await self.read_page()
+        return f"The page {was} was opened again. Fields you had filled in there without sending them are empty again; a sign-in may be gone."
+
     def blocked(self) -> bool:
         return urlsplit(self.url)[1:3] in self.walls
 

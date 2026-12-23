@@ -927,23 +927,26 @@ def search(db: Session, query: str, limit: int = 10, agent: str | None = None) -
     from agentoodle.cognition.models import Episode
     from agentoodle.llm import embeddings
 
-    stmt = select(Episode).where(Episode.kind.in_(["conversation.turn", "decision.recorded"])).order_by(Episode.ts.desc()).limit(5000)
-    rows = [e for e in db.scalars(stmt) if not agent or (e.data or {}).get("agent") == agent]
+    stmt = select(Episode.id, Episode.summary).where(Episode.kind.in_(["conversation.turn", "decision.recorded"])).order_by(Episode.ts.desc()).limit(5000)
+    if agent:
+        stmt = stmt.where(Episode.data["agent"].as_string() == agent)
+    rows = list(db.execute(stmt))
     words = [w for w in re.findall(r"\w{3,}", query.lower())]
     qv = embeddings.embed_many([query[:1500]]) if embeddings.model() else None
-    scored = []
-    for e in rows:
-        low = e.summary.lower()
+    alike = embeddings.likeness("episode", qv[0], [i for i, _ in rows], lambda missing: embeddings.stored(db, Episode, missing)) if qv else {}
+    scored, asked, whole = [], set(words), query.lower()
+    for eid, summary in rows:
+        low = summary.lower()
         # how much of the question a turn covers, not how often one word repeats in a long turn
-        covered = sum(1 for w in set(words) if w in low)
-        s = covered / max(1, len(set(words))) + (0.5 if query.lower() in low else 0)
-        if qv and e.embedding and len(e.embedding) == len(qv[0]):
-            s = s * 0.3 + embeddings.cosine(qv[0], e.embedding)
+        s = sum(1 for w in asked if w in low) / max(1, len(asked)) + (0.5 if whole in low else 0)
+        if eid in alike:
+            s = s * 0.3 + alike[eid]
         if s > 0:
-            scored.append((s, e))
+            scored.append((s, eid))
     scored.sort(key=lambda x: -x[0])
     out, seen = [], set()
-    for s, e in scored:
+    for s, eid in scored:
+        e = db.get(Episode, eid)
         snippet = focus(e.summary, words)
         key = hashlib.sha1(re.sub(r"\s+", " ", e.summary.lower()).encode()).hexdigest()
         if key in seen or snippet in seen:                # the same turn stored twice is one result

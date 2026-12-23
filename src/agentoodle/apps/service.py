@@ -176,3 +176,19 @@ class AppCreationService:
 
 
 app_creation_service = AppCreationService()
+
+
+def repair_board_ids(db) -> int:
+    """Boards from before every widget got an id of its own (generator.own_ids). Changes nothing on the others."""
+    from sqlalchemy import select
+
+    from agentoodle.apps.generator import own_ids
+    from agentoodle.models import GeneratedApp
+
+    done = 0
+    for app in db.scalars(select(GeneratedApp)):
+        old = [w for w in (app.app_spec or {}).get("widgets") or [] if isinstance(w, dict)]
+        if (new := own_ids(old)) != old:
+            app.app_spec, done = {**app.app_spec, "widgets": new}, done + 1
+    db.commit()
+    return done

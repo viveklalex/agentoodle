@@ -24,8 +24,7 @@ class CommunicationGateway:
                 "channel": "orchestrator_mediated",
             },
         )
-        db.commit()
-        return message
+        return message                           # the caller saves: once for all hand-offs of a step, not 200 times for a report on 200 agents
 
 
 communication_gateway = CommunicationGateway()

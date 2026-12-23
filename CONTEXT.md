@@ -710,7 +710,7 @@ Looked at as an attacker would, and measured on the real record of this computer
   rule: whenever the work waits, its connection goes back, unless something is unsaved or locked (agents, jobs, the chat, planning). Now 2 to 3 connections, also with 200 at once. One job with 1,000
   agents: 1,000 of 1,000 results right, 226 MB more memory, 133 s; planning them 7 s instead of 188 (skill triggers were matched by pattern against every text; the question "was this stopped?"
   loaded the whole plan five times per agent). What limits real jobs is the model: 44 calls a minute, about 6 calls per agent, so 1,000 agents need over two hours. Not measured: thousands with
-  real tools, several workers. 200 agents that start in the same moment block the loop for up to 19 s.
+  real tools, several workers.
 - **An answer names the place where the file really is** (`proof.real_places`): a folder written from memory pointed to an older file of the same name.
 - **What was saved is checked like the answer** (seen live: the answer was put right, the file kept a module that does not exist). `proof.saved_texts` gives every text an agent saved; names and
   addresses in it that nothing showed send the agent back, and the file has to be written again (`owed` in `critic.review`), not only the answer. When the person says no to the new text, that is
@@ -724,7 +724,7 @@ Looked at as an attacker would, and measured on the real record of this computer
 - **An agent that is cut off goes on with the very call it was at** (`orchestration/working_state.py`, table `agent_working_states`). Handing the job back was not enough (seen live): the agent began
   its step anew, wrote the report in other words and asked again although the person had said yes; it could have sent a mail twice. The talk, the results and the open calls are kept before every
   model call and every tool call. A call that only reads is made again; one that waited for the person too; one that changes something and was running is not: the agent is told that the outcome is
-  unknown and looks first. Costs 7 ms of computing per agent. Rows go with the step. Not covered: the desktop and browser loops (they look at the screen anew).
+  unknown and looks first. Costs 7 ms of computing per agent. Rows go with the step. The desktop and browser loops do the same (below).
   Checked live on 23 Dec: worker restarted while a question was open and answered meanwhile: asked once, 1 result kept, went on with that call. The same job had lain for 5 hours before
   (all containers off) and came back by itself.
 - **The first unattended night run took solved problems for today's** (23 Dec; due 03:30 UTC, made up for 14 s after the platform came back). `job_status` told a total and the last error of a
@@ -739,7 +739,7 @@ Looked at as an attacker would, and measured on the real record of this computer
   The checker then called a right quote made up, and the agent read 17 more pieces of the page. `proof._stands` also takes code with other blanks for the same code, and finds `[T]` in `max[T](x)`.
 - **The checker looks up the rest of a page itself** (`proof.rest_of_pages`, `web.whole_page`) before it sends an agent back for a name: one page load in code for up to 17 model calls. Only when
   something is in doubt and only pages the agent opened, under the same rules (robots.txt, no inside addresses). A wrong folder in an answer is put right before the check, and a saved text that turns
-  out right is not asked for again. Not covered: a code example that is wrong but uses no unknown name (seen live: the old way to write a generic function shown as the new one of Python 3.12).
+  out right is not asked for again.
 - **Questions to the person** (`hitl.request_and_wait`): the same question is not asked twice in one job: an open one is taken over after a restart, an answer nobody was there to take is used, a no
   stays a no; a yes counts for one call. At most 5 open per job and 15 in all (`OPEN_QUESTIONS_PER_JOB`, `OPEN_QUESTIONS`); others wait for their turn and hold no connection. After each question in
   a row that nobody answered, the next waits half as long (30 min down to 2), so a night is not spent on them. Open questions of a job that ended go; a proposed tool stays to be decided.
@@ -759,10 +759,25 @@ Looked at as an attacker would, and measured on the real record of this computer
   Live activity shows the newest events first (it showed the oldest). Disk is the drive the files are saved on. An agent instance counts as working only while its job does.
 - **One odd record no longer empties the Decisions tab:** a model wrote its options as one sentence (`d.options.map is not a function`). `OverseerDecision` keeps options as a list and reads older
   rows with `considered`; "80%" or "high" as confidence no longer costs the decision (`brain._share`).
+- **Passwords and keys stay on this computer** (`llm/veil.py`). Before a call to a model provider elsewhere, `Veil.hide` puts a word like `SECRET_...` in the place of each credential (settings files, JSON,
+  YAML, "my password is ...", bearer headers, addresses with a password, private keys, password columns of tables, the platform's own keys); `Veil.show` puts the real value back into the reply, so an
+  agent that writes a settings file writes the real one. Wired in one place, `OllamaClient._chat_once`; texts for a remote embedding model are hidden for good (`one_way`). A model on this computer
+  gets the text as it is. `taint.py`: a web address never carries a known credential to a site the owner did not name, and a mail or call that would asks first. 181,000 characters: 0.13 s, then
+  0.003 s. Limits: a password in plain prose without a word that says so, and pictures, are not recognised. Patterns, no model: a new form goes into `veil.py` and the table in `tests/test_veil.py`.
+- **Every widget of an AI Board has an id of its own** (`generator.own_ids`). A model gave eight widgets the same id, and removing one removed all. Boards from before are put right at the start
+  (`service.repair_board_ids`); a figure that is on the board already is not added again.
+- **Many agents starting together leave the process answering** (`turns.py`). The real cause was hidden by the empty test database: on the owner's data every agent looked up what is known about its
+  job (`_world_context`), 5 to 10 s each, on the event loop, the same for all agents of a job. Now: `once` (one lookup per job), `off_loop` (beside the loop, two helpers, sessions of their own) and
+  `fair` (agents share 50 ms per round of the loop). Whoever wraps an agent in a new task must wrap it in `fair` too, or it escapes (`_run_with_deadline` did). The searches are cheaper: a stored
+  vector is read once per process (`embeddings.likeness`) and only needed columns are loaded. Job lookup 5 s -> about 1, memories 400 ms -> 170, results the same in 24 of 24 comparisons.
+  200 agents at once: longest standstill 9.7 s -> 0.6 (`scripts/measure_scale.py 200 200`), 200 of 200 right. Creating them pauses between two agents (`materialize_in_turns`).
+- **A code example nobody showed and nobody ran is noticed** (`proof.unshown_code`): in an answer made from outside pages, a code block of which less than half the lines stand on a page read or in
+  code that ran well goes back once; if it stays, a note under the answer names it. Saving a text proves nothing about it. It does not judge whether code is right, only where it comes from.
+- **Desktop and browser jobs go on after a restart** (`DesktopLoop.state`/`restore`, kept in `agent_working_states` before every step). What was done, seen, typed and which windows are whose is kept; the
+  screen is looked at anew. The step that was running is told to the model ("look first whether it took effect"), never repeated by code. The browser opens its page again and says that fields filled
+  in but not sent are empty.
 
 ### 14.12 Open
-- AI Boards: a model that gives every widget the same id (`widget-1` eight times on "Agentoodle Activity Dashboard", three times on "Shop Orders Dashboard") passes `validate_spec`; a later change
-  or removal by id then hits all of them. Not fixed: the owner asked for the Overview only.
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is
   temporarily unavailable").
@@ -772,6 +787,5 @@ Looked at as an attacker would, and measured on the real record of this computer
 - Telegram cannot be reached from this network (ConnectError). osquery is not installed, so the sensor for it stays red.
 - The preference question and the meaning question are judged by a small model: they miss about 1 in 10 to 1 in 5.
 - Measure next: how many discoveries are marked Useful, and whether the explorer finishes a whole round (question, specialist, answer, interest learned) unattended.
-- What agents read (files, terminal output) goes to the model provider as it is, credentials included. Scrubbing it needs care: an agent that writes a file back would
-  write the placeholder over the real value.
+- Not checked with a real window: going on after a restart in the desktop and browser loops (tested with stand-ins for the driver).
 - The proof check does not catch a wrong count of its own list ("15 services" above a table of 13) or a wrong name without a number. A review costs 3 to 11 more model calls.

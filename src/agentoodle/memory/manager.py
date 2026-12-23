@@ -125,23 +125,27 @@ class MemoryManager:
         nodes = list(db.scalars(base_stmt.order_by(MemoryNode.created_at.desc()).limit(pool)))
         if not nodes:
             return []
-        stored = {v.node_id: v for v in db.scalars(select(MemoryVector).where(MemoryVector.node_id.in_([n.id for n in nodes])))}
         texts = {n.id: memory_text_for_vector(n) for n in nodes}
         hashes = {i: hashlib.sha1(t.encode("utf-8")).hexdigest() for i, t in texts.items()}
-        stale = [n for n in nodes if n.id not in stored or stored[n.id].model != model or stored[n.id].text_hash != hashes[n.id]][:backfill]
-        fresh: dict[Any, list[float]] = {}
-        for i in range(0, len(stale), 32):
-            batch = stale[i:i + 32]
-            vecs = embeddings.embed_many([texts[n.id] for n in batch])
-            if not vecs:
-                break
-            fresh.update({n.id: v for n, v in zip(batch, vecs)})
-        if fresh:
-            _save_vectors(db, model, {i: (hashes[i], v) for i, v in fresh.items()})
-        vec = {i: v.vector for i, v in stored.items() if v.model == model and v.text_hash == hashes[i]}
-        vec.update(fresh)
-        scored = [(n, embeddings.cosine(query[0], vec[n.id])) for n in nodes if n.id in vec]
-        return sorted(scored, key=lambda x: -x[1])
+
+        def load(missing: list[str]):
+            """The stored vectors of these texts; the ones nobody made yet, or that belong to an older wording, are made and stored now."""
+            of = {h: i for i, h in hashes.items()}
+            rows = db.execute(select(MemoryVector.text_hash, MemoryVector.vector).where(MemoryVector.node_id.in_([of[h] for h in missing]), MemoryVector.model == model))
+            got = {h: v for h, v in rows if h in of}
+            stale, fresh = [h for h in missing if h not in got][:backfill], {}
+            for i in range(0, len(stale), 32):
+                batch = stale[i:i + 32]
+                vecs = embeddings.embed_many([texts[of[h]] for h in batch])
+                if not vecs:
+                    break
+                fresh.update(zip(batch, vecs))
+            if fresh:
+                _save_vectors(db, model, {of[h]: (h, v) for h, v in fresh.items()})
+            return {**got, **fresh}.items()
+
+        alike = embeddings.likeness(f"memory {model}", query[0], list(dict.fromkeys(hashes.values())), load)
+        return sorted(((n, alike[hashes[n.id]]) for n in nodes if hashes[n.id] in alike), key=lambda x: -x[1])
 
     def remember_shared(self, db: Session, label: str, content: dict[str, Any], node_type: str = "fact",
                         memory_type: str = "ltm", days: int | None = None, provenance: dict[str, Any] | None = None) -> MemoryNode:

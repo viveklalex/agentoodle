@@ -114,6 +114,21 @@ def unseen(text: str, request: str, used_tools: list[dict[str, Any]]) -> list[st
     return list(dict.fromkeys(gone))[:8]
 
 
+def unshown_code(text: str, request: str, used_tools: list[dict[str, Any]]) -> list[str]:
+    """Code examples, by their first line, that stand on nothing that was read and that nobody ran, in an answer made from looking things up outside. Seen
+    live: the old way to write a generic function given as the new one of Python 3.12, although the page shows the new one. Code only."""
+    from agentoodle.taint import is_untrusted_source
+
+    blocks = [[x for x in b.splitlines() if _code_line(x)] for b in _BLOCK.findall(text)]
+    ok = [u for u in used_tools if not isinstance(u.get("result"), dict) or u["result"].get("ok", True)]
+    if not any(blocks) or not any(is_untrusted_source(str(u.get("name")), u.get("arguments") if isinstance(u.get("arguments"), dict) else None) for u in ok):
+        return []
+    writes = {"document_write", "workspace_write"}             # saving an example shows nothing about it; running it does
+    shown = _tight(flat(request) + " " + " ".join(flat(u.get("result")) + ("" if u.get("name") in writes else " " + flat(u.get("arguments"))) for u in ok))
+    out = [lines[0].strip()[:100] for lines in blocks if lines and 2 * sum(_tight(flat(x)).strip() in shown for x in lines) < len(lines)]
+    return list(dict.fromkeys(out))[:4]
+
+
 def saved_texts(used_tools: list[dict[str, Any]]) -> dict[str, tuple[int, str]]:
     """Every text file this agent saved: its place -> (number of the call that wrote it last, what stands in it)."""
     from agentoodle.tools.gateway import what_is_written
@@ -181,6 +196,7 @@ def other_page(text: str, used_tools: list[dict[str, Any]]) -> list[str]:
     return list(dict.fromkeys(wrong))[:6]
 
 
+_BLOCK = re.compile(r"^[ \t]*```[^\n]*\n(.*?)^[ \t]*```", re.S | re.M)
 _NUMBER = re.compile(r"\d+(?:\.\d+)*")
 _LINK = re.compile(r"https?://[^\s\"'<>\)\]|`]+")
 
@@ -193,6 +209,16 @@ def flat(x: Any) -> str:
     return re.sub(r"[\s\\\"'“”‘’]+", " ", html.unescape(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, default=str)).replace("\\n", " ").lower())
 
 
+def _tight(x: str) -> str:
+    """Code with other blanks in it is the same code: "max[T](x)" and "max [ T ] ( x )"."""
+    return re.sub(r"\s*([()\[\]{}<>=,:;|&+*])\s*", r"\1", x)
+
+
+def _code_line(x: str) -> bool:
+    """A line that says something by itself: no comment, no lone bracket or "else:"."""
+    return not re.match(r"\s*(#|//|--|/?\*|<!--)", x) and len(re.findall(r"\w", x)) >= 6
+
+
 def _code_names(text: str) -> list[str]:
     return [n for n in re.findall(r"`+([^`\n]+)`+", re.sub(r"```.*?```", " ", text, flags=re.S)) if 1 < len(n) <= 80 and not n.startswith("http")]
 
@@ -203,9 +229,7 @@ def _stands(name: str, text: str) -> bool:
     name = flat(name).strip()
     if re.search(whole(name), text):
         return True
-    # Code with other blanks in it is the same code: "max[T](x)" and "max [ T ] ( x )".
-    tight = lambda x: re.sub(r"\s*([()\[\]{}<>=,:;|&+*])\s*", r"\1", x)  # noqa: E731
-    return re.search(r"[()\[\]{}<>=]", name) is not None and re.search(whole(tight(name)), tight(text)) is not None
+    return re.search(r"[()\[\]{}<>=]", name) is not None and re.search(whole(_tight(name)), _tight(text)) is not None
 
 
 async def rest_of_pages(used_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:

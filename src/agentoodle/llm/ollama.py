@@ -14,6 +14,7 @@ from agentoodle.llm.context import fit as fit_context, fit_tools
 
 from agentoodle.config import get_settings
 from agentoodle.llm import llamacpp, registry
+from agentoodle.llm.veil import Veil, leaves_computer
 
 
 logger = logging.getLogger("agentoodle.llm")
@@ -114,6 +115,11 @@ class OllamaClient:
             "stream": False,
             "options": options,
         }
+        veil = Veil()
+        if target is not None and leaves_computer(target.base_url):      # passwords and keys stay here; the reply gets them back below
+            payload["messages"] = veil.hide(payload["messages"])
+            if on_text is not None:
+                on_text = (lambda t, _tell=on_text: _tell(veil.show(t)))
         if tools:
             payload["tools"] = fit_tools(tools, payload["messages"], num_ctx)
         if response_format is not None:
@@ -199,6 +205,7 @@ class OllamaClient:
             raise OllamaError("Ollama response did not contain a message object")
         if tools and not message.get("tool_calls"):
             message = await self._recover_tool_calls(payload, message, tools, timeout, use_llamacpp, target, ollama_api)
+        message = veil.show(message)
         message["_telemetry"] = {
             "prompt_tokens": int(data.get("prompt_eval_count") or 0),
             "completion_tokens": int(data.get("eval_count") or 0),

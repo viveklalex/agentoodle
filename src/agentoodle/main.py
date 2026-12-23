@@ -17,6 +17,7 @@ from agentoodle.api.routes import model_registry as model_registry_routes
 from agentoodle.config import get_settings
 from agentoodle.security import OwnPageOnly
 from agentoodle.db import SessionLocal, init_db
+from agentoodle.apps.service import repair_board_ids
 from agentoodle.services.agents import seed_default_agents
 from agentoodle.plugins.service import seed_skills
 from agentoodle.tools.gateway import tool_gateway
@@ -34,6 +35,7 @@ async def lifespan(_: FastAPI):
     init_db()
     with SessionLocal() as db:
         seed_default_agents(db)
+        repair_board_ids(db)
         seed_skills(db)
         try:
             from agentoodle.jobs.self_improve import ensure as ensure_self_improve

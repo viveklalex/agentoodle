@@ -19,6 +19,25 @@ _UNITS = {"hour", "day", "week", "month", "quarter", "year"}
 _CUT = re.compile(r"""date_trunc\s*\(\s*'(\w+)'(?:[^()]|\([^()]*\))*\)(?:::\w+)?\s+as\s+["`]?(\w+)""", re.I)
 
 
+def own_ids(widgets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The widgets, each with an id of its own. A model gave eight widgets the same one ("widget-1"), and changing or removing one then hit them all."""
+    out: list[dict[str, Any]] = []
+    taken = {str(w.get("id")) for w in widgets if w.get("id")}
+    used: set[str] = set()
+    for w in widgets:
+        base = name = str(w.get("id") or "widget")[:80]
+        n = 2
+        while name in used or (name != base and name in taken):
+            name, n = f"{base[:74]}-{n}", n + 1
+        used.add(name)
+        out.append(w if w.get("id") == name else {**w, "id": name})
+    return out
+
+
+def _same_figure(w: dict[str, Any]) -> str:
+    return json.dumps([w.get("type"), w.get("title"), w.get("source_id"), w.get("sql"), w.get("query")], sort_keys=True, default=str)
+
+
 class AppGenerator:
     """Generate and validate declarative AI Board specifications with Ollama."""
 
@@ -221,7 +240,7 @@ class AppGenerator:
             "title": title,
             "description": str(spec.get("description") or "Generated with Agentoodle AI Board.")[:2000],
             "refresh_seconds": min(30, max(5, refresh)),
-            "widgets": cleaned_widgets,
+            "widgets": own_ids(cleaned_widgets),
         }
 
     _RULES = (
@@ -322,7 +341,7 @@ class AppGenerator:
         """The board with the change applied. The model only says what to add, change and remove; everything it does not name stays
         exactly as it is (asked for the whole board, a small model quietly dropped or rewrote other widgets)."""
         current = app.app_spec or {}
-        widgets = [dict(w) for w in current.get("widgets") or []]
+        widgets = own_ids([dict(w) for w in current.get("widgets") or []])
         system = ("Change an AI Board as the person asks. " + self._RULES +
                   'Return JSON {"add": [complete new widgets], "change": [{"id": id of a widget that is there, "widget": the complete widget after the change}], '
                   '"remove": [ids], "title": new board title or "", "description": new description or ""}. Name only what the request is about. '
@@ -346,13 +365,10 @@ class AppGenerator:
         good, bad = self._sort_out(plan.get("add"), sources, db)
         fixed = await self._repair(bad, prompt, sources, db, [*good, *[w for w in widgets if w["id"] not in gone]])
         errors += [b["error"] for b in bad][len(fixed):]
-        used = there | set(changed)
-        for w in [*good, *fixed]:
-            base, n = str(w.get("id") or "widget"), 2
-            while w["id"] in used:
-                w["id"], n = f"{base}-{n}", n + 1
-            used.add(w["id"])
-        result = [changed.get(w["id"], w) for w in widgets if w["id"] not in gone] + good + fixed
+        kept = [changed.get(w["id"], w) for w in widgets if w["id"] not in gone]
+        shown = {_same_figure(w) for w in kept}                  # a figure that is on the board already is not added a second time
+        good, fixed = [w for w in good if _same_figure(w) not in shown], [w for w in fixed if _same_figure(w) not in shown]
+        result = own_ids(kept + good + fixed)
         title = str(plan.get("title") or "").strip() or current.get("title") or app.name
         description = str(plan.get("description") or "").strip() or current.get("description")
         if not (gone or changed or good or fixed or title != (current.get("title") or app.name) or description != current.get("description")):

@@ -6,6 +6,7 @@ import logging
 import json
 import re
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from agentoodle.plugins.service import skills_prompt
 from agentoodle.activity.manager import activity_manager
 from agentoodle.services.audit import record_audit
 from agentoodle.tools.gateway import tool_gateway
+from agentoodle.turns import fair, off_loop, once
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +168,7 @@ class Orchestrator:
                                 raise WorkflowError("Task or agent disappeared during parallel execution")
                             return await self._run_agent(agent_db, agent_task, agent_record, task.prompt, None)
 
-                outputs = await asyncio.gather(*(limited_run(agent) for agent in ordered_agents))
+                outputs = await asyncio.gather(*(fair(limited_run(agent)) for agent in ordered_agents))
             else:
                 outputs: list[dict[str, Any]] = []
                 accumulated: list[str] = []
@@ -301,6 +303,7 @@ class Orchestrator:
                                         task_id=task.id, agent_id=agent_record.id,
                                         details={"sender_agent_id": source["agent_id"], "recipient_agent_id": str(agent_record.id),
                                                  "from_node": dep_key, "to_node": node["key"]})
+                    await asyncio.sleep(0)               # others may have their turn
                 agent_db.commit()
                 try:
                     return await self._run_agent(agent_db, task_record, agent_record, "\n\n".join(context),
@@ -387,7 +390,10 @@ class Orchestrator:
 
         user_input = f"{user_input}{second_look.note(task)}"
         allow_shared = bool((agent.memory_policy or {}).get("allow_shared_memory", True))
-        memories = memory_manager.relevant(db, agent, f"{task.prompt} {user_input}"[:2000], limit=16, include_shared=allow_shared)
+        # Common memory is the orchestrator's. It shares with an agent that may not read it only what the job needs (`handed`).
+        memories, handed = await off_loop(_recall, agent.id, f"{task.prompt} {user_input}"[:2000], allow_shared, not allow_shared and not agent.is_system)
+        about = SimpleNamespace(id=task.id, prompt=task.prompt or "")
+        experience, world = await once(("experience", task.id), _experience, about), await once(("world", task.id), _world_context, about)
         memory_lines = []
         budget = 3500  # characters of memory per agent prompt: enough context, without slowing every model call
         for node in memories:
@@ -398,14 +404,11 @@ class Orchestrator:
                 break
             budget -= len(line)
             memory_lines.append(line)
-        if not allow_shared and not agent.is_system:
-            # Common memory is the orchestrator's. It shares with this agent only what the job needs (keyword matches).
-            handed = memory_manager.relevant(db, None, f"{task.prompt} {user_input}"[:2000], limit=6, only_matches=True)
-            for node in handed:
-                memory_lines.append(f"- [from the orchestrator] {node.label}: {json.dumps(node.content, ensure_ascii=False)[:500]}")
-            if handed:
-                add_execution_event(db, "memory.shared_to_agent", f"Orchestrator shared {len(handed)} memories with {agent.name}",
-                                    task_id=task.id, agent_id=agent.id, details={"labels": [n.label for n in handed]})
+        for node in handed:
+            memory_lines.append(f"- [from the orchestrator] {node.label}: {json.dumps(node.content, ensure_ascii=False)[:500]}")
+        if handed:
+            add_execution_event(db, "memory.shared_to_agent", f"Orchestrator shared {len(handed)} memories with {agent.name}",
+                                task_id=task.id, agent_id=agent.id, details={"labels": [n.label for n in handed]})
         memory_context = "\n".join(memory_lines) if memory_lines else "No retained memory is available."
         system_prompt = (
             agent.system_prompt
@@ -417,8 +420,8 @@ class Orchestrator:
             + f"\n\nYour private/shared permitted memory context:\n{memory_context}"
             + skills_prompt(db, agent)
             + _owner_expectations(task)
-            + _experience(task)
-            + _world_context(task)
+            + experience
+            + world
             + "\n\n" + _fundamentals(db, task)
             + _desktop_procedure(agent)
         )
@@ -442,7 +445,7 @@ class Orchestrator:
         failures: dict[str, list[str]] = {}
         last_ok_call: tuple[str, str] | None = None
         asked_tools: list[str] = []          # tools this agent asked for mid-run (request_tool)
-        from agentoodle.orchestration import browser_loop, desktop_loop
+        from agentoodle.orchestration import browser_loop, desktop_loop, working_state
         from agentoodle.orchestration.execution_manager import ToolsFailed
 
         solo = len((task.plan_json or {}).get("agents") or []) <= 1      # the loop owns the whole request: one-agent jobs
@@ -482,7 +485,13 @@ class Orchestrator:
                         if not solo else "")
                        + f"What you know (memory, including procedures that worked before):\n{memory_context}"
                        + skills_prompt(db, agent) + _owner_expectations(task))
-            direct = await loop.run(goal, context)
+            kept = working_state.load(task.id, step_key) if step_key else None
+            kept = kept if (kept or {}).get("loop") == loop.KIND else None
+            if step_key:
+                loop.keep = lambda state: working_state.save(task.id, step_key, state)
+            if kept:
+                _event("agent.resumed", f"{agent.name} goes on where it was: {len(kept['actions'])} step(s) kept", {})
+            direct = await loop.run(goal, context, kept)
             answer, used_tools = direct["output"], direct["tools_used"]
             acted = any(a.split(" ", 1)[0] in {*loop.CHANGES, "launch_app"} for a in loop.actions)
             if not direct["verified"]:
@@ -499,11 +508,12 @@ class Orchestrator:
         most = max(every, int(getattr(self.settings, "max_tool_rounds_total", 0) or 0))
         seen_calls: set[tuple[str, str]] = set()
         owed: dict[str, int] = {}       # files the critic found wrong: they are written again, not only the answer
-        from agentoodle.orchestration import working_state
         from agentoodle.tools.gateway import _changes_things
 
         open_calls: list[dict[str, Any]] = []       # calls the model had asked for when the platform was stopped
         resumed = working_state.load(task.id, step_key) if step_key and not direct else None
+        if resumed and "loop" in resumed:       # the state of a desktop or browser loop: the agent's tools were changed meanwhile, so it begins anew
+            resumed = None
         if resumed:
             messages, used_tools, open_calls = resumed["messages"], resumed["used_tools"], resumed["open_calls"]
             messages[0]["content"] += f"\n\nThe platform was restarted meanwhile. This talk goes on where it stopped; it is now {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC."
@@ -1016,6 +1026,13 @@ def _owner_expectations(task) -> str:
         return for_task(str(task.id), task.prompt or "")
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _recall(agent_id: UUID, text: str, shared: bool, hand_over: bool) -> tuple[list, list]:
+    """What this agent remembers about its work, and what the orchestrator hands to it from the common memory."""
+    with SessionLocal() as db:
+        return (memory_manager.relevant(db, db.get(Agent, agent_id), text, limit=16, include_shared=shared),
+                memory_manager.relevant(db, None, text, limit=6, only_matches=True) if hand_over else [])
 
 
 def _world_context(task) -> str:

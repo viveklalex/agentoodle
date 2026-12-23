@@ -19,6 +19,8 @@ from urllib.parse import unquote_plus, urlsplit
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.llm.veil import holds_secret
+
 # Tools whose RESULTS come from outside the owner's control. Reading through a connected app (int__...) counts as well.
 UNTRUSTED_SOURCES = ("web", "web_*", "wikipedia*", "*web_search*", "*web_fetch*", "*fetch_url*", "*browser*", "*playwright*", "*navigate*",
                      "*http_get*", "*http_request*", "*read_email*", "*email_read*", "*gmail*", "*imap*", "*inbox*",
@@ -129,10 +131,17 @@ def needs_owner(db: Session, task_id: Any, tool: str, arguments: dict[str, Any] 
     """Reason to ask the owner first, or None. Only for jobs that read outside content."""
     from agentoodle.hitl.controller import is_high_risk
 
-    if not is_high_risk(tool, arguments) or not (src := tainted_by(db, task_id)):
+    if not is_high_risk(tool, arguments):
+        return None
+    secret, src = holds_secret(arguments), tainted_by(db, task_id)
+    if not src and not secret:
         return None
     words, aims = _owners_words(db, _family(db, task_id)[0]), destinations(arguments)
     foreign = sorted(d for d in aims if not _named(d, words))
+    if secret and foreign:
+        return f"this would send a password or key to {', '.join(foreign[:3])}, which you did not name"
+    if not src:
+        return None
     if aims and not foreign:
         return None                                   # every destination was named by the owner
     where = ", ".join(foreign[:3]) or "a destination you did not name"
@@ -158,6 +167,11 @@ def carries_out(db: Session, task_id: Any, tool: str, arguments: dict[str, Any] 
     top, family = _family(db, task_id)
     if top is None:
         return None
+    said_by_owner = _owners_words(db, top)
+    for url in urls:
+        if holds_secret(url) and not _named(urlsplit(url).hostname or "", said_by_owner) and _plain(url) not in _shown.get(str(top.id), set()):
+            return (f"This address would carry a password or key to {urlsplit(url).hostname}. It was not opened. Never put a password or key into a web address; "
+                    "open the page without it, or leave it out and say so in your answer.")
     calls = _calls(db, family)
     outside = [d for d in calls if is_untrusted_source(str(d.get("tool")), d.get("arguments"))]
     if not outside:

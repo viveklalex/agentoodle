@@ -103,7 +103,7 @@ class PlanSubmissionService:
                 return task
             plan["unmet_requirements"] = [*plan.get("unmet_requirements", []), f"Reminder not created: {created.get('error')}"]
 
-        agent_ids_by_key = agent_factory.materialize(db, task.id, plan, tool_scopes=tool_scopes)
+        agent_ids_by_key = await agent_factory.materialize_in_turns(db, task.id, plan, tool_scopes=tool_scopes)
         for node in plan["agents"]:
             node["agent_id"] = str(agent_ids_by_key[node["key"]])
         plan["agent_id_map"] = {key: str(value) for key, value in agent_ids_by_key.items()}
