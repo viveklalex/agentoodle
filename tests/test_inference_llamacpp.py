@@ -103,6 +103,17 @@ def test_to_openai_maps_options_format_tools_think():
     assert json.loads(body["messages"][0]["tool_calls"][0]["function"]["arguments"]) == {"a": 1}
 
 
+def test_agents_think_with_a_model_that_can_and_runs_elsewhere(monkeypatch):
+    from agentoodle.llm import registry
+    from agentoodle.llm.ollama import OllamaClient
+
+    for provider, kinds, yes in (("nvidia", ["chat", "reasoning"], True), ("nvidia", ["chat"], False), ("llamacpp", ["chat", "reasoning"], False)):
+        monkeypatch.setattr(registry, "target_for", lambda m, p=provider, k=kinds: registry.Target(provider=p, adapter="openai", base_url="http://x", model="m", kinds=k))
+        assert OllamaClient.thinks("m") is yes
+    got = llamacpp.from_openai({"choices": [{"message": {"content": "4", "reasoning_content": "2 and 2"}}]}, "m")["message"]
+    assert got["thinking"] == "2 and 2" and got["content"] == "4"
+
+
 def test_from_openai_gives_ollama_shape():
     data = llamacpp.from_openai({"choices": [{"finish_reason": "length", "message": {
         "content": "<think>hmm</think>Answer", "tool_calls": [{"function": {"name": "t", "arguments": '{"x": 2}'}}]}}],

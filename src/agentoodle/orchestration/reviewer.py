@@ -19,7 +19,6 @@ RECORD is what the assistant's tools really did, FILES what the saved files real
 "demands": every single thing that ASKED asks for, one by one, also how it shall be (for whom, how long, made out of what, different from what). BACKGROUND, when
   there is one, is the larger job this is a piece of: others do the rest of it, so nothing that stands only there is a demand.
   For each: "asked" (short), "shown_by" (the words of FILES, RECORD or RESULT that show it is there, copied; never words of ASKED; "" when none do), "met" (yes, partly, no),
-  "fitted": true when something was to be fitted, chosen or rewritten for a certain reader or purpose, false for every other demand.
 "lost": what a reader needs, that stands in the material and has no place in the finished file though the thing it belongs to is there: an address behind a word, a way
   to reach somebody, a number, a condition. Copy each. [] when nothing is lost, or the request wanted it left out.
 "unfounded": sentences of FILES or RESULT that state something about the person, the thing or the work done that no material shows, copied. General knowledge and honest
@@ -30,8 +29,8 @@ RECORD is what the assistant's tools really did, FILES what the saved files real
 Not wording, not taste, not extra wishes, not the work of others."""
 _WORDS = {"type": "array", "maxItems": 6, "items": {"type": "string"}}
 _SHAPE = {"type": "object", "required": ["demands", "lost", "unfounded", "stray", "fix", "refused"], "properties": {
-    "demands": {"type": "array", "maxItems": 10, "items": {"type": "object", "required": ["asked", "fitted", "shown_by", "met"], "properties": {
-        "asked": {"type": "string"}, "fitted": {"type": "boolean"}, "shown_by": {"type": "string"}, "met": {"type": "string", "enum": ["yes", "partly", "no"]}}}},
+    "demands": {"type": "array", "maxItems": 10, "items": {"type": "object", "required": ["asked", "shown_by", "met"], "properties": {
+        "asked": {"type": "string"}, "shown_by": {"type": "string"}, "met": {"type": "string", "enum": ["yes", "partly", "no"]}}}},
     "lost": _WORDS, "unfounded": _WORDS, "stray": _WORDS, "fix": {"type": "string"}, "refused": {"type": "boolean"}}}
 
 
@@ -88,32 +87,19 @@ async def review(client: Any, request: str, answer: str, used_tools: list[dict[s
     said = await ask(_SAYS, text, _SHAPE, client=client, model=model, max_tokens=1600)
     if said is None:
         return {"verdict": "unchecked", "problems": ["The independent check could not run"], "fix": "", "parts": []}
-    problems = found(said, text, "\n".join(t for _, (_, t) in files), "\n".join(given.values()), fitted_for(used_tools))
+    problems = found(said, text, "\n".join(t for _, (_, t) in files))
     parts = [{"part": (part or request)[:200], "status": "cannot_be_done", "evidence": ""}] if said.get("refused") is True else []
     problems = [] if parts else problems
     return {"verdict": "revise" if problems else "pass", "problems": problems, "fix": (str(said.get("fix") or "") or "Put right what is named above, in the file itself, and save it again.")[:800] if problems else "", "parts": parts}
-
-
-_UNFITTED = "it was not written for its reader: save it again under the same title with overwrite: true, and say in for_reader who reads it and what they ask for"
 
 
 def _words(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.lower()))
 
 
-def fitted_for(used_tools: list[dict[str, Any]]) -> list[str]:
-    """What its reader asks for and the document saved last was written from (orchestration/fitting.py)."""
-    last = [u for u in used_tools if u.get("name") == "document_write" and isinstance(u.get("result"), dict) and u["result"].get("ok")][-1:]
-    return [str(x) for u in last for x in (u.get("arguments") or {}).get("fitted") or []]
-
-
-def found(said: dict[str, Any], shown: str, saved: str = "", material: str = "", fitted: list[str] | None = None) -> list[str]:
-    """What the reader found, as sentences. Words it says it copied count only when they really stand in what it was shown; and what was to be fitted is
-    fitted when it was written from what this reader asks for: the model called six copies of one text well fitted (2026-12-24)."""
+def found(said: dict[str, Any], shown: str, saved: str = "") -> list[str]:
+    """What the reader found, as sentences. Words it says it copied count only when they really stand in what it was shown."""
     plain = " ".join(shown.split()).lower()
-    for d in said.get("demands") or []:
-        if isinstance(d, dict) and d.get("fitted") is True and saved and material and not fitted:
-            d.update(met="no", asked=f"{d.get('asked')} ({_UNFITTED})")
     where = {"lost": plain, "unfounded": _words(saved) if saved else _words(shown), "stray": _words(saved)}       # RESULT is the message to the person: it may speak about the file
     there = [(k, w) for k in where for x in said.get(k) or [] if len(w := " ".join(str(x).split())) > 3 and (w.lower() if k == "lost" else _words(w)) in where[k]]
     names = {"lost": "Lost from the material", "unfounded": "Nothing in the material shows this", "stray": "Does not belong into the finished file"}

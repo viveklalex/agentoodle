@@ -1071,6 +1071,10 @@ Tried on six real documents, and why nothing is rewritten: a better skill text a
 - `handoff._originals`: the file a step read stands BEFORE the step's retelling. Agents that got the notes first wrote documents in the style of notes.
 - `wiring.last_one_leads`: no leader behind a worker that already builds on everybody. It had nothing left to do, made 63 calls to look for what lay before it and asked colleagues to start again. A leader stays where several ends have to be brought together.
 
+**Agents think before each step (owner's decision, 2026-12-24, night).** Thinking was switched off for speed since the days of the small local model, and nobody switched it on when the large one came: 0 of 2,205 answers of that day held any. `OllamaClient.thinks(model)`: yes for a model of the kind "reasoning" that does not run on this computer; `engine` then asks with `think=True`, and `llamacpp.from_openai` keeps the thoughts for the person (`thinking_preview`), never for the model. Measured: a tool call takes 2.4 s instead of 0.8 s and stays right. Replies in a fixed form (judge, reviewer, planner) stay without it: there it spoiled the form.
+- The rule "not written for its reader" is gone from the reviewer: it hit reports it was not meant for.
+- `nvidia/nemotron-3-ultra-550b-a55b` stands in NVIDIA's list but answers 404 "Not found for account" with the owner's key (four tries). When it answers, it only has to be chosen in the model registry.
+
 ### 14.20 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is

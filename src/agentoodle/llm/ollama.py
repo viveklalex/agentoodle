@@ -340,6 +340,13 @@ class OllamaClient:
                 return False  # unknown: sending images or "think" to a model without them fails the call, so don't
         return capability in self._capabilities[model]
 
+    @staticmethod
+    def thinks(model: str | None) -> bool:
+        """Whether agents think before each step with this model: it can, and it does not run on this computer, where thinking takes minutes. Not for replies
+        in a fixed form: there the thinking spoiled the form (measured 2026-12-24)."""
+        target = registry.target_for(model or get_settings().ollama_model)
+        return target is not None and target.provider != "llamacpp" and target.adapter == "openai" and "reasoning" in target.kinds
+
     async def supports_vision(self, model: str | None) -> bool:
         """Whether the model accepts images (Ollama reports "vision" in /api/show capabilities)."""
         return await self.supports(model, "vision")

@@ -21,7 +21,7 @@ def read(model, **k):
 
 
 def test_it_sees_what_the_file_really_holds_and_asks_once():
-    m = Model(demands=[{"asked": "an offer for Miller", "fitted": False, "shown_by": "", "met": "no"}], fix="Write the offer")
+    m = Model(demands=[{"asked": "an offer for Miller", "shown_by": "", "met": "no"}], fix="Write the offer")
     got = read(m, handed={"finder": "Miller, phone 0471 5550"})
     assert got["verdict"] == "revise" and got["problems"] == ["Not done: an offer for Miller"] and got["fix"] == "Write the offer" and len(m.asked) == 1
     assert "placeholder" in m.asked[0] and "0471 5550" in m.asked[0] and "old numbers" not in m.asked[0]
@@ -43,15 +43,8 @@ def test_what_agents_hand_each_other_is_not_read():
 
 
 def test_what_it_says_it_copied_is_looked_up():
-    material = "Built a warehouse for sales data with nightly loads and led a team of three people"
-    asked = lambda: {"demands": [{"asked": "fitted to the buyer", "fitted": True, "shown_by": "", "met": "yes"}]}  # noqa: E731
-    same = reviewer.found(asked(), "", material, material)
-    assert len(same) == 1 and same[0].startswith("Not done: fitted to the buyer") and "for_reader" in same[0]
-    assert reviewer.found(asked(), "", material, material, ["somebody who leads"]) == []
-    call = {"name": "document_write", "arguments": {"title": "Offer", "fitted": ["somebody who leads"]}, "result": {"ok": True}}
-    assert reviewer.fitted_for([call]) == ["somebody who leads"] and reviewer.fitted_for([call, {**call, "arguments": {}}]) == []
     said = {"stray": ["Made for: Miller", "Here is your offer"], "lost": ["https://a.example/x", "https://never.example"], "unfounded": ["led forty people"]}
-    out = reviewer.found(said, "see https://a.example/x", "Offer. *Made for: Miller*", material)
+    out = reviewer.found(said, "see https://a.example/x", "Offer. *Made for: Miller*")
     assert out == ["Lost from the material: https://a.example/x", "Does not belong into the finished file: Made for: Miller"]        # the message to the person may speak about the file
 
 

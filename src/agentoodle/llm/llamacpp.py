@@ -133,6 +133,8 @@ def from_openai(data: dict[str, Any], model: str | None) -> dict[str, Any]:
     calls = _tool_calls(msg.get("tool_calls"))
     if calls:
         message["tool_calls"] = calls
+    if thought := msg.get("reasoning_content") or msg.get("reasoning"):
+        message["thinking"] = thought            # shown to the person; never sent back to the model
     usage = data.get("usage") or {}
     return {
         "message": message,

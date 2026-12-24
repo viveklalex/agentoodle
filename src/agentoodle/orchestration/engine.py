@@ -575,6 +575,7 @@ class Orchestrator:
                 response = {"tool_calls": cut_off} if cut_off else await self.ollama.chat(
                     messages=messages,
                     model=model,
+                    **({"think": True} if getattr(self.ollama, "thinks", lambda _m: False)(model) else {}),
                     tools=ten.shown(tool_specs if shelf.any_kept(task.id) else [t for t in tool_specs or [] if (t.get("function") or {}).get("name") != shelf.TOOL]),
                 )
                 self._check_cancel_requested(task.id, agent.id)
