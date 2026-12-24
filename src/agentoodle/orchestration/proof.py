@@ -268,6 +268,22 @@ def saved_texts(used_tools: list[dict[str, Any]]) -> dict[str, tuple[int, str]]:
     return out
 
 
+def record_of_files(used_tools: list[dict[str, Any]], most: int = 12) -> str:
+    """The files this agent saved and what stands in them, from the calls themselves. An agent that had saved a resume wrote that it could not, and one that
+    had saved the word "placeholder" wrote that the resume was done, and was believed (2026-12-24)."""
+    rows = sorted(saved_texts(used_tools).items(), key=lambda x: -x[1][0])[:most]
+    return "\n".join('- {}: {} words, begins: "{}"'.format(place, len(re.findall(r"\w+", t)), " ".join(t.split())[:140]) for place, (_, t) in rows)
+
+
+def with_files(answer: str, used_tools: list[dict[str, Any]], most: int = 8) -> str:
+    """The answer, with the finished documents this agent saved and does not mention. Code only."""
+    from agentoodle.tools.documents import KINDS
+
+    low = answer.lower()
+    left = [p for p in saved_texts(used_tools) if p.rsplit(".", 1)[-1].lower() in KINDS and re.split(r"[\\/]", p)[-1].lower() not in low][-most:]
+    return answer + ("\n\nAlso saved here:\n" + "\n".join(f"- {p}" for p in left) if left and answer.strip() else "")
+
+
 def real_places(text: str, request: str, used_tools: list[dict[str, Any]]) -> str:
     """The answer with the place where a file really is. A small model writes a folder from memory ("…/Agentoodle/outputs/report.md" for a file in
     "…/Agentoodle"), and the person looks in vain, or finds an older file of that name. Only a full path with the name of exactly one file saved

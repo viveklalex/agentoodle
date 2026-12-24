@@ -41,6 +41,11 @@ _MET = "Each text is one demand. Does what stands in MATERIAL meet it? Only what
 _HOW = {"met": "it stands there, by this name or another name of the same thing, or what stands there plainly contains it (a number or time: as much or more; one of several ways named with 'or' is enough)",
         "near": "only something related stands there: another product of the same kind, less than what is asked, a part of it",
         "missing": "nothing there meets it"}
+_STRICT = ("What a person asked an assistant for, and the part of one step in it. Found things that demand something are measured there. How well must a thing fit to be chosen?", {
+    "fully": "the words ask for strictness: only perfect or exact matches, everything must be met, few and sure ones",
+    "mostly": "nothing is said about it, or good, suitable, best or matching ones are asked for",
+    "loosely": "the words ask for many or for wide choice: also partly fitting ones, everything that could be of interest, do not miss any"})
+_LEAST = {"fully": 0.9, "mostly": 0.65, "loosely": 0.45}         # share of the demands that has to be met; a share the person names goes before
 _WORTH = {"met": 1.0, "near": 0.4, "missing": 0.0}
 
 
@@ -84,7 +89,20 @@ def _different(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[s
     return [x for _, _, x in seen], also
 
 
-def _settled(readings: list[dict[str, Any]], how: dict[str, str]) -> dict[str, Any]:
+async def least(request: str, step: str, client: Any = None) -> float:
+    """The share of its demands that must be met for a thing to be chosen, out of the person's own words. One measure for everybody was fixed here before."""
+    said = [int(n) for n in re.findall(r"(?<![\d.])(\d{2,3})\s?(?:%|percent\b|per cent\b)", request) if 10 <= int(n) <= 100]
+    if said:
+        named = await which("Which share does the request ask found things to match or fulfil? Each text is one share from it, with the request.", {
+            "measure": "this share is how well a thing must fit, match or fulfil what is asked", "other": "this share is about something else (a price, a growth, a discount, a mark)"},
+            [f"{n} % in: {request[:1200]}" for n in said[:4]], client=client)
+        if (of := [n for n, k in zip(said, named) if k == "measure"]):
+            return of[0] / 100
+    kind = (await which(*_STRICT, [f"ASKED: {request[:1200]}\nSTEP: {step[:500]}"], client=client))[0]
+    return _LEAST[kind or "mostly"]
+
+
+def _settled(readings: list[dict[str, Any]], how: dict[str, str], enough: float = _LEAST["mostly"]) -> dict[str, Any]:
     """The verdict counted from the demands: the same skill counts the same for every thing. (Asked for the verdict itself, the model changed its mind
     from one time to the next, and "met" a skill the person does not have, 2026-12-23.) What it reads out of a long text differs too: both readings count."""
     worth = lambda w: _WORTH[how[_plain(w)]]  # noqa: E731
@@ -99,7 +117,7 @@ def _settled(readings: list[dict[str, Any]], how: dict[str, str]) -> dict[str, A
     share, first = sum(shares) / len(shares), sum(firsts) / len(firsts)
     broken = [" ".join(str(s.get("breaks") or "").split()) for s in readings]
     broken = broken[0] if all(len(_plain(x)) > 4 for x in broken) else ""                         # only what both readings say
-    verdict = "fits" if share >= 0.65 and first >= 0.65 and any(main) else "partly" if share >= 0.35 else "no"
+    verdict = "fits" if share >= enough and first >= enough and any(main) else "partly" if share >= max(0.2, enough - 0.3) else "no"
     if broken:                                     # nine of ten skills met, but twelve years asked of someone with four
         verdict = "no" if all(s["verdict"] == "no" for s in readings) else "partly" if verdict == "fits" else verdict
     words = list({_plain(d["what"]): str(d["what"]).strip() for d in readings[0]["demands"] if how.get(_plain(d["what"]))}.values())
@@ -115,7 +133,7 @@ def things(outputs: dict[str, dict[str, Any]]) -> tuple[str, list[dict[str, Any]
     return (best, found[best]) if best and len(found[best]) >= FEWEST else ("", [])
 
 
-async def judge_each(step: str, material: str, rows: list[dict[str, Any]], client: Any = None, model: str | None = None) -> dict[str, dict[str, Any]]:
+async def judge_each(step: str, material: str, rows: list[dict[str, Any]], client: Any = None, model: str | None = None, request: str = "") -> dict[str, dict[str, Any]]:
     """{link: verdict} for every thing that could be judged. One that is left out of an answer is asked about once more, alone. Things that ask something
     of their taker (offers, calls, tenders) are measured demand by demand; for others the verdict of the model counts."""
     material = material[:MATERIAL]
@@ -142,13 +160,14 @@ async def judge_each(step: str, material: str, rows: list[dict[str, Any]], clien
     again = await reading()
     both = {u: [s, *([again[u]] if u in again and len(again[u]["demands"]) >= 3 else [])] for u, s in first.items()}
     single = {_plain(d["what"]): str(d["what"]).strip() for u in asking for s in both[u] for d in s["demands"]}
+    enough = await least(request, step, client)
     how = dict(zip(single, await which(_MET + material, _HOW, list(single.values()), client=client)))
     done = {}
     for u, s in first.items():
         if u not in asking:                        # the others say what they ask, this one does not
             done[u] = {**s, "verdict": "partly", "why": "its page does not say what it asks"}
         elif any(how.get(_plain(d["what"])) for x in both[u] for d in x["demands"]):
-            done[u] = _settled(both[u], how)
+            done[u] = _settled(both[u], how, enough)
         else:
             done[u] = s
     return done
@@ -194,7 +213,7 @@ def written(rows: list[dict[str, Any]], said: dict[str, dict[str, Any]], also: d
     return "\n".join(out)
 
 
-async def run(node: dict[str, Any], outputs: dict[str, dict[str, Any]], client: Any = None) -> dict[str, Any] | None:
+async def run(node: dict[str, Any], outputs: dict[str, dict[str, Any]], client: Any = None, request: str = "") -> dict[str, Any] | None:
     """The result of the step, or None when it is not of this kind and an agent has to do it."""
     if node.get("requested_tools") or node.get("role") == "coordinator":
         return None
@@ -206,7 +225,7 @@ async def run(node: dict[str, Any], outputs: dict[str, dict[str, Any]], client: 
         return None
     rows, also = _different(rows)
     measure = "\n\n".join(f"[{k}]\n{o.get('output') or ''}" + "".join(f"\n\nFILE {f['path']}:\n{f['text']}" for f in handoff.files_read(o)) for k, o in outputs.items() if k != source)
-    said = await judge_each(step, measure, rows, client, node.get("model"))
+    said = await judge_each(step, measure, rows, client, node.get("model"), request)
     if len(said) < len(rows) / 2:                  # the model could not be reached or did not answer: the agent tries
         return None
     taken = chosen(rows, said)

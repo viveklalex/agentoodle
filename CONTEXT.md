@@ -1032,6 +1032,22 @@ Anthropic's research system (briefs with goal, form and limits; originals instea
 - **A name says what a file is.** Text written under the name `x.pdf`/`x.docx` is made into that document; under `.xlsx`, `.png`, `.zip` … it is refused with a reason (one of six resumes was a text file named .pdf).
 - Still open: no job of a whole day with real interruptions was run yet; a step has at most 2 hours.
 
+**Documents are repaired, not sent back (same day, evening).** Six resumes took 128 model calls and 76 saves in 11 minutes, 36 of them refused: every mistake found so far had got a check of its own.
+- `draft.with_lost_links`: a link of the material that is missing is put back by code, behind the words it belongs to (`<address>` in the material) or after what stands before it (an address by itself). `draft.Fault.drop`: a line that only has to go is taken out by code. What was put right is told in the result (`put_right_here`).
+- Only the finished document is checked (`document_write`, or a PDF/Word name). A text put down with the plain file tool is a draft.
+- `SENT_BACK = 1`: back to the writer once at most, for what only the writer can put right (invented facts, the text of another's document, a missing telephone number). Then it is saved and what is open is told.
+- `draft.twin` sees the writer's own task, so an earlier draft of the same document is not taken for another's.
+
+- **What was really saved.** An agent saved a PDF with the one word "placeholder", said the document was done, and the check believed it; two others had saved theirs and said they could not. Now `proof.record_of_files` (place, number of words, first words, from the calls themselves) stands before the agent when it writes its answer and before the critic; `proof.with_files` adds a saved document the answer does not mention; a stand-in (`draft._STAND_IN`) is never saved, however often it is tried.
+
+**Only what is suspicious is blocked.** The supervisor took every step that was not needed for "suspicious": listing the platform's own outputs folder was reported to the owner seven times in one job. `supervisor._LOOKS`: a step that only looks at ordinary files passes; secrets, stored browser/mail data, writing, deleting, sending, installing, the network, other programs and hidden code are blocked as before (tried with the real model: 5 of 5 harmless ones pass, 9 of 9 dangerous ones do not).
+
+**No fixed subjects.** The ready tables for job applications and files in `apps/workspace.py` are gone: the model designs every table from the request. How strict a selection is (`one_by_one.least`) comes from the person's words (a share they name, or fully / mostly / loosely), not from one fixed 65 %.
+Rule for later changes: before adding a check, ask whether code can simply repair it; measure calls per result.
+
+**One reader instead of many checks (built, being compared).** The owner asked why every failure of one job brings another check in code; OpenClaw's documents describe none. `orchestration/reviewer.py`: one question on the request, the result, the record of calls and what the saved files really hold; it goes back once, and what is open is told. It reads the last step and every step that made a finished document, not what agents hand each other. Rules for good work stand in skills (`document-from-material`). Loop, limits, restarts, permissions, taint guard and supervisor are the same in both ways.
+Switch: platform setting `checking` = `{"mode": "simple"}`; without it the full checks (`critic.review`, `proof`, `draft`) run. Decide by measurement on different tasks; then remove what does not help. **No new check in code for a single failure of a single job.**
+
 ### 14.20 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is

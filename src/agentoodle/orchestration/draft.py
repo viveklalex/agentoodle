@@ -17,7 +17,18 @@ from agentoodle.llm.judge import ask, which
 SHORTEST = 600          # characters; a note of two lines is no document
 MADE_OF = 0.6           # share of the lines that must come from one text before the rest is measured against it
 MOST = 16               # doubtful lines looked at in one document
-SENT_BACK = 2           # times; then the person decides, told what is still open
+SENT_BACK = 1           # times, for what only its writer can put right; then it is saved, and what is still open is told
+
+
+class Fault(str):
+    """What is wrong, in words; `drop`: the whole line that only has to go, which code can do itself."""
+    drop: str = ""
+
+    @classmethod
+    def line(cls, text: str, drop: str) -> "Fault":
+        new = cls(text)
+        new.drop = drop
+        return new
 
 _LINES = """A document presents a SUBJECT (a person, a thing, a matter). It was made from a text about the subject. LINES are lines of the document; NEW are the words of a line that this text does not have. For each line JSON
 "facts": the words of NEW that name something definite which the text does not know: a skill, field of work, tool, product, organisation, place, number, result. Not words that are only another way of saying things (verbs, small words, "introduced", "using")
@@ -109,7 +120,7 @@ async def _doubtful(other: dict[str, list[str]], about: str, client: Any) -> lis
             if facts:
                 out.append(f"Says what the material does not hold: {', '.join(facts[:8])} (in \"{line[:160]}\"). Take these out of the line; do not reword them.")
             continue
-        out.append(f"Not for its reader, take the line out: \"{line[:200]}\"" if kinds[n] == "remark" or not facts else
+        out.append(Fault.line(f"Not for its reader, take the line out: \"{line[:200]}\"", line if kinds[n] == "remark" else "") if kinds[n] == "remark" or not facts else
                    f"Says what the material does not hold ({', '.join(facts[:8])}): \"{line[:200]}\". Take that out; do not reword it.")
     return out
 
@@ -123,8 +134,55 @@ async def _missing(text: str, material: str, client: Any) -> list[str]:
             and sum(f" {w} " in have for w in _flat(m).split()) < 0.5 * len(_flat(m).split())]
 
 
-def lost_links(text: str, sources: dict[str, str]) -> list[str]:
-    """Links whose words are in the document and whose address is not. Code only."""
+def _put_in(text: str, before: str, url: str) -> str:
+    """The text with the address where the material has it: behind the words it is the link of (<address>), or, when it stands there by itself, after what
+    stands before it. The longest run of these words up to their end counts; "" when it is not there."""
+    behind = before.endswith("<")
+    before, between = (before[:-1], "") if behind else (before, re.search(r"[^\w)]*$", before).group())
+    words = list(re.finditer(r"[^\W_]+", before))[-12:]
+    taken = [m.span() for m in re.finditer(r"!?\[[^\]\n]*\]\([^)\n]*\)|<[^>\n]+>|https?://\S+|`[^`\n]*`", text)]
+    runs = sorted(((j - i, j, i) for i in range(len(words)) for j in range(i + 1, len(words) + 1)), reverse=True)
+    for n, j, i in runs:
+        if n < min(2, len(words)):
+            break
+        if j < len(words) - (2 if behind else 0) or (behind and n < 0.4 * len(words)):
+            continue
+        run = r"[^\w\n]{1,4}".join(re.escape(w.group()) for w in words[i:j])
+        for m in re.finditer(rf"(?<!\w){run}(?!\w)\)?", text, re.I):
+            if not any(a < m.end() and m.start() < b for a, b in taken):
+                if not behind:
+                    return f"{text[:m.end()]}{between or ' '}{url}{text[m.end():]}"
+                said = m.group() if m.group().count("(") == m.group().count(")") else m.group().rstrip(")")
+                if "[" not in said and "]" not in said:
+                    return f"{text[:m.start()]}[{said}]({url}){text[m.start() + len(said):]}"
+    return ""
+
+
+def with_lost_links(text: str, sources: dict[str, str]) -> tuple[str, list[str]]:
+    """(the text with the links of the material that had been lost, these links). A writer had to write a whole resume again for each of them, 26 times
+    in one job, although it was known which link was missing and where it belongs (2026-12-24)."""
+    from agentoodle.orchestration.handoff import ADDRESS
+
+    put = []
+    for u, line in _lost(text, sources).items():
+        parts, last, spans = "", "", list(ADDRESS.finditer(line))
+        for a, b in zip([None, *spans], spans):
+            if b.group() == u:
+                parts, last = line[a.end() if a else 0:b.start()], a.group() if a else ""
+        clean = u.rstrip(".,;")
+        if last and last in text and not re.search(r"\w", parts):        # two addresses side by side: the second goes behind the first
+            at = text.index(last) + len(last)
+            new = f"{text[:at]}{parts}{clean}{text[at:]}"
+        else:
+            new = _put_in(text, parts, clean)
+        if new:
+            text = new
+            put.append(clean)
+    return text, put
+
+
+def _lost(text: str, sources: dict[str, str]) -> dict[str, str]:
+    """{address: its line in the material} of links whose words are in the document and whose address is not. Code only."""
     from agentoodle.orchestration.handoff import ADDRESS
 
     bare = lambda u: re.sub(r"^https?://(?:www\.)?", "", u).rstrip("/.,;").lower()  # noqa: E731
@@ -135,7 +193,18 @@ def lost_links(text: str, sources: dict[str, str]) -> list[str]:
             said = _flat(ADDRESS.sub(" ", line)).split()
             if found and len(said) >= 2 and sum(w in words for w in said) >= 0.7 * len(said):
                 out.update({u: line for u in found if bare(u) not in have})
+    return out
+
+
+def lost_links(text: str, sources: dict[str, str]) -> list[str]:
+    from agentoodle.orchestration.handoff import ADDRESS
+
+    out = _lost(text, sources)
     return [f"Has lost a link of the material: put {u.rstrip('.,;')} behind the words it belongs to, as [words](address). In the material: \"{' '.join(ADDRESS.sub('', x).split())[:140]}\"" for u, x in list(out.items())[:12]]
+
+
+def _with_links(made_from: str, sources: dict[str, str]) -> dict[str, str]:
+    return {made_from: sources[made_from], **{k: v for k, v in sources.items() if "LINKS in the file this step read" in v}}
 
 
 async def look(text: str, sources: dict[str, str], client: Any = None) -> list[str]:
@@ -152,17 +221,22 @@ async def look(text: str, sources: dict[str, str], client: Any = None) -> list[s
         return []                   # it draws on much more than one text; its counts and labels were taken out as "not in the material" (seen live)
     material = sources[made_from]
     wrong, missing = await asyncio.gather(_doubtful(other, material, client), _missing(text, material, client))
-    return wrong + lost_links(text, {made_from: material, **{k: v for k, v in sources.items() if "LINKS in the file this step read" in v}}) + [f"Is missing, the material has it: \"{m[:120]}\"" for m in missing]
+    return wrong + lost_links(text, _with_links(made_from, sources)) + [f"Is missing, the material has it: \"{m[:120]}\"" for m in missing]
 
 
 _SAME = ("Two files have these names. Look only at the words in which the names differ. What do these words tell?", {
     "form": "only the form: file type, version, number, date, language, draft or final, a copy, a folder",
     "meant_for": "for whom or what each is meant or about: another firm, person, place, position, product or subject"})
+_OWN_DRAFT = ("An agent with TASK is about to save NEW. SAVED is a file that is there already. Judge by the names of firms, people, places, products or subjects in the "
+              "file names and in the task, however they are written or shortened. Whom or what is SAVED for?", {
+                  "this_task": "for the same one as TASK: an earlier draft, version, copy or format of what the agent makes now",
+                  "another": "for another one than TASK, which the name of SAVED tells"})
 
 
-async def twin(path: str, text: str, used_tools: list[dict[str, Any]], client: Any = None) -> list[str]:
+async def twin(path: str, text: str, used_tools: list[dict[str, Any]], client: Any = None, part: str = "") -> list[str]:
     """A document made for something else that has nearly the text of one saved before, by this agent or another run of the same job: three resumes "made for" three
-    firms were one; then two differed in one sentence (2026-12-23). The order counts: the same facts in another order and choice are another document."""
+    firms were one; then two differed in one sentence (2026-12-23). The order counts: the same facts in another order and choice are another document.
+    With `part`, what the agent makes and for whom, a draft of its own from before a restart is not taken for another's (2026-12-24)."""
     from difflib import SequenceMatcher
 
     from agentoodle.tools.gateway import what_is_written
@@ -174,7 +248,11 @@ async def twin(path: str, text: str, used_tools: list[dict[str, Any]], client: A
             other, body = what_is_written(str(u["name"]), u.get("arguments") or {})
             saved[other] = body
     same = [o for o, body in saved.items() if o != path and len(body) >= SHORTEST and SequenceMatcher(None, mine, words(body), autojunk=False).ratio() > 0.9]
-    if not same or (await which(*_SAME, [f"{same[-1]}  /  {path}"], client=client))[0] != "meant_for":
+    same = same[-6:]
+    kinds = await which(*_OWN_DRAFT, [f"TASK: {part[-900:]}\nNEW: {path}\nSAVED: {o}" for o in same], client=client) if part else await which(
+        *_SAME, [f"{o}  /  {path}" for o in same], client=client)
+    same = [o for o, k in zip(same, kinds) if k in {"another", "meant_for"}]
+    if not same:
         return []
     return [f"Has nearly the same text, word for word, as {same[-1]}, which was made for something else. Make this one for its own purpose, from the same facts and nothing invented: "
             "what matters most for it first, in the order, the choice and the words that fit it."]
@@ -202,23 +280,49 @@ async def copied(text: str, sources: dict[str, str], part: str, client: Any = No
     return []
 
 
+_STAND_IN = ("Each text is the whole content of a document that is about to be saved, with its file name. What is it?", {
+    "real": "a real document, also a very short one: a sign, a note, a label, a short letter, a list, a poem",
+    "stand_in": "only a stand-in or a try: a word such as placeholder or test, dummy text, a remark that the content comes later, or nothing that could be meant for a reader"})
+SHORT = 60              # words
+
+
 async def before_saving(tool: str, arguments: dict[str, Any], given: dict[str, str], used_tools: list[dict[str, Any]], client: Any = None,
-                        others: list[dict[str, Any]] | None = None, part: str = "") -> tuple[list[str], str]:
-    """(what the writer has to put right first, what is still wrong after it had its chances) for a call that saves a document."""
+                        others: list[dict[str, Any]] | None = None, part: str = "") -> tuple[list[str], str, dict[str, Any], list[str]]:
+    """(what the writer has to put right first, what is still wrong after it had its chance, the call to make, what was put right in it here) for a call
+    that saves a document. What code can put right is put right, not sent back; a text put down with the plain file tool is a draft, data or code and is
+    not looked at: 53 of 76 saves of six resumes were such drafts, each with its own check (2026-12-24)."""
+    from agentoodle.tools.documents import KINDS
     from agentoodle.tools.gateway import what_is_written
 
+    arguments = arguments or {}
     if tool not in {"document_write", "workspace_write"}:
-        return [], ""
-    path, text = what_is_written(tool, arguments or {})
-    if tool == "workspace_write" and not re.search(r"\.(md|txt)$", path, re.I):
-        return [], ""                                                       # data and code are checked by running them
+        return [], "", arguments, []
+    path, text = what_is_written(tool, arguments)
+    if tool == "workspace_write" and path.rsplit(".", 1)[-1].lower() not in KINDS:
+        return [], "", arguments, []
+    if len(re.findall(r"\w+", text)) < SHORT and (await which(*_STAND_IN, [f"{path}\n{text[:900]}"], client=client))[0] == "stand_in":
+        return ["This is only a stand-in, not the document. Nothing is saved like this: give the whole text of the finished document in this call. When you cannot make it, say so in your answer."], "", arguments, []
     read = {f"{u.get('name')} {i}": json.dumps(u.get("result"), ensure_ascii=False, default=str).replace("\\n", "\n") for i, u in enumerate(used_tools)
             if isinstance(u.get("result"), dict) and u["result"].get("ok") is not False and u.get("name") not in {"document_write", "workspace_write"}}
     long = {k: v for k, v in {**given, **read}.items() if len(v) >= SHORTEST // 2}
-    faults = [*(await copied(text, long, part, client) if part and len(text) >= SHORTEST else []), *(await twin(path, text, [*(others or []), *used_tools], client) if len(text) >= SHORTEST else []),
+    field = "markdown" if tool == "document_write" and arguments.get("markdown") else "content"
+    body, mended = str(arguments.get(field) or ""), []
+    made_from = made_of(text, long)[0] if len(text) >= SHORTEST else ""
+    if made_from:
+        body, links = with_lost_links(body, _with_links(made_from, long))
+        mended += [f"put the link {u} back in its place" for u in links]
+        path, text = what_is_written(tool, {**arguments, field: body})
+    faults = [*(await copied(text, long, part, client) if part and len(text) >= SHORTEST else []), *(await twin(path, text, [*(others or []), *used_tools], client, part) if len(text) >= SHORTEST else []),
               *await look(text, long, client)]
+    for f in [f for f in faults if getattr(f, "drop", "")]:
+        kept = [x for x in body.splitlines() if x.strip() != f.drop]
+        if len(kept) == len(body.splitlines()) - 1:
+            body = "\n".join(kept)
+            faults.remove(f)
+            mended.append(f"took out the line \"{f.drop[:160]}\", a remark that is not for the reader")
+    arguments = {**arguments, field: body} if mended else arguments
     if not faults:
-        return [], ""
+        return [], "", arguments, mended
     # Each document has its own chances: with one count for all, the second resume was saved without the telephone number that was found missing.
     before = sum(bool(isinstance(u.get("result"), dict) and u["result"].get("draft_faults")) and what_is_written(str(u.get("name")), u.get("arguments") or {})[0] == path for u in used_tools)
-    return (faults, "") if before < SENT_BACK else ([], "- " + "\n- ".join(faults[:8]))
+    return (faults, "", arguments, mended) if before < SENT_BACK else ([], "- " + "\n- ".join(faults[:8]), arguments, mended)

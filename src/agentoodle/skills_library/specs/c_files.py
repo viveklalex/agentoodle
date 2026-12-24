@@ -69,6 +69,18 @@ SKILLS = [
      "never": ["string-concatenate untrusted values into SQL", "DROP or TRUNCATE without explicit request"],
      "verify": ["Re-query after writes and show the changed rows."]},
 
+    {"name": "document-from-material", "title": "Making a finished document from given material",
+     "d": "Turn a text, file or list into a finished document for a certain reader or purpose, true to the material.",
+     "tools": ["document_write", "workspace_read"],
+     "trig": ["document", "pdf", "word", "letter", "report", "offer", "tailored", "version for", "make a", "one page"],
+     "use": ["A document has to be made out of something that is already there, for a certain reader."], "not_": ["The text is to be saved as it is."],
+     "steps": ["Read the material itself, not a summary of it.", "Say for yourself who reads it and what matters to them.",
+               "Write it once, whole: what matters most first; every fact, number, contact and link as the material has it, each link behind its words.",
+               "Save it once with document_write. No drafts beside it, no remark about how it was made, nothing the reader does not need.",
+               "In the answer, name the file and what is missing or uncertain."],
+     "never": ["add a fact the material does not have", "save a stand-in", "give one reader's document to another with only the name changed"],
+     "verify": ["Every name, number and link of the document stands in the material."]},
+
     {"name": "data-extraction", "title": "Extracting structured data",
      "d": "Pull fields (names, dates, amounts, IDs) from text, documents or pages into a schema.",
      "tools": [f"{PY}run_python", "document_write"],

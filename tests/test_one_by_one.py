@@ -110,3 +110,18 @@ def test_ads_of_one_firm_that_begin_alike_are_not_one_job():
     assert [r["url"][-1] for r in rows] == ["1", "2", "4", "5"] and also == {"https://jobs.example/1": ["https://jobs.example/9"]}
     text = one_by_one.written(rows, {r["url"]: {"verdict": "no", "why": "w"} for r in rows}, also)
     assert "https://jobs.example/9" in text                                    # a copy is named, never dropped without a word
+
+
+def test_how_strict_it_is_comes_from_the_persons_words(monkeypatch):
+    said = {"demands": [{"what": w, "must": True} for w in ("steel", "pump", "valve", "motor")], "breaks": "", "verdict": "fits", "why": ""}
+    how = {"steel": "met", "pump": "met", "valve": "met", "motor": "missing"}
+    of = lambda enough: one_by_one._settled([said, said], how, enough)["verdict"]  # noqa: E731
+    assert of(0.65) == "fits" and of(0.9) == "partly" and of(0.45) == "fits"
+    kinds = {"only perfect": "fully", "as many": "loosely", "90 % in": "measure", "20 % in": "other"}
+
+    async def which(question, options, texts, **k):
+        return [next((v for w, v in kinds.items() if w in t and v in options), next(iter(options)) if "measure" in options else "mostly") for t in texts]
+    monkeypatch.setattr(one_by_one, "which", which)
+    ask = lambda words: asyncio.run(one_by_one.least(words, "shortlist"))  # noqa: E731
+    assert ask("find pumps") == 0.65 and ask("only perfect ones") == 0.9 and ask("as many as you can") == 0.45
+    assert ask("pumps that match at least 90 %") == 0.9 and ask("pumps with 20 % off, only perfect ones") == 0.9

@@ -120,3 +120,12 @@ def test_one_other_sentence_does_not_make_another_document(monkeypatch):
     assert asyncio.run(draft.twin("Ann - Firm B.pdf", args["markdown"], others)) and "nearly" in asyncio.run(draft.twin("Ann - Firm B.pdf", args["markdown"], others))[0]
     lines = text.splitlines()
     assert asyncio.run(draft.twin("Ann - Firm B.pdf", "\n".join(lines[22:] + lines[:22]), others)) == []            # another order is another document
+
+
+def test_an_own_earlier_draft_is_not_another_ones_document(monkeypatch):
+    text = "\n".join(f"Line {i} about the experience of Ann with topic {i}" for i in range(40))
+    saved = [{"name": "workspace_write", "arguments": {"path": f"{n}.md", "content": text}, "result": {"ok": True}} for n in ("FirmB_Ann", "Firm_A_Ann", "FirmB_Ann_v2")]
+    _which(monkeypatch, lambda t: "this_task" if "SAVED: FirmB" in t else "another")
+    look = lambda have: asyncio.run(draft.twin("Ann - Firm B.pdf", text, have, part="Make a resume.\nYour item: Firm B"))  # noqa: E731
+    assert look([saved[0], saved[2]]) == []                                                            # its own, from before the restart
+    assert "Firm_A_Ann" in look(saved)[0]                                                              # another's is found, also when an own one was saved later

@@ -150,6 +150,7 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
     refused = [str(item.get("name")) for item in used_tools
                if isinstance(item.get("result"), dict) and item["result"].get("blocked_by") in {"owner", "overseer"}]
     from agentoodle.jobs.service import PREVIOUS_RUN
+    from agentoodle.orchestration import proof
 
     whole, goal = goal, goal.partition(PREVIOUS_RUN)[0].strip() or goal      # last run's report is no part of what is asked, and its numbers were taken for facts
     given = goal                                                        # everything the step was told: names in there are not made up
@@ -173,6 +174,9 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
         if there := handoff.named_in(answer, list(rows.values()))[:60]:
             prompt += "\n\nOF WHAT WAS HANDED TO IT, THE ANSWER NAMES THESE. They are really there:\n" + "\n".join(f"- {str(r.get('title') or '')[:120]} | {r['url']}" for r in there)
         prompt += "\nWhere it says [... more chars] something is cut off for you, not for the agent: that you do not see a thing there does not show that it is missing or invented."
+    if files := proof.record_of_files(used_tools):
+        prompt += ("\n\nWHAT IT SAVED, taken from the calls themselves (the file as it is now). An answer that says such a file is missing or could not be made is wrong, and so is one that "
+                   f"calls a file finished that holds only a stand-in or something else than what was asked for:\n{files}")
     if part and rest:
         prompt += "\n\nTHE OTHER AGENTS OF THE JOB DO THIS, before or after it. None of it is a part of GOAL, and that it is not in the answer is never a fault:\n" + "\n".join(f"- {x[:200]}" for x in rest[:12])
     if not has_tools:
@@ -215,7 +219,7 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
         data["problems"], data["fix"] = [], ""
     if not refused and not undone and str(data.get("verdict")).lower() != "revise":
         # Its "pass" is only believed when the parts are really there and no value differs from what the tools returned.
-        from agentoodle.orchestration import handoff, proof
+        from agentoodle.orchestration import handoff
         rows = {str(r["url"]): r for v in (handed or {}).values() for r in handoff.laid_out(v or "")}         # what it found itself is added by code: proof.all_found
         told = [u for u in used_tools if u.get("name") not in OWN_WORDS]
         try:

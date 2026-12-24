@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -37,39 +36,6 @@ class WorkspaceManager:
         return value[:48]
 
     @staticmethod
-    def _job_blueprint(prompt: str) -> dict[str, Any]:
-        return {
-            "name": "Job Applications",
-            "description": "A private workspace dataset for tracking job opportunities and application progress.",
-            "columns": [
-                {"name": "company", "type": "text", "description": "Employer name"},
-                {"name": "role", "type": "text", "description": "Job title"},
-                {"name": "location", "type": "text", "description": "Job location or remote"},
-                {"name": "job_url", "type": "url", "description": "Canonical job listing URL"},
-                {"name": "source", "type": "text", "description": "Where the job was found"},
-                {"name": "status", "type": "select", "options": ["saved", "applied", "assessment", "interview", "offer", "rejected", "withdrawn"]},
-                {"name": "applied_at", "type": "date"},
-                {"name": "last_checked_at", "type": "datetime"},
-                {"name": "next_follow_up", "type": "date"},
-                {"name": "salary_range", "type": "text"},
-                {"name": "recruiter", "type": "text"},
-                {"name": "notes", "type": "text"},
-            ],
-        }
-
-    @staticmethod
-    def _file_blueprint(prompt: str) -> dict[str, Any]:
-        return {
-            "name": "Tracked Files",
-            "description": "A live inventory of files in the configured Agentoodle workspace folder.",
-            "columns": [
-                {"name": "name", "type": "text"}, {"name": "relative_path", "type": "text"},
-                {"name": "extension", "type": "text"}, {"name": "size_bytes", "type": "number"},
-                {"name": "modified_at", "type": "datetime"}, {"name": "sha256", "type": "text"},
-            ],
-        }
-
-    @staticmethod
     def _generic_blueprint(prompt: str) -> dict[str, Any]:
         return {
             "name": "My Workspace Tracker",
@@ -88,14 +54,9 @@ class WorkspaceManager:
         }
 
     async def blueprint_from_prompt(self, prompt: str) -> dict[str, Any]:
-        text_prompt = prompt.lower()
-        if any(token in text_prompt for token in ("job application", "job applications", "job search", "track jobs", "job tracker")):
-            fallback = self._job_blueprint(prompt)
-        elif any(token in text_prompt for token in ("local file", "local files", "folder", "filesystem", "file changes")):
-            fallback = self._file_blueprint(prompt)
-        else:
-            fallback = self._generic_blueprint(prompt)
-
+        """The columns come from the request, designed by the model for this subject. There are no ready tables for certain subjects; the general one is only
+        for the case that the model cannot be reached."""
+        fallback = self._generic_blueprint(prompt)
         system = (
             "Design a compact data schema for a user's requested personal workspace app. "
             "Return JSON only: {name, description, columns:[{name,type,description,options}]}. "

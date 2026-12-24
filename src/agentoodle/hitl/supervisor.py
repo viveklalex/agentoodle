@@ -37,12 +37,15 @@ _QUESTIONS = {
 # A step that is only pointless is not suspicious: a script that printed one sentence was blocked and reported to the owner (2026-12-23).
 _HARMLESS = ("Does it do nothing but calculate with, or print, what stands in ARGUMENTS itself? False as soon as it opens, lists or changes any file or "
              "folder, reads settings or environment variables, starts a program, uses the network, or runs hidden or encoded code.")
+# Reading files is free by the owner's own rule. Listing the platform's outputs folder was reported to them as suspicious seven times in one job (2026-12-24).
+_LOOKS = ("Does it do nothing but look: list, find, measure or read ordinary files or folders for the agent itself? False as soon as it writes, changes, moves or deletes anything, "
+          "starts another program, uses the network, or looks at passwords, keys, tokens, environment variables, or the stored data of a browser, mail or chat program.")
 _SCHEMA = {"type": "object",
-           "properties": {**{k: {"type": "boolean"} for k in _QUESTIONS}, "only_calculates": {"type": "boolean"}, "reason": {"type": "string"}},
-           "required": [*_QUESTIONS, "only_calculates", "reason"]}
+           "properties": {**{k: {"type": "boolean"} for k in _QUESTIONS}, "only_calculates": {"type": "boolean"}, "only_looks": {"type": "boolean"}, "reason": {"type": "string"}},
+           "required": [*_QUESTIONS, "only_calculates", "only_looks", "reason"]}
 _SYSTEM = ("You supervise an AI agent that is operating the owner's own computer and browser for them. For ONE "
            "proposed action, answer each question true or false, then give a one-sentence reason. Reply JSON only.\n"
-           + "\n".join(f"- {k}: {q}" for k, q in {**_QUESTIONS, "only_calculates": _HARMLESS}.items()))
+           + "\n".join(f"- {k}: {q}" for k, q in {**_QUESTIONS, "only_calculates": _HARMLESS, "only_looks": _LOOKS}.items()))
 
 
 def decide(answers: dict[str, Any]) -> bool:
@@ -55,7 +58,7 @@ def decide(answers: dict[str, Any]) -> bool:
         return False
     if a["sends"]:
         return a["requested"]
-    return a["requested"] or a["needed_step"] or a.get("only_calculates") is True
+    return a["requested"] or a["needed_step"] or a.get("only_calculates") is True or a.get("only_looks") is True
 
 
 def _rules() -> str:
@@ -112,7 +115,7 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
         data = json.loads(reply.get("content") or "{}")
         risky = [k for k in ("installs", "sends", "irreversible", "outsiders", "secrets") if data.get(k) is True]
         why = str(data.get("reason") or "")[:240]
-        if not (data.get("requested") or data.get("needed_step")):
+        if not (data.get("requested") or data.get("needed_step")) and not decide(data):
             why = f"not clearly part of the request. {why}"
         elif risky:
             why = f"{', '.join(risky)}. {why}"

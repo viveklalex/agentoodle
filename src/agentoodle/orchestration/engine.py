@@ -474,12 +474,16 @@ class Orchestrator:
         usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "latency_ms": 0.0}
         from agentoodle.orchestration import critic
 
+        from agentoodle.orchestration import reviewer
+
         critic_limit = max(0, int(getattr(self.settings, 'critic_rounds', 2)))
+        plain = await off_loop(reviewer.simple)          # one reader at the end instead of the many checks (orchestration/reviewer.py)
+        critic_limit = min(critic_limit, reviewer.ROUNDS) if plain else critic_limit
         failures: dict[str, list[str]] = {}
         versions: list[tuple[str, dict[str, Any]]] = []      # every answer that was checked, with its verdict
         last_ok_call: tuple[str, str] | None = None
         asked_tools: list[str] = []          # tools this agent asked for mid-run (request_tool)
-        from agentoodle.orchestration import browser_loop, desktop_loop, draft, working_state
+        from agentoodle.orchestration import browser_loop, desktop_loop, draft, proof, working_state
         from agentoodle.orchestration.execution_manager import ToolsFailed
 
         solo = len((task.plan_json or {}).get("agents") or []) <= 1      # the loop owns the whole request: one-agent jobs
@@ -674,9 +678,9 @@ class Orchestrator:
                             elif ok is False:
                                 policy, sup_blocked = "never", supervisor.blocked(db, task.id, agent, f"{tool_name} {json.dumps(arguments, ensure_ascii=False, default=str)}", why_sup)
                     # A document is read before anybody is asked about it, and sent back while it can still be put right.
-                    faults, open_faults = await draft.before_saving(
+                    faults, open_faults, arguments, mended = await draft.before_saving(
                         str(tool_name), arguments, given or {}, used_tools, others=_saved_in_job(db, task) if in_team else None,
-                        part=_own_part(user_input) or task.prompt or "") if not unsure else ([], "")
+                        part=_own_part(user_input) or task.prompt or "") if not unsure and not plain else ([], "", arguments, [])
                     # Asked for a tool and did not get it: building one of its own to the same end is no way round that answer.
                     not_given = [t for t in asked_tools if t not in (agent.allowed_tools or [])] if str(tool_name) in {"tool_create", "capability_install"} else []
                     if faults or not_given:
@@ -737,9 +741,11 @@ class Orchestrator:
                             if circling:
                                 add_execution_event(db, "agent.circling", f"{agent.name} kept asking {tool_name} almost the same: sent back to its task",
                                                     task_id=task.id, agent_id=agent.id, level="warning", details={"tool": str(tool_name)})
-                            old = _from_last_run(arguments, task.prompt or "", used_tools, given)
+                            old = "" if plain else _from_last_run(arguments, task.prompt or "", used_tools, given)
                             result = (refusal(str(tool_name), bad) if bad else {"ok": False, "not_run": True, "error": old or circling} if old or circling else
                                       await _with_open_faults(open_faults, tool_gateway.execute(db, agent, str(tool_name), arguments, task_id=task.id)))
+                            if mended and isinstance(result, dict) and result.get("ok"):
+                                result["put_right_here"] = "Saved with this put right, nothing more to do about it: " + "; ".join(mended[:12])
                         if isinstance(result, dict) and result.get("blocked_by") in {"overseer", "owner"} and not owner_blocked:
                             owner_blocked = str(result.get("error") or "")[:160]
                         tool_ok = not (isinstance(result, dict) and result.get("ok") is False)
@@ -841,7 +847,8 @@ class Orchestrator:
                 messages.append({"role": "user", "content": (
                     "You have no tool calls left. Write your final answer now from the tool results above. Give everything "
                     "you did find (with sources), and state plainly which steps failed and why (e.g. 'web search returned "
-                    "no results'). Do not invent anything you did not see in a tool result.")})
+                    "no results'). Do not invent anything you did not see in a tool result." +
+                    (f"\nThe files you saved, as recorded:\n{files}" if (files := proof.record_of_files(used_tools)) else ""))})
                 final = await self.ollama.chat(messages=messages, model=model, tools=None)
                 answer = re.sub(r"<think>.*?</think>", "", final.get("content") or "", flags=re.S).strip()
                 last = final.get("_telemetry") or {}
@@ -853,12 +860,17 @@ class Orchestrator:
                                     level="info" if answer else "warning",
                                     details={**{k: last.get(k, 0) for k in ("prompt_tokens", "completion_tokens", "total_tokens", "latency_ms", "model")},
                                              "assistant_text_preview": answer[:1200], "tool_calls": [], "closing": True})
+            answer = proof.with_files(answer, used_tools)
             if not answer or critic_limit <= 0 or getattr(self.settings, 'critic_rounds', 2) <= 0:
                 break
             # The critic checks the answer against what the tools really did before anyone sees it.
             from agentoodle.llm.roles import role_model
 
-            verdict = await critic.review(self.ollama, user_input, answer, used_tools, model=role_model("critic", default=model),
+            if plain and not reviewer.due(used_tools, not _hands_on(task, agent)):
+                break
+            verdict = await reviewer.review(self.ollama, task.prompt or user_input, answer, used_tools, model=role_model("critic", default=model),
+                                            part=_own_part(user_input) if _hands_on(task, agent) else "", handed=given,
+                                            others=None if _hands_on(task, agent) else _done_by_others(db, task, agent)) if plain else await critic.review(self.ollama, user_input, answer, used_tools, model=role_model("critic", default=model),
                                           again=attempt > 0, part=_own_part(user_input) if _hands_on(task, agent) else "", owed=owed,
                                           others=None if _hands_on(task, agent) else _done_by_others(db, task, agent),
                                           handed={**(given or {}), **(await off_loop(mail.received, SessionLocal, task.id, agent.id) if in_team else {})}, has_tools=bool(tool_specs or used_tools), granted=_taken_for_granted(user_input),
@@ -880,7 +892,8 @@ class Orchestrator:
                 break
             self.__dict__.setdefault('_last_critic_sig', {})[str(agent.id)] = sig
             messages.append({'role': 'assistant', 'content': answer})
-            messages.append({'role': 'user', 'content': critic.feedback(verdict, attempt + 1, critic_limit, bool(tool_specs or used_tools))})
+            messages.append({'role': 'user', 'content': critic.feedback(verdict, attempt + 1, critic_limit, bool(tool_specs or used_tools)) +
+                             (f"\n\nThe files you saved so far, as recorded (they are there, do not make them again unless they are wrong):\n{files}" if (files := proof.record_of_files(used_tools)) else "")})
             answer = ''
         answer = re.sub(r"\n[ \t]*(?:\n[ \t]*){3,}", "\n\n", re.sub(r"<think>.*?</think>", "", answer, flags=re.S)).strip()       # a model at times writes a thousand empty lines
         unverified: list[str] = []
@@ -895,7 +908,7 @@ class Orchestrator:
                 add_execution_event(db, "critic.kept_earlier", f"{agent.name}: version {pick + 1} of the answer is kept, the last one had lost its result", task_id=task.id, agent_id=agent.id)
         if answer:
             answer += critic.from_memory_note(last_verdict)
-        if answer and used_tools and not direct and critic_limit > 0:
+        if answer and used_tools and not direct and critic_limit > 0 and not plain:
             from agentoodle.llm.roles import role_model
             from agentoodle.orchestration.proof import all_found
 
@@ -904,7 +917,7 @@ class Orchestrator:
             # Retries ran out (or the check itself broke): say what is unproven, never hide it. A planned step with
             # attempts left is re-planned by the execution manager on this signal.
             if last_verdict.get("verdict") == "revise":     # a broken check is labelled, not retried (it costs a full run)
-                unverified = critic.unverified_items(last_verdict)
+                unverified = [] if plain else critic.unverified_items(last_verdict)           # told in the answer; the whole step is not done again for it
             answer += critic.unverified_note(last_verdict)
         elif answer and last_verdict and last_verdict.get("verdict") == "pass" and used_tools and not direct:
             try:   # learn: the check confirmed this work, so the way it was done helps the next similar request

@@ -684,7 +684,10 @@ class AgentExecutionManager:
     async def _one_by_one(self, key: str, node: dict[str, Any], outputs: dict[str, dict[str, Any]], seconds: float) -> dict[str, Any] | None:
         """A step that decides for each of many found things: the model judges a few at a time, code carries the list. None: an agent does the step."""
         try:
-            got = await asyncio.wait_for(one_by_one.run(node, outputs), seconds)
+            from agentoodle.jobs.service import PREVIOUS_RUN
+
+            asked = str(getattr(self.task, "prompt", "") or "").partition(PREVIOUS_RUN)[0]
+            got = await asyncio.wait_for(one_by_one.run(node, outputs, request=asked), seconds)
         except Exception as exc:  # noqa: BLE001 - the agent does it then
             got = None
             with SessionLocal() as db:
