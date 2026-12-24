@@ -129,3 +129,34 @@ def test_an_own_earlier_draft_is_not_another_ones_document(monkeypatch):
     look = lambda have: asyncio.run(draft.twin("Ann - Firm B.pdf", text, have, part="Make a resume.\nYour item: Firm B"))  # noqa: E731
     assert look([saved[0], saved[2]]) == []                                                            # its own, from before the restart
     assert "Firm_A_Ann" in look(saved)[0]                                                              # another's is found, also when an own one was saved later
+
+
+def test_with_one_reader_lost_links_are_still_put_back_and_nobody_is_asked(monkeypatch):
+    async def never(*a, **k):
+        raise AssertionError("no question to the model here")
+    monkeypatch.setattr(draft, "which", never)
+    lines = [f"Point {i}: the pump of house {i} was checked in spring and runs at the pressure that was agreed" for i in range(1, 9)]
+    source = "\n".join([*lines, "Certificate of the pump test (Proof) <https://files.test/f?id=1>"])
+    text = "\n\n".join([*lines, "Certificate of the pump test"])
+    faults, still_open, call, mended = asyncio.run(draft.before_saving("document_write", {"title": "Pumps", "format": "pdf", "markdown": text}, {"reader": source}, [], part="a report", repair_only=True))
+    assert faults == [] and still_open == "" and "https://files.test/f?id=1" in call["markdown"] and len(mended) == 1
+
+
+def test_a_wide_table_stays_on_the_page_and_file_names_keep_their_underscores(tmp_path):
+    from agentoodle.tools import documents
+    pytest.importorskip("markdown")
+    made: dict = {}
+    exec(documents._PDF, made)  # noqa: S102 - the code that runs in the sandbox, run here
+    save = lambda text: made["run"](documents.with_lines(documents.with_links(text)), str(out))  # noqa: E731
+    place = "C:/Users/ann/Documents/Reports_and_more/Offer_for_-_Miller_and_Sons_-_Pumps_for_the_new_station_2026_final_version.pdf"
+    row = f"| 1 | Pump station engineer | Miller Connectivity Partners | Bangalore, Karnataka | 23 Dec 2026 | https://pumps.example.org/{'x' * 60} | {place} |"
+    text = "# Offers\n\n| # | Title | Firm | Place | Date | Link | File |\n|---|---|---|---|---|---|---|\n" + row
+    out = tmp_path / "offers.pdf"
+    save(text)
+    page = pymupdf.open(out)[0]
+    assert max(w[2] for w in page.get_text("words", flags=0)) < page.rect.width
+    assert place in page.get_text(flags=0).replace("\n", "").replace(" ", "")
+    out = tmp_path / "letter.pdf"
+    save("# Letter\n\nShort _text_ only")
+    page = pymupdf.open(out)[0]
+    assert page.rect.width < page.rect.height and "Short text only" in page.get_text()

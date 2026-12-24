@@ -30,6 +30,14 @@ def run(markdown_text, target, max_pages=0):
         story = pymupdf.Story(html=html, user_css=CSS % {"b": size, "h1": size * 1.7, "h2": size * 1.15, "h3": size * 1.03, "c": size * .9})
         doc = story.write_with_links(lambda n, filled: (page, page + (edge, edge * .8, -edge, -edge * .8), None))
         pages = doc.page_count
+        # A table that is wider than the page was cut off at its edge: such a document lies on its side, and gets smaller when that is not enough.
+        wide = any(w[2] > page.width - edge + 2 for p in doc for w in p.get_text("words", flags=0))
+        if wide and page.width < page.height:
+            page = pymupdf.paper_rect("a4-l")
+            continue
+        if wide and size > 6.6:
+            size, edge = size - 0.3, max(24, edge - 2)
+            continue
         if not max_pages or pages <= max_pages or size <= 8.6:
             break
         size, edge = size - 0.3, max(34, edge - 2)
@@ -39,6 +47,7 @@ def run(markdown_text, target, max_pages=0):
 
 
 _KEPT = re.compile(r"(```.*?```|`[^`\n]*`|!?\[[^\]\n]*\]\([^)\n]*\)|<[^>\n]+>)", re.S)
+_FILE = re.compile(r"(?<![^\s|(\"'*])(?:[A-Za-z]:|~|\.{1,2})?[\\/][^\s|*]*_[^\s|*]*")          # the place of a file: "_-_Data_" in a name is no emphasis, it lost its underscores
 _MAIL = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
 _WEB = r"https?://[^\s<>()\[\]|]+"
 _BARE = r"(?:[a-z0-9-]{2,}\.)+[a-z]{2,}/[^\s<>()\[\]|]*|(?:[a-z0-9-]{2,}\.){2,}[a-z]{2,}"          # a name with one dot and nothing behind it may be a product (Node.js)
@@ -54,7 +63,7 @@ def with_links(text: str) -> str:
     find = re.compile(rf"(?<![\w@/.-])(?:{_WEB}|{_MAIL}|{_BARE})(?![\w@])", re.I)
     text = re.sub(r"(?<![\[(<`])([^\s\[\]<>`]+) <(https?://[^>\s]+)>", r"[\1](\2)", text)         # a link as the reader of a PDF writes it: word <address>
     parts = _KEPT.split(re.sub(r"<(https?://[^>\s]+)>", r"\1", text))
-    return "".join(p if i % 2 else find.sub(link, p) for i, p in enumerate(parts))
+    return "".join(p if i % 2 else find.sub(link, _FILE.sub(lambda m: re.sub(r"(?<!\\)_", r"\\_", m.group()), p)) for i, p in enumerate(parts))
 
 
 def with_lines(text: str) -> str:

@@ -83,7 +83,7 @@ def due(used_tools: list[dict[str, Any]], last_step: bool) -> bool:
 
 
 async def review(client: Any, request: str, answer: str, used_tools: list[dict[str, Any]], model: str | None = None, part: str = "",
-                 handed: dict[str, str] | None = None, others: list[dict[str, Any]] | None = None, job: str = "") -> dict[str, Any]:
+                 handed: dict[str, str] | None = None, others: list[dict[str, Any]] | None = None, job: str = "", granted: list[str] | None = None) -> dict[str, Any]:
     """The same shape as critic.review, from one question."""
     from agentoodle.jobs.service import PREVIOUS_RUN
     from agentoodle.llm.judge import ask
@@ -95,7 +95,7 @@ async def review(client: Any, request: str, answer: str, used_tools: list[dict[s
     files = sorted(saved_texts(used_tools).items(), key=lambda x: -x[1][0])[:4]
     given = {k: v for k, v in (handed or {}).items() if v}
     whole = request.partition(PREVIOUS_RUN)[0].strip()[:4000]
-    text = (f"ASKED:\n{part[:4000] or whole}\n\nRESULT:\n{answer[:most // 2]}" +
+    text = (f"ASKED:\n{part[:4000] or whole}" + ("\n" + "\n".join(f"- {x}" for x in granted) if granted else "") + f"\n\nRESULT:\n{answer[:most // 2]}" +
             "\n\nFILES:\n" + ("\n\n".join(f"[{place}]\n{critic._short(t, most // 4)}" for place, (_, t) in files) or "(none saved)") +
             ("\n\nMATERIAL FROM EARLIER STEPS:\n" + "\n\n".join(f"[{k}]\n{critic._short(v, most // 2 // len(given))}" for k, v in given.items()) if given else "") +
             f"\n\nRECORD:\n{critic.evidence(used_tools, **room, about=answer)}" +

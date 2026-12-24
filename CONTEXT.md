@@ -1053,6 +1053,10 @@ First real run (six documents, one per found item): 22 calls in that step instea
 
 **The model provider can stall.** On 2026-12-24 the main model took 54 s for one word and single answers 10 to 14 minutes while a smaller model of the same provider answered in 1.5 s. Compare versions by calls and right results, not by time alone.
 
+**With one reader, code still repairs what code can repair (2026-12-24, evening).** `draft.before_saving(repair_only=True)` runs in the simple mode too: links of the material that got lost are put back where they belong, no model call, nothing sent back. The reader had not noticed two missing links in any of six documents. It is now also told what the plan expects of the step (`expected`). To try the repair outside a job, hand it what the next step really gets (`handoff.give`): the lines with links travel beside the result, and the tool events cut arguments at 4,000 characters; two trials without that showed "no link lost".
+
+**Documents.** `tools/documents.py`: a table that is wider than the page was cut off at the edge without a word; the page is now turned on its side, then the letters get smaller. Underscores in the place of a file are no emphasis: `Offer_-_Miller_.pdf` had lost some.
+
 ### 14.20 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is

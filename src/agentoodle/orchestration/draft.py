@@ -287,10 +287,11 @@ SHORT = 60              # words
 
 
 async def before_saving(tool: str, arguments: dict[str, Any], given: dict[str, str], used_tools: list[dict[str, Any]], client: Any = None,
-                        others: list[dict[str, Any]] | None = None, part: str = "") -> tuple[list[str], str, dict[str, Any], list[str]]:
+                        others: list[dict[str, Any]] | None = None, part: str = "", repair_only: bool = False) -> tuple[list[str], str, dict[str, Any], list[str]]:
     """(what the writer has to put right first, what is still wrong after it had its chance, the call to make, what was put right in it here) for a call
     that saves a document. What code can put right is put right, not sent back; a text put down with the plain file tool is a draft, data or code and is
-    not looked at: 53 of 76 saves of six resumes were such drafts, each with its own check (2026-12-24)."""
+    not looked at: 53 of 76 saves of six resumes were such drafts, each with its own check (2026-12-24).
+    `repair_only`: no question to the model and nothing sent back; only links that got lost on the way are put back (one reader checks the result)."""
     from agentoodle.tools.documents import KINDS
     from agentoodle.tools.gateway import what_is_written
 
@@ -300,7 +301,7 @@ async def before_saving(tool: str, arguments: dict[str, Any], given: dict[str, s
     path, text = what_is_written(tool, arguments)
     if tool == "workspace_write" and path.rsplit(".", 1)[-1].lower() not in KINDS:
         return [], "", arguments, []
-    if len(re.findall(r"\w+", text)) < SHORT and (await which(*_STAND_IN, [f"{path}\n{text[:900]}"], client=client))[0] == "stand_in":
+    if not repair_only and len(re.findall(r"\w+", text)) < SHORT and (await which(*_STAND_IN, [f"{path}\n{text[:900]}"], client=client))[0] == "stand_in":
         return ["This is only a stand-in, not the document. Nothing is saved like this: give the whole text of the finished document in this call. When you cannot make it, say so in your answer."], "", arguments, []
     read = {f"{u.get('name')} {i}": json.dumps(u.get("result"), ensure_ascii=False, default=str).replace("\\n", "\n") for i, u in enumerate(used_tools)
             if isinstance(u.get("result"), dict) and u["result"].get("ok") is not False and u.get("name") not in {"document_write", "workspace_write"}}
@@ -312,6 +313,8 @@ async def before_saving(tool: str, arguments: dict[str, Any], given: dict[str, s
         body, links = with_lost_links(body, _with_links(made_from, long))
         mended += [f"put the link {u} back in its place" for u in links]
         path, text = what_is_written(tool, {**arguments, field: body})
+    if repair_only:
+        return [], "", {**arguments, field: body} if mended else arguments, mended
     faults = [*(await copied(text, long, part, client) if part and len(text) >= SHORTEST else []), *(await twin(path, text, [*(others or []), *used_tools], client, part) if len(text) >= SHORTEST else []),
               *await look(text, long, client)]
     for f in [f for f in faults if getattr(f, "drop", "")]:

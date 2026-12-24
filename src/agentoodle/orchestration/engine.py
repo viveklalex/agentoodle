@@ -680,7 +680,7 @@ class Orchestrator:
                     # A document is read before anybody is asked about it, and sent back while it can still be put right.
                     faults, open_faults, arguments, mended = await draft.before_saving(
                         str(tool_name), arguments, given or {}, used_tools, others=_saved_in_job(db, task) if in_team else None,
-                        part=_own_part(user_input) or task.prompt or "") if not unsure and not plain else ([], "", arguments, [])
+                        part=_own_part(user_input) or task.prompt or "", repair_only=plain) if not unsure else ([], "", arguments, [])
                     # Asked for a tool and did not get it: building one of its own to the same end is no way round that answer.
                     not_given = [t for t in asked_tools if t not in (agent.allowed_tools or [])] if str(tool_name) in {"tool_create", "capability_install"} else []
                     if faults or not_given:
@@ -871,7 +871,7 @@ class Orchestrator:
             verdict = await reviewer.review(self.ollama, task.prompt or user_input, answer, used_tools, model=role_model("critic", default=model),
                                             part=_own_part(user_input) if _hands_on(task, agent) else "", handed=given,
                                             others=None if _hands_on(task, agent) else _done_by_others(db, task, agent),
-                                            job="" if _hands_on(task, agent) else reviewer.job_record(db, task, agent)) if plain else await critic.review(self.ollama, user_input, answer, used_tools, model=role_model("critic", default=model),
+                                            job="" if _hands_on(task, agent) else reviewer.job_record(db, task, agent), granted=_taken_for_granted(user_input)) if plain else await critic.review(self.ollama, user_input, answer, used_tools, model=role_model("critic", default=model),
                                           again=attempt > 0, part=_own_part(user_input) if _hands_on(task, agent) else "", owed=owed,
                                           others=None if _hands_on(task, agent) else _done_by_others(db, task, agent),
                                           handed={**(given or {}), **(await off_loop(mail.received, SessionLocal, task.id, agent.id) if in_team else {})}, has_tools=bool(tool_specs or used_tools), granted=_taken_for_granted(user_input),
