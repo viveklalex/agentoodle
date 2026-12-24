@@ -870,7 +870,8 @@ class Orchestrator:
                 break
             verdict = await reviewer.review(self.ollama, task.prompt or user_input, answer, used_tools, model=role_model("critic", default=model),
                                             part=_own_part(user_input) if _hands_on(task, agent) else "", handed=given,
-                                            others=None if _hands_on(task, agent) else _done_by_others(db, task, agent)) if plain else await critic.review(self.ollama, user_input, answer, used_tools, model=role_model("critic", default=model),
+                                            others=None if _hands_on(task, agent) else _done_by_others(db, task, agent),
+                                            job="" if _hands_on(task, agent) else reviewer.job_record(db, task, agent)) if plain else await critic.review(self.ollama, user_input, answer, used_tools, model=role_model("critic", default=model),
                                           again=attempt > 0, part=_own_part(user_input) if _hands_on(task, agent) else "", owed=owed,
                                           others=None if _hands_on(task, agent) else _done_by_others(db, task, agent),
                                           handed={**(given or {}), **(await off_loop(mail.received, SessionLocal, task.id, agent.id) if in_team else {})}, has_tools=bool(tool_specs or used_tools), granted=_taken_for_granted(user_input),
@@ -901,11 +902,11 @@ class Orchestrator:
         if answer and last_verdict and last_verdict.get("verdict") == "revise":     # none was confirmed: the last one is not always the best
             from agentoodle.llm.roles import role_model
 
-            pick, some = await critic.best_of(self.ollama, role_model("critic", default=model), _own_part(user_input) or user_input, versions)
+            pick, some = (reviewer.better(versions), True) if plain else await critic.best_of(self.ollama, role_model("critic", default=model), _own_part(user_input) or user_input, versions)
             empty = not some and _hands_on(task, agent)
             if pick < len(versions) - 1:
                 answer, last_verdict = re.sub(r"<think>.*?</think>", "", versions[pick][0], flags=re.S).strip(), versions[pick][1]
-                add_execution_event(db, "critic.kept_earlier", f"{agent.name}: version {pick + 1} of the answer is kept, the last one had lost its result", task_id=task.id, agent_id=agent.id)
+                add_execution_event(db, "critic.kept_earlier", f"{agent.name}: version {pick + 1} of the answer is kept, the last one was no better", task_id=task.id, agent_id=agent.id)
         if answer:
             answer += critic.from_memory_note(last_verdict)
         if answer and used_tools and not direct and critic_limit > 0 and not plain:

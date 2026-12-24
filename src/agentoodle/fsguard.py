@@ -422,7 +422,7 @@ def free_to_write(target: str) -> bool:
         path = "/" + path[len(inside):].lstrip("/")     # the workspace itself may lie anywhere
         return not any(p.startswith(".") for p in path.split("/") if p)
     parts = [p.rstrip(". ") or p for p in path.split("/") if p]
-    return bool(parts) and not any(p.startswith(".") or p in _SYSTEM or "~" in p or ":" in p[2:] for p in parts) and parts[-1] not in _OWN \
+    return bool(parts) and not any(p.startswith((".", "$")) or p in _SYSTEM or "~" in p or ":" in p[2:] for p in parts) and parts[-1] not in _OWN \
         and os.path.splitext(parts[-1])[1] not in _STARTS
 
 
@@ -440,9 +440,16 @@ def _free_mode(db: Session) -> bool:
 _SANDBOX = ("mcp__python__", "custom__")       # code that runs beside the platform, not on the person's computer
 
 
+def _only_moved(name: str, effs: list[Effect]) -> bool:
+    """A file or folder gets another name or place among ordinary files, and nothing stands there yet. The computer tool itself refuses to
+    move onto something that exists (this process may not see the person's disk)."""
+    return name.endswith("computer_files__files") and [e.op for e in effs] == ["move", "create"] and all(free_to_write(e.target) for e in effs)
+
+
 def owners_own(name: str, effs: list[Effect]) -> bool:
-    """What the constitution keeps for the owner, whatever mode is chosen."""
-    return any(e.op in {"delete", "move", "install"} or (e.op == "execute" and not name.startswith(_SANDBOX)) for e in effs)
+    """What stays with the owner, whatever mode is chosen: deleting, installing and commands (the constitution), and every move that is not a
+    plain one. Plain moves are looked at by the supervisor (owner's decision, 2026-12-24): tidying 24 files asked for each one, half an hour each."""
+    return not _only_moved(name, effs) and any(e.op in {"delete", "move", "install"} or (e.op == "execute" and not name.startswith(_SANDBOX)) for e in effs)
 
 
 async def _looked_at(db: Session, task_id: Any, agent: Any, name: str, args: dict[str, Any], effs: list[Effect]) -> tuple[dict[str, Any] | None, bool]:

@@ -160,3 +160,24 @@ def test_the_old_file_is_kept_before_it_is_written_over(monkeypatch):
     answer = {"ok": False, "error": "disk full"}
     assert kept(write) == (False, "")                          # no copy, no silent change
     assert kept({"action": "write", "path": "C:/Users/x/a.md"}) == (True, "") and len(calls) == 3
+
+
+def test_a_plain_move_is_looked_at_and_every_other_one_is_asked(job):
+    db, task_id, asked, mp = job
+    says(mp, (True, "tidying was asked for"))
+
+    def move(a, b):
+        return go(db, task_id, FILES, {"action": "move", "path": a, "destination": b})
+    assert move("C:/Users/x/Documents/messy/a.txt", "C:/Users/x/Documents/messy/Texts/a.txt") is None and asked == []
+    for a, b in (("C:/Users/x/Documents/b.txt", "C:/Users/x/AppData/Roaming/b.txt"), ("C:/Users/x/.ssh/config", "C:/Users/x/Documents/config"),
+                 ("C:/Users/x/Documents/c.txt", "C:/$Recycle.Bin/c.txt"), ("C:/Users/x/Documents/d.txt", "//server/share/d.txt"),
+                 ("C:/Users/x/Documents/e.txt", "C:/Users/x/Documents/e.bat")):
+        before = len(asked)
+        assert move(a, b)["blocked_by"] == "owner" and len(asked) == before + 1, (a, b)
+    says(mp, (False, "nobody asked to move the tax papers"))
+    assert move("C:/Users/x/Documents/tax.pdf", "C:/Users/x/Documents/other/tax.pdf")["blocked_by"] == "overseer"
+
+
+def test_replacing_a_file_by_a_move_stays_with_the_owner():
+    assert fsguard.owners_own(FILES, [fsguard.Effect("move", "C:/Users/x/a.txt"), fsguard.Effect("modify", "C:/Users/x/b.txt")])
+    assert fsguard.owners_own(FILES, [fsguard.Effect("move", "C:/Users/x/a.txt")])          # no place given
