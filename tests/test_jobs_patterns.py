@@ -60,6 +60,30 @@ def test_refine_loop_reruns_until_judge_passes(monkeypatch):
     assert asyncio.run(em.AgentExecutionManager._refine(Mgr(), "a", node, pol, done, {}, [], None)) is done and len(calls) == 1
 
 
+def test_what_an_earlier_round_found_is_not_lost_in_the_next(monkeypatch):
+    from agentoodle.orchestration import handoff
+    verdicts = iter([(False, "one city is wrong"), (True, "")])
+
+    async def fake_judge(node, output, spec, client=None):
+        return next(verdicts)
+    monkeypatch.setattr(em, "judge", fake_judge)
+    monkeypatch.setattr(em, "add_execution_event", lambda *a, **k: None)
+    entry = lambda n, city: {"what": f"Job {n}, {city}", "url": f"https://jobs.example/{n}", "text": "the advertisement"}  # noqa: E731
+
+    class Mgr:
+        task = type("T", (), {"id": None})()
+        semaphore = asyncio.Semaphore(1)
+        def _agent_id(self, k): return None
+        def set_state(self, *a, **k): pass
+        async def _run_with_deadline(self, *a):
+            return {"output": "again", handoff.KEPT: [entry(2, "Bengaluru"), entry(3, "Pune")]}
+
+    pol = em.build_policies([{"key": "a", "name": "A", "refine": {"until": "right"}}])["a"]
+    first = {"output": "first", handoff.KEPT: [entry(1, "Delhi"), entry(2, "Pune")]}
+    out = asyncio.run(em.AgentExecutionManager._refine(Mgr(), "a", {"key": "a", "name": "A"}, pol, first, {}, [], None))
+    assert [e["what"] for e in out[handoff.KEPT]] == ["Job 1, Delhi", "Job 2, Bengaluru", "Job 3, Pune"]      # all of them, the corrected one as corrected
+
+
 def test_continuous_job_restarts_after_gap():
     with SessionLocal() as db:
         job = jobs.define(db, name="watch", prompt="watch prices", kind="continuous", gap_seconds=60)

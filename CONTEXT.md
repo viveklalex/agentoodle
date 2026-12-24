@@ -1015,7 +1015,15 @@ Anthropic's research system (briefs with goal, form and limits; originals instea
   whose they were; after the fixes 1000 of 1000.
 - `shelf.whole_list`: when one agent writes up what many runs made (jobs, links, files), code adds the entries it left out; `_run_map` hands them on as `rows`.
 
-### 14.19 Open
+### 14.19 A job that starts while the computer wakes up; attempts that add up (2026-12-24)
+- The missed 9 AM run started in the first second after a start, before the desktop helper answered (it needed about five minutes after sleep): "Tool mcp__computer_files__files is not registered".
+  `MCPBridge.offline` / `wait_for`, `AgentExecutionManager._tools_there`: a step waits up to 4 minutes until the apps of its tools are connected (events `node.waiting_for_apps`, `node.apps_missing`);
+  an app that stays away holds up only the first step. A call to a tool of an offline app says so instead of "not registered".
+- `_also_found`: a step that is sent back by its reviewer or tried again keeps the entries earlier attempts found (the newer version of the same link wins).
+- `shelf.read` with `find` and `start` goes on from that position and gives `next_start`; before, the position was ignored and an agent got the same places again and again.
+- Below 500 MB of free disk nothing is kept on the shelf, so long results are cut again. On 24 December the Windows page file had grown to 35 GB for lack of memory; a restart of Windows shrinks it.
+
+### 14.20 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is
   temporarily unavailable").

@@ -1,5 +1,6 @@
 """Results of hundreds of thousands of characters: kept whole, shown in part, read and searched by reference."""
 import asyncio
+import re
 import os
 import time
 from uuid import uuid4
@@ -132,3 +133,16 @@ def test_code_counts_over_all_of_them():
     assert got["with_a_number"] == 1000 and got["for_example"] == ["Shop X"] and shelf.read(job, ref, take="price of the pump", find="closed")["looked_at"] == 2
     lines = shelf.keep("\n".join(f"Order {i}: {i * 2} units, sent" for i in range(1, 101)), job)
     assert shelf.read(job, lines, take="units")["sum"] == 10100 and shelf.read(job, lines, take="kilograms")["with_a_number"] == 0
+
+
+def test_a_search_goes_on_where_it_is_told_to():
+    job = str(uuid4())
+    ref = shelf.keep("\n".join(f"Job {i} datePosted 2026-12-{i % 28 + 1:02d} " + "x" * 900 for i in range(120)), job)
+    seen, at, pages = set(), 0, 0
+    while at is not None and pages < 50:
+        got = shelf.read(job, ref, find="datePosted", start=at)
+        assert at == 0 or got["parts"][0]["start"] >= at
+        seen |= {int(n) for p in got["parts"] for n in re.findall(r"Job (\d+) datePosted", p["text"])}
+        at, pages = got.get("next_start"), pages + 1
+    assert seen == set(range(120)) and pages > 1
+    assert shelf.read(job, ref, find="datePosted", start=10**7)["parts"] == []

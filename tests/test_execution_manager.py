@@ -134,6 +134,15 @@ def test_retry_then_fallback_model():
         assert db.scalar(select(ExecutionEvent).where(ExecutionEvent.event_type == "node.retrying")) is not None
 
 
+def test_a_retry_keeps_what_the_first_attempt_found():
+    async def twice(node, deps, missing, model, n):
+        entry = {"what": f"Job {n}", "url": f"https://jobs.example/{n}", "text": "the advertisement"}
+        return {"agent_name": "C", "output": f"answer {n}", "entries": [entry], "unverified": ["a date is not proven"] if n == 1 else []}
+
+    manager, _, _ = run_manager([N("lead", parent=None, depends_on=["c"]), N("c")], Script({"c": twice}))
+    assert manager.outputs["c"]["output"] == "answer 2" and [e["what"] for e in manager.outputs["c"]["entries"]] == ["Job 1", "Job 2"]
+
+
 def test_empty_output_is_retried_and_timeout_is_reported():
     async def empty_then_text(node, deps, missing, model, n):
         return {"agent_name": "E", "output": "" if n == 1 else "<think>hmm</think>real answer"}

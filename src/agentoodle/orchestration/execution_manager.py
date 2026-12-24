@@ -317,6 +317,12 @@ async def tools_failure(tools_used: list[dict[str, Any]], answer: str) -> str | 
     return f"Every tool call failed; last: {name}: {err}"
 
 
+def _also_found(result: dict[str, Any], before: dict[str, Any]) -> dict[str, Any]:
+    """What an earlier attempt found stays found: it was sent back for one wrong word, not for what its tools had brought."""
+    found = {r["url"]: r for r in [*handoff.entries(before), *handoff.entries(result)]}
+    return {**result, handoff.KEPT: list(found.values())} if found else result
+
+
 def _saved_files(result: dict[str, Any]) -> list[str]:
     """The documents a run saved, as the person finds them on their computer; of a name saved twice the last one."""
     out: dict[str, str] = {}
@@ -527,6 +533,21 @@ class AgentExecutionManager:
                 db.commit()
         return note
 
+    async def _tools_there(self, key: str, node: dict[str, Any]) -> None:
+        """A step begins when the apps it works with are connected, not before."""
+        from agentoodle.integrations.mcp_bridge import mcp_bridge
+
+        def say(kind: str, text: str, level: str) -> None:
+            with SessionLocal() as db:
+                add_execution_event(db, kind, text, task_id=self.task.id, agent_id=self._agent_id(key), level=level, details={"node": key})
+                db.commit()
+
+        if not (down := mcp_bridge.offline(node.get("requested_tools"))):
+            return
+        say("node.waiting_for_apps", f"{node.get('name', key)} waits until these are connected: {', '.join(down)}", "info")
+        if still := await mcp_bridge.wait_for(node.get("requested_tools")):
+            say("node.apps_missing", f"{node.get('name', key)} goes on without: {', '.join(still)} (not connected)", "warning")
+
     async def _run_node(self, key: str) -> None:
         policy = self.policies[key]
         node = self.by_key[key]
@@ -540,6 +561,7 @@ class AgentExecutionManager:
         if policy.fallback_model and policy.fallback_model != node.get("model"):
             attempts_plan.append(policy.fallback_model)
         last_error, last_class = "", "recoverable"
+        before: dict[str, Any] = {}                     # the attempt before this one
         best_unverified: dict[str, Any] | None = None   # an answer the critic could not confirm: kept if nothing better comes
         notes: list[str] = []
         for attempt, model in enumerate(attempts_plan, start=1):
@@ -556,6 +578,7 @@ class AgentExecutionManager:
                                         details={"node": key, "model": model, "after_error": last_error[:300]})
                     db.commit()
             self.set_state(key, "running", attempt=attempt, model=model)
+            await self._tools_there(key, node)
             try:
                 looked = await self._one_by_one(key, node, dep_outputs, policy.timeout_seconds) if attempt == 1 and not policy.map else None
                 if looked:
@@ -566,6 +589,8 @@ class AgentExecutionManager:
                     async with self.semaphore:
                         result = await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds)
                 result = await normalize_output(result)
+                if not policy.map and not looked:
+                    result = before = _also_found(result, before)
                 if not policy.map and not looked:       # a list made by many runs, retyped by one agent: what it dropped is put back
                     result["output"] = shelf.whole_list(result["output"], next((r for d in reversed(dep_outputs) if (r := self.outputs[d].get("rows"))), []))
                 if result.get("refused"):
@@ -762,7 +787,8 @@ class AgentExecutionManager:
                                    f"Previous result:\n{str(result.get('output') or '')[:4000]}\nImprove it.")
             self.set_state(key, "running", attempt=round_no + 1, model=model, reason="improving after review")
             async with self.semaphore:
-                result = await normalize_output(await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds))
+                again = await normalize_output(await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds))
+            result = _also_found(again, result)
         return result
 
     # ------------------------------------------------------------- scheduler (Execution Lifecycle Manager)

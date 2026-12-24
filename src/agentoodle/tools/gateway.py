@@ -702,6 +702,9 @@ class ToolGateway:
             except Exception as exc:
                 return {"ok": False, "error": str(exc)[:1000], "tool": name}
         handler = self._handlers.get(name)
+        if not handler and (down := mcp_bridge.offline([name])):
+            return {"ok": False, "tool": name, "error": f"'{down[0]}' is not connected at the moment, so this tool cannot be used right now. It exists and is being reconnected: "
+                                                        "do something else first and try it again, and never fill in what it would have told you."}
         if not handler:
             raise HTTPException(status_code=404, detail=f"Tool '{name}' is not registered")
         try:

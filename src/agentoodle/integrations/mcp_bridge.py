@@ -168,6 +168,7 @@ class MCPBridge:
         self._owners: dict[str, tuple[asyncio.Task, asyncio.Event]] = {}     # one task per connection, see _connect
         self.disabled_servers: set[str] = set()
         self._retry_at: dict[str, float] = {}
+        self._missed_since: dict[str, float] = {}      # when a step first had to wait for a server that is offline
         self._started = time.monotonic()
         self.env_servers: dict[str, dict[str, Any]] = {}
         self.installed: dict[str, dict[str, Any]] = {}  # UI-installed plugins (PostgreSQL), keyed by server name
@@ -404,6 +405,23 @@ class MCPBridge:
     def connected(self) -> set[str]:
         """Servers whose tools can be used now."""
         return {str(item["server"]) for item in self.external_tools.values() if item.get("server")} - self.disabled_servers
+
+    def offline(self, tools: Any) -> list[str]:
+        """The switched-on servers these tools belong to that are not connected at the moment."""
+        return [n for n in self.servers if n not in self.disabled_servers and f"__error__{n}" in self.external_tools
+                and any(str(t).startswith(f"mcp__{n}__") for t in tools or [])]
+
+    async def wait_for(self, tools: Any, most: float = 240.0) -> list[str]:
+        """Wait until the servers of these tools are connected, and say which are still not. A computer that wakes up needs minutes before its
+        helper answers; a job that began in the first second was told that the tool for the person's files does not exist (2026-12-24).
+        The regular sync does the reconnecting. A server that has been away longer than `most` holds up nobody any more."""
+        while True:
+            down = self.offline(tools)
+            for name in [n for n in self._missed_since if f"__error__{n}" not in self.external_tools]:
+                self._missed_since.pop(name)
+            if not any(time.monotonic() - self._missed_since.setdefault(n, time.monotonic()) < most for n in down):
+                return down
+            await asyncio.sleep(2)
 
     async def reconnect_failed(self, startup_window: float = 90.0, max_wait: float = 25.0) -> list[str]:
         """Reconnect switched-on servers that are offline, before a plan is made from the tool list. A planner that

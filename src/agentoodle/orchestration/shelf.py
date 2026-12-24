@@ -212,13 +212,18 @@ def read(job: Any, ref: str, find: str = "", start: Any = 0, room: int = 20_000,
     rated = [(n, -i) for i in range(0, len(text), _WINDOW) if (n := _hits(low[i:i + _WINDOW + 200], words, phrase))]      # what stands across a border is found as well
     if not rated:
         return {"ok": True, "ref": ref, "characters": len(text), "found": 0, "note": "None of these words is anywhere in the whole result."}
-    best = max(r for r, _ in rated)
+    best, most = max(r for r, _ in rated), max(1, room // (_WINDOW + 260))
     rated = [r for r in rated if r[0] >= max(1, best // 2)]
-    chosen = sorted(-i for _, i in sorted(rated, reverse=True)[:max(1, room // (_WINDOW + 260))])
+    ahead = [r for r in rated if -r[1] >= at]                  # an agent that asked to go on from a position got the same places three times (2026-12-24)
+    if not ahead:
+        return {"ok": True, "ref": ref, "characters": len(text), "found": len(rated), "parts": [], "end": True, "note": f"No such place behind position {at}; all of them stand before it."}
+    chosen = sorted(-i for _, i in sorted(ahead, reverse=True)[:most])
     parts = [{"start": i, "text": text[i:i + _WINDOW + 200]} for i in chosen]
-    left = len(rated) - len(parts)
-    return {"ok": True, "ref": ref, "characters": len(text), "found": len(rated), "parts": parts,
-            **({"note": f"{left} more places fit; look for more exact words, or read on with start."} if left else {})}
+    top = [-i for n, i in ahead if n == max(r for r, _ in ahead)]
+    out = {"ok": True, "ref": ref, "characters": len(text), "found": len(rated), "parts": parts}
+    if len(top) > most:                                        # equally good ones come in their order: the next page follows
+        return {**out, "next_start": chosen[-1] + _WINDOW, "note": f"{len(top) - most} more such places: ask again with the same words and start {chosen[-1] + _WINDOW}."}
+    return {**out, **({"note": f"{len(ahead) - len(parts)} weaker places left out; look for more exact words to see them."} if len(ahead) > len(parts) else {"end": True})}
 
 
 def whole_list(answer: str, rows: list[dict[str, Any]]) -> str:
