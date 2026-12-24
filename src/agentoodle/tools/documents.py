@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 KINDS = {"pdf", "docx"}
+OFFICE = {"doc", "xls", "xlsx", "xlsm", "ppt", "pptx", "odt", "ods", "odp", "epub"}        # packed files, which the built-in table of file types does not know
 
 _PDF = '''
 import io, markdown, pymupdf

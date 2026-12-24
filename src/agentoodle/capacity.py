@@ -16,6 +16,8 @@ import httpx
 
 AGENT_MB = int(os.environ.get("CAPACITY_AGENT_MB", "10"))      # memory one running agent step needs (a coroutine; the model is shared)
 RESERVE_MB = int(os.environ.get("CAPACITY_RESERVE_MB", "1024"))  # always leave this much free for the owner
+DISK_WARN_MB = int(os.environ.get("CAPACITY_DISK_WARN_MB", "3000"))    # the owner is told
+DISK_STOP_MB = int(os.environ.get("CAPACITY_DISK_STOP_MB", "1000"))    # no step begins; below about 500 results are no longer kept and databases may break
 _cache: tuple[float, dict[str, Any]] = (0.0, {})
 
 
@@ -66,6 +68,35 @@ def snapshot(fresh: bool = False) -> dict[str, Any]:
                                                         ((("model", by_model),) if by_model else ()), key=lambda x: x[1])[0]}
     _cache = (time.monotonic(), data)
     return data
+
+
+_disk: tuple[float, int | None] = (0.0, None)
+_full = False
+
+
+def disk_free_mb(fresh: bool = False) -> int | None:
+    """Free space on the computer's own drive, where the files are saved (in Docker the program lies on a virtual disk that looks empty)."""
+    global _disk
+    if fresh or time.monotonic() - _disk[0] > 5 or _disk[1] is None:
+        try:
+            import shutil
+
+            from agentoodle.config import get_settings
+
+            saved = get_settings().workspace_dir / "outputs"
+            _disk = (time.monotonic(), shutil.disk_usage(saved if saved.exists() else os.getcwd()).free // (1024 * 1024))
+        except OSError:
+            _disk = (time.monotonic(), None)
+    return _disk[1]
+
+
+def disk_full() -> bool:
+    """True while there is too little space to work. It ends only with half as much again, or work would stop and start all the time."""
+    global _full
+    free = disk_free_mb()
+    if free is not None:
+        _full = free < (DISK_STOP_MB * 1.5 if _full else DISK_STOP_MB)
+    return _full
 
 
 def parallel() -> int:

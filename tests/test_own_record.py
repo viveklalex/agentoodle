@@ -271,3 +271,16 @@ def test_the_self_improvement_job_never_waits_for_a_permission():
         db.delete(task)
         db.delete(job)
         db.commit()
+
+
+def test_what_a_colleague_just_handed_on_is_not_from_the_last_run():
+    from agentoodle.orchestration import engine, proof
+
+    last = "Make a resume.\n\nPREVIOUS RUN OF THIS JOB (completed, 2026-12-23):\nName | Kerala, India | 9100000001 | me\n4 years of experience, Oct 2023 - Present\nBuild on it."
+    line, remembered = "- Name | Kerala, India | 9100000001 | me", used("work_memory_search", {"ok": True, "items": ["India 9100000001 me"]})
+    found = used("web", {"ok": True, "text": "12 jobs in India"})
+    assert proof.outdated(line, last, [remembered, found]) == [line]                                                  # known from then only: still held back
+    given = {"resume_reader": "Name | Kerala, India | 9100000001 | me"}
+    assert proof.outdated(line, last, [*proof.handed_on(given), remembered, found]) == []
+    assert engine._from_last_run({"markdown": line + " " + "x" * 80}, last, [remembered, found], given) == ""
+    assert proof.outdated("- Link: https://jobs.example/data-engineer-4505984876", last + " engineer 4505984876", [found]) == []

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -184,12 +185,48 @@ def test_map_runs_one_subagent_per_item_with_bounded_concurrency(monkeypatch):
             return {"output": f"ok {node['map_item']}"}
 
     monkeypatch.setattr(em, "add_execution_event", lambda *a, **k: None)
-    items = [f"item-{i}" for i in range(2000)]
     pol = em.build_policies([{"key": "m", "name": "M", "map": {"from": "src", "max_items": 5000, "concurrency": 16}}])["m"]
     out = asyncio.run(em.AgentExecutionManager._run_map(Mgr(), "m", {"key": "m", "name": "M"}, pol,
                                                          Mgr.outputs, [], None))
-    assert len(seen) == 2000 and peak[0] <= 16
+    assert len(seen) == 2001 and seen.count("item-7") == 2 and peak[0] <= 16          # the one that failed gets a second try at the end
     assert out["map"] == {"items": 2000, "done": 1999, "failed": 1} and out["unverified"]
+
+
+def test_a_long_list_goes_on_where_it_was_cut_off(monkeypatch):
+    from agentoodle.models import Task
+    from agentoodle.orchestration import working_state
+
+    with SessionLocal() as db:
+        row = Task(prompt="review all", status="running")
+        db.add(row)
+        db.commit()
+        task_id = row.id
+    items, ran, stop = [f"item-{i}" for i in range(40)] + ["item-0"], [], {"after": 15}
+
+    class Mgr:
+        task = type("T", (), {"id": task_id, "prompt": "review all"})()
+        outputs = {"src": {"output": json.dumps(items), "one_by_one": {"items": items}}}
+        def _agent_id(self, k): return None
+        async def _run_with_deadline(self, node, trimmed, missing, model, t):
+            if len(ran) == stop["after"]:
+                raise asyncio.CancelledError                                    # the platform goes down in the middle
+            ran.append(node["map_item"])
+            doubt = {"unverified": ["not sure"]} if node["map_item"] == "item-3" and stop["after"] != 999 else {}
+            return {"output": f"did {node['map_item']}", **doubt}
+
+    monkeypatch.setattr(em, "add_execution_event", lambda *a, **k: None)
+    pol = em.build_policies([{"key": "m", "name": "M", "map": {"from": "src", "max_items": 5000, "concurrency": 1}}])["m"]
+    go = lambda **k: asyncio.run(em.AgentExecutionManager._run_map(Mgr(), "m", {"key": "m", "name": "M"}, pol, Mgr.outputs, [], None, **k))  # noqa: E731
+    with pytest.raises(asyncio.CancelledError):
+        go()
+    assert len(ran) == 15
+    working_state.clear(task_id, items_too=False)                               # stopped, but it can be resumed
+    stop["after"] = -1
+    assert go()["map"] == {"items": 41, "done": 41, "failed": 0} and len(ran) == 41 and ran.count("item-0") == 2     # none twice, none left out
+    stop["after"] = 999
+    assert go(again=True)["map"]["done"] == 41 and ran[41:] == ["item-3"]       # the check was not content: only the doubtful one anew
+    working_state.clear(task_id)
+    assert working_state.items_done(task_id, working_state.item_keys("m", items)) == {}
 
 
 def test_capacity_gate_follows_machine(monkeypatch):

@@ -369,6 +369,12 @@ async def rest_of_pages(used_tools: list[dict[str, Any]]) -> list[dict[str, Any]
     return [{"name": "web_fetch", "arguments": {"url": u}, "result": {"ok": True, "url": u, "text": t}} for u, t in zip(urls, texts) if isinstance(t, str) and t]
 
 
+def handed_on(given: dict[str, str] | None) -> list[dict[str, Any]]:
+    """What the steps before brought, as evidence of this run: twelve of fifteen reviews called the telephone number in a resume, handed on a minute
+    before, a value of the previous run, and the resume was written again each time (2026-12-24)."""
+    return [{"name": "handed_on", "arguments": {}, "result": {"ok": True, "from": k, "text": v}} for k, v in (given or {}).items() if v]
+
+
 def outdated(text: str, request: str, used_tools: list[dict[str, Any]]) -> list[str]:
     """Lines of a repeating job's report with a number of an earlier run: it stands the same way in the previous run's report or in what the agent
     remembers (its own earlier reports are in there), and what was looked up in this run has another number there, or that number nowhere."""
@@ -379,7 +385,7 @@ def outdated(text: str, request: str, used_tools: list[dict[str, Any]]) -> list[
         return []
 
     def pairs(x: str, digits: int = 1) -> set[tuple[str, str]]:
-        w = [*plain(re.sub(r"\d{4}-\d\d-\d\d\S*|\d{1,2}:\d\d\S*|\d[\d.,]*\s?%", " ", x)).split(), ""]      # dates, times and shares are no counts
+        w = [*plain(re.sub(r"https?://\S+|\d{4}-\d\d-\d\d\S*|\d{1,2}:\d\d\S*|\d[\d.,]*\s?%", " ", x)).split(), ""]      # addresses, dates, times and shares are no counts
         before = {(b, a) for a, b in zip(w, w[1:]) if b.isdigit() and not a.isdigit()}                       # "completed 41 failed 16": failed is 16, not 41
         after = {(a, b) for a, b, c in zip(w, w[1:], w[2:]) if a.isdigit() and not b.isdigit() and not c.isdigit()}
         return {(n, word) for n, word in before | after if len(n) >= digits}

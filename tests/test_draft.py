@@ -104,3 +104,23 @@ def test_nothing_is_held_back_when_the_model_does_not_answer():
         async def chat(self, *a, **k):
             raise RuntimeError("away")
     assert look(LONG + "\nLoves bonsai trees", Silent()) == []
+
+
+def test_text_never_goes_under_the_name_of_another_kind_of_file(tmp_path, monkeypatch):
+    import asyncio
+
+    from agentoodle.tools import gateway as gw
+
+    for name in ("a.csv", "notes.md", "page.svg", "app.ts", "data.json", "x.sql", "list.m3u", "Makefile", "letter.rtf"):
+        assert not gw._never_text(name), name
+    made = {}
+
+    async def real(self, path, text, kind, args):
+        made[path] = kind
+        return {"ok": True, "path": path}
+
+    monkeypatch.setattr(type(gw.tool_gateway), "_document_file", real)
+    assert asyncio.run(gw.tool_gateway._workspace_write({"path": "outputs/Resume.PDF", "content": "# Me"}))["ok"] and made == {"outputs/Resume.PDF": "pdf"}
+    for name in ("table.xlsx", "photo.png", "all.zip", "talk.pptx"):
+        got = asyncio.run(gw.tool_gateway._workspace_write({"path": name, "content": "text"}))
+        assert got["ok"] is False and "not text" in got["error"]

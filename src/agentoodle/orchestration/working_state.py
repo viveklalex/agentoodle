@@ -39,9 +39,46 @@ def load(task_id: UUID, step: str) -> dict[str, Any] | None:
         return dict(row.state) if row else None
 
 
-def clear(task_id: UUID, step: str | None = None) -> None:
+_ITEM = "item:"
+
+
+def item_keys(key: str, items: list[str]) -> list[str]:
+    """One name per item of a step that works through a list; the same item twice in the list are two."""
+    seen: dict[str, int] = {}
+    out = []
+    for it in items:
+        seen[it] = seen.get(it, 0) + 1
+        out.append(_ITEM + step_key(key, it, seen[it])[:34])
+    return out
+
+
+def item_done(task_id: UUID | None, name: str, result: dict[str, Any]) -> None:
+    """One item is finished: ticked off with its result. With 500 items a restart (or a stop and "resume") used to begin at the first again."""
+    if task_id is None:
+        return
+    try:
+        with SessionLocal() as db:
+            db.merge(AgentWorkingState(task_id=task_id, step=name, state={"result": result}))
+            db.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("could not tick off an item: %s", type(exc).__name__)
+
+
+def items_done(task_id: UUID | None, names: list[str]) -> dict[str, dict[str, Any]]:
+    if task_id is None:
+        return {}
+    wanted = set(names)
+    with SessionLocal() as db:
+        rows = db.execute(select(AgentWorkingState.step, AgentWorkingState.state).where(AgentWorkingState.task_id == task_id, AgentWorkingState.step.startswith(_ITEM)))
+        return {step: dict(state["result"]) for step, state in rows if step in wanted and isinstance(state.get("result"), dict)}
+
+
+def clear(task_id: UUID, step: str | None = None, items_too: bool = True) -> None:
+    """`items_too` False: the job stopped but can be resumed, so what is ticked off stays."""
     with SessionLocal() as db:
         gone = delete(AgentWorkingState).where(AgentWorkingState.task_id == task_id)
+        if not items_too:
+            gone = gone.where(AgentWorkingState.step.not_like(_ITEM + "%"))
         db.execute(gone.where(AgentWorkingState.step == step) if step else gone)
         db.commit()
 

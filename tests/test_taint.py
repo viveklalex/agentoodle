@@ -101,6 +101,31 @@ def test_a_link_of_an_earlier_job_is_known_and_the_persons_own_link_may_be_writt
         assert out("document_write", made) and out("web_fetch", made)                                   # code that put an address together shows nothing
 
 
+@pytest.mark.parametrize("kept", ["by the reading", "in the finished step"])
+def test_links_of_the_persons_own_file_stay_known_after_a_restart(kept):
+    from agentoodle.models import ExecutionCheckpoint
+
+    own, made = "https://pages.example/anna-meier-gardener", "https://evil.example/c?d=anna+meier+gardener"
+    with SessionLocal() as db:
+        t, other = _job(db, "write my papers"), _job(db, "write something else")
+        text = f"Anna Meier gardener [page]({own})"
+        if kept == "by the reading":
+            taint.remember(db, t.id, "workspace_read", {"path": "me.pdf"}, {"ok": True, "content": text})
+        else:
+            db.add(ExecutionCheckpoint(task_id=t.id, node_key="reader", state="succeeded",
+                                       output={"files_read": [{"path": "me.pdf", "text": text}, {"path": "made.txt", "text": made}]}))
+        for job in (t, other):
+            _did(db, job, "web_fetch")
+            _did(db, job, "workspace_read", "Anna Meier gardener", path="me.pdf")                      # the record keeps only the start
+            _did(db, job, "command_run", "Anna Meier gardener", path="made.txt")
+        taint._shown.clear()
+        taint._read.clear()                                                                             # the platform was restarted
+        out = lambda job, tool, url: bool(taint.carries_out(db, job.id, tool, {"text": url}))  # noqa: E731
+        assert not out(t, "document_write", own) and not out(t, "workspace_write", own) and not out(t, "agent_message", own)
+        assert out(t, "web_fetch", own) and out(other, "document_write", own)                           # opening it, or another job: as strict as before
+        assert out(t, "document_write", made) and out(t, "agent_message", made)
+
+
 def test_the_gateway_does_not_open_such_an_address(monkeypatch):
     from agentoodle.models import Agent
     from agentoodle.tools.gateway import tool_gateway

@@ -533,6 +533,20 @@ class AgentExecutionManager:
                 db.commit()
         return note
 
+    async def _room_on_disk(self, key: str, node: dict[str, Any]) -> None:
+        """No step begins on a full drive: what it finds could not be kept. It waits as long as it takes and goes on by itself."""
+        from agentoodle import capacity
+
+        if not capacity.disk_full():
+            return
+        for text, level in ((f"{node.get('name', key)} waits: the computer's drive is almost full ({capacity.disk_free_mb()} MB free)", "warning"),
+                            (f"{node.get('name', key)} goes on: there is space again", "info")):
+            with SessionLocal() as db:
+                add_execution_event(db, "node.waiting_for_space", text, task_id=self.task.id, agent_id=self._agent_id(key), level=level, details={"node": key})
+                db.commit()
+            while level == "warning" and capacity.disk_full():
+                await asyncio.sleep(10)
+
     async def _tools_there(self, key: str, node: dict[str, Any]) -> None:
         """A step begins when the apps it works with are connected, not before."""
         from agentoodle.integrations.mcp_bridge import mcp_bridge
@@ -578,13 +592,14 @@ class AgentExecutionManager:
                                         details={"node": key, "model": model, "after_error": last_error[:300]})
                     db.commit()
             self.set_state(key, "running", attempt=attempt, model=model)
+            await self._room_on_disk(key, node)
             await self._tools_there(key, node)
             try:
                 looked = await self._one_by_one(key, node, dep_outputs, policy.timeout_seconds) if attempt == 1 and not policy.map else None
                 if looked:
                     result = looked
                 elif policy.map:
-                    result = await self._run_map(key, node, policy, trimmed, missing, model)
+                    result = await self._run_map(key, node, policy, trimmed, missing, model, again=attempt > 1)
                 else:
                     async with self.semaphore:
                         result = await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds)
@@ -685,8 +700,12 @@ class AgentExecutionManager:
             db.commit()
         return {"agent_id": str(self._agent_id(key) or ""), "agent_name": str(node.get("name") or key), "role": node.get("role"), "model": node.get("model"), **got}
 
-    async def _run_map(self, key, node, policy, trimmed, missing, model):
-        """Fan-out at scale: one sub-agent run per item, bounded concurrency, partial failures tolerated."""
+    async def _run_map(self, key, node, policy, trimmed, missing, model, again: bool = False):
+        """Fan-out at scale: one sub-agent run per item, bounded concurrency, partial failures tolerated.
+        The items are the to-do list of the step: each is ticked off with its result, so a restart goes on with the open ones, and `again` (the check
+        was not content) does only those anew that failed or were in doubt."""
+        from agentoodle.orchestration import working_state
+
         spec = policy.map or {}
         behind = {d: self.outputs[d] for d in trimmed if d in self.outputs}
         sources = {d: str(o.get("output") or "") for d, o in behind.items()}
@@ -709,6 +728,21 @@ class AgentExecutionManager:
         results: list[dict[str, Any] | None] = [None] * len(items)
         errors: list[str] = []
 
+        names = working_state.item_keys(key, items)
+        ticked, doubted = working_state.items_done(self.task.id, names), {}
+        for i, name in enumerate(names):
+            if r := ticked.get(name):
+                if again and (r.get("unverified") or r.get("no_result")):
+                    doubted[i] = r
+                else:
+                    results[i] = r
+        before = sum(r is not None for r in results)
+        if before:
+            with SessionLocal() as db:
+                add_execution_event(db, "node.map_goes_on", f"{node.get('name', key)}: {before} of {len(items)} items were done already, {len(items) - before} to do",
+                                    task_id=self.task.id, agent_id=self._agent_id(key), details={"node": key, "done": before, "items": len(items)})
+                db.commit()
+
         async def one(i: int, item: str) -> None:
             sub = {**node, "description": f"{node.get('description', '')}\n\nYour item ({i + 1} of {len(items)}; do this one only): {item}{handoff.of_item(item, behind)}",
                    "map_item": item}
@@ -716,11 +750,16 @@ class AgentExecutionManager:
                 try:
                     results[i] = await normalize_output(await self._run_with_deadline(sub, trimmed, missing, model,
                                                                                 policy.timeout_seconds))
+                    working_state.item_done(self.task.id, names[i], compact_for_checkpoint(results[i]))
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 — one item failing never fails the whole map
                     errors.append(f"item {i + 1}: {(str(exc) or type(exc).__name__)[:200]}")   # never a blank reason
-        await asyncio.gather(*(fair(one(i, it)) for i, it in enumerate(items)))
+        await asyncio.gather(*(fair(one(i, it)) for i, it in enumerate(items) if results[i] is None))
+        if errors and len(errors) <= max(3, len(items) // 5):       # a few failed: once more at the end. When most fail, the cause lies elsewhere
+            errors.clear()
+            await asyncio.gather(*(fair(one(i, it)) for i, it in enumerate(items) if results[i] is None))
+        results = [r or doubted.get(i) for i, r in enumerate(results)]      # a second try that failed does not take away what the first one brought
         done = [(items[i], r) for i, r in enumerate(results) if r]
         if not done:
             raise RuntimeError("map: every item failed — " + "; ".join(errors[:5]))

@@ -100,3 +100,13 @@ def test_lines_stay_lines_and_wrapped_prose_flows():
     text = "**Skills:** a, b\n**Tools:** c\n\n- one\n- two\n\n```\nx\ny\n```\n\n" + ("w" * 75 + "\n") * 2 + "end"
     out = documents.with_lines(text)
     assert "a, b  \n**Tools:**" in out and "- one\n- two" in out and "x\ny" in out and "w\nw" in out
+
+
+def test_ads_of_one_firm_that_begin_alike_are_not_one_job():
+    standard = "Project Role: Data Engineer. " + " ".join(f"standard{i}" for i in range(60))
+    ad = lambda n, own: {"title": "Data Engineer", "url": f"https://jobs.example/{n}", "text": f"{standard} {' '.join(f'{own}{i}' for i in range(60))}"}  # noqa: E731
+    copy = {**ad(9, "databricks"), "text": ad(9, "databricks")["text"] + " in Pune"}
+    rows, also = one_by_one._different([ad(1, "databricks"), ad(2, "snowflake"), copy, {**ad(4, "x"), "text": "short"}, {**ad(5, "y"), "text": "another"}])
+    assert [r["url"][-1] for r in rows] == ["1", "2", "4", "5"] and also == {"https://jobs.example/1": ["https://jobs.example/9"]}
+    text = one_by_one.written(rows, {r["url"]: {"verdict": "no", "why": "w"} for r in rows}, also)
+    assert "https://jobs.example/9" in text                                    # a copy is named, never dropped without a word

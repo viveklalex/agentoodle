@@ -9,7 +9,7 @@ import socket
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import and_, delete, func, not_, or_, select
 
 from agentoodle.config import get_settings
 from agentoodle.db import SessionLocal, init_db
@@ -29,6 +29,7 @@ from agentoodle.observability import configure_logging, configure_tracing  # noq
 configure_logging("worker")
 configure_tracing(service="agentoodle-worker")
 logger = logging.getLogger("agentoodle.worker")
+CONCURRENCY = max(1, int(os.environ.get("WORKER_CONCURRENCY", "3")))
 
 
 class TaskWorker:
@@ -87,11 +88,15 @@ class TaskWorker:
                     stale.status = "failed"
                     stale.finished_at = now
                     stale.error = stale.error or "Worker lease expired; retry limit exhausted"
+            # One place always stays free for a person: after a start three investigations of the platform itself held all of them, and the
+            # job the owner waited for stood in line behind them (2026-12-24).
+            own = or_(func.coalesce(Task.trigger_json["type"].as_string(), "") == "overseer", Task.trigger_json["investigation_id"].as_string().is_not(None))
+            busy = db.scalar(select(func.count()).select_from(Task).where(Task.status == "running", own)) or 0
             stmt = (
                 select(Task)
-                .where(Task.status == "queued", Task.available_at <= now)
+                .where(Task.status == "queued", Task.available_at <= now, *([not_(own)] if busy >= max(1, CONCURRENCY - 1) else []))
                 # What a person asked for goes first; the platform's own work waits behind it, for an hour at most.
-                .order_by(and_(func.coalesce(Task.trigger_json["type"].as_string(), "") == "overseer", Task.created_at > now - timedelta(hours=1)).asc(),
+                .order_by(and_(own, Task.created_at > now - timedelta(hours=1)).asc(),
                           Task.created_at.asc())
                 .limit(1)
                 .with_for_update(skip_locked=True)
@@ -226,7 +231,7 @@ class TaskWorker:
                         task.locked_at = None
                         if task.status in {"completed", "failed", "cancelled"}:
                             withdraw_questions(db, task_id, "the job ended before this was decided.", waited_for_only=True)
-                            working_state.clear(task_id)
+                            working_state.clear(task_id, items_too=task.status == "completed")
             return True
         finally:
             from agentoodle.orchestration import desktop_lease
@@ -258,7 +263,7 @@ class TaskWorker:
         _start_loop_watchdog(loop)
         # Several jobs at once: a job waiting for the owner (an approval, a reply) must not stall the whole queue.
         # Desktop control stays one job at a time (orchestration/desktop_lease.py).
-        concurrency = max(1, int(os.environ.get("WORKER_CONCURRENCY", "3")))
+        concurrency = CONCURRENCY
         for sig in (signal.SIGTERM, signal.SIGINT):
             with contextlib.suppress(NotImplementedError):          # Windows has no such handlers; there a lease that runs out does it
                 loop.add_signal_handler(sig, self.stop)
@@ -280,6 +285,11 @@ class TaskWorker:
                     with SessionLocal.begin() as db:
                         db.execute(delete(MemoryNode).where(MemoryNode.expires_at.is_not(None), MemoryNode.expires_at <= datetime.now(timezone.utc)))
                         lifecycle_manager.cleanup_expired(db)
+                    with contextlib.suppress(Exception):
+                        from agentoodle.jobs import space
+
+                        with SessionLocal() as db:
+                            space.tell(db)
                     last_cleanup = loop.time()
                 if not found:
                     await asyncio.sleep(self.settings.worker_poll_seconds)

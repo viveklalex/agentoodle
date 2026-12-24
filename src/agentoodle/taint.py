@@ -32,8 +32,8 @@ _URL = re.compile(r"https?://[^\s\"'<>\\)\]]+")
 _DEST = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://[^\s\"'<>]+|\+?\d[\d \-]{6,}\d|@[\w]{3,}|#[\w-]{3,}")
 _shown: dict[str, set[str]] = {}          # root job -> addresses its pages showed (the record keeps only the start of a result)
 _read: dict[str, set[str]] = {}           # root job -> addresses that stood whole in the person's own files and memory it read
-# These calls put a text down on this computer; nothing is opened by them.
-KEEPS = ("document_write", "workspace_write", "*memory_record*")
+# These calls put a text down on this computer, or before another agent of the job; nothing is opened by them.
+KEEPS = ("document_write", "workspace_write", "*memory_record*", "agent_message")
 # These read what was there before the job. Not a program that ran: its output may be an address an agent put together with it.
 READS_OWN = ("workspace_read", "document_read", "*memory_search*", "knowledge_query", "knowledge_search", "mcp__computer_files__files")
 KEPT_DAYS, KEPT_OF_ONE = 30, 60           # shown addresses stay known for other jobs; of one result the first ones, so a page full of links does not fill the disk
@@ -117,8 +117,28 @@ def remember(db: Session, task_id: Any, tool: str, arguments: dict[str, Any] | N
     while len(book) > 500:
         book.pop(next(iter(book)))
     book.setdefault(str(top.id), set()).update(urls)
-    if outside:
-        _keep(urls[:KEPT_OF_ONE])
+    # What the job read in the person's own files counts for this job only: kept under its number, so no other job and no web call finds it.
+    _keep(urls[:KEPT_OF_ONE] if outside else [_of_job(top, u) for u in urls[:KEPT_OF_ONE]])
+
+
+def _of_job(top: Any, plain: str) -> str:
+    return f"{top.id} {plain}"
+
+
+def _read_before(db: Session, top: Any, family: list, calls: list[dict[str, Any]], urls: set[str]) -> set[str]:
+    """Which of these addresses the job read whole in the person's own files, also before a restart: 17 calls that wrote a resume with the links of the
+    person's own resume were refused, because that was only kept in memory (2026-12-24)."""
+    from agentoodle.models import ExecutionCheckpoint, ShownAddress
+
+    of = {_hash(_of_job(top, _plain(u))): _plain(u) for u in urls}
+    out = {of[h] for h in db.scalars(select(ShownAddress.address_hash).where(ShownAddress.address_hash.in_(of)))}
+    paths = {str((d.get("arguments") or {}).get("path")) for d in calls if _reads_own(str(d.get("tool")), d.get("arguments")) and (d.get("arguments") or {}).get("path")}
+    if paths:                                             # the originals a finished step handed on
+        for saved in db.scalars(select(ExecutionCheckpoint.output).where(ExecutionCheckpoint.task_id.in_([t.id for t in family]))):
+            for f in (saved or {}).get("files_read") or []:
+                if f.get("path") in paths:
+                    out |= {_plain(u) for u in _URL.findall(str(f.get("text")))}
+    return out
 
 
 def _keeps(tool: str) -> bool:
@@ -246,6 +266,8 @@ def carries_out(db: Session, task_id: Any, tool: str, arguments: dict[str, Any] 
     if _keeps(tool):
         known |= _read.get(str(top.id), set()) | {_plain(u) for d in calls if d not in outside and _reads_own(str(d.get("tool")), d.get("arguments"))
                                                   for u in _URL.findall(str(d.get("result_preview") or ""))}
+        if any(_plain(u) not in known for u in urls):
+            known |= _read_before(db, top, family, [d for d in calls if d not in outside], urls)
     public = _telling(seen + " " + words)
     own: set[str] | None = None
     for url in urls:

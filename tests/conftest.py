@@ -12,6 +12,7 @@ os.environ.setdefault("API_KEY", "")
 os.environ.setdefault("MCP_SERVERS_JSON", "")
 os.environ["DESKTOP_HOST_URL"] = ""  # tests never talk to a real desktop host helper
 os.environ["CAPABILITIES_AUTO_BASE"] = "false"  # tests never install software
+os.environ["CAPACITY_DISK_STOP_MB"] = "0"  # a full drive of the developer must not make a test wait for ever
 os.environ["LLM_BACKEND"] = "ollama"  # tests mock the Ollama API; the llama.cpp path has its own tests
 os.environ.setdefault("ETHICS_REVIEW", "off")  # tests never call the ethics model (tested on its own)
 os.environ["EMBED_MODEL"] = "none"  # tests never call a real embedding model (skill choice falls back to trigger words)

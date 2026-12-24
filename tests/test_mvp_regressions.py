@@ -217,4 +217,29 @@ def test_what_a_person_asked_for_is_taken_before_the_platforms_own_work():
         db.add_all([own, asked, waited])
         db.commit()
         order = [waited.id, asked.id, own.id]
+    with SessionLocal() as db:
+        db.query(Task).filter(Task.status == "running").update({"status": "cancelled"})
+        db.commit()
     assert [TaskWorker().claim_one() for _ in range(3)] == order
+
+
+def test_the_platforms_own_work_never_takes_the_last_place():
+    from datetime import datetime, timedelta, timezone
+
+    from agentoodle.models import Task
+    from agentoodle.worker import CONCURRENCY, TaskWorker
+
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        db.query(Task).filter(Task.status.in_(["queued", "running"])).update({"status": "cancelled"})
+        kinds = [{"type": "overseer"}, {"type": "schedule", "investigation_id": "x"}] * CONCURRENCY
+        db.add_all([Task(prompt=f"own {i}", status="queued", trigger_json=k, available_at=now, created_at=now - timedelta(hours=3)) for i, k in enumerate(kinds)])
+        db.commit()
+    taken = [TaskWorker().claim_one() for _ in range(CONCURRENCY)]
+    assert sum(t is not None for t in taken) == CONCURRENCY - 1                     # the last one stays free ...
+    with SessionLocal() as db:
+        mine = Task(prompt="mine", status="queued", trigger_json=None, available_at=now)
+        db.add(mine)
+        db.commit()
+        mine_id = mine.id
+    assert TaskWorker().claim_one() == mine_id                                     # ... and is there at once

@@ -239,7 +239,7 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
                             "your results or in what you were handed; they need no second look. " if over else "") +
                            "Write the whole answer again with this put right. Read again only what you need for it, and do not repeat actions that "
                            "are already done. If something cannot be found, say so and why.")
-    from agentoodle.orchestration.proof import from_earlier, other_page, outdated, real_places, rest_of_pages, saved_texts, strange_links, unseen, unshown_code, wants_earlier
+    from agentoodle.orchestration.proof import from_earlier, handed_on, other_page, outdated, real_places, rest_of_pages, saved_texts, strange_links, unseen, unshown_code, wants_earlier
 
     # What was saved is what the person keeps: it is checked like the answer (seen live: the answer was put right, and the file kept the module
     # that does not exist).
@@ -273,8 +273,8 @@ async def review(ollama, goal: str, answer: str, used_tools: list[dict[str, Any]
     if late:
         data["verdict"] = "revise"
         data["fix"] = "Save the corrected text at the same path now (overwrite: true): the file still has what you corrected in your answer. Then give the whole answer again."
-    old = [f"\"{x}\" is from the previous run, not from what was looked up in this run" for x in outdated(answer, whole, used_tools)]
-    stale, nowhere = from_earlier(texts[0], whole, [*(others or []), *used_tools])
+    old = [f"\"{x}\" is from the previous run, not from what was looked up in this run" for x in outdated(answer, whole, [*handed_on(handed), *used_tools])]
+    stale, nowhere = from_earlier(texts[0], whole, [*(others or []), *handed_on(handed), *used_tools])
     if stale and not await wants_earlier(ollama, given):
         old += [f"{x} is from an earlier job, not from this one" for x in stale]
     if nowhere and not again:

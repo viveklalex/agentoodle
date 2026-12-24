@@ -58,17 +58,30 @@ def _facts(r: dict[str, Any], most: int = 5) -> list[str]:
     return list(dict.fromkeys(out))[:most]
 
 
+def _runs(text: Any) -> set[str]:
+    words = _plain(text).split()
+    return {" ".join(words[i:i + 5]) for i in range(max(1, len(words) - 4))}
+
+
+def _same_text(a: set[str], b: set[str]) -> bool:
+    """Nearly all of the shorter one stands in the longer one, word for word (a page may show only a part, or name another city)."""
+    few, many = sorted((a, b), key=len)
+    return len(few & many) >= 0.85 * len(few) and (len(few) > 30 or few == many)
+
+
 def _different(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
-    """(each thing once, {its link: links of the same thing on other pages}). The same: same title and the same beginning of its text."""
-    seen: dict[tuple[str, str], dict[str, Any]] = {}
+    """(each thing once, {its link: links of the same thing on other pages}). The same: same title and the same text, all of it: seven different
+    jobs of one firm had one title and began with the same standard words; five of them were dropped as copies (2026-12-24)."""
+    seen: list[tuple[str, set[str], dict[str, Any]]] = []
     also: dict[str, list[str]] = {}
     for r in rows:
-        key = (_plain(r.get("title")), _plain(r.get("text"))[:200])
-        if key in seen:
-            also.setdefault(str(seen[key]["url"]), []).append(str(r["url"]))
+        title, text = _plain(r.get("title")), _runs(r.get("text"))
+        twin = next((x for t, runs, x in seen if t == title and _same_text(runs, text)), None)
+        if twin is not None:
+            also.setdefault(str(twin["url"]), []).append(str(r["url"]))
         else:
-            seen[key] = r
-    return list(seen.values()), also
+            seen.append((title, text, r))
+    return [x for _, _, x in seen], also
 
 
 def _settled(readings: list[dict[str, Any]], how: dict[str, str]) -> dict[str, Any]:
@@ -152,7 +165,7 @@ def _reasons(s: dict[str, Any]) -> list[str]:
 def block(r: dict[str, Any], said: dict[str, dict[str, Any]], also: dict[str, list[str]]) -> str:
     """One chosen thing: what it is, its link, why it was taken and what is missing."""
     s, u = said[str(r["url"])], str(r["url"])
-    return "\n   ".join([head(r), f"Link: {u}", f"Why: {' '.join(str(s['why']).split())[:300]}", *_reasons(s), *([f"The same also at: {', '.join(also[u][:3])}"] if also.get(u) else [])])
+    return "\n   ".join([head(r), f"Link: {u}", f"Why: {' '.join(str(s['why']).split())[:300]}", *_reasons(s), *([f"The same also at: {', '.join(also[u][:9])}"] if also.get(u) else [])])
 
 
 def chosen(rows: list[dict[str, Any]], said: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -166,7 +179,9 @@ def written(rows: list[dict[str, Any]], said: dict[str, dict[str, Any]], also: d
     of = lambda *kinds: [r for k in kinds for r in rows if (said.get(str(r["url"])) or {}).get("verdict") == k]  # noqa: E731
     def why(r: dict[str, Any]) -> str:
         s = said[str(r["url"])]
-        return "; ".join([" ".join(str(s["why"]).split())[:200], *([f"not met: {', '.join(s['unmet'])[:200]}"] if s.get("unmet") else [])])
+        return "; ".join([" ".join(str(s["why"]).split())[:200], *([f"not met: {', '.join(s['unmet'])[:200]}"] if s.get("unmet") else []), *twins(r)])
+    def twins(r: dict[str, Any]) -> list[str]:
+        return [f"the same also at {', '.join(also[str(r['url'])][:9])}"] if also.get(str(r["url"])) else []
     taken, perhaps, left, open_ = chosen(rows, said), sorted(of("partly"), key=lambda r: -said[str(r["url"])].get("share", 0)), of("no"), [r for r in rows if str(r["url"]) not in said]
     perhaps = [r for r in perhaps if r not in taken]
     out = [f"Looked at {len(rows)} one by one: {len(taken)} taken" + (f", {len(perhaps)} perhaps" if perhaps else "") + f", {len(left)} left out" + (f", {len(open_)} not judged" if open_ else "") + ".", f"\n## TAKEN ({len(taken)})"]
@@ -175,7 +190,7 @@ def written(rows: list[dict[str, Any]], said: dict[str, dict[str, Any]], also: d
         if some:
             out.append(f"\n## {name} ({len(some)}), not chosen: nothing is done for these\n" + "\n".join(f"- {head(r)} | {r['url']}: {why(r)}" for r in some))
     if open_:
-        out.append(f"\n## NOT JUDGED ({len(open_)}), look at them yourself\n" + "\n".join(f"- {head(r)} | {r['url']}" for r in open_))
+        out.append(f"\n## NOT JUDGED ({len(open_)}), look at them yourself\n" + "\n".join("; ".join([f"- {head(r)} | {r['url']}", *twins(r)]) for r in open_))
     return "\n".join(out)
 
 

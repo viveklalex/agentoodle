@@ -1023,6 +1023,15 @@ Anthropic's research system (briefs with goal, form and limits; originals instea
 - `shelf.read` with `find` and `start` goes on from that position and gives `next_start`; before, the position was ignored and an agent got the same places again and again.
 - Below 500 MB of free disk nothing is kept on the shelf, so long results are cut again. On 24 December the Windows page file had grown to 35 GB for lack of memory; a restart of Windows shrinks it.
 
+**Long jobs keep going (same day, later).**
+- **A list is a to-do list.** A step that runs once per item (`_run_map`) ticks each item off with its result (`working_state.item_keys/item_done/items_done`, table `agent_working_states`, names begin with `item:`). After a restart, a crash or "stop" + "resume" only the open items run (event `node.map_goes_on`); when the check of the step is not content, only the doubtful items run again; a few failed items get one more try at the end. The ticks go when the job is completed.
+- **Full disk.** `capacity.disk_full()` (`CAPACITY_DISK_WARN_MB` 3000, `CAPACITY_DISK_STOP_MB` 1000): steps wait (`node.waiting_for_space`) instead of failing halfway; `jobs/space.py` tells the owner once per change. Nothing is ever deleted for it.
+- **A place for the person.** The platform's own work takes at most `CONCURRENCY - 1` places of the worker, so a job of the person never waits behind it.
+- **Copies.** `one_by_one._different` merges two finds only with the same title and the same whole text, and names every merged link. Before, five different ads of one firm that began alike were dropped without a word.
+- **False alarms that cost most of a run.** (a) The review took facts that a colleague had handed on a minute before for values of the last run (12 of 15 send-backs): `proof.handed_on` counts them as evidence of this run; numbers inside web addresses are no counts. (b) After a restart the injection guard no longer knew which links the job had read in the person's own file and refused 17 calls that wrote them down: kept now per job (`taint._of_job`, `_read_before`). Opening such an address, or using it in another job, is refused as before.
+- **A name says what a file is.** Text written under the name `x.pdf`/`x.docx` is made into that document; under `.xlsx`, `.png`, `.zip` … it is refused with a reason (one of six resumes was a text file named .pdf).
+- Still open: no job of a whole day with real interruptions was run yet; a step has at most 2 hours.
+
 ### 14.20 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is

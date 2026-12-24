@@ -737,7 +737,7 @@ class Orchestrator:
                             if circling:
                                 add_execution_event(db, "agent.circling", f"{agent.name} kept asking {tool_name} almost the same: sent back to its task",
                                                     task_id=task.id, agent_id=agent.id, level="warning", details={"tool": str(tool_name)})
-                            old = _from_last_run(arguments, task.prompt or "", used_tools)
+                            old = _from_last_run(arguments, task.prompt or "", used_tools, given)
                             result = (refusal(str(tool_name), bad) if bad else {"ok": False, "not_run": True, "error": old or circling} if old or circling else
                                       await _with_open_faults(open_faults, tool_gateway.execute(db, agent, str(tool_name), arguments, task_id=task.id)))
                         if isinstance(result, dict) and result.get("blocked_by") in {"overseer", "owner"} and not owner_blocked:
@@ -1035,15 +1035,16 @@ def _fundamentals(db, task) -> str:
 _OLD_VALUES = "Not done: these values are from the previous run, and nothing you looked up in this run says so: "
 
 
-def _from_last_run(arguments: Any, request: str, used_tools: list[dict[str, Any]]) -> str:
+def _from_last_run(arguments: Any, request: str, used_tools: list[dict[str, Any]], given: dict[str, str] | None = None) -> str:
     """A text that would go out (message, file) with numbers of the job's last run as if they were today's: why it is held back, or "".
     Said once: an agent that means the old value writes that it is old and is not stopped again."""
-    from agentoodle.orchestration.proof import from_earlier, outdated
+    from agentoodle.orchestration.proof import from_earlier, handed_on, outdated
 
     if not isinstance(arguments, dict) or any(_OLD_VALUES in str(u["result"].get("error")) for u in used_tools if isinstance(u.get("result"), dict)):
         return ""
     texts = "\n".join(v for v in arguments.values() if isinstance(v, str) and len(v) > 80)
-    old = [*outdated(texts, request, used_tools), *from_earlier(texts, request, used_tools)[0]]
+    known = [*handed_on(given), *used_tools]
+    old = [*outdated(texts, request, known), *from_earlier(texts, request, known)[0]]
     return old and _OLD_VALUES + "; ".join(old) + ". Look them up now, then do this again with today's values; where you mean the old value, say that it is old." or ""
 
 

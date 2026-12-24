@@ -20,7 +20,7 @@ import agentoodle.integrations.mcp_bridge as mcp_bridge_module
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.db import SessionLocal
 from agentoodle.tools import replaced
-from agentoodle.tools.documents import KINDS
+from agentoodle.tools.documents import KINDS, OFFICE
 from agentoodle.whereabouts import zone
 
 ToolHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -1341,6 +1341,13 @@ class ToolGateway:
         return out
 
     async def _workspace_write(self, args: dict[str, Any]) -> dict[str, Any]:
+        # The name says what a file is: plain text under the name "resume.pdf" is a file nobody can open (one of six resumes, 2026-12-24).
+        named = str(args.get("path", "")).strip()
+        kind = named.rsplit(".", 1)[-1].lower() if "." in named else ""
+        if kind in KINDS:
+            return await self._document_file(named, str(args.get("content", "")), kind, args)
+        if _never_text(named):
+            return {"ok": False, "error": f"A .{kind} file is not text; written like this nobody could open it. Make it with a program (python), or save the text as .md, .csv or .txt."}
         try:
             _map_computer_path(str(args.get("path", "")))
         except ComputerPath as cp:
@@ -1664,6 +1671,15 @@ def what_is_written(name: str, args: dict[str, Any]) -> tuple[str, str]:
         raw = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", raw) + "." + kind
     body = _tidy_markdown(str(args.get("markdown") or args.get("content") or "").strip())
     return raw, (body if body.startswith("# ") else f"# {title}\n\n{body}") + "\n"
+
+
+def _never_text(name: str) -> bool:
+    """Whether files with such a name hold something else than text (pictures, sound, archives, office files)."""
+    import mimetypes
+
+    mime = (mimetypes.MimeTypes().guess_type(name)[0] or "").lower()          # the built-in table: the one of Windows calls .csv an Excel file
+    return name.rsplit(".", 1)[-1].lower() in OFFICE or (mime.startswith(("image/", "audio/", "video/", "font/", "application/vnd.", "application/zip", "application/x-zip", "application/x-tar", "application/pdf", "application/msword"))
+            and not mime.endswith(("+xml", "+json", "mpegurl", "mp2t")))
 
 
 async def _on_computer(action: str, path: str, **extra: Any) -> dict[str, Any]:
