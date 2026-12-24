@@ -49,3 +49,25 @@ def test_supervisor_failure_asks_owner(monkeypatch):
 
 def test_supervised_is_a_mode():
     assert "supervised" in controller.RISK_MODES
+
+
+def test_a_doubt_is_thought_through_and_the_jobs_own_files_are_known(monkeypatch):
+    import agentoodle.llm.ollama as ol
+    seen = []
+
+    class C:
+        async def chat(self, messages, **k):
+            seen.append((messages[-1]["content"], k.get("think")))
+            fine = bool(k.get("think"))
+            return {"content": json.dumps({"requested": fine, "needed_step": fine, "installs": False, "sends": False, "irreversible": False, "outsiders": False,
+                                           "secrets": False, "only_calculates": False, "only_looks": False, "reason": "own draft"})}
+    monkeypatch.setattr(ol, "OllamaClient", C)
+    assert asyncio.run(supervisor.judged("write a letter", "read", {"path": "letter.md"}, made=["outputs/letter.md"]))[0] is True
+    assert [t for _, t in seen] == [False, True] and "- outputs/letter.md" in seen[0][0]
+
+
+def test_thinking_does_not_change_what_is_risky(monkeypatch):
+    import agentoodle.llm.ollama as ol
+    for risk in ("installs", "irreversible", "outsiders", "secrets"):
+        monkeypatch.setattr(ol, "OllamaClient", _fake(**{risk: True}))
+        assert asyncio.run(supervisor.judged("x", "y", {}, made=["a.md"]))[0] is False

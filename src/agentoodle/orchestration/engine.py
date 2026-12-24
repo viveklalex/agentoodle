@@ -32,6 +32,7 @@ from agentoodle.turns import fair, off_loop, once
 from agentoodle.llm.context import result_chars
 from agentoodle.web import collect as web_collection
 from agentoodle.orchestration import shelf
+from agentoodle.planning.brief import for_agents
 
 logger = logging.getLogger(__name__)
 
@@ -278,7 +279,7 @@ class Orchestrator:
 
         async def run_once(node: dict[str, Any], dep_outputs: dict[str, dict[str, Any]], missing: list[str],
                            model_override: str | None) -> dict[str, Any]:
-            context = [_whole_request(task.prompt, alone=len(node_list) == 1)]
+            context = [_whole_request(task.prompt, alone=len(node_list) == 1), *filter(None, [for_agents(task.plan_json)])]
             resource_context = (task.plan_json or {}).get("resources") or []
             if resource_context:
                 context.append("Approved data resources (use only the supplied source IDs and schemas; do not ask for or expose secrets):\n" + json.dumps(resource_context, ensure_ascii=False)[:12000])
@@ -295,8 +296,6 @@ class Orchestrator:
             from agentoodle.communication import mail
 
             context.append(mail.team(node, node_list))
-            if node.get("expected"):
-                context.append(_GRANTED + "\n".join(f"- {x}" for x in node["expected"]))
             context.append(f"\nYour specific responsibility: {node.get('description', '')}")
             if node.get("replan_note"):
                 context.append("\nAn earlier attempt at this step did not succeed. Re-plan for this attempt:\n" + str(node["replan_note"]))
@@ -503,7 +502,7 @@ class Orchestrator:
                 db.commit()
 
             async def _chat(msgs: list[dict[str, Any]], json_mode: bool = False, schema: dict[str, Any] | None = None,
-                            think: bool = False) -> dict[str, Any]:
+                            think: bool | None = None) -> dict[str, Any]:
                 self._check_cancel_requested(task.id, agent.id)
                 return await self.ollama.chat(messages=msgs, model=model, tools=None, think=think,
                                               response_format=schema or ("json" if json_mode else None))
@@ -515,7 +514,7 @@ class Orchestrator:
             loop = cls(tool_gateway, db, agent, task, _chat, _read, _log, _event)
             # A planned step's own part is its "specific responsibility"; the judge checks only that part.
             goal = task.prompt if solo else _own_part(user_input) or task.prompt
-            context = ((_whole_request(task.prompt) + "\n\n" if not solo else "")
+            context = ((_whole_request(task.prompt) + "\n\n" if not solo else "") + (f"{helped}\n\n" if (helped := for_agents(task.plan_json)) else "")
                        + f"What you know (memory, including procedures that worked before):\n{memory_context}"
                        + skills_prompt(db, agent) + _owner_expectations(task))
             kept = working_state.load(task.id, step_key) if step_key else None
@@ -664,7 +663,8 @@ class Orchestrator:
                         # constitution keeps for them (sending, deleting, installing, commands), or when nobody could judge it.
                         from agentoodle.agents.fundamentals import load_profile, profile_text
                         from agentoodle.hitl import supervisor
-                        ok, why_sup = await supervisor.judged(task.prompt or "", str(tool_name), arguments, profile_text(load_profile(db)))
+                        ok, why_sup = await supervisor.judged(task.prompt or "", str(tool_name), arguments, profile_text(load_profile(db)),
+                                                                    made=list(proof.saved_texts(_saved_in_job(db, task))))
                         activity_manager.record(db, "tool.supervised", f"Supervisor {'allowed' if ok else 'did not allow'} {tool_name}: {why_sup}",
                                                 task_id=task.id, agent_id=agent.id, details={"tool": str(tool_name), "allowed": ok, "reason": why_sup})
                         db.commit()
@@ -860,7 +860,7 @@ class Orchestrator:
             verdict = await reviewer.review(self.ollama, task.prompt or user_input, answer, used_tools, model=role_model("critic", default=model),
                                             part=_own_part(user_input) if _hands_on(task, agent) else "", handed=given,
                                             others=None if _hands_on(task, agent) else _done_by_others(db, task, agent),
-                                            job="" if _hands_on(task, agent) else reviewer.job_record(db, task, agent), granted=_taken_for_granted(user_input))
+                                            job="" if _hands_on(task, agent) else reviewer.job_record(db, task, agent))
             last_verdict = verdict
             versions.append((answer, verdict))
             add_execution_event(db, 'critic.' + verdict['verdict'],
@@ -1021,13 +1021,6 @@ def _whole_request(prompt: str | None, alone: bool = False, most: int = 12000) -
         return f"The person's request:\n{said}"
     return ("BACKGROUND, the person's whole request in their own words. It is not your task: other agents do the other parts. Use it to understand what your part "
             f"is for, and keep every wish in it that concerns your part (what to use, form, language, limits, what not to do):\n{said}")
-
-
-_GRANTED = "What the person takes for granted in your result without having written it (their own words come first):\n"
-
-
-def _taken_for_granted(user_input: str) -> list[str]:
-    return [x[2:] for x in (user_input or "").partition(_GRANTED)[2].partition("\n\n")[0].splitlines() if x.startswith("- ")]
 
 
 def _own_part(user_input: str) -> str:

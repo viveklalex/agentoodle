@@ -31,7 +31,6 @@ class PlannedAgent(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     role: str = Field(default="worker", max_length=80)
     description: str = ""
-    expected: list[str] = Field(default_factory=list)   # what the person takes for granted in its result (planning/wiring.py)
     system_prompt: str = Field(min_length=10, max_length=12000)
     lifecycle_type: str = "task"
     parent_key: str | None = None
@@ -553,13 +552,10 @@ class PromptPlanner:
             return {}
         try:
             model = configured_decision_model()
-            said, places, granted = await asyncio.gather(wiring.judge(self.ollama, model, prompt, workers, {k: v for k, v in NEEDS.items() if needs.get(k)}),
-                                                wiring.separate(self.ollama, model, prompt, workers),
-                                                         wiring.expected(self.ollama, model, prompt, workers))
+            said, places = await asyncio.gather(wiring.judge(self.ollama, model, prompt, workers, {k: v for k, v in NEEDS.items() if needs.get(k)}),
+                                                wiring.separate(self.ollama, model, prompt, workers))
         except Exception:  # noqa: BLE001 - an aid: without it the plan stays as the planner wrote it
             return {}
-        for a in workers:
-            a.expected = a.expected or granted.get(a.key, [])
         if gone := wiring.second_leader(plan.agents, said):
             wiring.take_out(plan.agents, gone)
             workers.remove(gone)
@@ -574,7 +570,7 @@ class PromptPlanner:
         return next(iter(doers((needs or {}).get("_said") or {}, ability, workers(agents))), otherwise)
 
     async def plan(self, prompt: str, timezone_name: str | None = None, run_now: bool | None = None,
-                   resource_context: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                   resource_context: list[dict[str, Any]] | None = None, brief: str = "") -> dict[str, Any]:
         _PLAN_RESOURCES.set(list(resource_context or []))
         timezone_name = timezone_name or zone()
         from agentoodle.integrations.mcp_bridge import mcp_bridge
@@ -679,7 +675,7 @@ Rules:
         # The objective comes first and again last: models attend most to both ends, and the long tool list in the
         # middle is what any context fitting shortens.
         user = (f"USER_OBJECTIVE:\n{prompt}\n\nDEFAULT_TIMEZONE={timezone_name}\nCURRENT_LOCAL_TIME={clock_line(timezone_name)}\n"
-                f"AVAILABLE_TOOLS={tool_text}\nRESOURCE_CONTEXT={resource_text}\n\nUSER_OBJECTIVE (plan exactly this):\n{prompt}")
+                f"AVAILABLE_TOOLS={tool_text}\nRESOURCE_CONTEXT={resource_text}\n\n" + (f"BRIEFING (thought out beforehand; help, no new wishes):\n{brief}\n\n" if brief else "") + f"USER_OBJECTIVE (plan exactly this):\n{prompt}")
         plan = None
         response: dict[str, Any] = {}
         raw, last_exc = "", None

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Any
 
 from sqlalchemy import select
@@ -18,6 +19,8 @@ from agentoodle.services.execution_events import add_execution_event
 from agentoodle.timeutil import now
 from agentoodle.workflow.engine import plan_summary, topological_levels
 from agentoodle.whereabouts import zone
+
+logger = logging.getLogger(__name__)
 
 
 class PlanSubmissionService:
@@ -43,11 +46,27 @@ class PlanSubmissionService:
                 from agentoodle.planning.prompt_planner import definition_to_plan
 
                 return definition_to_plan(definition, timezone_name or zone(), run_now)
-            return await prompt_planner.plan(prompt, timezone_name=timezone_name, run_now=run_now, resource_context=resource_context)
+            brief = await _brief()
+            made = await prompt_planner.plan(prompt, timezone_name=timezone_name, run_now=run_now, resource_context=resource_context, **({"brief": brief["text"]} if brief.get("text") else {}))
+            return {**made, "brief": brief} if brief.get("text") else made
+
+        async def _brief() -> dict[str, Any]:
+            """The orchestrator's own thinking about the request. The web is asked only for a request that passed the review and while the web tool is on."""
+            from agentoodle.llm.facts import clock_line
+            from agentoodle.llm.roles import role_model
+            from agentoodle.planning import brief
+
+            async def may_look() -> bool:
+                return bool((await _asyncio.shield(review))["allowed"]) and any(t["name"] == "web" for t in prompt_planner._tool_catalog())
+            try:
+                return await brief.think(prompt_planner.ollama, prompt, now=clock_line(timezone_name or zone()), model=role_model("plan"), may_look=may_look)
+            except Exception:  # noqa: BLE001 - a help: without it the job is planned from the person's words
+                logger.warning("no briefing for this request", exc_info=True)
+                return {}
 
         # The ethics review and the planner do not depend on each other, so they run at the same time (one model
         # wait instead of two). Nothing is created until both finish, and a refusal always wins: the plan is dropped.
-        review = review_goal(prompt) if _os.environ.get("ETHICS_REVIEW", "on").lower() != "off" else _no_review()
+        review = _asyncio.ensure_future(review_goal(prompt) if _os.environ.get("ETHICS_REVIEW", "on").lower() != "off" else _no_review())
         verdict, plan = await _asyncio.gather(review, _plan(), return_exceptions=True)
         if isinstance(verdict, BaseException):
             raise verdict
@@ -80,6 +99,10 @@ class PlanSubmissionService:
             activity_manager.record_prompt(db, prompt, task.id)
         add_execution_event(db, "plan.created", "Workflow definition imported" if definition is not None else "The model made a workflow plan", task_id=task.id,
                             details={"summary": plan.get("summary"), **summary, "planner_model": plan.get("planner_model")})
+
+        if plan.get("brief"):
+            add_execution_event(db, "plan.briefing", "The orchestrator thought the request through" + (" and looked something up" if plan["brief"].get("looked_up") else ""),
+                                task_id=task.id, details=plan["brief"])
 
         spec = plan.get("schedule") or {}
         if spec.get("kind") == "reminder" and not schedule_override:

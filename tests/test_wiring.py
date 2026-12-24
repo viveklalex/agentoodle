@@ -178,23 +178,6 @@ def test_every_agent_gets_the_persons_words_as_background_of_its_part():
     assert "Start wish." in huge and "End wish." in huge and len(huge) < 13000
 
 
-def test_what_is_taken_for_granted_reaches_the_agent_and_the_review():
-    from types import SimpleNamespace as N
-
-    from agentoodle.orchestration.engine import _GRANTED, _own_part, _taken_for_granted
-
-    class Client:
-        async def chat(self, messages, **_):
-            if "complaints" in str(_.get("response_format")):
-                return {"content": json.dumps({"complaints": [{"so_it_must": "Nothing gets lost", "who": ["reader", "stranger"]}, {"so_it_must": "Said it", "who": ["writer"]}, {"so_it_must": " "}]})}
-            return {"content": json.dumps({"t0": "granted", "t1": "said"})}
-    agents = [N(key="reader", name="Reader", description="Reads"), N(key="writer", name="Writer", description="Writes")]
-    assert asyncio.run(wiring.expected(Client(), "m", "Do it", agents)) == {"reader": ["Nothing gets lost"], "writer": []}
-    told = "BACKGROUND\n\n" + _GRANTED + "- Nothing gets lost\n- Each differs\n\n\nYour specific responsibility: Read"
-    assert _taken_for_granted(told) == ["Nothing gets lost", "Each differs"] and _own_part(told) == "Read"
-    assert _taken_for_granted("Your specific responsibility: Read") == []
-
-
 def test_a_run_for_one_item_is_judged_by_that_item():
     from agentoodle.orchestration.engine import _own_part
 

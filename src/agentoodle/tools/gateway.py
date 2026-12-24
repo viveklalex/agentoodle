@@ -436,7 +436,7 @@ class ToolGateway:
                     "parameters": {"type": "object", "properties": {
                         "title": {"type": "string"},
                         "markdown": {"type": "string", "description": "the document body in Markdown"},
-                        "path": {"type": "string", "description": "optional file or folder; default outputs/<title>.md"},
+                        "path": {"type": "string", "description": "optional file or folder; default outputs/<title>.md. A name without a full path is kept in outputs/, the person's folder"},
                         "format": {"type": "string", "enum": ["md", "pdf", "docx"], "description": "pdf or docx for something to send or print; default md"},
                         "max_pages": {"type": "integer", "description": "pdf only: set it smaller so that it fits on this many pages, e.g. 1 for a resume"},
                         "overwrite": {"type": "boolean"}}, "required": ["title", "markdown"]},
@@ -1667,6 +1667,9 @@ def what_is_written(name: str, args: dict[str, Any]) -> tuple[str, str]:
         raw = f"outputs/{stem}.md"
     elif not re.search(r"\.[A-Za-z0-9]{1,5}$", raw):
         raw = raw.rstrip("/\\") + f"/{stem}.md"
+    # A finished document is for the person: with a bare name it stayed in the inner workspace, and they never saw it (2026-12-24).
+    if not _HOST_PATH.match(raw) and not raw.startswith(("/", "\\", "~", "..")) and not re.match(r"(\./)?outputs[/\\]", raw):
+        raw = "outputs/" + raw.removeprefix("./")
     kind = str(args.get("format") or "").strip().lower().lstrip(".")
     if kind in KINDS and not raw.lower().endswith("." + kind):
         raw = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", raw) + "." + kind

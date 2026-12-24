@@ -113,7 +113,7 @@ class Brain:
         self.llm_calls.append(time.time())
         try:
             msg = await self.llm.chat([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                                      model=model or self.s.model, response_format=schema or "json", max_tokens=max_tokens, temperature=0.1)
+                                      model=model or self.s.model, response_format=schema or "json", max_tokens=max_tokens, temperature=0.1, think=True)
             return json.loads(msg.get("content") or "{}")
         except Exception as exc:  # noqa: BLE001
             logger.warning("overseer LLM call failed: %s", exc)

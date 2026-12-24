@@ -1079,6 +1079,16 @@ Tried on six real documents, and why nothing is rewritten: a better skill text a
 
 **A chosen model the provider refuses.** `registry.refused` / `_serving`: on 404 or 410 another registered model of the same provider with the most of the same abilities stands in for ten minutes, then the chosen one is asked again. So the owner's choice (`nemotron-3-ultra-550b-a55b`) is the main model, and the 120b model works until NVIDIA opens it for the account. `describe()` and the telemetry name the model that really answers.
 
+**What the run after that showed (18:20, job 386f0eb2).** Six resumes written by the agents alone, with thinking and the original text: 5 min 40 s for all six, one page each, exact links, no new numbers, whole sentences, nothing dropped. Two general faults:
+- A document with a bare file name stayed in the inner workspace, and the person never saw it. `gateway.what_is_written`: a `document_write` path without a full path always goes to `outputs/`, the person's folder.
+- The reviewer sent the report back twice for a "contact email" nobody had asked for. It came from `wiring.expected`, a planning question that invented what the person "takes for granted". Deleted everywhere (planner field `expected`, `_GRANTED`, the reviewer's `granted`). The reviewer judges by the person's own words; a loop's own `until` is part of its task.
+Open: the Overseer refused an agent that wanted to read a draft of its own job in the workspace (18:23); the job went on without it.
+
+**Everybody thinks (owner's wish, 2026-12-24, evening).**
+- *The orchestrator thinks the request through first* (`planning/brief.py`): it reads the prompt, thinks, decides by itself whether to search the web or read a page (at most 5 turns, never with private data, only after the ethics review allowed the request and while the web tool is on) and writes a briefing. Planner and agents get it as help beside the person's own words (`plan["brief"]`, event `plan.briefing`); the reviewer does not judge by it. A clear request gets none.
+- *Every call goes through one rule* (`OllamaClient.chat`): a free answer or a step with tools thinks by itself on a model that can; a fixed form with `think=True` is considered first in free words, then answered in the form (both in one reply spoiled the form). So sub-agents, chat, desktop and browser loops are all covered. Quick sorting (`judge.which`) stays without.
+- *The Overseer thinks* before it blocks, plans, criticises, foresees or refuses (`supervisor.judged`, `brain.llm_json`, `reasoning._ask`, `ethics`), and the supervisor is told which files the job itself has saved. `decide()` (what counts as risky) is unchanged. All 12 steps it had blocked in a week were harmless looks at the job's own files.
+
 ### 14.20 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is

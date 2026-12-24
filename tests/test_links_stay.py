@@ -104,3 +104,12 @@ def test_a_wide_table_stays_on_the_page_and_file_names_keep_their_underscores(tm
     save("# Letter\n\nShort _text_ only")
     page = pymupdf.open(out)[0]
     assert page.rect.width < page.rect.height and "Short text only" in page.get_text()
+
+
+def test_a_document_with_a_bare_name_goes_to_the_persons_folder():
+    from agentoodle.tools.gateway import what_is_written
+    place = lambda p, **k: what_is_written("document_write", {"title": "A plan", "markdown": "# A plan\n\ntext", "path": p, **k})[0]  # noqa: E731
+    assert place("plan.pdf") == place("./plan.pdf") == place("outputs/plan.pdf") == "outputs/plan.pdf"
+    assert place("trips/plan.md", format="pdf") == "outputs/trips/plan.pdf" and place("") == "outputs/A_plan.md"
+    assert place("C:/Users/x/plan.pdf") == "C:/Users/x/plan.pdf" and place("../plan.pdf") == "../plan.pdf"
+    assert what_is_written("workspace_write", {"path": "notes.md", "content": "x"})[0] == "notes.md"

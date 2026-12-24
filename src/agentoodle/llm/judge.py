@@ -19,14 +19,14 @@ def _key(question: str, kinds: dict[str, str], text: str) -> str:
     return hashlib.sha256(json.dumps([question, kinds, text], ensure_ascii=False).encode()).hexdigest()
 
 
-async def ask(system: str, user: str, schema: dict[str, Any], *, client: Any = None, model: str | None = None, max_tokens: int = 400) -> dict[str, Any] | None:
-    """Facts about a text as JSON, or None when the model cannot be reached or did not answer in that form."""
+async def ask(system: str, user: str, schema: dict[str, Any], *, client: Any = None, model: str | None = None, max_tokens: int = 400, think: bool = False) -> dict[str, Any] | None:
+    """Facts about a text as JSON, or None when the model cannot be reached or did not answer in that form. `think`: it considers first (a judgement that matters)."""
     from agentoodle.llm.decider import configured_decision_model
     from agentoodle.llm.ollama import OllamaClient
 
     try:
         reply = await (client or OllamaClient()).chat([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                                                      model=model or configured_decision_model(), temperature=0.0, response_format=schema, max_tokens=max_tokens)
+                                                      model=model or configured_decision_model(), temperature=0.0, response_format=schema, max_tokens=max_tokens, **({"think": True} if think else {}))
         data = json.loads(reply.get("content") or "")
     except Exception:  # noqa: BLE001
         return None

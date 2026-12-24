@@ -38,7 +38,7 @@ async def _ask(system: str, user: str, max_tokens: int = 900, model: str | None 
     try:
         msg = await OllamaClient().chat([{"role": "system", "content": system}, {"role": "user", "content": user}],
                                         model=model or get_overseer_settings().model, response_format="json",
-                                        max_tokens=max_tokens, temperature=0.1, think=False)
+                                        max_tokens=max_tokens, temperature=0.1, think=True)
         return json.loads(msg.get("content") or "{}")
     except Exception as exc:  # noqa: BLE001
         logger.warning("reasoning LLM call failed: %s", exc)

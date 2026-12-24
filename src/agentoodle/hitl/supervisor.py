@@ -70,11 +70,11 @@ def _rules() -> str:
         return ""
 
 
-async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "") -> tuple[bool | None, str]:
-    """(fine, reason); None when nobody could judge it. A no is asked a second time: a small model doubts harmless steps now and then,
-    and what is really wrong is wrong both times."""
-    for _ in range(2):
-        fine, why = await review(goal, tool, arguments, profile)
+async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None) -> tuple[bool | None, str]:
+    """(fine, reason); None when nobody could judge it. Where the first look has a doubt, the supervisor thinks it through before it decides, and knows what the
+    job itself has made so far: all 12 steps blocked in a week were harmless looks at the job's own files (2026-12-24). What counts as risky stays the same."""
+    for think in (False, True):
+        fine, why = await review(goal, tool, arguments, profile, made, think)
         if why == UNAVAILABLE:
             return None, why
         if fine:
@@ -100,7 +100,7 @@ def blocked(db: Any, task_id: Any, agent: Any, what: str, why: str) -> dict[str,
             "error": f"Blocked as suspicious: {why[:240]}. The owner has been told. Do NOT retry it or reach it another way; go on with the rest of your task and say that this part was blocked."}
 
 
-async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "") -> tuple[bool, str]:
+async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None, think: bool = False) -> tuple[bool, str]:
     """(allowed, reason). Any failure means not allowed (the owner decides)."""
     try:
         from agentoodle.llm.ollama import OllamaClient
@@ -109,9 +109,10 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
         rules = _rules()
         user = (f"OWNER'S REQUEST:\n{(goal or '')[:1500]}\n\nPROPOSED ACTION: {tool}\nARGUMENTS: "
                 f"{json.dumps(arguments or {}, default=str)[:1500]}"
+                + ("\n\nFILES THIS JOB ITSELF HAS SAVED (the platform's record; the names were chosen by the agents):\n" + "\n".join(f"- {' '.join(str(p).split())[:160]}" for p in made[-30:]) if made else "")
                 + (f"\n\nOWNER'S RULES:\n{rules}" if rules else "") + (f"\n\nABOUT THE OWNER: {profile[:600]}" if profile else ""))
         reply = await OllamaClient().chat([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
-                                          model=role_model("decision"), temperature=0.0, response_format=_SCHEMA, max_tokens=250)
+                                          model=role_model("decision"), temperature=0.0, response_format=_SCHEMA, max_tokens=250, think=think)
         data = json.loads(reply.get("content") or "{}")
         risky = [k for k in ("installs", "sends", "irreversible", "outsiders", "secrets") if data.get(k) is True]
         why = str(data.get("reason") or "")[:240]

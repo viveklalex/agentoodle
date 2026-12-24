@@ -57,9 +57,3 @@ def test_it_knows_what_the_platform_knows_about_the_job():
     m = Model()
     read(m, job="- This is one run of a job that is set up and switched on: 0 9 * * *")
     assert "0 9 * * *" in m.asked[0] and "JOB RECORD" in m.asked[0]
-
-
-def test_it_is_told_what_the_plan_expects_of_the_step():
-    m = Model()
-    read(m, part="Write the offer", granted=["It names a date of delivery"])
-    assert m.asked[0].startswith("ASKED:\nWrite the offer\n- It names a date of delivery\n\nRESULT:")

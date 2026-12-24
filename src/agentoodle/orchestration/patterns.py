@@ -44,7 +44,9 @@ async def judge(node: dict[str, Any], output: str, spec: dict[str, Any], client:
     from agentoodle.orchestration import reviewer
 
     task = str(node.get("task") or node.get("description") or node.get("system_prompt") or node.get("name"))
-    verdict = await reviewer.review(client or OllamaClient(), task, output, spec.get("used_tools") or [], model=role_model("critic"), granted=[str(spec["until"])] if spec.get("until") else None)
+    if spec.get("until"):
+        task += f"\n- {spec['until']}"
+    verdict = await reviewer.review(client or OllamaClient(), task, output, spec.get("used_tools") or [], model=role_model("critic"))
     return verdict["verdict"] != "revise", "\n".join([*verdict["problems"], verdict["fix"]]).strip()[:2000] if verdict["verdict"] == "revise" else ""
 
 

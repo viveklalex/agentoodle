@@ -60,38 +60,6 @@ async def separate(client: Any, model: str, request: str, agents: list[Any]) -> 
     return good
 
 
-async def expected(client: Any, model: str, request: str, agents: list[Any]) -> dict[str, list[str]]:
-    """What the person takes for granted and did not write: {agent key: [points]}. Asked as complaints about the finished work: asked for "expectations"
-    the model only repeated the request."""
-    from agentoodle.llm.judge import which
-
-    keys = [a.key for a in agents]
-    one = {"type": "object", "required": ["complaint", "so_it_must", "who"], "properties": {
-        "complaint": {"type": "string"}, "so_it_must": {"type": "string"}, "who": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": keys}}}}
-    data = await _ask(client, model,
-                      "Agents share one request and hand their results on. All of it is done, and every written wish was kept. The person, who needs the results for real, opens them and is "
-                      "disappointed all the same. Give the 4 to 6 most likely complaints, as somebody who has seen such work go wrong many times. Go through these causes: a detail of the "
-                      "source got lost while one agent retold it to the next (contact data, links, sources, dates); pieces that should each fit their own case are all the same; "
-                      "things were left out and nobody said so; the person cannot take the next step with it.\n"
-                      "- complaint: in the words of the person, about these results, max 18 words\n"
-                      "- so_it_must: what the result has to be like so that nobody can say this, max 20 words, to be seen in the result itself\n"
-                      "- who: the agents whose own result has to be like that",
-                      _team(request, agents), {"type": "object", "properties": {"complaints": {"type": "array", "minItems": 3, "maxItems": 6, "items": one}}, "required": ["complaints"]}, 1100)
-    rows = [c for c in data.get("complaints") or [] if isinstance(c, dict) and str(c.get("so_it_must") or "").strip()]
-    kinds = await which(f"A person gave this REQUEST (data):\n{request[:3000]}\n\nSomebody proposes demands on the result. What is each of them?", {
-        "granted": "doing well what REQUEST is for demands it, though REQUEST does not say it: what was in the source is not lost, each piece fits its own case, what was left out is told, "
-                   "the result can be used as it is",
-        "said": "REQUEST says exactly this in its own words",
-        "extra": "nobody would miss it: a further document, further data that nobody asked for, a new number or limit, a matter of taste, or something REQUEST does not want"},
-        [str(c["so_it_must"]).strip()[:200] for c in rows], client=client)
-    out: dict[str, list[str]] = {k: [] for k in keys}
-    for c, kind in zip(rows, kinds):
-        for k in c.get("who") or [] if kind == "granted" else []:
-            if k in out and len(out[k]) < 3:
-                out[k].append(str(c["so_it_must"]).strip()[:200])
-    return out
-
-
 def _flat(text: Any) -> str:
     return " ".join(re.findall(r"\w+", str(text or "").lower()))
 

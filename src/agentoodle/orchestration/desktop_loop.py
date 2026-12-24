@@ -893,7 +893,7 @@ class DesktopLoop:
             else:
                 messages.append({"role": "user", "content": f"Task: {goal}\nStep {step}/{limit}.{note}\n\n{obs}"})
                 messages = messages[:1] + messages[1:][-8:]                   # system + recent turns: keeps the prompt small
-                reply = await self.chat(messages, json_mode=True, schema=schema)
+                reply = await self.chat(messages, json_mode=True, schema=schema, think=True)
                 text = reply.get("content") or ""
                 queue = _parse_many(text, self.ACTION_SET)
                 messages.append({"role": "assistant", "content": text[:1500]})
