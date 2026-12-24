@@ -1057,6 +1057,9 @@ First real run (six documents, one per found item): 22 calls in that step instea
 
 **Documents.** `tools/documents.py`: a table that is wider than the page was cut off at the edge without a word; the page is now turned on its side, then the letters get smaller. Underscores in the place of a file are no emphasis: `Offer_-_Miller_.pdf` had lost some.
 
+**A document for one reader: the model points, code moves (`orchestration/fitting.py`, 2026-12-24, evening).** `document_write` has the field `for_reader` (who reads it, what they ask for). `draft.before_saving` then asks one question on the numbered draft: which lines prove what this reader asks for, which names matter, which list lines say nothing to them. Code puts these first in their lists (points, enumerations, sentences of running text after the first one) and drops at most a sixth of the points; headings, contacts, links and stations stay. The answer of the tool names what the reader asks for and nothing shows. The reviewer counts a document as fitted only when it was made this way.
+Tried on six real documents, and why nothing is rewritten: a better skill text alone changed nothing (88 to 91 percent like the material); the plan as fields of the tool call: 83; the whole text in a fixed form: 62, but a section was missing and two links were mixed up; single points told anew: the reader's words were put in as facts, an engineer became an analyst, the best point was cut short; order and choice only: 72 to 90 percent alike, all sections, all links, no foreign claim, 5 to 17 seconds. The skill `document-from-material` is part of `document-creation` now.
+
 ### 14.20 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is

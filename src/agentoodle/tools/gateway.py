@@ -434,7 +434,10 @@ class ToolGateway:
                                     "the outputs folder on the person's computer unless 'path' names another place (a full "
                                     "computer path or folder). The person sees it as a file card they can open."),
                     "parameters": {"type": "object", "properties": {
-                        "title": {"type": "string"}, "markdown": {"type": "string", "description": "the document body in Markdown"},
+                        "title": {"type": "string"},
+                        "for_reader": {"type": "string", "description": ("only when the document is made out of given material for one certain reader or purpose: who that is and what "
+                                       "they ask for, copied from what you were given about them. The document is then fitted to them before it is saved: give all of the material that fits, in its own whole sentences and not in a summary of them")},
+                        "markdown": {"type": "string", "description": "the document body in Markdown"},
                         "path": {"type": "string", "description": "optional file or folder; default outputs/<title>.md"},
                         "format": {"type": "string", "enum": ["md", "pdf", "docx"], "description": "pdf or docx for something to send or print; default md"},
                         "max_pages": {"type": "integer", "description": "pdf only: set it smaller so that it fits on this many pages, e.g. 1 for a resume"},

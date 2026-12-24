@@ -313,6 +313,16 @@ async def before_saving(tool: str, arguments: dict[str, Any], given: dict[str, s
         body, links = with_lost_links(body, _with_links(made_from, long))
         mended += [f"put the link {u} back in its place" for u in links]
         path, text = what_is_written(tool, {**arguments, field: body})
+    if made_from and str(arguments.get("for_reader") or "").strip() and tool == "document_write":
+        from agentoodle.orchestration import fitting
+
+        sources = _with_links(made_from, long)
+        new, shown, not_shown = await fitting.fitted(body, "\n\n".join(sources.values()), f"{arguments['for_reader']}\n\n{part}", client)
+        if new:
+            body, links = with_lost_links(new, sources)
+            arguments = {**arguments, "fitted": shown}
+            mended += [f"put the link {u} back in its place" for u in links] + ["fitted to its reader, who asks for: " + "; ".join(shown)] + (["the material shows nothing of: " + "; ".join(not_shown) + " (say so in your answer)"] if not_shown else [])
+            path, text = what_is_written(tool, {**arguments, field: body})
     if repair_only:
         return [], "", {**arguments, field: body} if mended else arguments, mended
     faults = [*(await copied(text, long, part, client) if part and len(text) >= SHORTEST else []), *(await twin(path, text, [*(others or []), *used_tools], client, part) if len(text) >= SHORTEST else []),

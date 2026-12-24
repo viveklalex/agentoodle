@@ -59,10 +59,12 @@ def test_the_full_checks_stay_until_they_are_switched_off():
 
 def test_what_it_says_it_copied_is_looked_up():
     material = "Built a warehouse for sales data with nightly loads and led a team of three people"
-    same = reviewer.found({"demands": [{"asked": "fitted to the buyer", "fitted": True, "shown_by": "Built a warehouse for sales data", "met": "yes"}]}, "", material, material)
-    assert len(same) == 1 and same[0].startswith("Not done: fitted to the buyer")
-    new = "Led a team of three people that loads sales data every night"
-    assert reviewer.found({"demands": [{"asked": "fitted", "fitted": True, "shown_by": new, "met": "yes"}]}, "", new, material) == []
+    asked = lambda: {"demands": [{"asked": "fitted to the buyer", "fitted": True, "shown_by": "", "met": "yes"}]}  # noqa: E731
+    same = reviewer.found(asked(), "", material, material)
+    assert len(same) == 1 and same[0].startswith("Not done: fitted to the buyer") and "for_reader" in same[0]
+    assert reviewer.found(asked(), "", material, material, ["somebody who leads"]) == []
+    call = {"name": "document_write", "arguments": {"title": "Offer", "fitted": ["somebody who leads"]}, "result": {"ok": True}}
+    assert reviewer.fitted_for([call]) == ["somebody who leads"] and reviewer.fitted_for([call, {**call, "arguments": {}}]) == []
     said = {"stray": ["Made for: Miller", "Here is your offer"], "lost": ["https://a.example/x", "https://never.example"], "unfounded": ["led forty people"]}
     out = reviewer.found(said, "see https://a.example/x", "Offer. *Made for: Miller*", material)
     assert out == ["Lost from the material: https://a.example/x", "Does not belong into the finished file: Made for: Miller"]        # the message to the person may speak about the file
