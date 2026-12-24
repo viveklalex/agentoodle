@@ -80,6 +80,18 @@ def test_one_choice_moves_every_call_and_never_goes_back_to_a_local_server(reg):
     assert used["llamacpp"] == [] and used["ollama"] == [] and "vision" not in used["nvidia"]
 
 
+def test_a_model_the_provider_refuses_has_a_stand_in_and_is_asked_again(reg, monkeypatch):
+    monkeypatch.setattr(registry, "_refused", {})
+    chosen = registry.target_for("nvidia/nemotron-x")
+    assert registry.refused(chosen) is False and registry.target_for("nvidia/nemotron-x").model == "nvidia/nemotron-x"      # nobody can stand in
+    reg["models"] += [{"provider": "nvidia", "name": "nvidia/small", "kinds": ["chat"]}, {"provider": "nvidia", "name": "nvidia/good", "kinds": ["chat", "tools", "reasoning"]}]
+    assert registry.refused(chosen) is True
+    assert registry.target_for("nvidia/nemotron-x").model == registry.role_target("plan").model == registry.target_for("old:8b").model == "nvidia/good"
+    assert registry.role_target("embedding").model == "nvidia/embed-x"
+    monkeypatch.setattr(registry.time, "time", lambda now=registry.time.time(): now + registry.ASK_AGAIN + 5)
+    assert registry.target_for("nvidia/nemotron-x").model == "nvidia/nemotron-x"
+
+
 def test_a_role_keeps_its_own_choice(reg):
     reg["models"].append({"provider": "ollama", "name": "small:1b", "kinds": ["chat"]})
     reg["roles"]["decision"] = {"provider": "ollama", "model": "small:1b"}

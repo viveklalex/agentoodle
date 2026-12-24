@@ -135,11 +135,9 @@ def _with_links(made_from: str, sources: dict[str, str]) -> dict[str, str]:
     return {made_from: sources[made_from], **{k: v for k, v in sources.items() if "LINKS in the file this step read" in v}}
 
 
-async def before_saving(tool: str, arguments: dict[str, Any], given: dict[str, str], used_tools: list[dict[str, Any]], client: Any = None,
-                        part: str = "") -> tuple[dict[str, Any], list[str]]:
-    """(the call to make, what was put right in it here) for a call that saves a finished document: links of the material that got lost are put back, and a document
-    for one reader is fitted to them. Nothing is sent back; one reader looks at the result (orchestration/reviewer.py)."""
-    from agentoodle.orchestration import fitting
+async def before_saving(tool: str, arguments: dict[str, Any], given: dict[str, str], used_tools: list[dict[str, Any]]) -> tuple[dict[str, Any], list[str]]:
+    """(the call to make, what was put right in it here) for a call that saves a finished document: links of the material that got lost or were typed wrong.
+    What stands in the document, and in which order, is the agent's alone; nothing is sent back."""
     from agentoodle.tools.documents import KINDS
     from agentoodle.tools.gateway import what_is_written
 
@@ -156,12 +154,5 @@ async def before_saving(tool: str, arguments: dict[str, Any], given: dict[str, s
     if not made_from:
         return arguments, []
     field, sources = "markdown" if tool == "document_write" and arguments.get("markdown") else "content", _with_links(made_from, long)
-    body, told, more = str(arguments.get(field) or ""), [], {}
-    if tool == "document_write" and str(arguments.get("for_reader") or "").strip():
-        new, shown, not_shown = await fitting.fitted(body, f"{arguments['for_reader']}\n\n{part}", client)
-        if new:
-            body, more = new, {"fitted": shown}
-            told = ["fitted to its reader, who asks for: " + "; ".join(shown)] + (["the material shows nothing of: " + "; ".join(not_shown) + " (say so in your answer)"] if not_shown else [])
-    body, links = with_lost_links(body, sources)
-    told = [f"put the link {u} back in its place" for u in links] + told
-    return ({**arguments, field: body, **more} if told else arguments), told
+    body, links = with_lost_links(str(arguments.get(field) or ""), sources)
+    return ({**arguments, field: body} if links else arguments), [f"put the link {u} back in its place" for u in links]

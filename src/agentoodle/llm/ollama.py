@@ -175,6 +175,8 @@ class OllamaClient:
                     "Start Ollama and pull the configured model."
                 ) from exc
             except httpx.HTTPStatusError as exc:
+                if remote and exc.response.status_code in (404, 410) and registry.refused(target):
+                    return await self._chat_once(messages, model, tools, temperature, response_format, max_tokens, think, on_text, attempts)
                 if "repeat" in exc.response.text and attempt < attempts:
                     # The model fell into a repetition loop: sample differently and penalise repeats.
                     options["temperature"] = max(float(options.get("temperature") or 0), 0.6 + 0.2 * attempt)

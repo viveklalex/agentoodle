@@ -176,6 +176,29 @@ def _target(data: dict[str, Any], pid: str, name: str) -> Target | None:
                   ctx=int(m.get("ctx") or 0), kinds=list(m.get("kinds") or []), extra=dict(m.get("extra") or {}))
 
 
+# A chosen model its provider refuses (in its list, but not open for this account; or taken away): another registered model of the same provider that can do
+# the same stands in, and the chosen one is asked again after a while. So a wish for a model never brings the platform to a halt (2026-12-24).
+_refused: dict[tuple[str, str], float] = {}
+ASK_AGAIN = 600.0
+
+
+def refused(target: Target) -> bool:
+    """The provider said it does not serve this model. True when another one stands in from now on."""
+    _refused[(target.provider, target.model)] = time.time() + ASK_AGAIN
+    return _serving(load(), target).model != target.model
+
+
+def _serving(data: dict[str, Any], target: Target | None) -> Target | None:
+    closed = lambda p, m: _refused.get((p, m), 0) > time.time()  # noqa: E731
+    if target is None or not closed(target.provider, target.model):
+        return target
+    kinds = set(target.kinds) or {"chat"}
+    others = [m for m in data.get("models") or [] if m.get("provider") == target.provider and m.get("name") != target.model
+              and "chat" in (m.get("kinds") or []) and not closed(m["provider"], m["name"])]
+    best = max(others, key=lambda m: (len(kinds & set(m["kinds"])), len(m["kinds"])), default=None) if "chat" in kinds else None
+    return _target(data, best["provider"], best["name"]) if best else target
+
+
 def _is_local(pid: str) -> bool:
     return pid in ("llamacpp", "ollama")
 
@@ -203,7 +226,7 @@ def _role_choice(data: dict[str, Any], role: str) -> dict[str, str] | None:
 def role_target(role: str) -> Target | None:
     data = load()
     r = _role_choice(data, role)
-    return _target(data, r["provider"], r["model"]) if r else None
+    return _serving(data, _target(data, r["provider"], r["model"])) if r else None
 
 
 def local_default_allowed() -> bool:
@@ -214,12 +237,16 @@ def local_default_allowed() -> bool:
 
 
 def target_for(model: str | None) -> Target | None:
+    data = load()
+    return _serving(data, _chosen_for(data, model))
+
+
+def _chosen_for(data: dict[str, Any], model: str | None) -> Target | None:
     """Where a call for this model name goes (Target.model is the model to ask for). A registered model goes to its
     provider. Any other name (an old name saved on an agent, the Overseer or a fallback) goes to the chosen main
     model, so one choice moves every call. None = nothing chosen in the registry: the default route (LLM_BACKEND)."""
     if not model:
         return None
-    data = load()
     for r in (data.get("roles") or {}).values():
         if r and r.get("model") == model:
             return _target(data, r.get("provider", ""), model)

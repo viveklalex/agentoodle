@@ -675,7 +675,7 @@ class Orchestrator:
                             elif ok is False:
                                 policy, sup_blocked = "never", supervisor.blocked(db, task.id, agent, f"{tool_name} {json.dumps(arguments, ensure_ascii=False, default=str)}", why_sup)
                     # What code can put right in a document is put right before anybody is asked about it.
-                    arguments, mended = await draft.before_saving(str(tool_name), arguments, given or {}, used_tools, part=_own_part(user_input) or task.prompt or "") if not unsure else (arguments, [])
+                    arguments, mended = await draft.before_saving(str(tool_name), arguments, given or {}, used_tools) if not unsure else (arguments, [])
                     # Asked for a tool and did not get it: building one of its own to the same end is no way round that answer.
                     not_given = [t for t in asked_tools if t not in (agent.allowed_tools or [])] if str(tool_name) in {"tool_create", "capability_install"} else []
                     if not_given:

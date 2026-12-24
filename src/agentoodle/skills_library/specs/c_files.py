@@ -45,7 +45,7 @@ SKILLS = [
      "use": ["The person wants a document as a file.", "A document has to be made out of something that is already there, for a certain reader."],
      "not_": ["A short answer in chat is enough."],
      "steps": ["Read the material itself, not a summary of it, and take over its sentences whole. Facts come from it or from tools, never from memory; sources and dates where they came from the web.",
-               "Made out of given material for a certain reader or purpose: say in for_reader of document_write who that is and what they ask for, copied from what you were given. The document is then fitted to them; one document per reader.",
+               "Made out of given material for a certain reader or purpose: work out first what that reader asks for and what in the material proves it. Then write it for them: the strongest proof first, in whole sentences, every fact as the material has it. One document per reader.",
                "What says who or what the document is about, its whole course (names, places, dates, grades, proofs) and the ways to reach them stays, short; each link behind its words, as the material has it.",
                "The title is the one its reader should see; for whom or how it was made stands nowhere in it.",
                "Write it once, whole, and save it once with document_write, no drafts beside it. To correct it, save again under the same title with overwrite: true.",

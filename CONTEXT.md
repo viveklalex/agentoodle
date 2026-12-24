@@ -1075,6 +1075,10 @@ Tried on six real documents, and why nothing is rewritten: a better skill text a
 - The rule "not written for its reader" is gone from the reviewer: it hit reports it was not meant for.
 - `nvidia/nemotron-3-ultra-550b-a55b` stands in NVIDIA's list but answers 404 "Not found for account" with the owner's key (four tries). When it answers, it only has to be chosen in the model registry.
 
+**The agent writes its document alone (owner's decision, same night).** `orchestration/fitting.py` and the field `for_reader` are deleted: it asked the model a separate question after the agent had finished, then moved lines and dropped points the agent had written. What stands in a document and in which order is decided by the agent, from the request, the skill `document-creation` and its own thinking. After it, code only repairs addresses (`draft.with_lost_links`). The paragraph "the model points, code moves" above is history.
+
+**A chosen model the provider refuses.** `registry.refused` / `_serving`: on 404 or 410 another registered model of the same provider with the most of the same abilities stands in for ten minutes, then the chosen one is asked again. So the owner's choice (`nemotron-3-ultra-550b-a55b`) is the main model, and the 120b model works until NVIDIA opens it for the account. `describe()` and the telemetry name the model that really answers.
+
 ### 14.20 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.
 - Pictures: no image model is connected (NVIDIA retired its own on 6 December); reading pictures fails on NVIDIA's side ("content safety screening is

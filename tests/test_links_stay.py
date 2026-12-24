@@ -82,7 +82,7 @@ def test_with_one_reader_lost_links_are_still_put_back_and_nobody_is_asked():
     lines = [f"Point {i}: the pump of house {i} was checked in spring and runs at the pressure that was agreed" for i in range(1, 9)]
     source = "\n".join([*lines, "Certificate of the pump test (Proof) <https://files.test/f?id=1>"])
     text = "\n\n".join([*lines, "Certificate of the pump test"])
-    call, mended = asyncio.run(draft.before_saving("document_write", {"title": "Pumps", "format": "pdf", "markdown": text}, {"reader": source}, [], part="a report"))
+    call, mended = asyncio.run(draft.before_saving("document_write", {"title": "Pumps", "format": "pdf", "markdown": text}, {"reader": source}, []))
     assert "https://files.test/f?id=1" in call["markdown"] and len(mended) == 1
 
 
