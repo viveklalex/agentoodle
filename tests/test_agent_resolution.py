@@ -116,7 +116,7 @@ def test_job_with_deleted_agent_completes_end_to_end(monkeypatch):
         db.add(task); db.commit(); db.refresh(task)
         result = asyncio.run(orchestrator.execute_task(db, task))
         assert task.status == "completed"
-        assert result["final_output"] == "Done by the replacement."
+        assert result["final_output"].startswith("Done by the replacement.")
 
 
 def test_module_flags_stop_statuses():

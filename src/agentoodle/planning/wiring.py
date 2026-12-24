@@ -170,6 +170,24 @@ def take_out(agents: list[Any], gone: Any) -> None:
             a.map = None
 
 
+def last_one_leads(agents: list[Any]) -> Any | None:
+    """A leader is there to bring several ends together. When one worker already builds on everybody and finishes the work, a leader behind it has nothing
+    left to do: seen live, it made 63 calls to look for what lay before it and asked colleagues to begin again (2026-12-24). That worker leads then.
+    Returns the leader that was taken out."""
+    parents, by_key = {a.parent_key for a in agents if a.parent_key}, {a.key: a for a in agents}
+    leader = next((a for a in agents if not a.parent_key and a.key in parents and a.role == "coordinator" and not a.requested_tools), None)
+    team = [a for a in agents if a is not leader]
+    last = [a for a in team if not any(a.key in b.depends_on for b in team)]
+    if leader is None or len(last) != 1 or last[0].map or last[0].condition or last[0].role == "validator" or not all(reaches(by_key, last[0].key, a.key) for a in team if a is not last[0]):
+        return None
+    take_out(agents, leader)
+    last[0].parent_key = None
+    for a in agents:
+        if a is not last[0] and not a.parent_key:
+            a.parent_key = last[0].key
+    return leader
+
+
 def leader_waits_for_all(agents: list[Any]) -> None:
     """The one that finishes the job starts after everybody: seen live, it wrote its answer while three agents had not begun."""
     parents = {a.parent_key for a in agents if a.parent_key}

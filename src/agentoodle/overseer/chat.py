@@ -417,7 +417,7 @@ async def answer(db: Session, text: str, thread: str = "main", reply_to: str | N
             reply = (await OllamaClient().chat(msgs, model=get_overseer_settings().model, max_tokens=700)).get("content") or ""
     except Exception as exc:  # noqa: BLE001
         reply = f"I couldn't reach the reasoning model ({exc}). Here are the raw records:\n\n{records[:3000]}"
-    from agentoodle.orchestration.critic import _claims_done
+    from agentoodle.orchestration.reviewer import _claims_done
     if not started and await _claims_done(OllamaClient(), get_overseer_settings().model, reply):
         reply += ("\n\n(Correction: I have not performed any action from this chat. Actions only happen through the "
                   "Guardian, and external ones only after you press an approval card.)")

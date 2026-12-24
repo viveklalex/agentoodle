@@ -113,7 +113,7 @@ def test_job_fails_honestly_when_every_tool_failed(monkeypatch):
 
 
 def test_only_words_that_stand_in_the_answer_count_as_a_claim():
-    from agentoodle.orchestration.critic import _claims_done
+    from agentoodle.orchestration.reviewer import _claims_done
 
     class Model:
         async def chat(self, *a, **k):

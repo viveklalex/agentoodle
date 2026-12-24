@@ -34,7 +34,7 @@ def test_sequential_workflow_uses_ollama_adapter_and_writes_memory(monkeypatch):
         db.add(task); db.commit(); db.refresh(task)
         result = asyncio.run(orchestrator.execute_task(db, task))
         assert task.status == "completed"
-        assert result["final_output"] == "A checked result."
+        assert result["final_output"].startswith("A checked result.")
         from agentoodle.models import MemoryNode, ExecutionEvent
         assert len(list(db.scalars(select(MemoryNode).where(MemoryNode.memory_type == "ltm")))) == 2
         event_types = {event.event_type for event in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task.id))}

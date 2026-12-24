@@ -85,7 +85,7 @@ def _cut_off_during(monkeypatch, tool, arguments, asking=False):
     import json
 
     from agentoodle.models import Agent, ApprovalRequest
-    from agentoodle.orchestration import critic
+    from agentoodle.orchestration import reviewer
     from agentoodle.services.agents import seed_default_agents
     from agentoodle.tools.gateway import tool_gateway
 
@@ -108,7 +108,7 @@ def _cut_off_during(monkeypatch, tool, arguments, asking=False):
 
     monkeypatch.setattr(orchestrator.ollama, "chat", chat)
     monkeypatch.setattr(tool_gateway, "execute", execute)
-    monkeypatch.setattr(critic, "review", fine)
+    monkeypatch.setattr(reviewer, "review", fine)
     monkeypatch.setattr("agentoodle.hitl.controller.effective_tool_policy", lambda *a: ("never", ""))
     monkeypatch.setattr("agentoodle.taint.needs_owner", lambda *a: "")
     with SessionLocal() as db:

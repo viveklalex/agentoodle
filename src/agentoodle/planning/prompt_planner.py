@@ -947,9 +947,10 @@ Rules:
                 plan.agents[index].depends_on = [plan.agents[index - 1].key]
 
         self._break_cycles(plan)
-        from agentoodle.planning.wiring import leader_waits_for_all
+        from agentoodle.planning.wiring import last_one_leads, leader_waits_for_all
 
         leader_waits_for_all(plan.agents)
+        last_one_leads(plan.agents)
 
         # Whether and what to schedule is the planning model's decision. The text parser only checks the timing: when
         # the model chose a repeating schedule but wrote an invalid cron expression, the parsed timing replaces it.

@@ -2,13 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
 
 from agentoodle.apps.generator import app_generator, own_ids
 from agentoodle.db import SessionLocal
 from agentoodle.models import DataSource, GeneratedApp
-from agentoodle.orchestration import critic
-from agentoodle.orchestration.proof import unshown_code
 
 
 def _w(i, title, sql="SELECT 1 AS value"):
@@ -53,27 +50,3 @@ GOOD = "New:\n```python\ndef max[T](args: Iterable[T]) -> T:\n    ...\n```"
 OLD = "New:\n```python\n# the new way\nT = TypeVar('T')\ndef first(items: list[T]) -> T:\n    return items[0]\n```"
 
 
-def test_an_example_from_the_page_or_one_that_ran_is_fine():
-    assert unshown_code(GOOD, "", [PAGE]) == [] and unshown_code(GOOD.replace("[T](args", "[ T ]( args"), "", [PAGE]) == []
-    assert unshown_code(OLD, "", [PAGE]) == ["T = TypeVar('T')"]
-    code = "T = TypeVar('T')\ndef first(items: list[T]) -> T:\n    return items[0]"
-    assert unshown_code(OLD, "", [PAGE, {"name": "run_python", "arguments": {"code": code}, "result": {"ok": True}}]) == []
-    assert unshown_code(OLD, "", [PAGE, {"name": "run_python", "arguments": {"code": code}, "result": {"ok": False}}])               # it failed
-    assert unshown_code(OLD, "", [PAGE, {"name": "document_write", "arguments": {"text": code}, "result": {"ok": True}}])              # saving proves nothing
-    assert unshown_code(OLD, code, [PAGE]) == [] and unshown_code(OLD, "", []) == [] and unshown_code("```\n}\n```", "", [PAGE]) == []
-
-
-def test_it_is_asked_for_once_and_then_said(monkeypatch):
-    class Model:
-        async def chat(self, *_a, **_k):
-            return {"content": json.dumps({"parts": [], "verdict": "pass", "problems": [], "fix": "", "steps": [], "pairs": []})}
-
-    async def nothing(_used):
-        return []
-
-    monkeypatch.setattr("agentoodle.orchestration.proof.rest_of_pages", nothing)
-    first = asyncio.run(critic.review(Model(), "What is new?", OLD, [PAGE]))
-    assert first["verdict"] == "revise" and "TypeVar" in first["problems"][0] and "Look these up" not in first["fix"]
-    second = asyncio.run(critic.review(Model(), "What is new?", OLD, [PAGE], again=True))
-    assert second["verdict"] == "pass" and "were not run" in critic.from_memory_note(second)
-    assert asyncio.run(critic.review(Model(), "What is new?", GOOD, [PAGE]))["verdict"] == "pass"

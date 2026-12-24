@@ -85,6 +85,17 @@ def test_a_second_leader_in_front_of_everybody_is_taken_out():
     assert [a.key for a in team] == ["job_leader", "aa", "bb", "cc"] and team[1].depends_on == [] and team[2].parent_key == "job_leader"
 
 
+def test_a_leader_behind_the_one_that_finishes_the_work_is_left_out():
+    team = [agent("lead", ["finder", "maker", "teller"], role="coordinator"), agent("finder", parent="lead"), agent("maker", ["finder"], "lead"), agent("teller", ["maker"], "lead", "reporter")]
+    assert wiring.last_one_leads(team).key == "lead"
+    assert [(a.key, a.parent_key) for a in team] == [("finder", "teller"), ("maker", "teller"), ("teller", None)]
+    ends = [agent("lead", ["aa", "bb"], role="coordinator"), agent("aa", parent="lead"), agent("bb", parent="lead")]
+    assert wiring.last_one_leads(ends) is None and len(ends) == 3                      # two ends: somebody has to bring them together
+    many = [agent("lead", ["aa", "bb"], role="coordinator"), agent("aa", parent="lead"), agent("bb", ["aa"], "lead")]
+    many[2].map = {"over": "thing", "from": "aa"}
+    assert wiring.last_one_leads(many) is None
+
+
 def test_only_words_of_the_request_count():
     team, places = [agent("aa"), agent("bb")], [{**place("bb", "aa"), "words": "For each found job, a letter"}, {**place("aa", "bb"), "words": "for every page"},
                                                {**place("bb", "aa"), "words": "a letter", "made": "one for all items together"}]

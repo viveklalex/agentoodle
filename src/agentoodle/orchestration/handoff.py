@@ -86,13 +86,14 @@ def files_read(result: dict[str, Any], most: int = 12000) -> list[dict[str, str]
 
 
 def _originals(text: str, result: dict[str, Any], budget: int) -> str:
-    """The files behind a result that does not hold most of their words; "" when there is no room for them."""
+    """The files behind a result that does not hold most of their words; "" when there is no room for them. They come first: an agent that got the notes about
+    a resume before the resume itself wrote its document in the style of the notes (2026-12-24)."""
     said, out = set(_plain(text).split()), ""
     for f in files_read(result):
         words = set(_plain(f["text"]).split())
         if sum(w in said for w in words) < 0.95 * len(words):
-            out += f"\n\nTHE FILE THIS STEP READ, word for word ({f['path']}). Where the result above differs from it or leaves something out, the file counts:\n{f['text']}"
-    return out if len(out) <= budget else ""
+            out += f"THE FILE THIS STEP READ, word for word ({f['path']}). Work from it; what is said about it below is only a retelling:\n{f['text']}\n\n"
+    return out + "WHAT THE STEP SAID ABOUT IT:\n" if out and len(out) <= budget else ""
 
 
 LINKED = "linked_lines"
@@ -184,7 +185,7 @@ def give(outputs: dict[str, dict[str, Any]], model: str | None, job: Any = None)
             return ""
         ref = shelf.keep(texts[k], job)
         return f"\n…[cut here: {len(texts[k]) - cut[k]} more characters. {shelf.how(ref) if ref else 'Ask this colleague for what you miss'}.]"
-    return {k: {**o, "output": texts[k][:cut[k]] + rest(k) + whole[k] + rows(k)} for k, o in outputs.items()}
+    return {k: {**o, "output": whole[k] + texts[k][:cut[k]] + rest(k) + rows(k)} for k, o in outputs.items()}
 
 
 def of_item(item: str, outputs: dict[str, dict[str, Any]], most: int = 6000) -> str:

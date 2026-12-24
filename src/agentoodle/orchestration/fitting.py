@@ -45,7 +45,7 @@ def _sentences(line: str, names: list[str]) -> str:
     return " ".join([parts[0], *sorted(parts[1:], key=lambda s: -hits(s))])
 
 
-async def fitted(draft: str, material: str, reader: str, client: Any = None) -> tuple[str, list[str], list[str]]:
+async def fitted(draft: str, reader: str, client: Any = None) -> tuple[str, list[str], list[str]]:
     """(the document, what its reader asks for and it shows, what they ask for and nothing shows); ("", [], []) when it could not be told."""
     lines = draft.splitlines()
     shown = "\n".join(f"[{i}] {x}" for i, x in enumerate(lines, 1) if x.strip())

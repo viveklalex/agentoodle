@@ -7,7 +7,7 @@ from agentoodle import fsguard
 from agentoodle.db import SessionLocal
 from agentoodle.hitl.controller import Decision
 from agentoodle.fsguard import FsDecision
-from agentoodle.orchestration import critic
+from agentoodle.orchestration import reviewer
 
 
 def test_desktop_refusal_is_scoped_to_its_job():
@@ -45,9 +45,9 @@ def test_withdrawn_or_timed_out_is_not_a_person_deciding():
 def test_every_part_refused_means_blocked():
     refused = {"verdict": "pass", "parts": [{"part": "open Notepad", "status": "cannot_be_done"},
                                             {"part": "type the line", "status": "cannot_be_done"}]}
-    assert critic.refused_parts(refused) == ["open Notepad", "type the line"]
+    assert reviewer.refused_parts(refused) == ["open Notepad", "type the line"]
     mixed = {"verdict": "pass", "parts": [{"part": "a", "status": "done"}, {"part": "b", "status": "cannot_be_done"}]}
-    assert critic.refused_parts(mixed) == [] and critic.refused_parts({"parts": []}) == []
+    assert reviewer.refused_parts(mixed) == [] and reviewer.refused_parts({"parts": []}) == []
 
 
 def test_a_job_stopped_by_the_overseer_is_never_shown_as_the_person_stopping_it():

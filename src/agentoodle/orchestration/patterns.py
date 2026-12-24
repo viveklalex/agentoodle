@@ -40,19 +40,12 @@ def refine_spec(node: dict[str, Any]) -> dict[str, Any] | None:
 
 
 async def judge(node: dict[str, Any], output: str, spec: dict[str, Any], client: OllamaClient | None = None) -> tuple[bool, str]:
-    """Does the output meet the bar? Returns (passed, concrete feedback for the next round). Decided by `proof` (what is left out, what the evidence
-    contradicts): asked for a bare verdict, the reviewer rejected 14 of 14 works, true facts it had never seen included."""
-    from agentoodle.orchestration import proof
+    """Does the output meet the bar? Returns (passed, concrete feedback for the next round), from the same reader that looks at every result."""
+    from agentoodle.orchestration import reviewer
 
     task = str(node.get("task") or node.get("description") or node.get("system_prompt") or node.get("name"))
-    model, seen, client = role_model("critic"), str(spec.get("evidence") or ""), client or OllamaClient()
-    try:
-        gone = await proof.left_out(client, model, "\n".join(filter(None, [task, str(spec.get("until") or "")])), output)
-        wrong = await proof.contradicted(client, model, output, seen) if seen else []
-    except Exception as exc:  # noqa: BLE001 — a judge that cannot run must not loop forever
-        return True, f"(review unavailable: {type(exc).__name__})"
-    faults = [f"Missing: {g}" for g in gone] + [f"Wrong: {w}" for w in wrong]
-    return not faults, "\n".join(faults)[:2000]
+    verdict = await reviewer.review(client or OllamaClient(), task, output, spec.get("used_tools") or [], model=role_model("critic"), granted=[str(spec["until"])] if spec.get("until") else None)
+    return verdict["verdict"] != "revise", "\n".join([*verdict["problems"], verdict["fix"]]).strip()[:2000] if verdict["verdict"] == "revise" else ""
 
 
 async def choose_routes(node: dict[str, Any], output: str, branches: dict[str, str],

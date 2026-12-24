@@ -2,7 +2,7 @@
 import asyncio
 from types import SimpleNamespace
 
-from agentoodle.orchestration import critic
+from agentoodle.orchestration import reviewer
 from agentoodle.orchestration.engine import final_from_graph
 from agentoodle.overseer.learning import standing, task_succeeded
 from agentoodle.planning.prompt_planner import PlannedAgent, PromptPlan, PromptPlanner
@@ -13,9 +13,9 @@ def test_broken_critic_labels_the_answer_instead_of_passing_it():
         async def chat(self, *a, **k):
             raise RuntimeError("model unavailable")
 
-    verdict = asyncio.run(critic.review(Broken(), "save a report", "Saved.", [{"name": "x", "arguments": {}, "result": {}}]))
+    verdict = asyncio.run(reviewer.review(Broken(), "save a report", "Saved.", [{"name": "x", "arguments": {}, "result": {}}]))
     assert verdict["verdict"] == "unchecked"
-    assert "Not verified" in critic.unverified_note(verdict)
+    assert "Not verified" in reviewer.unverified_note(verdict)
 
 
 def test_final_answer_comes_from_the_graph_not_agent_names():

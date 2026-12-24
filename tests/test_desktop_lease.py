@@ -23,19 +23,18 @@ def test_one_job_on_the_desktop_at_a_time(monkeypatch):
 
 
 def test_critic_accepts_an_honest_report_of_an_owner_refusal():
-    from agentoodle.orchestration import critic
+    from agentoodle.orchestration import reviewer
 
-    class Model:   # a strict model that marks the refused part not_done
+    class Model:
         async def chat(self, messages, **k):
-            if "said_done" in str(k.get("response_format")):
-                return {"content": json.dumps({"said_done": [w for w in ("have created the file",) if w in messages[-1]["content"]]})}
-            return {"content": json.dumps({"parts": [{"part": "create the file", "evidence": "refused", "status": "not_done"}],
-                                           "verdict": "revise", "problems": ["file not created"], "fix": "try the terminal"})}
+            shown = messages[-1]["content"]
+            return {"content": json.dumps({"demands": [{"asked": "create the file", "fitted": False, "shown_by": "", "met": "no"}], "lost": [], "stray": [], "fix": "", "refused": "declined" in shown,
+                                           "unfounded": ["have created the file"] if "have created the file" in shown else []})}
 
     used = [{"name": "workspace_write", "arguments": {"path": "C:/x.txt"},
              "result": {"ok": False, "blocked_by": "owner", "final": True, "error": "The owner did not permit this."}}]
-    ok = asyncio.run(critic.review(Model(), "Create C:/x.txt", "I could not create the file: you declined the permission.", used))
+    ok = asyncio.run(reviewer.review(Model(), "Create C:/x.txt", "I could not create the file: you declined the permission.", used))
     assert ok["verdict"] == "pass"
-    lie = asyncio.run(critic.review(Model(), "Create C:/x.txt", "I have created the file C:/x.txt.", used))
+    lie = asyncio.run(reviewer.review(Model(), "Create C:/x.txt", "I have created the file C:/x.txt.", used))
     assert lie["verdict"] == "revise"
-    assert "REFUSED BY THE OWNER" in critic.evidence(used)
+    assert "REFUSED BY THE OWNER" in reviewer.evidence(used)

@@ -81,21 +81,6 @@ def test_other_steps_stay_with_their_agent():
     assert go(Model(), {**NODE, "role": "coordinator"}) is None and go(Model(), found={"needs": FOUND["needs"]}) is None
 
 
-def test_a_copy_is_no_version_made_for_something(monkeypatch):
-    text = "\n".join(f"Point {i} about the work of Ann with subject {i} and its result {i * 7}" for i in range(30))
-    said = ["adapted"]
-
-    async def which(question, kinds, texts, **k):
-        return said * len(texts)
-    monkeypatch.setattr(draft, "which", which)
-    check = lambda t: asyncio.run(draft.copied(t, {"reader": "Read:\n" + text}, "Make a version for each firm"))  # noqa: E731
-    assert "word for word" in check(text)[0]
-    lines = text.splitlines()
-    assert check("\n".join(f"For Mill Ltd: {x.replace('about the work of Ann with', 'shows')}" for x in lines[::-1])) == []
-    said[0] = "as_is"
-    assert check(text) == []
-
-
 def test_lines_stay_lines_and_wrapped_prose_flows():
     text = "**Skills:** a, b\n**Tools:** c\n\n- one\n- two\n\n```\nx\ny\n```\n\n" + ("w" * 75 + "\n") * 2 + "end"
     out = documents.with_lines(text)

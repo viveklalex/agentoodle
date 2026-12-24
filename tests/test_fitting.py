@@ -33,14 +33,14 @@ class Reader:
 
 def saved(client, **more):
     return asyncio.run(draft.before_saving("document_write", {"title": "Pumps", "format": "pdf", "markdown": TEXT, **more}, {"reader": MATERIAL}, [], client=client,
-                                           part="An offer for house Miller", repair_only=True))
+                                           part="An offer for house Miller"))
 
 
 def test_what_the_reader_asks_for_comes_first_in_the_words_of_the_material():
     r = Reader(SAID)
-    faults, _, call, told = saved(r, for_reader="House Miller needs solar pumps repaired")
+    call, told = saved(r, for_reader="House Miller needs solar pumps repaired")
     out = call["markdown"].splitlines()
-    assert faults == [] and len(r.asked) == 1 and "needs solar pumps" in r.asked[0] and "An offer for house Miller" in r.asked[0]
+    assert len(r.asked) == 1 and "needs solar pumps" in r.asked[0] and "An offer for house Miller" in r.asked[0]
     points = [x for x in out if x.startswith("- ")]
     assert points[0] == "- **Kinds:** solar pumps, hand pumps, wind pumps (small, large), spare parts"
     assert points[1].startswith("- Repaired 40 solar") and points[2].startswith("- Trains the owners") and not any("choir" in p for p in points) and len(points) == 6
@@ -51,6 +51,6 @@ def test_what_the_reader_asks_for_comes_first_in_the_words_of_the_material():
 
 def test_without_a_reader_nobody_is_asked_and_without_an_answer_the_draft_stays():
     r = Reader(SAID)
-    assert saved(r)[2]["markdown"].startswith("# House of Pumps\n\nMaker of pumps since 1990 in the valley. Runs a school") and r.asked == []
-    call = saved(Reader({"wants": [], "names": [], "drop": []}), for_reader="House Miller")[2]
+    assert saved(r)[0]["markdown"].startswith("# House of Pumps\n\nMaker of pumps since 1990 in the valley. Runs a school") and r.asked == []
+    call = saved(Reader({"wants": [], "names": [], "drop": []}), for_reader="House Miller")[0]
     assert "- Sings in the choir" in call["markdown"] and "fitted" not in call
