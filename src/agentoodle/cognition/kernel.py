@@ -88,7 +88,12 @@ class Kernel:
         return time.time() - last >= minutes * 60
 
     def _mark(self, c: Cursor, key: str) -> None:
+        """Written down at once: work that expired or rolled back the session took the mark along, and the hourly round of the files ran 36 times an hour (2026-12-25)."""
+        from sqlalchemy.orm import object_session
+
         c.data = {**(c.data or {}), key: time.time()}
+        if (db := object_session(c)) is not None:
+            db.commit()
 
     def _time_to_tidy(self, db: Session, c: Cursor) -> bool:
         """Best while the person is away. But any program that writes files looks like a person at work, and so this never ran at all: twice overdue = now."""

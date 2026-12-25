@@ -61,24 +61,3 @@ def test_send_message_defaults_to_last_chat(monkeypatch):
     assert out["ok"] and sent == {"method": "sendMessage", "chat_id": "42", "text": "Agentoodle is connected."}
     assert "chat_id" not in service.tool_schemas(SimpleNamespace(namespace="telegram_001", name="b", account={}, config={}))[
         "int__telegram_001__send_message"]["function"]["parameters"]["required"]
-
-
-def test_send_intent_comes_from_the_model_judgement_not_words():
-    from agentoodle.planning.prompt_planner import PlannedAgent, PromptPlan, PromptPlanner
-
-    names = {"int__telegram_001__search_messages", "int__telegram_001__list_chats", "int__telegram_001__send_message"}
-
-    def plan():
-        return PromptPlan(summary="s", agents=[PlannedAgent(key="worker", name="Worker", role="specialist", system_prompt="Do the task.", requested_tools=[])])
-
-    no_send_word = "give me message to our telegram bot that you are connected"         # no "send" in it
-    p = plan()
-    PromptPlanner()._apply_integration_policy(p, no_send_word, names, {"worker": []}, {"send_chat_message": True, "_apps": ["telegram_001"]})
-    assert "int__telegram_001__send_message" in p.agents[0].requested_tools
-    p = plan()                                                                            # model says: only reading
-    PromptPlanner()._apply_integration_policy(p, "send me a summary of our telegram chats", names, {"worker": []},
-                                              {"send_chat_message": False, "send_file_to_chat": False, "_apps": ["telegram_001"]})
-    assert "int__telegram_001__send_message" not in p.agents[0].requested_tools
-    p = plan()                                                                            # model unavailable: nothing is guessed
-    PromptPlanner()._apply_integration_policy(p, no_send_word, names, {"worker": []}, None)
-    assert "int__telegram_001__send_message" not in p.agents[0].requested_tools

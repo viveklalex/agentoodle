@@ -179,7 +179,7 @@ def poll_event_driven(db: Session) -> int:
             needed = trig.get("jobs") or []
             if needed and (len(fresh) == len(needed) if trig.get("mode", "all") == "all" else fresh):
                 inputs = "\n\n".join(f"--- Result of upstream job {t.prompt[:80]!r} ({t.status}) ---\n"
-                                     f"{str((t.result or {}).get('final_output') or t.result or '')[:4000]}"
+                                     f"{str((t.result or {}).get('final_output') or t.result or '')}"
                                      for t in fresh.values())
                 enqueue(db, job, reason="after", extra={"after_tasks": [str(t.id) for t in fresh.values()]},
                         prompt_suffix=f"\n\nInputs from the jobs this one waits for:\n{inputs}")
@@ -374,7 +374,7 @@ def job_status(db: Session, job_id: str = "", hours: int = 24) -> dict[str, Any]
                                       "call job_status again without job_id.", "latest_jobs": recent}
     result = task.result or {}
     return {"ok": True, "job_id": str(task.id), "status": task.status,
-            "result": str(result.get("final_output") or "")[:6000] if task.status not in ACTIVE else None,
+            "result": str(result.get("final_output") or "") if task.status not in ACTIVE else None,
             "error": task.error}
 
 

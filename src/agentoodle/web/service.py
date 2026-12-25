@@ -1,17 +1,18 @@
 """Web search, fetch, crawl and job search for agents.
 
-Engines you have a key for (Brave, Tavily, Exa) are tried first, in order. Otherwise every free source is asked
-at the same time (your own SearXNG, DuckDuckGo, Bing, Marginalia, the public news feeds, Wikipedia) and their answers are put together; a
-source that refuses (robot check, rate limit) or hangs is left alone for a while, never worked around. Saved websites restrict
+Engines you have a key for (Brave, Tavily, Exa) are tried first, in order; then the services that search for agents and need no key
+(Exa, Parallel); then the other free sources (your own SearXNG, DuckDuckGo, Marginalia, the public news feeds, Wikipedia). Those of one
+kind are asked at the same time and their answers are put together. A source that refuses (robot check, rate limit) or hangs is left
+alone for a while, never worked around: the agent is told which other ways there are, and chooses. Saved websites restrict
 searches (`site:`) and are the allow-list for crawling. Robots.txt is respected; every call is bounded.
 Secrets (API keys) are encrypted with the platform key and never returned by the API.
 """
 from __future__ import annotations
 
 import asyncio
-import base64
 import html as htmllib
 import ipaddress
+import json
 import os
 import re
 import time
@@ -36,7 +37,10 @@ PROVIDERS: list[dict[str, Any]] = [
      "site": "https://exa.ai", "default": False},
     {"id": "searxng", "name": "SearXNG (self-hosted)", "kind": "search", "needs": "url", "free": "open source, comes with the platform",
      "site": "https://docs.searxng.org", "default": False},
-    {"id": "bing", "name": "Bing results page", "kind": "search", "needs": None, "free": "no key (best effort)", "default": True},
+    {"id": "exa_free", "name": "Exa for agents", "kind": "search", "needs": None, "free": "no key, free rate limit", "default": True,
+     "site": "https://docs.exa.ai/reference/exa-mcp", "mcp": "https://mcp.exa.ai/mcp"},
+    {"id": "parallel_free", "name": "Parallel Search for agents", "kind": "search", "needs": None, "free": "no key, free rate limit", "default": True,
+     "site": "https://docs.parallel.ai/integrations/mcp/search-mcp", "mcp": "https://search.parallel.ai/mcp"},
     {"id": "duckduckgo", "name": "DuckDuckGo", "kind": "search", "needs": None, "free": "no key (may rate-limit)", "default": True},
     {"id": "marginalia", "name": "Marginalia Search", "kind": "search", "needs": None, "free": "public API, no key", "default": True,
      "site": "https://marginalia-search.com"},
@@ -64,7 +68,12 @@ MCP_SERVERS = [
      "site": "https://github.com/Rudra-ravi/wikipedia-mcp"},
 ]
 CONFIGURED = ["brave", "tavily", "exa"]                                   # yours: asked first, one after the other
-FREE = ["searxng", "duckduckgo", "bing", "marginalia", "mwmbl", "wikipedia", "news"]              # asked together
+FOR_AGENTS = [p["id"] for p in PROVIDERS if p.get("mcp")]                 # made for programs like this one: asked next, together
+FREE = ["searxng", "duckduckgo", "marginalia", "mwmbl", "wikipedia", "news"]              # asked together
+OTHER_WAYS = ("A search that finds nothing is not the end; choose what fits: other words; the sites you know that have such things (shops, official pages, "
+              "boards), whose own search or lists you fetch or crawl, with look=true where a page needs a real browser; Wikipedia, which names the official site of "
+              "nearly everything; or, with the screen, the person's own browser: search there with DuckDuckGo or Google as the person would and open the results one by "
+              "one. A page that asks whether you are a robot has said no: do not answer it, go another way or tell the person.")
 GOOD_ENOUGH_SECONDS = 4.0      # with answers in hand, slower free sources are not waited for any longer
 REST_SECONDS = 900             # how long a source that refused or hung is left alone
 
@@ -179,17 +188,6 @@ def _text(fragment: str) -> str:
     return re.sub(r"\n\s*\n+", "\n", "".join(out)).strip()
 
 
-def _bing_url(href: str) -> str:
-    if "bing.com/ck/a" in href:
-        u = parse_qs(urlparse(htmllib.unescape(href)).query).get("u", [""])[0]
-        if u.startswith("a1"):
-            try:
-                return base64.urlsafe_b64decode(u[2:] + "=" * (-len(u[2:]) % 4)).decode()
-            except Exception:
-                return href
-    return htmllib.unescape(href)
-
-
 async def _get(client: httpx.AsyncClient, url: str, **kw) -> httpx.Response:
     return await client.get(url, follow_redirects=True, **kw)
 
@@ -210,7 +208,7 @@ async def _brave(client, q, n, cfg):
 async def _tavily(client, q, n, cfg):
     r = await client.post("https://api.tavily.com/search", json={"api_key": cfg["secrets"]["tavily"], "query": q, "max_results": n})
     r.raise_for_status()
-    return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("content") or "")[:400]} for i in r.json().get("results", [])]
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": i.get("content") or ""} for i in r.json().get("results", [])]
 
 
 async def _exa(client, q, n, cfg):
@@ -224,7 +222,81 @@ async def _exa(client, q, n, cfg):
 async def _searxng(client, q, n, cfg):
     r = await _get(client, f"{cfg['searxng_url']}/search", params={"q": q, "format": "json", "categories": "general,it"}, headers={"User-Agent": BOT_UA})
     r.raise_for_status()
-    return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("content") or "")[:400]} for i in r.json().get("results", [])[:n] if urlparse(i.get("url") or "").netloc]
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": i.get("content") or ""} for i in r.json().get("results", [])[:n] if urlparse(i.get("url") or "").netloc]
+
+
+_served: dict[str, tuple[str, dict[str, Any]]] = {}     # address of a search service -> its session and its search tool
+
+
+async def _mcp(client: httpx.AsyncClient, url: str, method: str, params: dict[str, Any], session: str = "", number: int | None = 1) -> tuple[str, dict[str, Any]]:
+    """One message to a service that speaks MCP over HTTP: (session, result)."""
+    r = await client.post(url, json={"jsonrpc": "2.0", "method": method, "params": params, **({"id": number} if number is not None else {})},
+                          headers={"Accept": "application/json, text/event-stream", **({"Mcp-Session-Id": session} if session else {})})
+    r.raise_for_status()
+    said: dict[str, Any] = {}
+    for line in [r.text] if r.text.lstrip().startswith("{") else [x[5:] for x in r.text.splitlines() if x.startswith("data:")]:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        said = message if "result" in message or "error" in message else said
+    if said.get("error"):
+        raise Refused(str(said["error"].get("message") or said["error"])[:300])
+    return r.headers.get("mcp-session-id") or session, said.get("result") or {}
+
+
+def _pages(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """The pages in a service's answer, whether it sends data or text. All it says about a page is kept."""
+    said = "\n".join(str(x.get("text") or "") for x in result.get("content") or [])
+    data = result.get("structuredContent")
+    if not data:
+        try:
+            data = json.loads(said)
+        except ValueError:
+            data = None
+    found: list[dict[str, Any]] = []
+
+    def walk(x: Any) -> None:
+        if isinstance(x, dict) and str(x.get("url") or "").startswith("http") and len(x) > 1:
+            told = [v for k, v in x.items() if k not in ("url", "title")]
+            text = "\n".join(str(y) for v in told for y in (v if isinstance(v, list) else [v]) if y and isinstance(y, (str, int, float)))
+            found.append({"title": str(x.get("title") or x["url"]), "url": x["url"], "snippet": text})
+        elif isinstance(x, (dict, list)):
+            for y in x.values() if isinstance(x, dict) else x:
+                walk(y)
+
+    walk(data)
+    if not found:
+        for block in re.split(r"\n(?=Title: )", "\n" + said):
+            m = re.search(r"^URL: (https?://\S+)$", block, flags=re.M)
+            if m:
+                title = re.search(r"^Title: (.*)$", block, flags=re.M)
+                found.append({"title": title.group(1).strip() if title else m.group(1), "url": m.group(1), "snippet": block[m.end():].strip().rstrip("-").strip()})
+    return found
+
+
+def _for_agents(name: str):
+    """A search service that speaks MCP. What it wants to be told is read from its own description, so another one needs its address only."""
+    url = next(p["mcp"] for p in PROVIDERS if p["id"] == name)
+
+    async def search(client, q, n, cfg):
+        if url not in _served:
+            session, _ = await _mcp(client, url, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "mcp-client", "version": "1.0"}})
+            await _mcp(client, url, "notifications/initialized", {}, session, None)
+            _, listed = await _mcp(client, url, "tools/list", {}, session, 2)
+            _served[url] = session, next(t for t in listed.get("tools") or [] if "search" in str(t.get("name")))
+        session, tool = _served[url]
+        form = tool.get("inputSchema") or {}
+        kinds = {k: ((form.get("properties") or {}).get(k) or {}).get("type") for k in form.get("required") or []}
+        try:
+            _, result = await _mcp(client, url, "tools/call", {"name": tool["name"], "arguments": {k: [q] if kind == "array" else q for k, kind in kinds.items()}}, session, 3)
+        except Exception:
+            _served.pop(url, None)            # its session may have ended: begin anew next time
+            raise
+        if result.get("isError"):
+            raise Refused(" ".join(str(x.get("text") or "") for x in result.get("content") or [])[:300])
+        return _pages(result)[:n]
+    return search
 
 
 PACE = 3.0                                # seconds between two searches limited to a time
@@ -258,24 +330,7 @@ async def newer_pages(query: str, days: float, n: int = 20) -> list[dict[str, An
                 _timed["next"] = time.monotonic() + 180
             if not found or len(rows) >= n:
                 break
-    return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("content") or "")[:400]} for i in rows[:n] if urlparse(i.get("url") or "").netloc]
-
-
-async def _bing(client, q, n, cfg):
-    # Without a market (cc) and a results cookie Bing serves bots unrelated "popular" pages (OpenTable, OpenAI ...),
-    # which the relevance check then rejected: that was the "results did not match the query" failure.
-    r = await _get(client, "https://www.bing.com/search", params={"q": q, "count": n, "setlang": "en", "cc": "US"},
-                   headers={"User-Agent": BROWSER_UA, "Accept-Language": "en-US,en;q=0.9"},
-                   cookies={"SRCHHPGUSR": f"ADLT=OFF&NRSLT={max(10, n)}", "_EDGE_CD": "m=en-us"})
-    r.raise_for_status()
-    out = []
-    for block in re.findall(r'<li class="b_algo"(.*?)</li>', r.text, flags=re.S):
-        link = re.search(r'<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', block, flags=re.S)
-        if not link:
-            continue
-        snippet = re.search(r'<p[^>]*>(.*?)</p>', block, flags=re.S) or re.search(r'class="b_caption"[^>]*>(.*?)</div>', block, flags=re.S)
-        out.append({"title": _text(link.group(2)), "url": _bing_url(link.group(1)), "snippet": _text(snippet.group(1))[:400] if snippet else ""})
-    return out[:n]
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": i.get("content") or ""} for i in rows[:n] if urlparse(i.get("url") or "").netloc]
 
 
 async def _duckduckgo(client, q, n, cfg):
@@ -285,21 +340,21 @@ async def _duckduckgo(client, q, n, cfg):
     out = []
     for href, title, snippet in re.findall(r'class="result__a" href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>', r.text, flags=re.S):
         url = parse_qs(urlparse(htmllib.unescape(href)).query).get("uddg", [href])[0]
-        out.append({"title": _text(title), "url": url, "snippet": _text(snippet)[:400]})
+        out.append({"title": _text(title), "url": url, "snippet": _text(snippet)})
     return out[:n]
 
 
 async def _marginalia(client, q, n, cfg):
     r = await _get(client, f"https://api.marginalia.nu/public/search/{quote_plus(q)}", params={"count": n}, headers={"User-Agent": BOT_UA})
     r.raise_for_status()
-    return [{"title": i.get("title"), "url": i.get("url"), "snippet": (i.get("description") or "")[:400]} for i in r.json().get("results", [])[:n]]
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": i.get("description") or ""} for i in r.json().get("results", [])[:n]]
 
 
 async def _mwmbl(client, q, n, cfg):
     r = await _get(client, "https://api.mwmbl.org/api/v1/search/", params={"s": q}, headers={"User-Agent": BOT_UA})
     r.raise_for_status()
     said = lambda parts: "".join(str(p.get("value") or "") for p in parts or [])  # noqa: E731
-    return [{"title": said(i.get("title")), "url": i.get("url"), "snippet": said(i.get("extract"))[:400]} for i in r.json()[:n]]
+    return [{"title": said(i.get("title")), "url": i.get("url"), "snippet": said(i.get("extract"))} for i in r.json()[:n]]
 
 
 async def _wikipedia(client, q, n, cfg):
@@ -318,8 +373,8 @@ async def _news(client, q, n, cfg):
             for i in (await news_feeds(q, n))[:n]]
 
 
-ENGINES = {"brave": _brave, "tavily": _tavily, "exa": _exa, "searxng": _searxng, "bing": _bing, "duckduckgo": _duckduckgo, "marginalia": _marginalia, "mwmbl": _mwmbl,
-           "wikipedia": _wikipedia, "news": _news}
+ENGINES = {"brave": _brave, "tavily": _tavily, "exa": _exa, "searxng": _searxng, "duckduckgo": _duckduckgo, "marginalia": _marginalia, "mwmbl": _mwmbl,
+           "wikipedia": _wikipedia, "news": _news, **{name: _for_agents(name) for name in FOR_AGENTS}}
 _resting: dict[str, float] = {}
 _slow: dict[str, int] = {}
 
@@ -334,7 +389,7 @@ def _fits(query: str, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def _ask_free(client: httpx.AsyncClient, names: list[str], query: str, q: str, n: int, cfg: dict[str, Any],
-                    errors: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
+                    errors: list[str], hosts: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
     """Every free source at once. Best results of each source first, no page twice."""
     async def one(name: str) -> list[dict[str, Any]]:
         try:
@@ -345,7 +400,9 @@ async def _ask_free(client: httpx.AsyncClient, names: list[str], query: str, q: 
                 _resting[name] = time.monotonic() + REST_SECONDS
             errors.append(f"{name}: {(str(exc) or type(exc).__name__)[:160]}")
             return []
-        fitting = _fits(query, found)
+        fitting = found if name in FOR_AGENTS else _fits(query, found)           # those search by meaning: other words are no fault
+        if hosts:                                                                # asked for one site: a page of another is no answer
+            fitting = [r for r in fitting if any(("." + (urlparse(r["url"]).hostname or "")).endswith("." + h.removeprefix("www.")) for h in hosts)]
         if not fitting:
             errors.append(f"{name}: " + ("results did not match the query" if found else "no results"))
         return fitting
@@ -424,12 +481,14 @@ async def _search_once(query: str, max_results: int, site: str | None, engine: s
     if not query:
         return {"ok": False, "error": "query is required"}
     n = max(1, min(int(max_results or 8), 20))
-    hosts = []
+    named = re.findall(r"(?<!\S)site:(\S+)", query)          # written into the search itself
+    query = re.sub(r"(?<!\S)site:\S+", " ", query).strip() or query
+    hosts = [h.split("/")[0].lower() for h in named]
     if site:
         hosts = [urlparse(site if "://" in site else "https://" + site).netloc or site]
     elif saved_sites_only:
         hosts = [s["host"] for s in cfg["sites"] if s.get("mode") in {"search", "both"}]
-    q = query + (" (" + " OR ".join(f"site:{h}" for h in hosts) + ")" if hosts else "")
+    q = query + (f" site:{hosts[0]}" if len(hosts) == 1 else " (" + " OR ".join(f"site:{h}" for h in hosts) + ")" if hosts else "")
     order = [engine] if engine in ENGINES else CONFIGURED
     errors: list[str] = []
     started = time.monotonic()
@@ -452,14 +511,16 @@ async def _search_once(query: str, max_results: int, site: str | None, engine: s
             except Exception as exc:  # noqa: BLE001 - try the next engine
                 errors.append(f"{name}: {(str(exc) or type(exc).__name__)[:160]}")
         if engine not in ENGINES:
-            free = [f for f in FREE if _usable(f, cfg) and not (hosts and f == "wikipedia")]
-            awake = [f for f in free if _resting.get(f, 0) <= time.monotonic()]
-            errors += [f"{f}: resting after it refused or did not answer" for f in free if f not in awake]
-            used, results = await _ask_free(client, awake, query, q, n, cfg, errors) if awake else ([], [])
-            if results:
-                return answer("+".join(used), results)
+            about = ["wikipedia"] if cfg["subject"] else []            # the article on the subject itself, beside what the services find
+            for kind in (FOR_AGENTS + about, FREE):
+                free = [f for f in kind if _usable(f, cfg) and not (hosts and f == "wikipedia")]
+                awake = [f for f in free if _resting.get(f, 0) <= time.monotonic()]
+                errors += [f"{f}: resting after it refused or did not answer" for f in free if f not in awake]
+                used, results = await _ask_free(client, awake, query, q, n, cfg, errors, hosts) if awake else ([], [])
+                if results and used != about:
+                    return answer("+".join(used), results)
     return {"ok": False, "query": q, "error": "No search engine returned results", "attempts": errors,
-            **({"try_instead": "Fewer words were tried too. Use other words, or open an address you know."} if len(query.split()) > 3 else {})}
+            "try_instead": ("Fewer words were tried too. " if len(query.split()) > 3 else "") + OTHER_WAYS}
 
 
 async def wikipedia_search(query: str, max_results: int = 5) -> dict[str, Any]:
@@ -527,6 +588,9 @@ def _terms(text: str) -> set[str]:
     return set(re.findall(r"[^\W_]+", (text or "").lower()))
 
 
+GAP = "\n[... a part of the page is left out here; what follows belongs to another place on it ...]\n"
+
+
 def relevant(text: str, query: str, size: int) -> str:
     """The beginning of a long page and the passages that share most words with the question, in the page's own order: a fact in
     a side box or halfway down was cut off when only the first part was read."""
@@ -543,17 +607,22 @@ def relevant(text: str, query: str, size: int) -> str:
     held = [terms & _terms(b) for b in blocks]
     rare = {t: 1 / (1 + sum(t in h for h in held)) for t in terms}
     ranked = sorted(range(1, len(blocks)), key=lambda i: -sum(rare[t] for t in held[i]))
-    keep, used = {0}, len(blocks[0])
+    keep, used = {0}, len(blocks[0]) + len(GAP)
     for i in ranked:
-        if used + len(blocks[i]) <= size:
+        if used + len(blocks[i]) + len(GAP) <= size:
             keep.add(i)
-            used += len(blocks[i])
-    return "".join(blocks[i] for i in sorted(keep))
+            used += len(blocks[i]) + len(GAP)
+    out, last = [], -1
+    for i in sorted(keep):                    # what stood far apart must not look like one text: a motherboard's price was taken for the Raspberry Pi's (2026-12-25)
+        out += [GAP] * (i != last + 1) + [blocks[i]]
+        last = i
+    return "".join(out) + GAP * (last != len(blocks) - 1)
 
 
-def _part(text: str, max_chars: int, start: int = 0, find: str = "") -> dict[str, Any]:
+def _part(text: str, max_chars: int | None, start: int = 0, find: str = "") -> dict[str, Any]:
     """The piece of a page that was asked for, and how to get the rest: a long page used to end where the first piece did, and what stood
     further down was filled in from memory."""
+    max_chars = len(text) if max_chars is None else max_chars
     if find.strip():
         if not _terms(find) & _terms(text):
             return {"text": "", "note": f"None of these words is on the page: {find[:100]}", "truncated": True, "page_chars": len(text)}
@@ -577,9 +646,9 @@ def _link(base: str, href: str) -> str:
         return ""
 
 
-def _page(url: str, body: str, max_chars: int, start: int = 0, find: str = "") -> dict[str, Any]:
+def _page(url: str, body: str, max_chars: int | None, start: int = 0, find: str = "") -> dict[str, Any]:
     title = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.S | re.I)
-    name = unquote(urlparse(url).fragment)
+    name, whole = unquote(urlparse(url).fragment), body
     place = re.search(rf"<[^>]+\b(?:id|name)=[\"']{re.escape(name)}[\"']", body) if name else None
     if place:                                       # page#section: from that section on, as a browser shows it
         body = body[place.start():]
@@ -588,18 +657,20 @@ def _page(url: str, body: str, max_chars: int, start: int = 0, find: str = "") -
     # One article is the page's content; many are the cards of a list (a shop, a news page) and all of them count.
     text = _text(main.group(1) if main else "\n".join(articles) if articles
                  else re.sub(r"<(nav|footer|header|aside)[^>]*>.*?</\1>", " ", body, flags=re.S | re.I))
+    # What the page states for programs (schema.org: name, price, date, author): it says of which thing a number is.
+    data = [d for x in re.findall(r"<script[^>]+application/ld\+json[^>]*>(.*?)</script>", whole, flags=re.S | re.I) if len(d := " ".join(x.split())) > 2]
     links = []
     for href, label in re.findall(r'<a[^>]+href="([^"#]+)"[^>]*>(.*?)</a>', body, flags=re.S | re.I):
         full = _link(url, htmllib.unescape(href))
         if full.startswith("http"):
             links.append({"url": full, "text": _text(label)[:80]})
-    return {"url": url, "title": _text(title.group(1)) if title else url, **_part(text, max_chars, start, find), "links": links}
+    return {"url": url, "title": _text(title.group(1)) if title else url, **_part(text, max_chars, start, find), **({"data_in_source": data} if data else {}), "links": links}
 
 
-async def web_fetch(url: str, max_chars: int = 6000, reader: bool = False, start: int = 0, find: str = "") -> dict[str, Any]:
+async def web_fetch(url: str, max_chars: int | None = None, reader: bool = False, start: int = 0, find: str = "") -> dict[str, Any]:
     if not re.match(r"^https?://", url or ""):
         return {"ok": False, "error": "url must start with http:// or https://"}
-    max_chars = max(500, min(int(max_chars or 6000), 20000))
+    max_chars = max(500, int(max_chars)) if max_chars else None                 # all of it, unless the caller wants less
     cfg = load_config()
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, event_hooks={"request": [_outside_only(cfg)]}) as client:
@@ -619,7 +690,7 @@ async def whole_page(url: str) -> str:
     return str(page.get("text") or page.get("json") or "")
 
 
-async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int, reader: bool, cfg: dict[str, Any], start: int = 0, find: str = "") -> dict[str, Any]:
+async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int | None, reader: bool, cfg: dict[str, Any], start: int = 0, find: str = "") -> dict[str, Any]:
     if reader or cfg["enabled"].get("jina_reader"):
         try:
             r = await client.get(f"https://r.jina.ai/{url}")
@@ -635,9 +706,13 @@ async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int, reader: bo
     if r.status_code >= 400:
         return {"ok": False, "error": f"HTTP {r.status_code}", "url": url}
     if "json" in r.headers.get("content-type", ""):
-        return {"ok": True, "url": str(r.url), "json": r.text[:max_chars]}
+        return {"ok": True, "url": str(r.url), "json": r.text if max_chars is None else r.text[:max_chars], **({"truncated": True, "page_chars": len(r.text)} if max_chars and len(r.text) > max_chars else {})}
     page = _page(str(r.url).split("#")[0] + ("#" + url.split("#", 1)[1] if "#" in url else ""), r.text, max_chars, start, find)
-    page["links"] = page["links"][:40]
+    wanted = _terms(find)
+    links = sorted(page["links"], key=lambda x: -len(wanted & _terms(f"{x['text']} {x['url']}"))) if wanted else page["links"]
+    page["links"] = links[:40]
+    if len(links) > 40:
+        page["more_links"] = f"{len(links) - 40} more links are on the page; with find the ones with these words come first"
     return {"ok": True, **page}
 
 

@@ -50,6 +50,12 @@ def scan(db: Session, source: KnowledgeSource, store: DuckStore | None = None) -
     try:
         items = connector.discover()
         existing = {(ds.path, ds.sheet): ds for ds in db.scalars(select(KnowledgeDataset).where(KnowledgeDataset.source_id == source.id))}
+        if existing and not items:
+            # Everything gone at once: this process does not see the folder (the Overseer's container has an empty one of the same name). It cleared the whole
+            # index 36 times an hour, and only a second fault undid it (2026-12-25). Nothing is forgotten because of that.
+            source.status = "ready"
+            db.commit()
+            return {**stats, "unchanged": len(existing), "errors": ["The folder is empty here; what is known of it stays."]}
         taken = {ds.name for ds in db.scalars(select(KnowledgeDataset).where(KnowledgeDataset.kind == "table"))}
         seen, loaded = set(), store.names()
         for item in items:

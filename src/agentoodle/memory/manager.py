@@ -12,9 +12,13 @@ from sqlalchemy.orm import Session
 
 from agentoodle.cognition.scrub import scrub, scrub_all
 from agentoodle.llm.ollama import OllamaClient
+from agentoodle.memory import access
 from agentoodle.models import Agent, MemoryEdge, MemoryNode, Task
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
+
+
+PLAYBOOK = "playbook"              # node_type of what the agents write down for themselves
 
 
 @event.listens_for(MemoryNode, "before_insert")
@@ -31,43 +35,22 @@ class MemoryManager:
         self.ollama = OllamaClient()
 
     def retrieve(self, db: Session, agent: Agent, query: str = "", limit: int = 16, include_shared: bool = True) -> list[MemoryNode]:
-        now = datetime.now(timezone.utc)
-        stmt = select(MemoryNode).where(or_(MemoryNode.expires_at.is_(None), MemoryNode.expires_at > now))
-        if agent.is_system:
-            # System Orchestrator can inspect all agent and shared memory for supervision.
-            pass
-        else:
-            scope_filter = [MemoryNode.agent_id == agent.id]
-            if include_shared:
-                scope_filter.append(MemoryNode.scope == "shared")
-            stmt = stmt.where(or_(*scope_filter))
+        stmt = select(MemoryNode).where(access.alive(), access.readable(db, agent, None, include_shared))
         if query.strip():
             pattern = f"%{query.strip()}%"
             stmt = stmt.where(or_(MemoryNode.label.ilike(pattern), cast(MemoryNode.content, String).ilike(pattern)))
         return list(db.scalars(stmt.order_by(MemoryNode.created_at.desc()).limit(min(max(limit, 1), 100))))
 
     def relevant(self, db: Session, agent: Agent | None, text: str, limit: int = 14, include_shared: bool = True,
-                 exclude_session: str | None = None, only_matches: bool = False) -> list[MemoryNode]:
+                 exclude_session: str | None = None, only_matches: bool = False, task_id: Any = None, everything: bool = False) -> list[MemoryNode]:
         """Memories that matter for this text: closest in MEANING first (local embedding model; shared words only
         break ties), then the most recent ones. Without an embedding model: keyword matches.
 
-        agent=None means the orchestrator's common memory (chat conversations, the user profile, what agents shared).
-        A normal agent sees only its own private graph, plus common memory when its policy allows it.
+        agent=None means the common memory (chat conversations, the user profile, what agents shared); with everything=True the orchestrator or the
+        Overseer itself asks, who read all of it. Any other agent reads what memory/access.py says.
         """
-        now = datetime.now(timezone.utc)
-        alive = or_(MemoryNode.expires_at.is_(None), MemoryNode.expires_at > now)
-        if agent is None:
-            scope = MemoryNode.scope == "shared"
-        elif agent.is_system:
-            scope = None
-        else:
-            parts = [MemoryNode.agent_id == agent.id]
-            if include_shared:
-                parts.append(MemoryNode.scope == "shared")
-            scope = or_(*parts)
-        base_stmt = select(MemoryNode).where(alive)
-        if scope is not None:
-            base_stmt = base_stmt.where(scope)
+        base_stmt = select(MemoryNode).where(access.alive(), MemoryNode.node_type != PLAYBOOK,      # that is given to the agents whole (overseer/playbook.py)
+                                             access.readable(db, agent, task_id, include_shared, everything))
         words = keywords(text)
         picked: dict[Any, tuple[float, MemoryNode]] = {}
         meaning = self._by_meaning(db, base_stmt, text)            # None when no embedding model is installed
@@ -108,8 +91,8 @@ class MemoryManager:
                 unique.append(n)
         return unique[:limit]
 
-    def _by_meaning(self, db: Session, base_stmt, text: str, pool: int = 400, backfill: int = 160):
-        """[(memory, similarity)] for the most recent `pool` memories in scope, best first; None without embeddings.
+    def _by_meaning(self, db: Session, base_stmt, text: str, backfill: int = 160):
+        """[(memory, similarity)] for all memories in scope, best first; None without embeddings.
         Missing or stale vectors are computed (at most `backfill` per call) and stored, so each memory is embedded once."""
         import hashlib
 
@@ -122,7 +105,7 @@ class MemoryManager:
         query = embeddings.embed_many([text[:2000]])
         if not query:
             return None
-        nodes = list(db.scalars(base_stmt.order_by(MemoryNode.created_at.desc()).limit(pool)))
+        nodes = list(db.scalars(base_stmt.order_by(MemoryNode.created_at.desc())))
         if not nodes:
             return []
         texts = {n.id: memory_text_for_vector(n) for n in nodes}
@@ -171,12 +154,12 @@ class MemoryManager:
         wm_ttl = max(1, min(int(policy.get("wm_ttl_hours", 24)), 720))
         stm = MemoryNode(agent_id=agent.id, task_id=task.id, scope="private", memory_type="stm",
                          node_type="interaction", label=f"Recent interaction: {task.prompt[:180]}",
-                         content={"input": user_input[:4000], "output": answer[:8000]},
+                         content={"input": user_input, "output": answer},
                          provenance={"task_id": str(task.id), "agent_id": str(agent.id), "source": "agent_runtime"},
                          confidence=1.0, expires_at=now + timedelta(hours=stm_ttl))
         wm = MemoryNode(agent_id=agent.id, task_id=task.id, scope="private", memory_type="wm",
                         node_type="task_result", label=f"Task workspace: {task.id}",
-                        content={"objective": task.prompt[:4000], "result": answer[:8000], "previous_output": previous_output},
+                        content={"objective": task.prompt, "result": answer, "previous_output": previous_output},
                         provenance={"task_id": str(task.id), "agent_id": str(agent.id), "source": "agent_runtime"},
                         confidence=1.0, expires_at=now + timedelta(hours=wm_ttl))
         db.add_all([stm, wm])
@@ -193,7 +176,7 @@ class MemoryManager:
             if not ltm_nodes:
                 ltm = MemoryNode(agent_id=agent.id, task_id=task.id, scope="private", memory_type="ltm",
                                  node_type="retained_experience", label=f"Learning: {task.prompt[:170]}",
-                                 content={"objective": task.prompt[:4000], "result": answer[:8000]},
+                                 content={"objective": task.prompt, "result": answer},
                                  provenance={"task_id": str(task.id), "agent_id": str(agent.id), "source": "automatic_consolidation"},
                                  confidence=0.85)
                 db.add(ltm)
@@ -272,10 +255,10 @@ def keywords(text: str, limit: int = 8) -> list[str]:
     return sorted(dict.fromkeys(words), key=len, reverse=True)[:limit]
 
 
-def memory_text(nodes: list[MemoryNode], chars: int = 500) -> str:
+def memory_text(nodes: list[MemoryNode]) -> str:
     lines = []
     for node in nodes:
-        lines.append(f"- [{node.memory_type}/{node.node_type}] {node.label}: {json.dumps(node.content, ensure_ascii=False, default=str)[:chars]}")
+        lines.append(f"- [{node.memory_type}/{node.node_type}] {node.label}: {json.dumps(node.content, ensure_ascii=False, default=str)}")
     return "\n".join(lines)
 
 

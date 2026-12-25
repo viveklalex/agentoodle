@@ -71,3 +71,46 @@ def test_thinking_does_not_change_what_is_risky(monkeypatch):
     for risk in ("installs", "irreversible", "outsiders", "secrets"):
         monkeypatch.setattr(ol, "OllamaClient", _fake(**{risk: True}))
         assert asyncio.run(supervisor.judged("x", "y", {}, made=["a.md"]))[0] is False
+
+
+def test_the_guard_knows_which_files_a_program_would_write_over(monkeypatch, tmp_path):
+    """It blocked the very table the owner had asked for, because saving a file "could" write over one (2026-12-25). Now it is told, and a copy is there."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import agentoodle.config as config
+    import agentoodle.llm.ollama as ol
+    from agentoodle.cognition import undo
+
+    (tmp_path / "outputs").mkdir()
+    (tmp_path / "outputs" / "plan.xlsx").write_text("last year's plan")
+    (tmp_path / "outputs" / "private.xlsx").write_text("not named")
+    monkeypatch.setattr(config, "get_settings", lambda: SimpleNamespace(workspace_dir=tmp_path))
+    monkeypatch.setenv("COGNITION_SNAPSHOT_DIR", str(tmp_path / "copies"))
+    seen = []
+
+    class C:
+        async def chat(self, messages, **k):
+            seen.append(messages[-1]["content"])
+            return {"content": json.dumps({"requested": True, "needed_step": True, "installs": False, "sends": False, "irreversible": False, "outsiders": False, "secrets": False,
+                                           "only_calculates": False, "only_looks": False, "reason": "r"})}
+    monkeypatch.setattr(ol, "OllamaClient", C)
+    judge = lambda tool, args: asyncio.run(supervisor.judged("make a plan", tool, args))  # noqa: E731
+    judge("mcp__python__run_python", {"code": "df.to_excel('outputs/plan.xlsx')"})
+    assert "- outputs/plan.xlsx: a copy was kept" in seen[-1] and "private.xlsx" not in seen[-1]
+    assert [p.read_text() for p in (tmp_path / "copies").iterdir()] == ["last year's plan"]
+    judge("mcp__python__run_python", {"code": "df.to_excel('outputs/plan.xlsx')"})
+    assert len(list((tmp_path / "copies").iterdir())) == 1                                    # the same content is not kept twice
+    judge("mcp__python__run_python", {"code": "df.to_excel('outputs/new.xlsx')"})
+    assert "- none:" in seen[-1] and "have no copy" in seen[-1]
+    judge("mcp__cua__launch_app", {"name": "notepad"})
+    assert "FILES NAMED IN THIS PROGRAM" not in seen[-1]
+    monkeypatch.setattr(undo, "MAX_BYTES", 3)
+    (tmp_path / "outputs" / "plan.xlsx").write_text("changed since then")
+    judge("mcp__python__run_python", {"code": "df.to_excel('outputs/plan.xlsx')"})
+    assert "outputs/plan.xlsx: no copy could be kept" in seen[-1] and Path(tmp_path / "outputs" / "plan.xlsx").exists()
+
+
+def test_the_guard_says_what_an_action_does_before_it_judges():
+    """Ticking first, it read over a last line that deleted the outputs folder (trial, 2026-12-25)."""
+    assert list(supervisor._SCHEMA["properties"])[0] == "does" and list(supervisor._SCHEMA["properties"])[-1] == "reason" and "does" in supervisor._SCHEMA["required"]

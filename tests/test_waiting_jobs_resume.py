@@ -1,6 +1,5 @@
 """A job that could not start because a connection was missing goes on by itself when the connection is back."""
 import asyncio
-import json
 import uuid
 
 from sqlalchemy import select
@@ -67,22 +66,3 @@ def test_it_is_not_tried_for_ever_and_a_stopped_job_stays_stopped(monkeypatch):
         task.status, task.trigger_json = "cancelled", {**task.trigger_json, "waits_for": {"servers": ["browser"], "tries": 1}}
         db.commit()
     assert _resume(tid)[:2] == (False, "cancelled")
-
-
-def test_reading_pages_needs_no_browser(monkeypatch):
-    needs = {"web_pages": True}
-
-    async def chat(**kw):
-        return {"content": json.dumps({"summary": "Read", "execution_mode": "dag", "run_now": True, "schedule": None, "final_output": "x", "unmet_requirements": [],
-                                       "agents": [{**AGENT, "requested_tools": ["mcp__playwright__browser_navigate"]}]}), "_telemetry": {}}
-
-    async def judged(*a, **kw):
-        return {**needs, "_apps": []}
-
-    monkeypatch.setattr(prompt_planner.ollama, "chat", chat)
-    monkeypatch.setattr(prompt_planner, "judge_needs", judged)
-    monkeypatch.setattr("agentoodle.planning.prompt_planner.tool_gateway.catalog",
-                        lambda: [{"name": "web", "description": "Read a page", "server": "native", "parameters": {}}])
-    assert not asyncio.run(prompt_planner.plan("Read the two pages and compare"))["unmet_requirements"]
-    needs["web_forms"] = True
-    assert any("Playwright" in u for u in asyncio.run(prompt_planner.plan("Log in to the page"))["unmet_requirements"])

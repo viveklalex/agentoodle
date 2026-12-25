@@ -190,6 +190,10 @@ def _plain(url: str) -> str:
 
 
 def destinations(arguments: dict[str, Any] | None) -> set[str]:
+    if (arguments or {}).get("pairs"):
+        from agentoodle.mcp_servers.local_files import each
+
+        return {d for one in each(arguments) for d in destinations(one)}
     out: set[str] = set()
     for k, v in (arguments or {}).items():
         if isinstance(v, (dict, list)):

@@ -29,7 +29,8 @@ class PlanSubmissionService:
                      resource_context: list[dict[str, Any]] | None = None,
                      tool_scopes: dict[str, dict[str, Any]] | None = None,
                      trigger: dict[str, Any] | None = None, definition: dict[str, Any] | None = None,
-                     schedule_override: dict[str, Any] | None = None, again: Task | None = None) -> Task:
+                     schedule_override: dict[str, Any] | None = None, again: Task | None = None,
+                     talk: list[dict[str, str]] | None = None) -> Task:
         """`again`: a job that waited for a connection is planned anew, as the same job."""
         # Platform ethics boundary: reviewed before any agent exists (overseer/ethics.py). No plan can lower it.
         import os as _os
@@ -37,6 +38,10 @@ class PlanSubmissionService:
         from agentoodle.overseer.ethics import EthicsRefusal, review_goal
 
         import asyncio as _asyncio
+
+        from agentoodle.planning import brief as briefing
+
+        before = briefing.said_before(talk) or ((again.plan_json or {}).get("talk") if again is not None else "") or ""
 
         async def _no_review() -> dict[str, Any]:
             return {"allowed": True, "checked": False, "reason": "disabled"}
@@ -46,23 +51,12 @@ class PlanSubmissionService:
                 from agentoodle.planning.prompt_planner import definition_to_plan
 
                 return definition_to_plan(definition, timezone_name or zone(), run_now)
-            brief = await _brief()
-            made = await prompt_planner.plan(prompt, timezone_name=timezone_name, run_now=run_now, resource_context=resource_context, **({"brief": brief["text"]} if brief.get("text") else {}))
-            return {**made, "brief": brief} if brief.get("text") else made
-
-        async def _brief() -> dict[str, Any]:
-            """The orchestrator's own thinking about the request. The web is asked only for a request that passed the review and while the web tool is on."""
-            from agentoodle.llm.facts import clock_line
-            from agentoodle.llm.roles import role_model
-            from agentoodle.planning import brief
-
-            async def may_look() -> bool:
+            async def may_look() -> bool:                    # the web is asked only for a request that passed the review, and while the web tool is on
                 return bool((await _asyncio.shield(review))["allowed"]) and any(t["name"] == "web" for t in prompt_planner._tool_catalog())
-            try:
-                return await brief.think(prompt_planner.ollama, prompt, now=clock_line(timezone_name or zone()), model=role_model("plan"), may_look=may_look)
-            except Exception:  # noqa: BLE001 - a help: without it the job is planned from the person's words
-                logger.warning("no briefing for this request", exc_info=True)
-                return {}
+
+            made = await prompt_planner.plan(prompt, timezone_name=timezone_name, run_now=run_now, resource_context=resource_context, may_look=may_look,
+                                             **({"brief": briefing.for_agents({"talk": before})} if before else {}))
+            return {**made, **({"talk": before} if before else {})}
 
         # The ethics review and the planner do not depend on each other, so they run at the same time (one model
         # wait instead of two). Nothing is created until both finish, and a refusal always wins: the plan is dropped.

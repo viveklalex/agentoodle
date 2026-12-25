@@ -146,6 +146,42 @@ def test_request_sends_priority_header_and_streams():
     run(go())
 
 
+def _hosted(text, kind="text/event-stream"):
+    from types import SimpleNamespace
+
+    told = []
+
+    def handler(request):
+        told.append(json.loads(request.content))
+        return httpx.Response(200, text=text, headers={"content-type": kind})
+    target = SimpleNamespace(provider="nvidia", url=lambda p: "http://x/" + p, headers=dict, extra=None, ctx=100_000, model="m")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await llamacpp.request(c, "", {"messages": [{"role": "user", "content": "hi"}], "think": True, "tools": [], "options": {}}, None, target=target)
+    return run(go()), told
+
+
+def _sse(*deltas, finish="tool_calls"):
+    rows = [{"choices": [{"delta": d}]} for d in deltas] + ([{"choices": [{"delta": {}, "finish_reason": finish}]}] if finish else [])
+    return "".join(f"data: {json.dumps(r)}\n\n" for r in rows)
+
+
+def test_a_hosted_model_is_heard_while_it_thinks_and_its_calls_are_put_together():
+    piece = lambda n, args, **k: {"tool_calls": [{"index": n, "function": {"arguments": args, **({"name": k["name"]} if "name" in k else {})}, **({"id": k["id"]} if "id" in k else {})}]}  # noqa: E731
+    data, told = _hosted(_sse({"reasoning_content": "let me "}, {"reasoning_content": "see"}, piece(0, '{"q": ', id="a", name="web"), piece(0, '"x"}'), piece(1, "{}", id="b", name="look")))
+    m = data["message"]
+    assert told[0]["stream"] is True and m["thinking"] == "let me see"
+    assert [(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in m["tool_calls"]] == [("a", "web", {"q": "x"}), ("b", "look", {})]
+
+
+def test_half_an_answer_is_none_and_one_in_one_piece_is_understood():
+    with pytest.raises(httpx.RemoteProtocolError):
+        _hosted(_sse({"content": "The price is"}, finish=None))
+    data, _ = _hosted(json.dumps({"choices": [{"message": {"content": "whole"}, "finish_reason": "stop"}]}), "application/json")
+    assert data["message"]["content"] == "whole"
+
+
 def test_context_fit_keeps_instruction_and_recent_turns():
     from agentoodle.llm.context import fit
     msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "ORIGINAL: book the 9am slot"}]
@@ -153,7 +189,7 @@ def test_context_fit_keeps_instruction_and_recent_turns():
         msgs.append({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "web_fetch", "arguments": {}}}]})
         msgs.append({"role": "tool", "content": "x" * 3000})
     msgs.append({"role": "user", "content": "latest note"})
-    out = fit(msgs, 4096, reserve_tokens=512)
+    out = fit(msgs, 4096, reserve_tokens=512, local=True)
     text = "".join(str(m.get("content")) for m in out)
     assert out[0]["content"] == "sys" and out[1]["content"].startswith("ORIGINAL")
     assert out[-1]["content"] == "latest note" and len(text) < 4096 * 3.2

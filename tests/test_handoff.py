@@ -87,7 +87,7 @@ def test_a_saved_step_still_hands_over_its_entries_after_a_restart():
     rows = [{"title": f"Job {i}", "url": f"https://jobs.test/{i}", "text": f"what job {i} asks for. " * 60} for i in range(12)]
     result = {"output": "I found Job 3 and more.", "tools_used": [{"name": "web_collect", "arguments": {}, "result": {"ok": True, "items": rows}}]}
     saved = json.loads(json.dumps(compact_for_checkpoint(result)))
-    assert len(str(saved["tools_used"][0]["result"])) <= 1500
+    assert "https://jobs.test/11" in saved["tools_used"][0]["result"]                             # nothing of it is cut
     assert handoff.entries(saved) == rows
     assert handoff.entries(json.loads(json.dumps(compact_for_checkpoint(saved)))) == rows          # saved again after the restart
     given = handoff.give({"checker": saved}, None)["checker"]["output"]

@@ -263,17 +263,17 @@ def test_a_maker_that_wants_a_key_first(app):
     async def work(db):
         need = (await signin.start(db, app.app, HOME))["needs_key"]
         assert need["issuer"] == app.issuer and need["redirect"].startswith(HOME)
-        signin._keep_key(db, app.issuer, signin.owners_key(json.dumps({"installed": {"client_id": "mine", "client_secret": "s3"}})))
-        assert "s3" not in json.dumps(db.get(PlatformSetting, signin.KEYS).value)
+        signin._keep_key(db, app.issuer, signin.owners_key(json.dumps({"installed": {"client_id": "mine", "client_secret": "third-test-value"}})))
+        assert "third-test-value" not in json.dumps(db.get(PlatformSetting, signin.KEYS).value)
         ask, _, how = await allow(db, app)
-        assert ask["client_id"] == "mine" and how["status"] == "connected" and app.forms[0]["client_secret"] == "s3"
+        assert ask["client_id"] == "mine" and how["status"] == "connected" and app.forms[0]["client_secret"] == "third-test-value"
         assert "needs_key" in await signin.start(db, app.app, HOME, new_key=True)      # it belonged to another account there
-        signin._keep_key(db, app.issuer, signin.owners_key("", "other", "s4"))
+        signin._keep_key(db, app.issuer, signin.owners_key("", "other", "fourth-test-value"))
         assert signin.key_for(db, app.issuer)["client_id"] == "other"
         app.good = "something else"                                                    # what is connected already goes on with its own key
         assert await asyncio.to_thread(signin.access_token, service.get_connection(db, how["namespace"]).id, "access-1") == "access-2" and app.forms[-1]["client_id"] == "mine"
         shown = signin.owners_keys(db)
-        assert [k["issuer"] for k in shown] == [app.issuer] and "s4" not in json.dumps(shown)
+        assert [k["issuer"] for k in shown] == [app.issuer] and "fourth-test-value" not in json.dumps(shown)
         assert signin.forget_key(db, app.issuer) and not signin.forget_key(db, app.issuer) and signin.owners_keys(db) == []
         assert "needs_key" in await signin.start(db, app.app, HOME)                    # Connect asks for a new one
         assert signin.secret_of(db, service.get_connection(db, how["namespace"]).id)[1]["key"]["client_id"] == "mine"

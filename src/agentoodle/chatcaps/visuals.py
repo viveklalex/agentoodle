@@ -220,12 +220,12 @@ async def _from_message(r: Request, form: str, started: float) -> dict[str, Any]
     system = ("Copy the data in MESSAGE into a table; add, estimate or round nothing. First column: the name, category or time of each item. Then its "
               "number(s), as plain numbers without unit or currency. " + ("For connections: columns source, target, weight; one row per connection, weight 1 "
               "when none is given. " if form == "network" else "") + '"title": a short name for the data, unit included. JSON only.')
-    reply = await OllamaClient().chat([{"role": "system", "content": system}, *r.history[-2:], {"role": "user", "content": r.text}],
+    reply = await OllamaClient().chat([{"role": "system", "content": system}, *r.history, {"role": "user", "content": r.text}],
                                       model=r.model, temperature=0.0, response_format=_TABLE_SCHEMA, max_tokens=3000)
     got = json.loads(reply.get("content") or "{}")
     cols = [str(c) for c in got.get("columns") or []]
     rows = [[*x, *[None] * (len(cols) - len(x))][:len(cols)] for x in got.get("rows") or [] if x]
-    said = " ".join([r.text, *[str(h.get("content") or "") for h in r.history[-2:]]])
+    said = " ".join([r.text, *[str(h.get("content") or "") for h in r.history]])
     known = {float(n) for n in numbers(said)}
     invented = {v for x in rows for v in x[1:] if isinstance(v, (int, float)) and not any(abs(v - k) < 1e-9 for k in known)} - ({1} if form == "network" else set())
     if not rows or invented:
@@ -255,7 +255,7 @@ async def _diagram(r: Request, started: float) -> dict[str, Any] | None:
               "subject, draw what is generally true of it. JSON only.")
     note = ""
     for _ in range(2):
-        reply = await OllamaClient().chat([{"role": "system", "content": system + note}, *r.history[-4:], {"role": "user", "content": r.text}],
+        reply = await OllamaClient().chat([{"role": "system", "content": system + note}, *r.history, {"role": "user", "content": r.text}],
                                           model=r.model, temperature=0.1, response_format=_DIAGRAM_SCHEMA, max_tokens=2500)
         got = json.loads(reply.get("content") or "{}")
         nodes = {n["id"]: n for n in got.get("nodes") or [] if n.get("id") and n.get("label")}

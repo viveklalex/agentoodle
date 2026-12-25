@@ -45,75 +45,116 @@ job = InstallJob(DATA / "cua-install.log")
 ANSWER_SECONDS = 10.0          # how long a server may stay silent when asked for its tool list
 
 
+class Line:
+    """One running server process: its session, the calls it still works on, and whether it is to go."""
+
+    def __init__(self) -> None:
+        self.session: ClientSession | None = None
+        self.calls, self.retired = 0, False
+        self.closed, self.idle = anyio.Event(), anyio.Event()       # go now; replaced: go when the last call is answered
+
+
 class Upstream:
     """One long-lived ``cua-driver mcp`` session, opened on first use and reopened after it dies."""
 
     def __init__(self, params, own: bool = False) -> None:
         self.params = params  # () -> StdioServerParameters; raises RuntimeError when the server can't be started
-        self.session: ClientSession | None = None
+        self.line: Line | None = None
         self.error: str | None = None
         self.want = anyio.Event()
         self.ready = anyio.Event()
-        self.closed = anyio.Event()
         self.lock = anyio.Lock()
-        self.own, self.code, self.busy = own, 0.0, 0
+        self.own, self.code = own, 0.0
+
+    @property
+    def session(self) -> ClientSession | None:
+        return self.line.session if self.line else None
 
     async def run(self) -> None:
-        while True:
-            await self.want.wait()
-            try:
-                async with stdio_client(self.params()) as (read, write):
-                    async with ClientSession(read, write) as session:
-                        await session.initialize()
-                        self.session, self.error = session, None
-                        self.ready.set()
-                        await self.closed.wait()
-            except Exception as exc:  # noqa: BLE001 — reported to the caller and in /status
-                self.error = f"{type(exc).__name__}: {exc}"[:800]
-            finally:
-                self.session = None
-                self.want, self.closed = anyio.Event(), anyio.Event()
-                self.ready.set()
+        async with anyio.create_task_group() as tg:
+            while True:
+                await self.want.wait()
+                self.want = anyio.Event()
+                tg.start_soon(self._serve, self.ready)
 
-    async def _renew(self) -> None:
-        """An update of the platform reaches this helper's own servers at their next call, not only at the next logon."""
+    async def _serve(self, ready: anyio.Event) -> None:
+        line = Line()
+        try:
+            async with stdio_client(self.params()) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    line.session, self.line, self.error = session, line, None
+                    ready.set()
+                    async with anyio.create_task_group() as tg:
+                        async def until(event: anyio.Event) -> None:
+                            await event.wait()
+                            tg.cancel_scope.cancel()
+                        tg.start_soon(until, line.closed)
+                        tg.start_soon(until, line.idle)
+        except Exception as exc:  # noqa: BLE001 — reported to the caller and in /status
+            self.error = f"{type(exc).__name__}: {exc}"[:800]
+        finally:
+            if self.line is line:
+                self.line = None
+            ready.set()
+
+    def _renew(self) -> None:
+        """An update of the platform reaches this helper's own servers at their next call, not only at the next logon. The old one finishes what it
+        works on: a call that never came back once kept the old version for a day, and agents read files with a limit that was long gone."""
         newest = max((p.stat().st_mtime for folder in ("mcp_servers", "files") for p in (Path(__file__).parent / folder).glob("*.py")), default=0.0)
-        if self.session is not None and self.own and newest > self.code and not self.busy:
-            old = self.session
-            self.reset()
-            with anyio.move_on_after(ANSWER_SECONDS):
-                while self.session is old:
-                    await anyio.sleep(0.05)
-        if self.session is None:
+        if self.line is not None and self.own and newest > self.code:
+            old, self.line = self.line, None
+            old.retired = True
+            if not old.calls:
+                old.idle.set()
+        if self.line is None:
             self.code = newest
 
     async def get(self) -> ClientSession:
         async with self.lock:
-            await self._renew()
-            if self.session is None:
+            self._renew()
+            if self.line is None:
                 self.ready = anyio.Event()
                 self.want.set()
                 await self.ready.wait()
-            if self.session is None:
+            if self.line is None or self.line.session is None:
                 raise RuntimeError(self.error or "the MCP server could not start")
-            return self.session
+            return self.line.session
 
-    def reset(self) -> None:
-        self.closed.set()
+    async def call(self, tool: str, arguments: dict[str, Any]) -> types.CallToolResult:
+        session = await self.get()
+        line = self.line
+        if line is None or line.session is not session:                # it went away between two lines of code: once more
+            return await self.call(tool, arguments)
+        line.calls += 1
+        try:
+            return await session.call_tool(tool, arguments)
+        except Exception:
+            self.reset(line)  # the server process went away: start a fresh one next time
+            raise
+        finally:
+            line.calls -= 1
+            if line.retired and not line.calls:
+                line.idle.set()
+
+    def reset(self, line: Line | None = None) -> None:
+        line = line or self.line
+        if line is not None:
+            line.closed.set()
+            if self.line is line:
+                self.line = None
 
     async def tools(self) -> types.ListToolsResult:
         """The tool list, which any healthy server gives at once. One that stays silent (its process died or hangs) is
         started again and asked once more, so the helper heals itself instead of leaving every caller waiting."""
         for last in (False, True):
             session = await self.get()
+            line = self.line
             try:
                 with anyio.fail_after(ANSWER_SECONDS):
                     return await session.list_tools()
             except Exception:
-                self.reset()
-                with anyio.move_on_after(ANSWER_SECONDS):
-                    while self.session is session:
-                        await anyio.sleep(0.05)
+                self.reset(line)
                 if last:
                     raise
         raise RuntimeError("the MCP server does not answer")
@@ -142,15 +183,7 @@ def make_proxy(name: str, upstream: Upstream) -> Server:
 
     @server.call_tool(validate_input=False)
     async def call_tool(tool: str, arguments: dict[str, Any]) -> Any:
-        session = await upstream.get()
-        upstream.busy += 1
-        try:
-            result = await session.call_tool(tool, arguments or {})
-        except Exception:
-            upstream.reset()  # the server process went away: start a fresh one next time
-            raise
-        finally:
-            upstream.busy -= 1
+        result = await upstream.call(tool, arguments or {})
         if result.isError:
             text = " ".join(c.text for c in result.content if isinstance(c, types.TextContent))
             raise RuntimeError(text or f"{tool} failed")

@@ -124,8 +124,8 @@ def confidence_words(p: float) -> str:
 # ============================================================================================ context
 def _knowledge(db: Session, limit_mem: int = 30) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     from agentoodle.overseer.vault.quality import _usable_memories
-    mems = [{"id": str(m.id), "text": t[:220]} for m, t in _usable_memories(db)][:limit_mem]
-    world = [{"id": str(w.id), "text": str(decrypt(db, w.statement_enc) or "")[:220], "subject": w.subject}
+    mems = [{"id": str(m.id), "text": t} for m, t in _usable_memories(db)][:limit_mem]
+    world = [{"id": str(w.id), "text": str(decrypt(db, w.statement_enc) or ""), "subject": w.subject}
              for w in db.scalars(select(WorldFact).where(WorldFact.status == "active"))][:30]
     return mems, world
 

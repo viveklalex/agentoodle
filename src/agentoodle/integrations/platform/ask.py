@@ -19,8 +19,6 @@ from agentoodle.integrations.platform import apps
 from agentoodle.models import Agent, IntegrationConnection
 from agentoodle.services.audit import record_audit
 
-LOOKS = 8                 # calls for one question
-ROOM = 24_000             # characters of one result
 _WHICH = """MESSAGE is what the owner of this assistant writes; BEFORE is the conversation so far. These accounts are connected:
 {apps}
 Say:
@@ -28,8 +26,10 @@ Say:
 - "about_the_link": true when MESSAGE asks about the connection itself and not about what is in the app: which account or address it is, whether it is connected, how to connect.
 - "wants_to_know": true when MESSAGE only asks to see, find, read or sum up something there now; also as an order ("check yesterday's mail").
 - "wants_done": true when MESSAGE wants anything besides that answer: something sent, written, changed, deleted, saved as a file or repeated at a time."""
-_LOOK = """You answer the owner's question by looking into their connected app{s}: {apps}. It is now {clock}.
-Look first, then answer; never answer from memory or from an earlier reply, these may be wrong.
+MEMORY = ("work_memory_search", "job_status")
+_MEMORY = ("the platform's memory: what earlier jobs and other chats found, made and decided (a job_id opens that job, an id that memory whole: the list shows only their beginnings)")
+_LOOK = """You answer the owner's question by looking into: {places}. It is now {clock}.
+Look first, then answer; never answer from what you believe you know or from an earlier reply, these may be wrong.
 - Use the search of the app the way its description says. Work out dates such as "yesterday" from the time above.
   Apps often count and show times in another zone (UTC): search a day more on both sides, turn each time into the owner's zone, and keep what falls into the time asked for.
 - When nothing is found, look again more widely (another spelling, only one word of the name, a longer time) before you say so.
@@ -52,8 +52,10 @@ def _tools(conn: IntegrationConnection) -> list[dict[str, Any]]:
 async def _read(db: Session, reader: Agent | None, name: str, args: dict[str, Any]) -> dict[str, Any]:
     """One look. What the platform itself has copied is read as the owner, who asks for it here: which agents may read it is another matter and stays as set."""
     from agentoodle.integrations.platform import service
-    from agentoodle.tools.gateway import tool_gateway
+    from agentoodle.tools.gateway import _changes_things, tool_gateway
 
+    if _changes_things(name, args):
+        return {"ok": False, "error": "This only looks. What changes something is work for the agents."}
     if not name.startswith("int__"):
         return await tool_gateway.execute(db, reader, name, args) if reader is not None else {"ok": False, "error": "The platform has no main agent yet."}
     space, what = name.removeprefix("int__").rsplit("__", 1)
@@ -74,33 +76,41 @@ def _title(conn: IntegrationConnection) -> str:
     return f"{conn.name} ({who})" if who and who not in conn.name else conn.name
 
 
+def connected(db: Session) -> dict[str, IntegrationConnection]:
+    """The connected apps by the title the person knows them by."""
+    return {_title(c): c for c in db.scalars(select(IntegrationConnection).where(IntegrationConnection.status != "disconnected").order_by(IntegrationConnection.created_at))}
+
+
 async def which(question: str, before: str, names: list[str], *, client: Any = None) -> list[str]:
     """The connected apps this question is to be answered from; none when it is about something else or wants more than an answer."""
     from agentoodle.llm.judge import ask
 
-    said = await ask(_WHICH.format(apps="\n".join(f"- {n}" for n in names)), f"BEFORE:\n{before[-2000:] or '(nothing)'}\n\nMESSAGE: {question[:2000]}", {
+    said = await ask(_WHICH.format(apps="\n".join(f"- {n}" for n in names)), f"BEFORE:\n{before or '(nothing)'}\n\nMESSAGE: {question}", {
         "type": "object", "required": ["apps", "about_the_link", "wants_to_know", "wants_done"], "properties": {
             "apps": {"type": "array", "items": {"type": "string", "enum": names}}, "about_the_link": {"type": "boolean"}, "wants_to_know": {"type": "boolean"}, "wants_done": {"type": "boolean"}}},
-        client=client, max_tokens=150) or {}
+        client=client) or {}
     return [n for n in dict.fromkeys(said.get("apps") or []) if n in names] if said.get("wants_to_know") is True and said.get("wants_done") is False and said.get("about_the_link") is not True else []
 
 
 async def answer(db: Session, question: str, history: list[dict[str, str]], *, clock: str, model: str | None = None, client: Any = None,
-                 on_look: Any = None) -> dict[str, Any] | None:
-    """{"message", "looked"} from the app itself, or None when the question is not about one."""
+                 on_look: Any = None, places: list[str] | None = None) -> dict[str, Any] | None:
+    """{"message", "looked"} from the app itself, or None when the question is not about one. `places`: where to look, when that is decided already
+    ("memory": what earlier jobs and chats found, made and decided; the others are connected apps by their title)."""
     from agentoodle.llm.priority import llm_priority
     from agentoodle.tools.gateway import tool_gateway
 
-    known = {_title(c): c for c in db.scalars(select(IntegrationConnection).where(IntegrationConnection.status != "disconnected").order_by(IntegrationConnection.created_at))}
-    if not known or not question.strip():
+    known, memory = connected(db), "memory" in (places or [])
+    if not (known or memory) or not question.strip():
         return None
-    talk = [{"role": m["role"], "content": str(m["content"])[:1500]} for m in history[-6:] if m.get("role") in {"user", "assistant"} and m.get("content")]
+    talk = [{"role": m["role"], "content": str(m["content"])} for m in history if m.get("role") in {"user", "assistant"} and m.get("content")]
     with llm_priority("high"):                                   # somebody is waiting
-        chosen = await which(question, "\n".join(f"{m['role']}: {m['content'][:500]}" for m in talk), list(known), client=client)
-        if not chosen:
+        chosen = [p for p in places if p in known] if places is not None else await which(
+            question, "\n".join(f"{m['role']}: {m['content']}" for m in talk), list(known), client=client)
+        if not chosen and not memory:
             return None
+        where = [*(["memory"] if memory else []), *chosen]
         if on_look:
-            on_look(", ".join(chosen))
+            on_look(", ".join(where))
         tools = {n: _tools(known[n]) for n in chosen}
         for n in [n for n in chosen if not tools[n] and known[n].status != "paused"]:       # this process has not opened the app yet, or lost it
             try:
@@ -109,12 +119,13 @@ async def answer(db: Session, question: str, history: list[dict[str, str]], *, c
                 pass
             tools[n] = _tools(known[n])
         closed = [n for n in chosen if known[n].status == "paused" or not tools[n]]
-        specs = [s for n in chosen if n not in closed for s in tools[n]]
+        specs = [tool_gateway._schemas[n] for n in MEMORY] if memory else []
+        specs += [s for n in chosen if n not in closed for s in tools[n]]
         shut = "".join(f"\n\nI could not look into {n}: " + ("it is paused (Connected apps → Resume)." if known[n].status == "paused" else
                        f"it does not answer just now{': ' + known[n].last_error[:150] if known[n].last_error else ''}.") for n in closed)
         if not specs:
             return {"message": f"I do not know yet.{shut}", "looked": []}
-        looked, text = await look(db, specs, [{"role": "system", "content": _LOOK.format(s="s" if len(chosen) > 1 else "", apps=", ".join(chosen), clock=clock)}, *talk,
+        looked, text = await look(db, specs, [{"role": "system", "content": _LOOK.format(places="; ".join([_MEMORY] * memory + [f"their connected app {n}" for n in chosen]), clock=clock)}, *talk,
                                               {"role": "user", "content": question}], model=model, client=client)
     if not looked:
         return None
@@ -122,9 +133,9 @@ async def answer(db: Session, question: str, history: list[dict[str, str]], *, c
                  {"looked": [{"tool": x["tool"], "ok": x["ok"]} for x in looked]}, actor_type="user")
     db.commit()
     if not any(x["ok"] for x in looked):
-        return {"message": f"I could not look into {', '.join(chosen)}: {looked[-1]['error'] or 'no answer'}. That does not mean there is nothing; please ask again in a moment.{shut}", "looked": looked}
+        return {"message": f"I could not look into {', '.join(where)}: {looked[-1]['error'] or 'no answer'}. That does not mean there is nothing; please ask again in a moment.{shut}", "looked": looked}
     text = without_pictures(text or "I looked, but could not write an answer. Please ask again.")
-    return {"message": f"{text}{shut}\n\n_Looked in {', '.join(n for n in chosen if n not in closed)}: {_where(looked)}_", "looked": looked}
+    return {"message": f"{text}{shut}\n\n_Looked in {', '.join(n for n in where if n not in closed)}: {_where(looked)}_", "looked": looked}
 
 
 def without_pictures(text: str) -> str:
@@ -132,24 +143,35 @@ def without_pictures(text: str) -> str:
     return re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
 
 
-async def look(db: Session, specs: list[dict[str, Any]], messages: list[dict[str, Any]], *, model: str | None = None, client: Any = None, most: int = LOOKS) -> tuple[list[dict[str, Any]], str]:
-    """(what was looked at, what was written from it), with nothing but these reading tools within reach."""
+def _not_as_described(specs: list[dict[str, Any]], name: str, args: dict[str, Any]) -> str:
+    """What is wrong with the arguments of this call, in words the model can act on; "" when nothing is."""
+    import jsonschema
+
+    form = next((s["function"].get("parameters") or {} for s in specs if s["function"]["name"] == name), {})
+    return "; ".join(f"{'.'.join(map(str, e.path)) or 'arguments'}: {e.message}" for e in jsonschema.Draft202012Validator(form).iter_errors(args))
+
+
+async def look(db: Session, specs: list[dict[str, Any]], messages: list[dict[str, Any]], *, model: str | None = None, client: Any = None,
+               own: dict[str, Any] | None = None, ends: str = "", must: bool = True, on_text: Any = None) -> tuple[list[dict[str, Any]], str]:
+    """(what was looked at, what was written from it), with nothing but these tools within reach. `own`: tools of the caller, name -> what runs; `ends`: the tool with
+    which the work goes to somebody else; `must`: an answer counts only after a look."""
     from agentoodle.llm.ollama import OllamaClient
 
     looked: list[dict[str, Any]] = []
-    client, text, told = client or OllamaClient(), "", False
+    seen: set[str] = set()
+    client, text, told, own = client or OllamaClient(), "", False, own or {}
     if specs:
-        may, reader = {s["function"]["name"] for s in specs}, db.scalar(select(Agent).where(Agent.is_system.is_(True)).order_by(Agent.created_at))
+        may, reader = {s["function"]["name"] for s in specs}, None if db is None else db.scalar(select(Agent).where(Agent.is_system.is_(True)).order_by(Agent.created_at))
         while True:
-            left = most - len(looked)
-            reply = await client.chat(messages, model=model, tools=specs if left > 0 else None, temperature=0.0, max_tokens=1500)
-            calls = (reply.get("tool_calls") or [])[:max(left, 0)]
+            stuck = bool(looked) and all(looked[-1 - i].get("again") for i in range(min(3, len(looked))))       # only what it has seen, three times over
+            reply = await client.chat(messages, model=model, tools=None if stuck else specs, temperature=0.0, **({"on_text": on_text} if on_text else {}))
+            calls = [] if stuck else reply.get("tool_calls") or []
             if not calls:
                 text = str(reply.get("content") or "").strip()
-                if looked or told:
+                if told or (text and (looked or not must)):
                     break
-                told = True                                      # it answered without having looked
-                messages += [{"role": "assistant", "content": text or "…"}, {"role": "user", "content": "Look into the app with a tool first, then answer."}]
+                told = True                                      # it wrote nothing, or answered without having looked
+                messages += [{"role": "assistant", "content": text or "…"}, {"role": "user", "content": "Look with a tool first, then answer." if must and not looked else "Your answer is empty. Write it now."}]
                 continue
             messages.append({"role": "assistant", "content": reply.get("content") or "", "tool_calls": calls})
             for call in calls:
@@ -161,10 +183,18 @@ async def look(db: Session, specs: list[dict[str, Any]], messages: list[dict[str
                     except ValueError:
                         args = {}
                 args = args if isinstance(args, dict) else {}
-                got = await _read(db, reader, name, args) if name in may else {"ok": False, "error": "Only the reading tools listed are here."}
+                wrong = _not_as_described(specs, name, args) if name and name == ends else ""
+                if name and name == ends and not wrong:
+                    looked.append({"tool": name, "arguments": args, "ok": True, "error": "", "got": "", "again": False})
+                    return looked, ""
+                same = f"{name} {json.dumps(args, sort_keys=True, default=str)}"
+                got = {"ok": False, "error": f"Nothing was handed over: {wrong}. Call it again, as its description says."} if wrong else {"ok": True, "note": "You have looked at exactly this already; what it showed stands above."} if same in seen else \
+                    await own[name](args) if name in own else await _read(db, reader, name, args) if name in may else {"ok": False, "error": "Only the reading tools listed are here."}
                 bad = apps._refused(got) or str(got.get("error") or "") if got.get("ok") is False or apps._refused(got) else ""
-                looked.append({"tool": name, "arguments": args, "ok": not bad, "error": bad[:200], "got": "" if bad else json.dumps(got, ensure_ascii=False, default=str)[:ROOM]})
-                messages.append({"role": "tool", "tool_name": name, "content": json.dumps(got, ensure_ascii=False, default=str)[:ROOM]})
+                looked.append({"tool": name, "arguments": args, "ok": not bad, "error": bad[:200], "got": "" if bad else json.dumps(got, ensure_ascii=False, default=str), "again": same in seen})
+                if not bad:
+                    seen.add(same)
+                messages.append({"role": "tool", "tool_name": name, "content": json.dumps(got, ensure_ascii=False, default=str)})
     return looked, text
 
 

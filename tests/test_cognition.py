@@ -187,3 +187,18 @@ def test_a_folder_inside_another_watched_folder_does_not_break_the_scan(tmp_path
         db.commit()
         perception.scan(db, str(inner))      # same file seen through the second root
         db.commit()
+
+
+def test_the_mark_of_a_round_stays_when_the_session_is_rolled_back():
+    from agentoodle.cognition.kernel import Kernel
+    from agentoodle.db import SessionLocal
+
+    kernel = Kernel()
+    with SessionLocal() as db:
+        c = kernel._state(db)
+        kernel._mark(c, "a round for the test")
+        db.expire_all()
+        db.rollback()
+        assert not kernel._due(c, "a round for the test", 60)
+        c.data = {k: v for k, v in c.data.items() if k != "a round for the test"}
+        db.commit()

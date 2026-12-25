@@ -41,33 +41,15 @@ def test_double_escaped_text_arguments_are_unescaped():
     assert kept["content"] == "real\nbreak and a literal \\n"
 
 
-def test_leader_with_one_assistant_collapses_to_one_agent():
+def test_no_code_puts_the_agents_of_a_plan_together():
+    """The person asked for three agents, the model planned three, and one did all of it and spoke of three (2026-12-25)."""
     from agentoodle.planning.prompt_planner import PlannedAgent, PromptPlan, prompt_planner
-    plan = PromptPlan(summary="Summarise notes", run_now=True, agents=[
-        PlannedAgent(key="leader", name="Leader", role="coordinator", system_prompt="Lead the whole job."),
-        PlannedAgent(key="worker", name="Worker", role="specialist", parent_key="leader", system_prompt="Do the whole job.",
-                     requested_tools=["mcp__computer_files__files"])])
-    prompt_planner._enforce_job_structure(plan)
-    assert [a.key for a in plan.agents] == ["worker"] and plan.agents[0].parent_key is None
-
-
-def test_sequential_chain_is_merged_but_parallel_work_is_kept():
-    from agentoodle.planning.prompt_planner import PlannedAgent, PromptPlan, prompt_planner
-    lead = PlannedAgent(key="lead", name="Leader", role="coordinator", system_prompt="Lead the job well.",
-                        depends_on=["read", "save"])
-    chain = PromptPlan(summary="s", run_now=True, agents=[lead,
-        PlannedAgent(key="read", name="Reader", parent_key="lead", system_prompt="Read the files.", requested_tools=["a"]),
-        PlannedAgent(key="sum", name="Summariser", parent_key="lead", depends_on=["read"], system_prompt="Summarise them."),
-        PlannedAgent(key="save", name="Saver", parent_key="lead", depends_on=["sum"], system_prompt="Save the summary.",
-                     requested_tools=["b"])])
-    prompt_planner._merge_sequential_chain(chain)
-    assert len(chain.agents) == 1 and chain.agents[0].requested_tools == ["a", "b"]
-    assert "STEP 3. Saver" in chain.agents[0].system_prompt
-    fan = PromptPlan(summary="s", run_now=True, agents=[lead,
-        PlannedAgent(key="read", name="Research A", parent_key="lead", system_prompt="Research topic A."),
-        PlannedAgent(key="save", name="Research B", parent_key="lead", system_prompt="Research topic B.")])
-    prompt_planner._merge_sequential_chain(fan)
-    assert len(fan.agents) == 3
+    steps = [("write", []), ("correct", ["write"]), ("read", ["correct"])]
+    chain = PromptPlan(summary="s", run_now=True, agents=[
+        PlannedAgent(key="lead", name="Leader", role="coordinator", system_prompt="Lead the job well.", depends_on=["read"]),
+        *(PlannedAgent(key=k, name=k.title(), parent_key="lead", depends_on=d, system_prompt=f"You {k} the memories.") for k, d in steps)])
+    prompt_planner._enforce_job_structure(chain)
+    assert [a.key for a in chain.agents] == ["lead", "write", "correct", "read"] and not hasattr(prompt_planner, "_merge_sequential_chain")
 
 
 def test_answer_stopped_by_length_is_continued():

@@ -11,33 +11,11 @@ from agentoodle.llm import facts
 from agentoodle.orchestration.execution_manager import tools_failure
 
 
-def _facts(monkeypatch, prompt, said):
-    from agentoodle.llm import judge
-
-    async def ask(*a, **k):
-        return said
-
-    monkeypatch.setattr(judge, "ask", ask)
+def test_the_time_comes_from_the_clock_and_what_there_is_from_the_catalog():
+    assert "Europe/London" in facts.time_in("Europe/London") and facts.is_zone("Europe/London") and not facts.is_zone("Mars/Base")
     with SessionLocal() as db:
-        return asyncio.run(facts.needed(prompt, "Asia/Kolkata", db))
-
-
-def test_the_time_comes_from_the_clock(monkeypatch):
-    lines, only = _facts(monkeypatch, "what time is it in london, here", {"asks_time_now": True, "asks_only_that": True, "product": "", "places": [
-        {"place": "london", "zone": "Europe/London"}, {"place": "Paris", "zone": "Europe/Paris"}, {"place": "here", "zone": "Mars/Base"}]})
-    assert only and len(lines) == 1 and "Europe/London" in lines[0]            # a place nobody named and a zone that does not exist are left out
-    lines, _ = _facts(monkeypatch, "what time is it", {"asks_time_now": True, "places": [], "product": "", "asks_only_that": True})
-    assert "Asia/Kolkata" in lines[0]
-    assert _facts(monkeypatch, "what is time complexity", {"asks_time_now": False, "places": [], "product": "", "asks_only_that": True}) == ([], False)
-    assert _facts(monkeypatch, "what time is it", None) == ([], False)          # no answer from the model: nothing is claimed
-
-
-def test_plugin_question_checks_the_catalog(monkeypatch):
-    lines, only = _facts(monkeypatch, "Do we have clickup plugin?", {"asks_time_now": False, "places": [], "product": "ClickUp", "asks_only_that": True})
-    assert not only and "ClickUp" in lines[0] and "Catalog" in lines[0]
-    lines, _ = _facts(monkeypatch, "Do we have zorblat?", {"asks_time_now": False, "places": [], "product": "Zorblat", "asks_only_that": True})
-    assert "not in the catalog" in lines[0]
-    assert _facts(monkeypatch, "hello", {"asks_time_now": False, "places": [], "product": "ClickUp", "asks_only_that": True}) == ([], False)   # a name nobody wrote
+        assert "ClickUp" in facts.in_catalog("ClickUp", db) and "Catalog" in facts.in_catalog("ClickUp", db)
+        assert "not in the catalog" in facts.in_catalog("Zorblat", db)
 
 
 def test_profile_learns_what_the_user_says():

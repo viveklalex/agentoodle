@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -55,7 +56,7 @@ def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
               or getattr(get_settings(), "llamacpp_ctx_tokens", 0) or 8192)
     history = list(payload.get("messages") or [])
     for m in fit(history if payload.get("tools") else _told(history), ctx, reserve_tokens=reserve(ctx, int(options.get("num_predict") or 1024), payload.get("tools"),
-                    bool(payload.get("think")) and target is not None and target.provider != "llamacpp")):
+                    bool(payload.get("think")) and target is not None and target.provider != "llamacpp"), local=target is None or target.provider == "llamacpp"):
         if m.get("role") != "tool":     # the conversation moved on: calls that never got a result must still be closed
             messages += [{"role": "tool", "tool_call_id": w, "content": "(no result: this call was not run)"} for w in waiting]
             waiting = []
@@ -109,6 +110,8 @@ def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
         body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": fmt}}
     # Qwen3: thinking only where a step asks for it (same rule as the Ollama path).
     body["chat_template_kwargs"] = {"enable_thinking": bool(payload.get("think"))}
+    if remote and payload.get("think"):      # thinking runs as its maker set it: held to a low temperature it went round in circles
+        body.pop("temperature")
     if body["stream"]:
         body["stream_options"] = {"include_usage": True}
     if target and target.extra:
@@ -163,8 +166,11 @@ def _schema_in_prompt(body: dict[str, Any]) -> dict[str, Any]:
     """For a provider that rejects response_format: ask for the JSON in words instead (same answer shape)."""
     fmt = body.pop("response_format", None) or {}
     schema = (fmt.get("json_schema") or {}).get("schema")
-    rule = "Reply with only one JSON object" + (f" matching this JSON schema: {json.dumps(schema)[:6000]}" if schema else "") + ". No other text."
+    rule = "Reply with only one JSON object" + (f" matching this JSON schema: {json.dumps(schema)}" if schema else "") + ". No other text."
     return {**body, "messages": [*body["messages"], {"role": "system", "content": rule}]}
+
+
+SIGN: ContextVar[Any] = ContextVar("a_sign_of_the_model", default=None)      # called with everything that comes from a hosted model, thought as well
 
 
 async def request(client: httpx.AsyncClient, base_url: str, payload: dict[str, Any], on_text=None, target=None) -> dict[str, Any]:
@@ -172,44 +178,77 @@ async def request(client: httpx.AsyncClient, base_url: str, payload: dict[str, A
     so the caller's retry rules apply unchanged. HTTP 429 means the gateway queue (or a provider's rate limit) is full."""
     url = target.url("chat/completions") if target else base_url.rstrip("/") + "/v1/chat/completions"
     hdrs = target.headers() if target else headers()
-    streaming = on_text is not None and not payload.get("tools")
-    body = to_openai({**payload, "stream": streaming}, target)
-    if not streaming:
+    # A hosted model always tells its answer as it comes: the time limit then counts silence only. Waiting for the whole answer cut long thinking off
+    # and could not tell it from a connection that was dead (2026-12-25).
+    tell = on_text if not payload.get("tools") else None
+    body = to_openai({**payload, "stream": tell is not None or (target is not None and target.provider != "llamacpp")}, target)
+    if not body["stream"]:
         response = await client.post(url, json=body, headers=hdrs)
         if response.status_code in (400, 422) and "response_format" in body and target is not None:
             response = await client.post(url, json=_schema_in_prompt(body), headers=hdrs)
         response.raise_for_status()
         return from_openai(response.json(), payload.get("model"))
+    try:
+        return await _streamed(client, url, body, hdrs, payload.get("model"), tell)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code not in (400, 422) or "response_format" not in body or target is None:
+            raise
+        return await _streamed(client, url, _schema_in_prompt(body), hdrs, payload.get("model"), tell)
+
+
+async def _streamed(client: httpx.AsyncClient, url: str, body: dict[str, Any], hdrs: dict[str, str], model: str | None, tell=None) -> dict[str, Any]:
+    from agentoodle.hitl.controller import HITL_PAUSE
+
+    clock, sign = HITL_PAUSE.get(), SIGN.get()
     content: list[str] = []
-    calls: list[dict[str, Any]] = []
-    finish, usage, model = None, {}, payload.get("model")
+    thought: list[str] = []
+    calls: dict[int, dict[str, Any]] = {}
+    finish, usage, ended = None, {}, False
     async with client.stream("POST", url, json=body, headers=hdrs) as response:
         if response.status_code >= 400:
             await response.aread()
             response.raise_for_status()
+        if "application/json" in response.headers.get("content-type", ""):          # a provider that answers in one piece all the same
+            return from_openai(json.loads(await response.aread()), model)
         async for line in response.aiter_lines():
             line = line.strip()
             if not line.startswith("data:"):
                 continue
             chunk_text = line[5:].strip()
             if chunk_text == "[DONE]":
+                ended = True
                 break
             chunk = json.loads(chunk_text)
+            if sign is not None:
+                sign()
+            if clock is not None:                                                   # an agent whose model is thinking is at work, not stuck
+                clock.moved()
+            if chunk.get("error"):
+                raise httpx.RemoteProtocolError(f"the provider broke off: {str(chunk['error'])[:300]}")
             usage = chunk.get("usage") or usage
             model = chunk.get("model") or model
             for choice in chunk.get("choices") or []:
                 delta = choice.get("delta") or {}
                 finish = choice.get("finish_reason") or finish
-                if delta.get("tool_calls"):
-                    calls.extend(delta["tool_calls"])
-                piece = delta.get("content") or ""
-                if piece:
+                thought.append(delta.get("reasoning_content") or delta.get("reasoning") or "")
+                for piece in delta.get("tool_calls") or []:                         # a call comes in pieces that belong together by their index
+                    n = piece.get("index")
+                    n = n if n is not None else len(calls) if piece.get("id") or not calls else max(calls)
+                    call = calls.setdefault(n, {"id": None, "function": {"name": "", "arguments": ""}})
+                    call["id"] = piece.get("id") or call["id"]
+                    fn, args = piece.get("function") or {}, (piece.get("function") or {}).get("arguments")
+                    call["function"]["name"] = call["function"]["name"] or fn.get("name") or ""
+                    call["function"]["arguments"] += args if isinstance(args, str) else json.dumps(args) if args else ""
+                if piece := delta.get("content") or "":
                     content.append(piece)
                     try:
-                        on_text(_THINK.sub("", "".join(content)).lstrip())
+                        if tell is not None:
+                            tell(_THINK.sub("", "".join(content)).lstrip())
                     except Exception:  # noqa: BLE001 — a progress view must never break the answer
                         pass
-    return from_openai({"choices": [{"message": {"content": "".join(content), "tool_calls": calls or None},
+    if not ended and finish is None:                                                # half an answer is none
+        raise httpx.RemoteProtocolError("the answer ended in the middle")
+    return from_openai({"choices": [{"message": {"content": "".join(content), "tool_calls": [calls[n] for n in sorted(calls)] or None, "reasoning_content": "".join(thought)},
                                      "finish_reason": finish}], "usage": usage, "model": model}, model)
 
 

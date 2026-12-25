@@ -17,8 +17,6 @@ from agentoodle.orchestration import handoff
 
 FEWEST = 3              # things; fewer an agent does as well by itself
 AT_A_TIME = 3
-MATERIAL = 14000        # characters of what they are measured by
-OF_EACH = 4000
 
 _WAY = ("An agent is given a list of things that others found. This is its part of a job. What does it do with them?", {
     "each": "it sorts out which of them are good enough: a shortlist, a selection, the best matches, a filter, a check of each. How many come out is open",
@@ -95,10 +93,10 @@ async def least(request: str, step: str, client: Any = None) -> float:
     if said:
         named = await which("Which share does the request ask found things to match or fulfil? Each text is one share from it, with the request.", {
             "measure": "this share is how well a thing must fit, match or fulfil what is asked", "other": "this share is about something else (a price, a growth, a discount, a mark)"},
-            [f"{n} % in: {request[:1200]}" for n in said[:4]], client=client)
+            [f"{n} % in: {request}" for n in said[:4]], client=client)
         if (of := [n for n, k in zip(said, named) if k == "measure"]):
             return of[0] / 100
-    kind = (await which(*_STRICT, [f"ASKED: {request[:1200]}\nSTEP: {step[:500]}"], client=client))[0]
+    kind = (await which(*_STRICT, [f"ASKED: {request}\nSTEP: {step}"], client=client))[0]
     return _LEAST[kind or "mostly"]
 
 
@@ -136,12 +134,10 @@ def things(outputs: dict[str, dict[str, Any]]) -> tuple[str, list[dict[str, Any]
 async def judge_each(step: str, material: str, rows: list[dict[str, Any]], client: Any = None, model: str | None = None, request: str = "") -> dict[str, dict[str, Any]]:
     """{link: verdict} for every thing that could be judged. One that is left out of an answer is asked about once more, alone. Things that ask something
     of their taker (offers, calls, tenders) are measured demand by demand; for others the verdict of the model counts."""
-    material = material[:MATERIAL]
-
     async def some(part: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         names = [f"thing{i}" for i in range(1, len(part) + 1)]
-        text = "\n\n".join(f"{n}: {r.get('title')}\n{json.dumps(r.get('facts') or {}, ensure_ascii=False)[:600]}\n{str(r.get('text') or '')[:OF_EACH]}" for n, r in zip(names, part))
-        said = await ask(_JUDGE, f"STEP:\n{step[:2500]}\n\nMATERIAL:\n{material or '(none)'}\n\nTHINGS:\n{text}",
+        text = "\n\n".join(f"{n}: {r.get('title')}\n{json.dumps(r.get('facts') or {}, ensure_ascii=False)}\n{r.get('text') or ''}" for n, r in zip(names, part))
+        said = await ask(_JUDGE, f"STEP:\n{step}\n\nMATERIAL:\n{material or '(none)'}\n\nTHINGS:\n{text}",
                          {"type": "object", "required": names, "properties": {n: _ROW for n in names}}, client=client, model=model, max_tokens=200 + 420 * len(part)) or {}
         return {str(r["url"]): said[n] for n, r in zip(names, part) if isinstance(said.get(n), dict) and said[n].get("verdict") in {"fits", "partly", "no"}}
     async def reading() -> dict[str, dict[str, Any]]:

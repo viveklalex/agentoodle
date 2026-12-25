@@ -65,9 +65,9 @@ def test_only_a_tool_the_agent_holds_can_be_reached():
     assert ten.real("files", {"action": "move", "path": "a"}, held)[2].startswith("files has no action")
 
 
-def test_who_only_judges_is_offered_nothing_that_leads_it_away():
+def test_every_agent_reaches_its_memory_and_who_only_judges_no_skills():
     agent = lambda **k: SimpleNamespace(**{"is_system": False, "role": "worker", "allowed_tools": [], **k})  # noqa: E731
-    assert in_sight(agent()) == {"agent_message", "request_tool", "result_read"}                  # it can ask, it is not led to look things up
+    assert in_sight(agent()) == {"agent_message", "request_tool", "result_read", "work_memory_search", "work_memory_record"}
     assert {"work_memory_search", "work_memory_record", "skill_search", "skill_run", "agent_message", "request_tool", "result_read"} == in_sight(agent(allowed_tools=["web"]))
     assert in_sight(agent(role="coordinator")) == in_sight(agent(is_system=True)) == BASELINE_TOOLS
 

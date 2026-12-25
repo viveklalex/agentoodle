@@ -124,13 +124,11 @@ class AgentFactory:
                                 task_id=task_id, agent_id=parent.id,
                                 details={"child_agent_id": str(child.id), "depth": depth, "planned_parent_key": parent_key})
 
-        # Skills are instruction-only (they never grant tools): attach the ones whose recommended
-        # tools this agent will use, so a data agent automatically follows the data-analysis playbook.
+        # Skills are instruction-only (they never grant tools).
         from agentoodle.models import Skill
         from agentoodle.plugins.service import grant_skill
 
         from agentoodle.models import Task
-        from agentoodle.skills_library.load import CREATED_BY
         from agentoodle.skills_library.select import shortlist
 
         task_row = db.get(Task, task_id)
@@ -140,18 +138,15 @@ class AgentFactory:
         for item in nodes:
             yield
             agent = by_key[item["key"]]
-            wanted = {str(t).split("__")[-1] for t in item.get("requested_tools") or []}
-            # Library skills (250+): the ones the planner chose; without a choice, the one closest in meaning.
+            # Out of all skills the ones that were chosen for this agent; without a choice, the one closest in meaning.
             text = " ".join([task_text, str(item.get("name") or ""), str(item.get("description") or ""),
-                             str(item.get("system_prompt") or "")[:600]])
+                             str(item.get("system_prompt") or "")])
             names = item["skills"] if isinstance(item.get("skills"), list) else (shortlist(text, 1) or [])
             chosen = [by_name[n] for n in names if n in by_name]      # the planner's choice (by meaning)
-            for skill in [s for s in skills if s.created_by != CREATED_BY and s not in chosen] + chosen:
-                recommended = {str(t).split("__")[-1] for t in skill.recommended_tools or []}
-                if skill in chosen or (recommended and wanted & recommended):
-                    grant_skill(db, agent, skill, "prompt_planner")
-                    add_execution_event(db, "skill.attached", f"{agent.name} received skill {skill.title or skill.name}",
-                                        task_id=task_id, agent_id=agent.id, details={"skill": skill.name})
+            for skill in chosen:
+                grant_skill(db, agent, skill, "prompt_planner")
+                add_execution_event(db, "skill.attached", f"{agent.name} received skill {skill.title or skill.name}",
+                                    task_id=task_id, agent_id=agent.id, details={"skill": skill.name})
 
         # Tools are granted when the job is planned (no separate permission step): each grant is still recorded as an
         # approved request for the audit trail, and risky ACTIONS (sending, deleting, desktop clicks, commands, file

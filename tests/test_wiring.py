@@ -1,4 +1,4 @@
-"""Who does what in a plan, whose results each agent needs, one run per item, and documents to send."""
+"""One run per item, the part of each agent, and documents to send."""
 import asyncio
 import json
 from types import SimpleNamespace
@@ -6,101 +6,6 @@ from types import SimpleNamespace
 import pytest
 
 from agentoodle.orchestration.patterns import map_items
-from agentoodle.planning import wiring
-from agentoodle.planning.prompt_planner import PlannedAgent, PromptPlan, PromptPlanner
-
-
-def agent(key, after=(), parent=None, role="specialist"):
-    return PlannedAgent(key=key, name=key.title(), role=role, system_prompt="do the work well", depends_on=list(after), parent_key=parent)
-
-
-def said(needs=(), does=()):
-    return {"needs": list(needs), "does": list(does)}
-
-
-def place(who, list_by, item="thing"):
-    return {"words": "for each", "made": "one for each item", "who": who, "list_by": list_by, "item": item}
-
-
-def test_a_forgotten_hand_off_and_the_run_per_item_are_put_in():
-    team = [agent("finder"), agent("reader"), agent("chooser", ["finder"]), agent("writer", ["chooser"])]
-    wiring.apply(team, {"chooser": said(["finder", "reader"]), "writer": said(["reader"]), "nobody": said(["finder"])}, [place("writer", "chooser", "chosen thing")])
-    assert team[2].depends_on == ["finder", "reader"] and team[3].depends_on == ["chooser", "reader"]
-    assert team[3].map == {"over": "chosen thing", "from": "chooser"} and team[2].map is None
-
-
-def test_no_circle_is_made():
-    team = [agent("aa", ["bb"]), agent("bb", ["cc"]), agent("cc")]
-    wiring.apply(team, {"cc": said(["aa", "cc"]), }, [place("bb", "aa")])
-    assert team[2].depends_on == [] and team[1].depends_on == ["cc"] and team[1].map is None
-
-
-def test_the_leader_starts_last():
-    team = [agent("lead", ["aa"], role="coordinator"), agent("aa", parent="lead"), agent("bb", ["aa"], parent="aa")]
-    wiring.leader_waits_for_all(team)
-    assert team[0].depends_on == ["aa", "bb"]
-
-
-def test_tools_go_to_the_agent_that_uses_them():
-    plan = PromptPlan(summary="s", agents=[agent("reader", role="analyst"), agent("finder", role="researcher"), agent("writer")])
-    needs = {"web_search": True, "collect_many": True, "own_local_data": False, "save_output": True,
-             "_said": {"finder": said(does=["web_search", "collect_many"]), "writer": said(does=["save_output"])}}
-    PromptPlanner()._apply_tool_policy(plan, "x", {"web_collect", "web", "document_write"}, needs)
-    tools = {a.key: a.requested_tools for a in plan.agents}
-    assert "web_collect" in tools["finder"] and tools["reader"] == [] and tools["writer"] == ["document_write"]
-
-
-def test_a_worker_with_helpers_under_it_keeps_its_tools():
-    plan = PromptPlan(summary="s", agents=[agent("lead", role="coordinator"), agent("finder", parent="lead", role="researcher"), agent("reader", parent="lead"),
-                                           agent("writer", parent="finder")])
-    needs = {"web_search": True, "collect_many": True, "_said": {"finder": said(does=["web_search", "collect_many"])}}
-    PromptPlanner()._apply_tool_policy(plan, "x", {"web_collect", "web"}, needs)
-    assert "web_collect" in plan.agents[1].requested_tools and plan.agents[2].requested_tools == []
-
-
-def test_a_run_per_item_wins_over_a_self_review():
-    team = [agent("chooser"), agent("writer", ["chooser"])]
-    team[1].refine = {"until": "good", "reviewer": "writer", "max_rounds": 3}
-    wiring.apply(team, {}, [place("writer", "chooser")])
-    assert team[1].map and team[1].refine is None
-
-
-def test_the_narrowed_list_is_used_and_the_reporter_gathers():
-    team = [agent("finder"), agent("chooser", ["finder"]), agent("writer", ["chooser"]), agent("teller", ["writer"], role="reporter")]
-    wiring.apply(team, {}, [place("writer", "finder"), place("teller", "chooser")])
-    assert team[2].map["from"] == "chooser" and team[3].map is None
-
-
-def test_one_agent_named_twice_still_gets_its_run_per_item():
-    team = [agent("chooser"), agent("writer", ["chooser"], role="reporter")]
-    wiring.apply(team, {}, [place("writer", "chooser"), place("writer", "chooser")])
-    assert team[1].map
-
-
-def test_a_second_leader_in_front_of_everybody_is_taken_out():
-    team = [agent("job_leader", role="coordinator"), agent("boss", parent="job_leader"), agent("aa", ["boss"], "job_leader"), agent("bb", ["aa"], "boss"), agent("cc", ["bb"], "job_leader")]
-    gone = wiring.second_leader(team, {"boss": said(["aa", "bb", "cc"])})
-    assert gone.key == "boss" and wiring.second_leader(team, {"boss": said(["aa"]), "cc": said(["boss", "aa", "bb"])}) is None
-    wiring.take_out(team, gone)
-    assert [a.key for a in team] == ["job_leader", "aa", "bb", "cc"] and team[1].depends_on == [] and team[2].parent_key == "job_leader"
-
-
-def test_a_leader_behind_the_one_that_finishes_the_work_is_left_out():
-    team = [agent("lead", ["finder", "maker", "teller"], role="coordinator"), agent("finder", parent="lead"), agent("maker", ["finder"], "lead"), agent("teller", ["maker"], "lead", "reporter")]
-    assert wiring.last_one_leads(team).key == "lead"
-    assert [(a.key, a.parent_key) for a in team] == [("finder", "teller"), ("maker", "teller"), ("teller", None)]
-    ends = [agent("lead", ["aa", "bb"], role="coordinator"), agent("aa", parent="lead"), agent("bb", parent="lead")]
-    assert wiring.last_one_leads(ends) is None and len(ends) == 3                      # two ends: somebody has to bring them together
-    many = [agent("lead", ["aa", "bb"], role="coordinator"), agent("aa", parent="lead"), agent("bb", ["aa"], "lead")]
-    many[2].map = {"over": "thing", "from": "aa"}
-    assert wiring.last_one_leads(many) is None
-
-
-def test_only_words_of_the_request_count():
-    team, places = [agent("aa"), agent("bb")], [{**place("bb", "aa"), "words": "For each found job, a letter"}, {**place("aa", "bb"), "words": "for every page"},
-                                               {**place("bb", "aa"), "words": "a letter", "made": "one for all items together"}]
-    out = asyncio.run(wiring.separate(Client({"places": places}), "m", "Find jobs. For each found job: a letter.", team))
-    assert [p["who"] for p in out] == ["bb"]
 
 
 class Client:
@@ -175,7 +80,7 @@ def test_every_agent_gets_the_persons_words_as_background_of_its_part():
     assert _own_part(told + "\n\nYour specific responsibility: Read the notes") == "Read the notes"
     assert _whole_request("Do it", alone=True) == "The person's request:\nDo it"
     huge = _whole_request("Start wish. " + "y" * 50000 + " End wish.")
-    assert "Start wish." in huge and "End wish." in huge and len(huge) < 13000
+    assert "Start wish. " + "y" * 50000 + " End wish." in huge             # a long request is never cut
 
 
 def test_a_run_for_one_item_is_judged_by_that_item():
@@ -184,17 +89,3 @@ def test_a_run_for_one_item_is_judged_by_that_item():
     part = _own_part("BACKGROUND\n\n\nYour specific responsibility: Write a letter for each firm.\n\nYour item (2 of 3; do this one only): Mill Ltd, https://m.test\n\nTHE ENTRIES THEMSELVES: other things")
     assert part.startswith("Write a letter for each firm.") and "2 of 3; do this one only): Mill Ltd" in part and "other runs" in part and "ENTRIES" not in part
     assert _own_part("Your specific responsibility: Read it\n\nmore") == "Read it"
-
-
-def test_a_review_in_rounds_only_when_the_person_asks_for_it(monkeypatch):
-    from types import SimpleNamespace as N
-
-    from agentoodle.planning.prompt_planner import PromptPlanner
-
-    async def wanted(client, request):
-        return "until" in request
-    monkeypatch.setattr(wiring, "rounds_wanted", wanted)
-    for prompt, kept in (("find jobs", False), ("rewrite it until the tests pass", True)):
-        agent = N(key="a", refine={"until": "all links work", "reviewer": "b", "max_rounds": 2}, parent_key=None, depends_on=[])
-        asyncio.run(PromptPlanner()._wire(N(agents=[agent]), prompt, {}))
-        assert bool(agent.refine) is kept

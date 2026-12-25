@@ -145,8 +145,10 @@ def memory_explorer(query: str = "", scope: str | None = None, memory_type: str 
     from agentoodle.models import Task
 
     stmt = select(MemoryNode).where(or_(MemoryNode.expires_at.is_(None), MemoryNode.expires_at > datetime.now(timezone.utc)))
-    if scope in {"private", "shared", "integration"}:
+    if scope in {"private", "shared", "integration", "forgotten"}:
         stmt = stmt.where(MemoryNode.scope == scope)
+    else:
+        stmt = stmt.where(MemoryNode.scope != "forgotten")
     if memory_type in _MEMORY_TYPE_LABELS:
         stmt = stmt.where(MemoryNode.memory_type == memory_type)
     if agent_id:
@@ -186,7 +188,7 @@ def memory_explorer(query: str = "", scope: str | None = None, memory_type: str 
             "id": str(node.id), "label": node.label, "kind": node.node_type, "memory_type": node.memory_type,
             "memory_type_label": _MEMORY_TYPE_LABELS.get(node.memory_type, node.memory_type), "scope": node.scope,
             "agent": {"id": str(owner.id), "name": owner.name, "role": owner.role} if owner else None,
-            "visibility": ("Shared with every agent" if node.scope == "shared" else
+            "visibility": ("Let go of by an agent" if node.scope == "forgotten" else "Shared with every agent" if node.scope == "shared" else
                            f"Integration memory {node.namespace} (agents with permission)" if node.scope == "integration" else
                            (f"Private to {owner.name}" if owner else "Private")),
             "namespace": node.namespace,

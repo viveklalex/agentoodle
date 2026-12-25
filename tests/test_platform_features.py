@@ -187,26 +187,6 @@ def test_extraction_keeps_only_grounded_entities_with_source_references(monkeypa
         assert db.scalar(select(IntegrationItem.extracted_at)) is not None
 
 
-def test_planner_gives_integration_tools_when_the_app_is_mentioned():
-    from agentoodle.planning.prompt_planner import PlannedAgent, PromptPlan, PromptPlanner
-
-    names = {"int__telegram_001__search_messages", "int__telegram_001__list_chats", "int__telegram_001__send_message",
-             "mcp__playwright__browser_navigate"}
-    plan = PromptPlan(summary="s", agents=[PlannedAgent(key="reader", name="Reader", role="researcher",
-                                                        system_prompt="Read the team chat and summarise it.",
-                                                        requested_tools=["mcp__playwright__browser_navigate"])])
-    # Which app and whether to send are the model's judgement (needs), not words in the request.
-    PromptPlanner()._apply_integration_policy(plan, "summarize our telegram messages about falcon", names, {"reader": []},
-                                              {"_apps": ["telegram_001"], "send_chat_message": False})
-    tools = plan.agents[0].requested_tools
-    assert "int__telegram_001__search_messages" in tools and "int__telegram_001__send_message" not in tools
-    assert "mcp__playwright__browser_navigate" not in tools
-
-    PromptPlanner()._apply_integration_policy(plan, "reply on telegram to priya with the summary", names, {"reader": []},
-                                              {"_apps": ["telegram_001"], "send_chat_message": True})
-    assert "int__telegram_001__send_message" in plan.agents[0].requested_tools
-
-
 def test_file_profiles_cover_structured_and_unstructured_uploads():
     from agentoodle.files.ingest import category_of, profile
 
@@ -214,18 +194,3 @@ def test_file_profiles_cover_structured_and_unstructured_uploads():
     assert category_of("csv") == "structured" and csv_profile["rows"] == 2
     assert category_of("json") == "semi_structured"
     assert category_of("txt") == "unstructured"
-
-
-def test_planner_requests_custom_tools_only_when_relevant():
-    from agentoodle.planning.prompt_planner import PlannedAgent, PromptPlan, PromptPlanner
-
-    def plan():
-        return PromptPlan(summary="s", agents=[PlannedAgent(key="worker", name="Worker", role="specialist",
-                                                            system_prompt="Do the assigned work carefully.",
-                                                            requested_tools=["custom__reverse_words"])])
-    irrelevant = plan()
-    PromptPlanner()._apply_tool_policy(irrelevant, "summarize our telegram messages", {"custom__reverse_words"})
-    assert irrelevant.agents[0].requested_tools == []
-    relevant = plan()
-    PromptPlanner()._apply_tool_policy(relevant, "reverse the words in this sentence", {"custom__reverse_words"})
-    assert relevant.agents[0].requested_tools == ["custom__reverse_words"]

@@ -80,7 +80,7 @@ async def extract_facts(db: Session, chat, limit: int = 12) -> int:
                           .order_by(Episode.ts).limit(limit)))
     if not eps:
         return 0
-    records = [{"i": i, "when": e.ts.isoformat(), "kind": e.kind, "text": e.summary[:800]} for i, e in enumerate(eps)]
+    records = [{"i": i, "when": e.ts.isoformat(), "kind": e.kind, "text": e.summary} for i, e in enumerate(eps)]
     try:
         r = await chat([{"role": "system", "content": EXTRACT}, {"role": "user", "content": json.dumps(records, ensure_ascii=False)}],
                        _SCHEMA)

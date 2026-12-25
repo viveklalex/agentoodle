@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from agentoodle.llm.veil import one_way
 from agentoodle.models import ExecutionEvent
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
@@ -31,7 +32,7 @@ class ActivityManager:
         if isinstance(value, list):
             return [cls.redact(item) for item in value[:100]]
         if isinstance(value, str):
-            return value[:4000]
+            return one_way(value)[:4000]     # a settings file an agent read stood in the log with its passwords (2026-12-25): what a model may not see is not written down either
         return value
 
     def record(self, db: Session, event_type: str, message: str, *, task_id: UUID | None = None,

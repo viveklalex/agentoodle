@@ -28,8 +28,7 @@ def test_critic_accepts_an_honest_report_of_an_owner_refusal():
     class Model:
         async def chat(self, messages, **k):
             shown = messages[-1]["content"]
-            return {"content": json.dumps({"demands": [{"asked": "create the file", "shown_by": "", "met": "no"}], "lost": [], "stray": [], "fix": "", "refused": "declined" in shown,
-                                           "unfounded": ["have created the file"] if "have created the file" in shown else []})}
+            return {"content": json.dumps({"problems": ["the file was not created"] if "have created the file" in shown else [], "fix": "", "refused": "declined" in shown})}
 
     used = [{"name": "workspace_write", "arguments": {"path": "C:/x.txt"},
              "result": {"ok": False, "blocked_by": "owner", "final": True, "error": "The owner did not permit this."}}]

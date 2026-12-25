@@ -20,7 +20,6 @@ from agentoodle.models import Agent, AgentPermission, Task
 from agentoodle.permission_manager import BASELINE_TOOLS
 from agentoodle.tools.replaced import call, now
 
-MAX_REQUESTS_PER_RUN = 3
 # Reaches nobody but the owner, on their own screen: the owner decided that this needs no approval (the gateway limits how often).
 TO_OWNER = frozenset({"notify"})
 # Only reads the public web. In free use the owner decided that looking something up needs no question; what a page says is still untrusted.
@@ -91,9 +90,6 @@ async def handle(db: Session, task: Task, agent: Agent, arguments: dict[str, Any
     if tool in asked:
         return {"ok": False, "error": f"{tool} was already requested in this run and not approved. Do not ask again; "
                                       "continue without it or say what is blocked."}, False
-    if len(asked) >= MAX_REQUESTS_PER_RUN:
-        return {"ok": False, "error": "You have reached the limit of tool requests for this run. Finish with what you "
-                                      "have and state what was missing."}, False
     asked.append(tool)
     after = await later_step(task.plan_json, str(agent.id), tool, reason)
     if after:

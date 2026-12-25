@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import xml.etree.ElementTree as ET
+from contextlib import asynccontextmanager
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -18,6 +20,8 @@ from urllib.parse import parse_qs, quote_plus, urlparse
 import httpx
 
 from agentoodle.web import service as web
+
+logger = logging.getLogger(__name__)
 
 
 def _date(text: str | None) -> str | None:
@@ -86,7 +90,27 @@ async def _read(item: dict[str, Any], query: str, chars: int, sem: asyncio.Semap
             "published": published, "excerpt": excerpt, "read": bool(excerpt)}
 
 
-_browser_lock = asyncio.Lock()
+browser_lock = asyncio.Lock()              # one step in the browser at a time: a page read here must not take away the page an agent is clicking on
+
+
+@asynccontextmanager
+async def _own_tab(call):
+    """A tab of its own, and afterwards the browser is where it was."""
+    tabs = "mcp__playwright__browser_tabs"
+    async with browser_lock:
+        before = await asyncio.wait_for(call(tabs, {"action": "list"}), timeout=60)
+        at = re.search(r"- (\d+): \(current\)", str(before.get("content")))
+        opened = (await asyncio.wait_for(call(tabs, {"action": "new"}), timeout=60)).get("ok")
+        try:
+            yield
+        finally:
+            if opened:
+                try:
+                    await asyncio.wait_for(call(tabs, {"action": "close"}), timeout=60)
+                    if at:
+                        await asyncio.wait_for(call(tabs, {"action": "select", "index": int(at.group(1))}), timeout=60)
+                except Exception as exc:  # noqa: BLE001 - the page was read; the browser tidies up when it ends
+                    logger.info("the tab stays open: %s", type(exc).__name__)
 
 
 # Scrolls until nothing more is loaded, then hands over what a program needs of the page as small HTML: its title, the data it carries
@@ -98,31 +122,41 @@ _SCROLLED = r"""async () => {
     await new Promise(r => setTimeout(r, 700));
     still = document.body.scrollHeight === height ? still + 1 : 0; height = document.body.scrollHeight;
   }
+  window.scrollTo(0, 0);
   const safe = t => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   const all = q => [...document.querySelectorAll(q)];
   const title = '<title>' + safe(document.title) + '</title>';
   const data = all('script[type="application/ld+json"]').map(x => '<script type="application/ld+json">' + x.textContent + '</' + 'script>').join('');
   const meta = all('meta[property="article:published_time"], link[rel~="next"]').map(x => x.outerHTML).join('');
-  const links = all('a[href]').slice(0, 1500).map(a => '<a' + (a.rel ? ' rel="' + safe(a.rel) + '"' : '') + ' href="' + safe(a.href) + '">' + safe(a.innerText || a.getAttribute('aria-label')).slice(0, 160) + '</a>').join('');
+  const links = all('a[href]').map(a => '<a' + (a.rel ? ' rel="' + safe(a.rel) + '"' : '') + ' href="' + safe(a.href) + '">' + safe(a.innerText || a.getAttribute('aria-label')).slice(0, 160) + '</a>').join('');
   const text = (document.querySelector('main') || document.body).innerText.split('\n').filter(x => x.trim()).map(x => '<p>' + safe(x) + '</p>').join('');
-  return (title + data + meta + '<body><nav>' + links + '</nav>' + text.slice(0, 60000) + '</body>').slice(0, 900000);
+  return (title + data + meta + '<body><nav>' + links + '</nav>' + text + '</body>');
 }"""
 
 
-async def browser_html(url: str) -> str:
-    """A page as the connected browser shows it, scrolled to its end. "" when there is no browser or it does not open."""
+async def browser_html(url: str, picture: dict[str, Any] | None = None) -> str:
+    """A page as the connected browser shows it, scrolled to its end. "" when there is no browser or it does not open.
+    `picture` is filled with a picture of its beginning."""
     try:
         from agentoodle.integrations.mcp_bridge import mcp_bridge
     except Exception:  # noqa: BLE001
         return ""
-    if not {"mcp__playwright__browser_navigate", "mcp__playwright__browser_evaluate"} <= set(mcp_bridge.external_tools):
+    if not {f"mcp__playwright__browser_{x}" for x in ("navigate", "evaluate", "tabs")} <= set(mcp_bridge.external_tools):
         return ""
-    async with _browser_lock:
-        try:
-            await asyncio.wait_for(mcp_bridge.call("mcp__playwright__browser_navigate", {"url": url}), timeout=25)
-            said = await asyncio.wait_for(mcp_bridge.call("mcp__playwright__browser_evaluate", {"function": _SCROLLED}), timeout=30)
-        except Exception:  # noqa: BLE001 — the browser is a fallback
-            return ""
+    try:
+        async with _own_tab(mcp_bridge.call):
+            await asyncio.wait_for(mcp_bridge.call("mcp__playwright__browser_navigate", {"url": url}), timeout=90)
+            said = await asyncio.wait_for(mcp_bridge.call("mcp__playwright__browser_evaluate", {"function": _SCROLLED}), timeout=90)
+            shot = "mcp__playwright__browser_take_screenshot"
+            if picture is not None and shot in mcp_bridge.external_tools:
+                try:
+                    seen = await asyncio.wait_for(mcp_bridge.call(shot, {"type": "jpeg"}), timeout=60)
+                    picture.update({k: seen[k] for k in ("images", "saved_images") if seen.get(k)})
+                except Exception as exc:  # noqa: BLE001 - the text is there without it
+                    logger.info("no picture of the page: %s", type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001 — the browser is a fallback
+        logger.info("the browser did not read the page: %s", type(exc).__name__)
+        return ""
     content = said.get("content") if isinstance(said, dict) else ""
     raw = "\n".join(str(c) for c in content) if isinstance(content, list) else str(content or "")
     at = raw.find('"', raw.find("### Result"))
@@ -135,11 +169,21 @@ async def browser_html(url: str) -> str:
 async def browser_text(url: str, sem: asyncio.Semaphore | None = None) -> str:
     """The text of a page in the connected browser (one page at a time: it is one browser)."""
     body = await browser_html(url)
-    return web._page(url, body, 20_000)["text"] if body else ""
+    return web._page(url, body, None)["text"] if body else ""
+
+
+async def look(url: str) -> dict[str, Any]:
+    """A page as a person sees it: opened in the real browser with its scripts, scrolled until nothing more is loaded, with a picture of its beginning."""
+    picture: dict[str, Any] = {}
+    body = await browser_html(url, picture)
+    if not body:
+        return {"ok": False, "url": url, "error": "The browser is not connected or could not open this page."}
+    page = web._page(url, body, None)
+    return {"ok": True, "url": url, "via": "browser", **{k: v for k, v in page.items() if k in ("title", "text", "data_in_source")}, **picture}
 
 
 async def research(query: str, max_items: int = 10, news: bool = False, read_pages: bool = True,
-                   chars_per_page: int = 1200, site: str | None = None) -> dict[str, Any]:
+                   chars_per_page: int = 6000, site: str | None = None) -> dict[str, Any]:
     """Search + read. Returns at least `max_items` sources when the web has them, each with an excerpt to cite."""
     query = (query or "").strip()
     if not query:
@@ -182,5 +226,5 @@ async def research(query: str, max_items: int = 10, news: bool = False, read_pag
             "retrieved_at": datetime.now().astimezone().isoformat(timespec="minutes"),
             "count": len(items), "read_count": sum(1 for i in items if i.get("read")), "items": items,
             "how_to_answer": "Answer from these sources only. Cite each fact with its number [n] and list the sources (title, "
-                             "source, date, URL) at the end. Give every item the user asked for; say if a page could not be read.",
+                             "source, date, URL) at the end. Give every item the user asked for; say if a page could not be read. An excerpt is a part of its page: when what you need is not in it, fetch the url.",
             **({} if items else {"error": "No results. Try other words, or action 'fetch' with a known URL."})}

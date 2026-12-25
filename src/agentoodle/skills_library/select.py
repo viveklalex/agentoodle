@@ -31,15 +31,16 @@ def _vectors(model_name: str | None) -> dict[str, list[float]] | None:
 
 
 def added() -> dict[str, dict]:
-    """The skills that are not the library's: the owner's own and those agents wrote. (What the platform learned from its jobs reaches agents as lessons.)"""
+    """The skills that are not the library's: the platform's first ones, the owner's own and those agents wrote. (What the platform learned from its jobs reaches agents as lessons.)"""
     from sqlalchemy import select
 
     from agentoodle.db import SessionLocal
     from agentoodle.models import Skill
+    from agentoodle.skills_library.load import CREATED_BY
     try:
         with SessionLocal() as db:
             return {s.name: {"name": s.name, "title": s.title, "description": s.description, "body": s.instructions}
-                    for s in db.scalars(select(Skill).where(Skill.source.in_(("written", "custom", "imported"))))}
+                    for s in db.scalars(select(Skill).where(Skill.created_by != CREATED_BY, Skill.source != "learned"))}
     except Exception:  # noqa: BLE001 — the library alone is still there
         return {}
 
@@ -79,7 +80,7 @@ async def choose(chat, text: str, k: int = 3) -> tuple[list[str], str]:
         return [], "none: no embedding model to compare meanings with"
     lib = {**library(), **await asyncio.to_thread(added)}
     cands = [n for n in cands if n in lib]
-    menu = "\n".join(f"- {n}: {_card(lib[n])[:220]}" for n in cands)
+    menu = "\n".join(f"- {n}: {_card(lib[n])}" for n in cands)
     schema = {"type": "object", "properties": {"skills": {"type": "array", "items": {"type": "string", "enum": cands}},
                                                "reason": {"type": "string"}}, "required": ["skills", "reason"]}
     try:
@@ -87,7 +88,7 @@ async def choose(chat, text: str, k: int = 3) -> tuple[list[str], str]:
                                                       "agent do this task well. Choose none if none fits — a wrong "
                                                       "playbook misleads the agent. Reply JSON {\"skills\": [names], "
                                                       "\"reason\": \"...\"}.\nSkills:\n" + menu},
-                        {"role": "user", "content": text[:2500]}], schema)
+                        {"role": "user", "content": text}], schema)
         data = json.loads(r.get("content") or "{}")
         chosen = [n for n in dict.fromkeys(data.get("skills") or []) if n in cands][:k]
         return chosen, "model: " + str(data.get("reason") or "")[:200]

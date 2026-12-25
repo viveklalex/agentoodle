@@ -111,9 +111,9 @@ async def look(db: Session, t: Task, chat) -> str:
     from agentoodle.services.execution_events import add_execution_event
 
     errors = _errors(db, t)
-    record = [f"{e.event_type}: {(e.message or '')[:260]} {str((e.details or {}).get('result_preview') or (e.details or {}).get('error') or '')[:220]}".strip() for e in errors]
+    record = [f"{e.event_type}: {e.message or ''} {str((e.details or {}).get('result_preview') or (e.details or {}).get('error') or '')}".strip() for e in errors]
     r = await chat("plan", [{"role": "system", "content": _ASK}, {"role": "user", "content": json.dumps(
-        {"JOB": (t.prompt or "")[:1200], "LAST ERROR": (t.error or "")[:600], "RECORD, newest first": record}, ensure_ascii=False)}], _SCHEMA)
+        {"JOB": (t.prompt or ""), "LAST ERROR": (t.error or ""), "RECORD, newest first": record}, ensure_ascii=False)}], _SCHEMA)
     said = json.loads(r.get("content") or "{}")
     cause, why = str(said.get("cause") or ""), " ".join(str(said.get("what_happened") or "").split())[:300]
     if cause not in CAUSES:

@@ -1,5 +1,6 @@
 """Search without any key: all free sources at once; one that refuses is left alone; nothing inside the computer is read."""
 import asyncio
+import json
 import time
 
 import pytest
@@ -41,7 +42,7 @@ def test_sources_are_asked_together_and_one_that_refuses_or_hangs_is_left_alone(
         await asyncio.sleep(30)
 
     _engines(monkeypatch, duckduckgo=refuses, marginalia=hangs, wikipedia=_found("https://a.test/x"), news=_found("https://b.test/y"),
-             bing=_found("https://c.test/z", "Something else"))
+             mwmbl=_found("https://c.test/z", "Something else"))
     t = time.monotonic()
     r = asyncio.run(web.web_search("widget"))
     assert time.monotonic() - t < 3 and r["engine"] == "wikipedia+news"
@@ -62,7 +63,7 @@ def test_slow_sources_are_waited_for_when_nobody_else_answers(monkeypatch):
 def test_everything_down_says_why(monkeypatch):
     async def refuses(*a):
         raise web.Refused("no")
-    _engines(monkeypatch, **{k: refuses for k in web.FREE})
+    _engines(monkeypatch, **{k: refuses for k in web.FREE + web.FOR_AGENTS})
     assert not asyncio.run(web.web_search("widget"))["ok"]
     r = asyncio.run(web.web_search("widget"))
     assert not r["ok"] and all("resting" in a for a in r["attempts"])
@@ -82,7 +83,73 @@ def test_the_open_index_is_read_and_a_long_search_without_results_says_how_to_as
         {"title": "Best Dify alternative", "url": "https://a.test/dify", "snippet": "Five tools"}]
     _engines(monkeypatch)
     assert "Fewer words were tried" in asyncio.run(web.web_search("platform workflow orchestration competitor Dify"))["try_instead"]
-    assert "try_instead" not in asyncio.run(web.web_search("Dify"))
+    ways = asyncio.run(web.web_search("Dify"))["try_instead"]              # which other ways there are; the agent chooses
+    assert "Fewer words" not in ways and all(x in ways for x in ("look=true", "Wikipedia", "own browser", "robot"))
+
+
+TOOL = {"name": "web_search", "inputSchema": {"properties": {"objective": {"type": "string"}, "search_queries": {"type": "array"}, "extra": {"type": "string"}},
+                                               "required": ["objective", "search_queries"]}}
+
+
+def _service(answer, calls):
+    def reply(request):
+        said = json.loads(request.content)
+        calls.append(said)
+        result = {"initialize": {}, "tools/list": {"tools": [{"name": "web_fetch"}, TOOL]}}.get(said["method"], answer)
+        return web.httpx.Response(200, text="event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": said.get("id"), "result": result}) + "\n\n")
+    return web.httpx.AsyncClient(transport=web.httpx.MockTransport(reply))
+
+
+@pytest.mark.parametrize("answer", [
+    {"content": [{"type": "text", "text": "Title: Pi 5\nURL: https://shop.test/pi5\nPublished: N/A\nHighlights:\nPrice 20,049\n\n---\n\nTitle: Other\nURL: https://b.test/x\nHighlights:\nmore"}]},
+    {"structuredContent": {"results": [{"url": "https://shop.test/pi5", "title": "Pi 5", "publish_date": None, "excerpts": ["Price 20,049", "In stock"]},
+                                       {"url": "https://b.test/x", "title": "Other", "excerpts": ["more"]}]}, "content": []}])
+def test_a_search_service_for_agents_is_asked_as_it_describes_itself(answer):
+    web._served.clear()
+    calls = []
+
+    async def go():
+        client = _service(answer, calls)
+        return [await web.ENGINES[web.FOR_AGENTS[0]](client, "raspberry pi", 5, {}) for _ in range(2)]
+    first, again = asyncio.run(go())
+    assert [(r["title"], r["url"]) for r in first] == [("Pi 5", "https://shop.test/pi5"), ("Other", "https://b.test/x")] and again == first
+    assert "Price 20,049" in first[0]["snippet"] and "more" not in first[0]["snippet"]
+    asked = [c["params"] for c in calls if c["method"] == "tools/call"]
+    assert asked[0] == {"name": "web_search", "arguments": {"objective": "raspberry pi", "search_queries": ["raspberry pi"]}}
+    assert [c["method"] for c in calls].count("initialize") == 1                 # one session for many searches
+    web._served.clear()
+
+
+def test_a_service_that_has_had_enough_is_left_alone_and_the_others_are_asked(monkeypatch):
+    web._served.clear()
+    with pytest.raises(web.Refused, match="Rate limited"):
+        asyncio.run(web.ENGINES[web.FOR_AGENTS[0]](_service({"isError": True, "content": [{"text": "Rate limited"}]}, []), "x", 5, {}))
+    web._served.clear()
+
+    async def refuses(*a):
+        raise web.Refused("Rate limited")
+    _engines(monkeypatch, **{k: refuses for k in web.FOR_AGENTS}, mwmbl=_found("https://a.test/x"))
+    assert asyncio.run(web.web_search("widget"))["engine"] == "mwmbl" and set(web._resting) == set(web.FOR_AGENTS)
+
+
+def test_asked_for_one_site_only_that_site_answers(monkeypatch):
+    async def mixed(client, q, n, cfg):
+        assert q == "Raspberry Pi site:shop.test"
+        return [{"title": "Raspberry Pi", "url": u, "snippet": ""} for u in ("https://stack.test/q", "https://www.shop.test/pi", "https://notshop.test/pi")]
+    _engines(monkeypatch, **{web.FOR_AGENTS[0]: mixed})
+    assert [x["url"] for x in asyncio.run(web.web_search("site:shop.test Raspberry Pi"))["results"]] == ["https://www.shop.test/pi"]
+
+
+def test_passages_from_different_places_do_not_look_like_one_and_the_page_says_what_its_numbers_mean():
+    from agentoodle.web import service
+
+    body = ('<script type="application/ld+json">{"@type":"Product","name":"Widget","offers":{"price":"10"}}</script><main><p>Widget eight price below.</p>'
+            + "<p>filler words here</p>" * 400 + "<p>Another thing price 21,999</p></main>")
+    page = service._page("https://a.test/", body, 1500, find="widget price")
+    assert "21,999" not in page["text"] or service.GAP in page["text"].split("21,999")[0]
+    assert '"price":"10"' in page["data_in_source"][0]
+    whole = service._page("https://a.test/", body, None)
+    assert "21,999" in whole["text"] and not whole.get("truncated") and service.GAP not in whole["text"]
 
 
 def test_a_long_page_can_be_read_to_the_end_and_searched():

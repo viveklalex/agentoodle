@@ -280,16 +280,31 @@ def recall(db: Session, text: str, limit: int = 12) -> list[dict[str, Any]]:
     for named, summary in db.execute(select(Episode.entities, Episode.summary).order_by(Episode.ts.desc()).limit(1500)):   # JSON lists: filtered here, portably
         for eid in set(named or []) & wanted:
             if len(episodes.setdefault(eid, [])) < 3:
-                episodes[eid].append(summary[:200])
+                episodes[eid].append(summary)
     out = []
     for eid, score in ranked:
         e = db.get(Entity, eid)
         if e is None or e.merged_into:
             continue
+        facts = facts_about(db, e)
         out.append({"id": str(e.id), "kind": e.kind, "name": e.name, "score": round(score, 3),
-                    "facts": [f"{describe(db, f)} [{f.source}]" for f in facts_about(db, e)[:8]],
+                    "facts": [f"{describe(db, f)} [{f.source}]" for f in facts[:8]], **({"more_facts": f"{len(facts) - 8}; open the id for all"} if len(facts) > 8 else {}),
                     "episodes": episodes.get(str(e.id), [])})
     return out
+
+
+def open_thing(db: Session, thing_id: str) -> dict[str, Any]:
+    """One thing of the world graph with everything known about it, and its neighbours."""
+    try:
+        e = resolve(db, uuid.UUID(str(thing_id)))
+    except ValueError:
+        e = None
+    if e is None:
+        return {"ok": False, "error": "Nothing has this id. Ids stand in what a search returned."}
+    happened = [f"{ts:%Y-%m-%d %H:%M} {summary}" for named, summary, ts in db.execute(select(Episode.entities, Episode.summary, Episode.ts).order_by(Episode.ts.desc())) if str(e.id) in (named or [])]
+    around = traverse(db, e, hops=1)
+    return {"ok": True, "id": str(e.id), "kind": e.kind, "name": e.name, "facts": [f"{describe(db, f)} [{f.source}]" for f in facts_about(db, e)], "happened": happened,
+            "neighbours": [n for n in around["nodes"] if n["id"] != str(e.id)]}
 
 
 def traverse(db: Session, start: Any, hops: int = 2, predicates: Iterable[str] | None = None, limit: int = 300,

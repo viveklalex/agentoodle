@@ -1,39 +1,23 @@
-"""Running a saved workflow is the model's judgement of the request, not a run-word + exact-name match."""
-import asyncio
-import json
-
+"""A saved workflow is run when the decision names it; which one is meant is the model's judgement, not a run-word."""
 from agentoodle.db import SessionLocal
 from agentoodle.models import WorkflowTemplate
 from agentoodle.workflow import templates
 
 
-def _fake(answer):
-    class Fake:
-        async def chat(self, messages, **kw):
-            assert "Daily news digest" in messages[0]["content"]
-            return {"content": json.dumps({"workflow": answer, "reason": "test"})}
-    return Fake
+def test_the_saved_workflow_that_was_named_is_run(monkeypatch):
+    from test_followup_routing import _chat
 
+    ran = []
 
-def test_paraphrase_finds_saved_workflow(monkeypatch):
-    import agentoodle.llm.ollama as ol
+    async def run(db, wf, **k):
+        ran.append(wf.name)
+        from types import SimpleNamespace
+
+        return SimpleNamespace(id="1", status="queued", agent_ids=[], schedule_id=None)
+    monkeypatch.setattr(templates, "run", run)
     with SessionLocal() as db:
-        db.add(WorkflowTemplate(name="Daily news digest", description="Collect AI news and summarise", status="active",
-                                definition={}, mode="planned"))
+        db.add_all([WorkflowTemplate(name="Daily news digest", description="Collect AI news", status="active", definition={}, mode="planned"),
+                    WorkflowTemplate(name="Old one", description="", status="archived", definition={}, mode="planned")])
         db.commit()
-        monkeypatch.setattr(ol, "OllamaClient", _fake("Daily news digest"))
-        wf = asyncio.run(templates.choose_saved(db, "do my morning news roundup again"))   # no run word, no exact name
-        assert wf is not None and wf.name == "Daily news digest"
-        monkeypatch.setattr(ol, "OllamaClient", _fake("none"))
-        assert asyncio.run(templates.choose_saved(db, "run a new search for Berlin jobs")) is None
-
-
-def test_no_saved_workflows_no_model_call(monkeypatch):
-    import agentoodle.llm.ollama as ol
-
-    class Boom:
-        async def chat(self, *a, **k):
-            raise AssertionError("model must not be called")
-    monkeypatch.setattr(ol, "OllamaClient", Boom)
-    with SessionLocal() as db:
-        assert asyncio.run(templates.choose_saved(db, "run the digest")) is None
+        assert "Daily news digest" in [w.name for w in templates.saved(db)] and "Old one" not in [w.name for w in templates.saved(db)]
+    assert _chat(monkeypatch, "workflow", {"workflow": "Daily news digest"})[0] == "workflow" and ran == ["Daily news digest"]

@@ -1,6 +1,4 @@
-"""Exact facts for an answer that the model cannot know by itself: the time anywhere, what this platform has, how this chat began.
-
-The decision model says which of these a message needs; the code looks them up; the answer is written from them. No word lists.
+"""Exact facts a model cannot know by itself: the time anywhere, and what this platform has. The one who answers looks them up.
 """
 from __future__ import annotations
 
@@ -10,15 +8,6 @@ from typing import Any
 from zoneinfo import ZoneInfo, available_timezones
 
 from agentoodle.whereabouts import zone
-
-_NEEDS = """MESSAGE was sent to an assistant called Agentoodle. Do not answer it. Say which exact facts the answer needs.
-- "asks_time_now": true only when MESSAGE wants to be told what time, date or day it is at this moment. False when a time or date is only mentioned: a reminder, a deadline, a day in the past or future
-- "places": the places MESSAGE names for that, each with "place": its words, copied from MESSAGE, and "zone": the IANA time zone of that place, as Region/City. [] when it names no place: then the writer's own place is meant
-- "product": the app, service or plugin about which MESSAGE asks whether Agentoodle has it, supports it or can be connected to it; "" when it asks nothing of this kind
-- "asks_only_that": true when the clock or the product is all that MESSAGE wants"""
-_SCHEMA = {"type": "object", "required": ["asks_time_now", "places", "product", "asks_only_that"], "properties": {
-    "asks_time_now": {"type": "boolean"}, "places": {"type": "array", "maxItems": 5, "items": {"type": "object", "required": ["place", "zone"], "properties": {
-        "place": {"type": "string"}, "zone": {"type": "string"}}}}, "product": {"type": "string"}, "asks_only_that": {"type": "boolean"}}}
 
 
 def local_now(tz_name: str | None) -> datetime:
@@ -41,24 +30,8 @@ def time_in(zone: str) -> str:
     return f"{now:%H:%M} ({now:%I:%M %p}) on {now:%A, %d %B %Y}, {zone} (UTC{offset[:3]}:{offset[3:]})"
 
 
-async def needed(prompt: str, tz_name: str | None, db: Any, client: Any = None) -> tuple[list[str], bool]:
-    """(facts for the answer, whether the clock alone answers the message). A named product never stops work: "install it" names one too."""
-    from agentoodle.llm.judge import ask
-
-    said = await ask(_NEEDS, f"MESSAGE: {prompt[:2000]}", _SCHEMA, client=client, max_tokens=150) or {}
-    lines = []
-    if said.get("asks_time_now"):
-        for place in said.get("places") or []:
-            name, zone = str(place.get("place") or "").strip(), str(place.get("zone") or "")
-            if name and name.lower() in prompt.lower() and "/" in zone and zone in available_timezones():
-                lines.append(f"In {name} it is now {time_in(zone)}.")
-        if not lines:
-            lines.append(f"It is now {clock_line(tz_name)} where the person is.")
-    clock_only = bool(lines and said.get("asks_only_that"))
-    product = str(said.get("product") or "").strip()
-    if db is not None and product and _words(product) & _words(prompt):              # a name the person really wrote
-        lines.append("What this platform has (looked up just now in its catalog and installations):\n" + in_catalog(product, db))
-    return lines, clock_only
+def is_zone(name: Any) -> bool:
+    return str(name or "") in available_timezones()
 
 
 def _words(text: str) -> set[str]:

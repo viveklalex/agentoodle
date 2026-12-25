@@ -161,7 +161,7 @@ def test_the_beginning_of_a_very_long_talk_can_be_read_again(place):
         talk = [{"role": "system", "content": "s"}, {"role": "user", "content": "the task"}]
         for n in range(60):
             talk.append({"role": "assistant", "content": f"In step {n} I chose number {n * 7} because " + "of this " * 120})
-        cut = "\n".join(str(m["content"]) for m in fit(talk, 4096, 512))
+        cut = "\n".join(str(m["content"]) for m in fit(talk, 4096, 512, local=True))
         assert "number 7 because" in cut or "condensed" in cut
         ref = re.search(r'ref "(r[0-9a-f]{10})"', cut).group(1)
         assert "I chose number 7 because" in str(shelf.read(job, ref, find="step 1 number 7"))

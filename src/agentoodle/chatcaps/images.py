@@ -114,7 +114,7 @@ async def show(db, r: Request) -> dict[str, Any] | None:
               "Harmonious colours, gradients for sky, water and light. Only shapes, gradients and text; no scripts, no images, no links. Reply with the SVG only.")
     note = ""
     for _ in range(2):
-        reply = await OllamaClient().chat([{"role": "system", "content": system + note}, *r.history[-2:], {"role": "user", "content": r.text}],
+        reply = await OllamaClient().chat([{"role": "system", "content": system + note}, *r.history, {"role": "user", "content": r.text}],
                                           model=r.model, temperature=0.4, max_tokens=6000)
         svg = clean_svg(reply.get("content") or "")
         if svg:

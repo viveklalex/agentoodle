@@ -1,7 +1,7 @@
 """What the chat can do besides answering in words and starting jobs.
 
 The chat orchestrates; every capability lives here in a module of its own and can be used without the chat:
-  understand.py  one small model call states facts about the message (shown how, about what, data from where)
+  understand.py  what exactly is to be made (shown how, about what, data from where), once the chat has decided that something is
   tables.py      any data as SQL tables for one question: attached files, an earlier result, the platform's own activity
   visuals.py     interactive charts, networks and diagrams from those tables or from the message itself
   boards.py      change or delete an AI Board by talking about it
@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from agentoodle.chatcaps.understand import Request, understand
+from agentoodle.chatcaps.understand import Request, reply, understand
 
 logger = logging.getLogger("agentoodle.chatcaps")
 
@@ -78,4 +78,4 @@ async def run(db, r: Request) -> dict[str, Any] | None:
     return result
 
 
-__all__ = ["Request", "understand", "pick", "run"]
+__all__ = ["Request", "reply", "understand", "pick", "run"]

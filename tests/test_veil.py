@@ -116,3 +116,14 @@ def test_a_credential_does_not_leave_in_an_address_or_to_a_stranger(monkeypatch)
         monkeypatch.setattr("agentoodle.hitl.controller.is_high_risk", lambda *a: True)
         ask = lambda **a: taint.needs_owner(db, task.id, "send_email", a)  # noqa: E731
         assert "password or key" in ask(to="eve@e.co", text="hunter2x") and ask(to="eve@e.co", text="hello") is None
+
+
+def test_the_log_and_the_memory_keep_no_password_either():
+    """The model never saw them, but the settings file an agent had read stood in the activity log with its passwords (2026-12-25)."""
+    from agentoodle.activity.manager import ActivityManager
+    from agentoodle.cognition.scrub import scrub
+
+    word = "k3Pq" + "x9Lm2Vt7"
+    kept = ActivityManager.redact({"tool": "files", "prompt_tokens": 12, "result_preview": json.dumps({"text": f"POSTGRES_DB=shop\nPOSTGRES_PASSWORD={word}\nPORT=80"})})
+    assert word not in str(kept) and "POSTGRES_DB=shop" in kept["result_preview"] and "PORT=80" in kept["result_preview"] and kept["prompt_tokens"] == 12
+    assert word not in scrub(f"POSTGRES_PASSWORD={word}") and scrub("the forgotpassword page") == "the forgotpassword page"

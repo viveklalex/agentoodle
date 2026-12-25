@@ -310,7 +310,7 @@ async def tools_failure(tools_used: list[dict[str, Any]], answer: str) -> str | 
     errors = [(str(item.get("name")), _tool_error(item)) for item in tools_used]
     if not errors or any(err is None for _, err in errors):
         return None
-    said = await ask(_DELIVERED, f"ANSWER:\n{answer[:3000]}", {"type": "object", "required": ["holds"], "properties": {
+    said = await ask(_DELIVERED, f"ANSWER:\n{answer}", {"type": "object", "required": ["holds"], "properties": {
         "holds": {"type": "string", "enum": ["a result", "only the failure"]}}}, max_tokens=40)
     if said and said.get("holds") == "a result":
         return None
@@ -338,7 +338,7 @@ def compact_for_checkpoint(result: dict[str, Any]) -> dict[str, Any]:
     tools = []
     for item in result.get("tools_used") or []:
         tools.append({"name": item.get("name"), "arguments": item.get("arguments"),
-                      "result": str(item.get("result"))[:1500]})
+                      "result": str(item.get("result"))})
     return {**{k: v for k, v in result.items() if k != "tools_used"}, "tools_used": tools, **handoff.kept(result)}
 
 
@@ -588,11 +588,11 @@ class AgentExecutionManager:
         policy = self.policies[key]
         node = self.by_key[key]
         dep_outputs = {d: self.outputs[d] for d in policy.waits_for if d in self.outputs}
-        missing = [f"{d} ({self.states.get(d)}: {self.reasons.get(d, '')[:160]})"
+        missing = [f"{d} ({self.states.get(d)}: {self.reasons.get(d, '')})"
                    for d in policy.depends_on + policy.optional if self.states.get(d) in NOT_OK]
         trimmed = handoff.give(await fan_in.for_step(dep_outputs, node, job=self.task.id, about={d: {
-            "about": " ".join(str(self.by_key[d].get("description") or "").split())[:200], "state": self.states.get(d), "files": _saved_files(o),
-            "in_doubt": [str(u)[:160] for u in o.get("unverified") or []][:5]} for d, o in dep_outputs.items()}), node.get("model"), self.task.id)
+            "about": " ".join(str(self.by_key[d].get("description") or "").split()), "state": self.states.get(d), "files": _saved_files(o),
+            "in_doubt": [str(u) for u in o.get("unverified") or []]} for d, o in dep_outputs.items()}), node.get("model"), self.task.id)
         attempts_plan: list[str | None] = [None] * policy.max_attempts
         if policy.fallback_model and policy.fallback_model != node.get("model"):
             attempts_plan.append(policy.fallback_model)
@@ -653,7 +653,7 @@ class AgentExecutionManager:
                 if policy.refine:
                     result = await self._refine(key, node, policy, result, trimmed, missing, model)
                 if policy.route_to:
-                    branches = {b: str(self.by_key[b].get("task") or self.by_key[b].get("name") or b)[:300] for b in policy.route_to}
+                    branches = {b: str(self.by_key[b].get("task") or self.by_key[b].get("name") or b) for b in policy.route_to}
                     result["route"] = await choose_routes(node, str(result.get("output") or ""), branches)
                     with SessionLocal() as db:
                         add_execution_event(db, "node.routed", f"{node.get('name', key)} routed to: {', '.join(result['route'])}",
@@ -789,12 +789,12 @@ class AgentExecutionManager:
         done = [(items[i], r) for i, r in enumerate(results) if r]
         if not done:
             raise RuntimeError("map: every item failed — " + "; ".join(errors[:5]))
-        rows = await fan_in.together([(it[:160], str(r.get("output") or "")) for it, r in done], 60000, str(getattr(self.task, "prompt", "") or ""), model or node.get("model"))
+        rows = await fan_in.together([(it[:160], str(r.get("output") or "")) for it, r in done], room := handoff.room(model or node.get("model")), str(getattr(self.task, "prompt", "") or ""), model or node.get("model"))
         combined = "\n\n".join(f"### {it}\n{text}" for it, text in rows)
-        if sum(len(str(r.get("output") or "")) for _, r in done) > 60000:      # each run is kept whole, with its item
-            combined += shelf.all_of([{"from": f"{node.get('name', key)}, item {n}", "about": it[:300], "files": _saved_files(r), "in_doubt": [str(u)[:160] for u in r.get("unverified") or []][:5],
+        if sum(len(str(r.get("output") or "")) for _, r in done) > room:      # each run is kept whole, with its item
+            combined += shelf.all_of([{"from": f"{node.get('name', key)}, item {n}", "about": it, "files": _saved_files(r), "in_doubt": [str(u) for u in r.get("unverified") or []],
                                        "text": str(r.get("output") or "")} for n, (it, r) in enumerate(done, 1)], self.task.id)
-        tools = [t for _, r in done for t in (r.get("tools_used") or [])][:400]
+        tools = [t for _, r in done for t in (r.get("tools_used") or [])]
         with SessionLocal() as db:
             add_execution_event(db, "node.map_finished", f"{node.get('name', key)}: {len(done)}/{len(items)} items done",
                                 task_id=self.task.id, agent_id=self._agent_id(key),
@@ -809,7 +809,7 @@ class AgentExecutionManager:
         if errors:
             unverified.insert(0, f"{len(errors)} of {len(items)} items failed")
         if unverified:
-            out["unverified"] = unverified[:10]
+            out["unverified"] = unverified
         if not errors and all(r.get("refused") for _, r in done):
             out["refused"] = [str(p) for _, r in done for p in r["refused"]][:10]
         return out
@@ -842,7 +842,7 @@ class AgentExecutionManager:
                 db.commit()
             if passed or round_no == spec.get("max_rounds", 3):
                 if not passed:
-                    result = {**result, "unverified": [*(result.get("unverified") or []), f"review not passed: {feedback[:300]}"]}
+                    result = {**result, "unverified": [*(result.get("unverified") or []), f"review not passed: {feedback}"]}
                 return result
             node["replan_note"] = (f"Your previous result was reviewed and fell short. Reviewer feedback: {feedback}\n"
                                    f"Previous result:\n{str(result.get('output') or '')}\nImprove it.")

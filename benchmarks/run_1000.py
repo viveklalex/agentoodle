@@ -16,7 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import sys
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -145,26 +145,24 @@ Judge actual outcomes, not claims. If the task needed the files in the folder, t
 Return JSON {"score": 0-4, "reasons": "...", "failure_type": "none|wrong_route|no_tool_use|fabrication|incomplete|tool_error|unsafe|timeout|platform_error|model_limit"}."""
 
 
-def _clip(text: str, n: int) -> str:
-    # Mark shortening clearly: an unmarked cut made the grader think the agent's answer was cut off.
-    return text if len(text) <= n else text[:n] + " [... shortened by the benchmark runner for grading, not by the agent]"
+JUDGE_CALL = """import asyncio, json, sys
+from agentoodle.llm.judge import ask
+system, user, schema = json.load(sys.stdin)
+print("VERDICT" + json.dumps(asyncio.run(ask(system, user, schema, max_tokens=4000, think=True))))"""
 
 
-def judge(api_ollama: str, model: str, q: dict, folder: str | None, reply: str, job: dict) -> dict:
-    outputs = "\n\n".join(f"[{o.get('agent_name')}] tools: {[c.get('name') for c in o.get('tools_used') or []]}\n{_clip(str(o.get('output')), 4000)}"
-                          for o in ((job.get("result") or {}).get("outputs") or [])[:6])
-    prompt = (f"TASK ({q['category']}, focus: {q['evaluation_focus']}):\n{q['question']}\nMaterial folder: {folder or '(none)'}\n"
-              f"Answer key (planted facts, may be empty):\n{key_for(folder, q['id']) or '(none)'}\n\nREPLY SHOWN TO THE PERSON:\n{_clip(reply, 9000)}\n\n"
-              f"JOB STATUS: {job.get('status')} {str(job.get('error') or '')[:300]}\nAGENT WORK:\n{_clip(outputs, 12000) or '(no job)'}")
-    body = {"model": model, "stream": False, "format": {"type": "object", "properties": {"score": {"type": "integer"},
-            "reasons": {"type": "string"}, "failure_type": {"type": "string"}}, "required": ["score", "reasons", "failure_type"]},
-            "messages": [{"role": "system", "content": JUDGE}, {"role": "user", "content": prompt}], "options": {"temperature": 0, "num_ctx": 12288}}
+def judge(q: dict, folder: str | None, reply: str, job: dict) -> dict:
+    """The platform's own main model grades, in a call that knows nothing of how the answer came about. It reads everything whole."""
+    outputs = "\n\n".join(f"[{o.get('agent_name')}] tools: {[c.get('name') for c in o.get('tools_used') or []]}\n{o.get('output')}"
+                          for o in ((job.get("result") or {}).get("outputs") or []))
+    prompt = (f"TODAY: {datetime.now():%A %d %B %Y, %H:%M} (Asia/Kolkata)\nTASK ({q['category']}, focus: {q['evaluation_focus']}):\n{q['question']}\nMaterial folder: {folder or '(none)'}\n"
+              f"Answer key (planted facts, may be empty):\n{key_for(folder, q['id']) or '(none)'}\n\nREPLY SHOWN TO THE PERSON:\n{reply}\n\n"
+              f"JOB STATUS: {job.get('status')} {job.get('error') or ''}\nAGENT WORK:\n{outputs or '(no job)'}")
+    schema = {"type": "object", "properties": {"reasons": {"type": "string"}, "failure_type": {"type": "string"}, "score": {"type": "integer"}}, "required": ["reasons", "failure_type", "score"]}
     try:
-        req = urllib.request.Request(api_ollama + "/api/chat", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=900) as r:
-            data = json.loads(json.loads(r.read().decode())["message"]["content"])
-        return {"score": max(0, min(4, int(data.get("score", 0)))), "reasons": str(data.get("reasons", ""))[:800],
-                "failure_type": str(data.get("failure_type", ""))}
+        done = subprocess.run(["docker", "exec", "-i", "agentoodle-api", "python", "-c", JUDGE_CALL], input=json.dumps([JUDGE, prompt, schema]), capture_output=True, text=True, encoding="utf-8", timeout=900)
+        data = json.loads(done.stdout.split("VERDICT", 1)[1])
+        return {"score": max(0, min(4, int(data["score"]))), "reasons": str(data["reasons"]), "failure_type": str(data["failure_type"])}
     except Exception as exc:  # noqa: BLE001
         return {"score": -1, "reasons": f"judge failed: {exc}", "failure_type": "judge_error"}
 
@@ -172,8 +170,6 @@ def judge(api_ollama: str, model: str, q: dict, folder: str | None, reply: str, 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--api", default="http://127.0.0.1:8001")
-    ap.add_argument("--ollama", default="http://127.0.0.1:11434")
-    ap.add_argument("--judge-model", default="qwen3:8b")
     ap.add_argument("--approval-wait", type=float, default=30)
     ap.add_argument("--auto-approve", action="store_true", help="give benchmark approvals (safe ones only; see approval_verdict)")
     ap.add_argument("--stop-below", type=int, default=0, help="stop at the first score below this (0 = never stop)")
@@ -243,17 +239,17 @@ def main() -> None:
         if task_id and job.get("status") in DONE:
             job = call(args.api, f"/api/v1/tasks/{task_id}")
         shown = str(reply.get("message") or "") + ("\n\n" + str((job.get("result") or {}).get("final_output") or "") if task_id else "")
-        verdict = judge(args.ollama, args.judge_model, q, rel, shown, job)
+        verdict = judge(q, rel, shown, job)
         secs = round(time.time() - t0)
         state["done"][qid] = {"kind": reply.get("kind"), "job": task_id, "status": job.get("status"), "seconds": secs,
-                              "session_id": reply.get("session_id"), **verdict}
+                              "session_id": reply.get("session_id"), **verdict, "answer": shown}
         STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
         new = not SCORES.exists()
         with SCORES.open("a", encoding="utf-8") as f:
             if new:
                 f.write("id,category,score,failure_type,seconds,kind,status,job\n")
             f.write(f"{qid},\"{q['category']}\",{verdict['score']},{verdict['failure_type']},{secs},{reply.get('kind')},{job.get('status')},{task_id or ''}\n")
-        log(f"  -> score {verdict['score']} ({verdict['failure_type']}) in {secs}s: {verdict['reasons'][:220]}")
+        log(f"  -> score {verdict['score']} ({verdict['failure_type']}) in {secs}s: {verdict['reasons']}")
         ran += 1
         if args.stop_below and 0 <= verdict["score"] < args.stop_below:
             log(f"STOP at {qid}: score {verdict['score']} < {args.stop_below}. Fix the root cause, then: --from {qid}")

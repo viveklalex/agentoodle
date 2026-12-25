@@ -49,14 +49,6 @@ def test_agents_notify_and_the_ui_feed_shows_it():
     assert later == []
 
 
-def test_planner_turns_a_reminder_into_a_one_time_job_with_notify():
-    # Whether a request needs a reminder or a notification is the model's judgement (NEEDS), never a word list.
-    from agentoodle.planning import prompt_planner
-
-    assert {"reminder", "notify"} <= set(prompt_planner.NEEDS)
-    assert not any(name.endswith("_WORDS") for name in vars(prompt_planner))
-
-
 def test_reminder_fires_without_an_llm_and_respects_the_linked_task():
     from agentoodle import scheduler
     from agentoodle.models import ExecutionEvent, WorkspaceDataset, WorkspaceRecord

@@ -22,7 +22,7 @@
     byId('decisionTestOut').innerHTML = '<p class="muted">Deciding…</p>';
     try {
       const d = await api('/api/v1/settings/decision-model/test', { method: 'POST', body: JSON.stringify({ prompt }) });
-      byId('decisionTestOut').innerHTML = `<div class="decision-badge open"><b>${esc(d.intent.replace(/_/g, ' + '))}</b> · ${Math.round(d.confidence * 100)}% · ${esc(d.model)} · ${Math.round(d.latency_ms)} ms<p>${esc(d.reason)}</p></div>`;
+      byId('decisionTestOut').innerHTML = `<div class="decision-badge open"><b>${esc(d.intent.replace(/_/g, ' + '))}</b> · ${esc(d.model)} · ${Math.round(d.latency_ms)} ms<p>${esc(d.reason)}</p></div>`;
     } catch (error) { byId('decisionTestOut').innerHTML = `<p class="widget-error">${esc(error.message)}</p>`; }
   });
   const LONG = new Set(['about', 'goals', 'preferences', 'working_style', 'people', 'skills']);

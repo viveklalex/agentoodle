@@ -1,5 +1,3 @@
-import asyncio
-import json
 import sys
 import types
 
@@ -32,7 +30,6 @@ from agentoodle.approvals.manager import approval_manager
 from agentoodle.db import SessionLocal
 from agentoodle.models import Agent, AgentDelegation, AgentPermission, ApprovalRequest, Task
 from agentoodle.permission_manager import permission_manager
-from agentoodle.planning.prompt_planner import prompt_planner
 from agentoodle.scheduling.natural_language import natural_language_scheduler
 from agentoodle.services.agents import seed_default_agents
 
@@ -118,29 +115,3 @@ def test_natural_schedule_supports_daily_weekday_and_rejects_unsupported_interva
     assert daily and daily.cron_expression == "0 9 * * *"
     assert weekdays and weekdays.cron_expression == "30 8 * * mon-fri"
     assert unsupported is None
-
-
-def test_prompt_planner_flags_missing_browser_provider_and_uses_exact_catalog(monkeypatch):
-    async def fake_chat(messages, model=None, tools=None, temperature=0.2, response_format=None, **_):
-        plan = {
-            "summary": "Research latest Bloomberg stories",
-            "execution_mode": "dag",
-            "run_now": True,
-            "schedule": None,
-            "agents": [{
-                "key": "research", "name": "Research Agent", "role": "researcher",
-                "description": "Find the latest stories", "system_prompt": "Research current stories and cite sources.",
-                "lifecycle_type": "task", "parent_key": None, "depends_on": [],
-                "requested_tools": ["mcp__playwright__browser_navigate"], "memory_policy": {},
-            }],
-            "final_output": "Return a source-backed report.",
-            "unmet_requirements": [],
-        }
-        return {"content": json.dumps(plan), "_telemetry": {}}
-
-    monkeypatch.setattr(prompt_planner.ollama, "chat", fake_chat)
-    monkeypatch.setattr("agentoodle.planning.prompt_planner.tool_gateway.catalog", lambda: [])
-    result = asyncio.run(prompt_planner.plan("Research Bloomberg and Google News"))
-    assert result["unmet_requirements"]
-    assert any("Playwright MCP" in item for item in result["unmet_requirements"])
-    assert result["agents"][0]["requested_tools"] == []

@@ -161,13 +161,20 @@ def _named(name: str, text: str) -> bool:
     return bool(called) and len(called & set(re.findall(r"\w{3,}", text.lower()))) * 2 >= len(called)
 
 
+async def reply(db, text: str, history: list[dict[str, str]], session_id, model: str | None) -> Request | None:
+    """The yes or no to what the chat asked to confirm last; None when nothing was asked, or the message is about something else."""
+    asked = _last_shown(db, session_id)[1]
+    said = await answered(str(asked.get("question") or ""), text, model) if asked else None
+    return None if said is None else Request(text=text, full_text=text, history=history, asked=asked, model=model, confirms=said)
+
+
 async def understand(db, text: str, history: list[dict[str, str]], session_id=None, attachments: list[Any] | None = None,
                      model: str | None = None, board_id: str = "") -> Request:
     from agentoodle.chatcaps.agents import own_agents
     from agentoodle.chatcaps import tables
     from agentoodle.models import ChatAttachment, GeneratedApp
 
-    shown, asked, last_board = _last_shown(db, session_id)
+    shown, _, last_board = _last_shown(db, session_id)
     last_board = board_id or last_board
     files = list(attachments or [])
     if not files and session_id:                             # "now per region" still means the file sent before
@@ -179,18 +186,13 @@ async def understand(db, text: str, history: list[dict[str, str]], session_id=No
         names.setdefault(a.name, str(a.id))
     databases = {s.name: s for s in tables.connected(db)}
     helpers = [a.name for a in own_agents(db)][:40]
-    r = Request(text=text, history=history, attachments=files, earlier=shown, asked=asked, model=model)
+    r = Request(text=text, history=history, attachments=files, earlier=shown, model=model)
     facts = {"BOARDS": [n + (" (talked about just now)" if i == last_board else "") for n, i in names.items()],
              "AGENTS": helpers,
              "DATABASES": [tables.outline(s) for s in databases.values()],
              "ATTACHED": [f"{f.filename} ({f.category})" for f in files],
              "LAST SHOWN": f"{shown.get('question')}: columns {', '.join((shown.get('result') or {}).get('columns') or [])}"[:300] if shown else "",
-             "EARLIER": [f"{h.get('role')}: {str(h.get('content') or '')[:240]}" for h in history[-4:]], "MESSAGE": text[:3000]}
-    if asked:                                                # an open question comes first, and is judged on its own
-        r.confirms = await answered(str(asked.get("question") or ""), text, model)
-        if r.confirms is not None:
-            return r
-
+             "EARLIER": [f"{h.get('role')}: {h.get('content') or ''}" for h in history], "MESSAGE": text}
     async def ask() -> dict[str, Any]:
         return await asyncio.wait_for(OllamaClient().chat(
             [{"role": "system", "content": f"{_SYSTEM}\nToday is {datetime.now(timezone.utc).date().isoformat()}."},

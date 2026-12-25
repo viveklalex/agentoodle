@@ -146,7 +146,7 @@ class Brain:
         jobs = [db.get(Task, uuid.UUID(str(i))) for i in ids]
         if len(jobs) < 2 or any(j is None for j in jobs):
             return False
-        got = await self.llm_json(SAME_WORK, "\n\n".join(f"JOB {n}:\n{(j.prompt or '')[:1500]}" for n, j in enumerate(jobs, 1)), max_tokens=220)
+        got = await self.llm_json(SAME_WORK, "\n\n".join(f"JOB {n}:\n{j.prompt or ''}" for n, j in enumerate(jobs, 1)), max_tokens=220)
         return bool(got) and got.get("different") is False
 
     # ------------------------------------------------------------------ think + act on one finding
@@ -238,7 +238,7 @@ class Brain:
                             "reason": "uncertain — asking the owner"})
         for a in actions:                    # questions for the owner get answer buttons that fit the question
             if a["action"] == "notify_owner" and str(a["params"].get("title", "")).startswith(("Question", "Overseer needs")):
-                raw = await self.llm_json(ANSWERS, f"SITUATION: {f.summary[:400]}\nQUESTION: {a['params'].get('message', '')[:600]}",
+                raw = await self.llm_json(ANSWERS, f"SITUATION: {f.summary}\nQUESTION: {a['params'].get('message', '')}",
                                           max_tokens=200, model=self.s.critic_model)
                 a["params"]["answers"] = _clean_answers(raw)
         d = OverseerDecision(trigger=f.detector, playbook=f.detector, correlation_id=corr, situation=f"[{f.key}] {f.summary}",

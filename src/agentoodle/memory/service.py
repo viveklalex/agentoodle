@@ -87,7 +87,7 @@ def search_nodes(
     limit: int = 30,
 ) -> list[MemoryNode]:
     now = datetime.now(timezone.utc)
-    stmt = select(MemoryNode).where(or_(MemoryNode.expires_at.is_(None), MemoryNode.expires_at > now))
+    stmt = select(MemoryNode).where(or_(MemoryNode.expires_at.is_(None), MemoryNode.expires_at > now), MemoryNode.scope != "forgotten")
     if agent_id:
         scope_filter = [MemoryNode.agent_id == agent_id]
         if include_shared:

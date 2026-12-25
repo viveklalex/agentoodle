@@ -8,6 +8,7 @@ sub-agents on a big machine and still behave on a small one.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import os
 import time
 from typing import Any
@@ -109,27 +110,42 @@ def can_start_more() -> bool:
 
 
 class AdaptiveGate:
-    """Like a semaphore whose size follows the machine: re-checked whenever a slot is requested."""
+    """Like a semaphore whose size follows the machine. Who waits stands in line and is called when a place is free: waking everybody each time grew
+    with the square of the list (45,000 wake-ups for 150 entries)."""
+
+    LOOK = 2                                    # seconds after which the size is looked at again while somebody waits: it may have grown
 
     def __init__(self, ceiling: int | None = None) -> None:
         self.ceiling, self.active = ceiling, 0
-        self._cond = asyncio.Condition()
+        self._line: deque[asyncio.Future] = deque()
+        self._timer: asyncio.TimerHandle | None = None
 
     def _limit(self) -> int:
         n = parallel()
         return min(n, self.ceiling) if self.ceiling else n
 
+    def _call(self) -> None:
+        while self._line and self.active < self._limit():
+            place = self._line.popleft()
+            if not place.done():
+                self.active += 1
+                place.set_result(None)
+        if self._timer:
+            self._timer.cancel()
+        self._timer = asyncio.get_running_loop().call_later(self.LOOK, self._call) if self._line else None
+
     async def __aenter__(self):
-        async with self._cond:
-            while self.active >= self._limit():
-                try:
-                    await asyncio.wait_for(self._cond.wait(), timeout=2)   # the limit may have grown meanwhile
-                except asyncio.TimeoutError:
-                    pass
-            self.active += 1
+        place = asyncio.get_running_loop().create_future()
+        self._line.append(place)
+        self._call()
+        try:
+            await place
+        except asyncio.CancelledError:
+            if place.done() and not place.cancelled():      # it was called in the same moment: the place goes to the next
+                await self.__aexit__()
+            raise
         return self
 
     async def __aexit__(self, *exc):
-        async with self._cond:
-            self.active -= 1
-            self._cond.notify_all()
+        self.active -= 1
+        self._call()

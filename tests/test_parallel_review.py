@@ -23,11 +23,6 @@ def _patch(monkeypatch, allowed: bool):
         return {"agents": []}
 
     monkeypatch.setattr(ethics, "review_goal", review)
-    from agentoodle.planning import brief
-
-    async def nothing(*a, **k):
-        return {"text": "", "looked_up": []}
-    monkeypatch.setattr(brief, "think", nothing)
     monkeypatch.setattr(svc.prompt_planner, "plan", plan)
     # Stop right after the gate so no database is needed.
     monkeypatch.setattr(svc.subagent_manager, "validate_plan", lambda agents: (_ for _ in ()).throw(_StopAfterPlan()))

@@ -42,15 +42,11 @@ def test_loop_restores_acts_and_judges():
     ])
 
     async def chat(messages, json_mode=False, schema=None, think=False):
-        if "check whether a computer task" in messages[0]["content"]:
+        if schema is dl.READER_SCHEMA:
             seen = "Hello from the loop" in messages[-1]["content"]
             return {"content": json.dumps({"done": seen, "missing": "" if seen else "text not visible"})}
         if schema is dl.PLACE_SCHEMA:                    # "is this place part of the request?": in these tests it is
             return {"content": json.dumps({"request_names_it": True})}
-        if "Write the final report" in messages[0]["content"]:
-            return {"content": "Everything was done."}
-        if "List the parts of a request" in messages[0]["content"]:
-            return {"content": "{}"}
         return {"content": json.dumps(next(script))}
 
     async def read(images):
@@ -59,7 +55,7 @@ def test_loop_restores_acts_and_judges():
     task = SimpleNamespace(id=None)
     loop = dl.DesktopLoop(desk, None, SimpleNamespace(), task, chat, read, lambda *a: None, lambda *a: None)
     out = asyncio.run(loop.run("open Notes and write a sentence", ""))
-    assert out["verified"] is True, out
+    assert out["verified"] is True and out["output"] == "Typed the sentence.", out          # its own words, as it wrote them
     tools = [c[0] for c in desk.calls]
     assert "bring_to_front" not in tools                               # a readable window is never raised just to look
     assert tools.index("click") < tools.index("type_text")
@@ -71,7 +67,7 @@ def test_done_without_evidence_is_not_accepted():
     desk = FakeDesktop()
 
     async def chat(messages, json_mode=False, schema=None, think=False):
-        if "check whether a computer task" in messages[0]["content"]:
+        if schema is dl.READER_SCHEMA:
             return {"content": json.dumps({"done": False, "missing": "nothing was typed"})}
         if schema is dl.PLACE_SCHEMA:                    # "is this place part of the request?": in these tests it is
             return {"content": json.dumps({"request_names_it": True})}
@@ -155,15 +151,11 @@ def test_click_that_changes_nothing_is_reported_and_apps_are_recorded():
     seen = []
 
     async def chat(messages, json_mode=False, schema=None, think=False):
-        if "check whether a computer task" in messages[0]["content"]:
+        if schema is dl.READER_SCHEMA:
             return {"content": json.dumps({"done": False, "missing": "b3 not pressed"})}
         if schema is dl.PLACE_SCHEMA:                    # "is this place part of the request?": in these tests it is
             return {"content": json.dumps({"request_names_it": True})}
         seen.append(messages[-1]["content"])
-        if "Write the final report" in messages[0]["content"]:
-            return {"content": "Everything was done."}
-        if "List the parts of a request" in messages[0]["content"]:
-            return {"content": "{}"}
         return {"content": json.dumps(next(script))}
 
     async def read(images):
@@ -199,69 +191,66 @@ def test_vision_reading_is_reused_while_window_unchanged():
     assert len(reads) == 1 and "window unchanged" in obs
 
 
-def test_loop_finishes_once_a_confirmed_action_meets_the_goal():
-    """The model never says done and keeps acting: the loop checks the goal after each confirmed action and stops."""
-    desk = FakeDesktop()
-    desk.minimized = False
-    actions = []
+@pytest.mark.parametrize("getting_on, steps", [([True, True, False], 72), ([False], 24)])
+def test_a_long_task_goes_on_until_the_agent_only_repeats_itself(monkeypatch, getting_on, steps):
+    said, looks = {"steps": 0}, iter(getting_on)
 
     async def chat(messages, json_mode=False, schema=None, think=False):
-        if "check whether a computer task" in messages[0]["content"]:
-            screen = messages[-1]["content"].split("Screen now:")[-1]          # judge the screen, not the request
-            seen = "Agentoodle desktop test OK" in screen
-            return {"content": json.dumps({"done": seen, "missing": "" if seen else "text not typed"})}
-        if schema is dl.PLACE_SCHEMA:                    # "is this place part of the request?": in these tests it is
-            return {"content": json.dumps({"request_names_it": True})}
-        step = ({"action": "launch_app", "args": {"name": "Notes"}} if not actions
-                else {"action": "type", "args": {"text": "Agentoodle desktop test OK"}})
-        if "Write the final report" in messages[0]["content"]:
-            return {"content": "Everything was done."}
-        actions.append(step["action"])
-        return {"content": json.dumps(step)}
-
-    async def read(images):
-        return None
-
-    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
-    out = asyncio.run(loop.run("open Notes and type: Agentoodle desktop test OK", ""))
-    assert out["verified"] is True, out
-    assert [c[0] for c in desk.calls].count("type_text") == 1          # typed once, never repeated
-    assert desk.text == "Agentoodle desktop test OK"
-
-
-@pytest.mark.parametrize("still_open,steps,verified", [([3, 2, 0], 72, True), ([4], 24, False), ([3, 3], 48, False), ([3, 2, 1, 1], 96, False)])
-def test_a_long_task_goes_on_only_while_more_of_it_is_proven_done(monkeypatch, still_open, steps, verified):
-    from agentoodle.orchestration import desktop_loop as dl
-
-    done = {"steps": 0}
-
-    async def chat(messages, json_mode=False, schema=None, think=False):
-        done["steps"] += 1
-        return {"content": json.dumps({"thought": "t", "actions": [{"action": "key", "args": {"key": f"f{done['steps']}"}}]})}
+        said["steps"] += 1
+        return {"content": json.dumps({"thought": "t", "actions": [{"action": "key", "args": {"key": f"f{said['steps']}"}}]})}
 
     async def nothing(*a, **k):
         return ""
 
-    loop = dl.DesktopLoop(None, None, SimpleNamespace(), SimpleNamespace(id=None), chat, nothing, lambda *a: None, lambda *a: None)
-    counts = iter(still_open)
-
-    async def judge(goal):
-        loop.open_parts = next(counts)
-        return loop.open_parts == 0, "the rest"
-
-    async def split(goal):
-        return [{"kind": "do", "part": str(n)} for n in range(4)] + [{"kind": "limit", "part": "do not save"}]
+    async def judge(goal, said=""):
+        return {"done": False, "missing": "the rest", "getting_on": next(looks)}
 
     async def act(action, args):
         return "pressed"
-
-    async def report(goal):
-        return "All done."
-
+    loop = dl.DesktopLoop(None, None, SimpleNamespace(), SimpleNamespace(id=None), chat, nothing, lambda *a: None, lambda *a: None)
     monkeypatch.setattr(loop, "offered", lambda: {"key": "press a key"})
-    for name, fn in (("observe", nothing), ("judge", judge), ("split", split), ("act", act), ("report", report), ("follow_place", nothing)):
+    for name, fn in (("observe", nothing), ("judge", judge), ("act", act), ("follow_place", nothing)):
         monkeypatch.setattr(loop, name, fn)
     out = asyncio.run(loop.run("do four things", ""))
-    assert out["verified"] is verified and done["steps"] == steps
-    assert verified or "the rest" in out["output"] or "within 96" in out["output"]
+    assert out["verified"] is False and "the rest" in out["output"] and said["steps"] == steps
 
+
+def test_the_reader_sees_every_window_the_agent_saw_and_its_answer():
+    """Two shops were read one after the other; the first page was gone when the check looked, and a right answer was refused four times (2026-12-25)."""
+    asked = []
+
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        asked.append((messages[-1]["content"], think))
+        return {"content": json.dumps({"done": True, "missing": "", "getting_on": True})}
+
+    async def observe(read=False):
+        return "Shop B 20,045"
+    loop = dl.DesktopLoop(None, None, SimpleNamespace(), SimpleNamespace(id=None), chat, None, lambda *a: None, lambda *a: None)
+    loop.observe, loop.seen, loop.actions = observe, {"Shop A": "Price 20,049", "Shop B": "Price 20,045"}, ["click Shop A → ok"]
+    assert asyncio.run(loop.judge("two prices", "A 20,049 and B 20,045"))["done"] is True
+    assert "Price 20,049" in asked[0][0] and "A 20,049 and B 20,045" in asked[0][0] and "click Shop A" in asked[0][0] and asked[0][1] is True
+
+
+def test_a_picture_of_the_screen_is_a_file_the_agent_can_name():
+    """Asked to send a picture of the screen, the agent had taken two and was told of neither (2026-12-25)."""
+    class Desk(FakeDesktop):
+        async def execute(self, db, agent, name, args, task_id=None):
+            if name.endswith("get_desktop_state"):
+                self.calls.append(("get_desktop_state", args))
+                return {"ok": True, "images": [{"data": "aGk=", "mime_type": "image/png"}], "saved_images": ["screenshots/desk-1.png"]}
+            return await super().execute(db, agent, name, args, task_id)
+    desk, told = Desk(), []
+
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        told.append(messages[-1]["content"])
+        if schema is dl.READER_SCHEMA:
+            return {"content": json.dumps({"done": True, "missing": ""})}
+        kept = any("screenshots/desk-1.png" in str(m["content"]) for m in messages)
+        return {"content": json.dumps({"action": "done", "args": {"summary": "The picture is screenshots/desk-1.png."}} if kept else {"action": "picture", "args": {"of": "screen"}})}
+
+    async def read(images):
+        return "a desktop with two windows"
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    out = asyncio.run(asyncio.wait_for(loop.run("take a picture of my desktop", ""), 20))
+    assert out["output"] == "The picture is screenshots/desk-1.png." and [c[0] for c in desk.calls].count("get_desktop_state") == 1
+    assert any("a desktop with two windows" in t for t in told)

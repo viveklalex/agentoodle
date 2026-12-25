@@ -173,12 +173,13 @@ def _target(data: dict[str, Any], pid: str, name: str) -> Target | None:
     m = _model_entry(data, pid, name)
     return Target(provider=pid, adapter=p["adapter"], base_url=p["base_url"], model=name,
                   api_key_env=p.get("api_key_env") or "", rpm=int(p.get("requests_per_minute") or 0),
-                  ctx=int(m.get("ctx") or 0), kinds=list(m.get("kinds") or []), extra=dict(m.get("extra") or {}))
+                  ctx=min(int(m.get("ctx") or 0) or 10**9, narrowed.get((pid, name)) or 10**9) % 10**9, kinds=list(m.get("kinds") or []), extra=dict(m.get("extra") or {}))
 
 
 # A chosen model its provider refuses (in its list, but not open for this account; or taken away): another registered model of the same provider that can do
 # the same stands in, and the chosen one is asked again after a while. So a wish for a model never brings the platform to a halt (2026-12-24).
 _refused: dict[tuple[str, str], float] = {}
+narrowed: dict[tuple[str, str], int] = {}       # a smaller window that is being tried right now (window.step_back)
 ASK_AGAIN = 600.0
 
 
@@ -188,8 +189,14 @@ def refused(target: Target) -> bool:
     return _serving(load(), target).model != target.model
 
 
-def _serving(data: dict[str, Any], target: Target | None) -> Target | None:
-    closed = lambda p, m: _refused.get((p, m), 0) > time.time()  # noqa: E731
+def answered(target: Target) -> None:
+    """The model works (again)."""
+    _refused.pop((target.provider, target.model), None)
+
+
+def _serving(data: dict[str, Any], target: Target | None, now: float | None = None) -> Target | None:
+    now = time.time() if now is None else now
+    closed = lambda p, m: _refused.get((p, m), 0) > now  # noqa: E731
     if target is None or not closed(target.provider, target.model):
         return target
     kinds = set(target.kinds) or {"chat"}
@@ -239,6 +246,13 @@ def local_default_allowed() -> bool:
 def target_for(model: str | None) -> Target | None:
     data = load()
     return _serving(data, _chosen_for(data, model))
+
+
+def reader_for(model: str | None) -> Target | None:
+    """The model that really reads what is prepared for this one: the stand-in, until the chosen one has answered. (Each time the chosen one was due to be
+    asked again, pages were measured for its smaller window for a moment.)"""
+    data = load()
+    return _serving(data, _chosen_for(data, model), now=0)
 
 
 def _chosen_for(data: dict[str, Any], model: str | None) -> Target | None:

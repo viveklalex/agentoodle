@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from agentoodle.orchestration import reviewer
 from agentoodle.orchestration.engine import final_from_graph
 from agentoodle.overseer.learning import standing, task_succeeded
-from agentoodle.planning.prompt_planner import PlannedAgent, PromptPlan, PromptPlanner
 
 
 def test_broken_critic_labels_the_answer_instead_of_passing_it():
@@ -37,35 +36,6 @@ def test_procedures_are_promoted_and_retired_by_outcomes():
     ok = SimpleNamespace(status="completed", result={"execution": {"outcome": "success"}, "outputs": [{"output": "x"}]})
     unconfirmed = SimpleNamespace(status="completed", result={"outputs": [{"output": "x", "unverified": ["part"]}]})
     assert task_succeeded(ok) and not task_succeeded(unconfirmed)
-
-
-def _plan():
-    return PromptPlan(summary="s", agents=[PlannedAgent(key="worker", name="Worker", role="researcher",
-                                                         system_prompt="do the work well", requested_tools=[])])
-
-
-def test_tools_follow_the_models_judgement_not_words():
-    names = {"web", "web_collect", "knowledge_query", "knowledge_catalog"}
-    needs = {k: False for k in ("web_search", "web_pages", "collect_many", "own_local_data", "web_forms", "screenshot",
-                                "save_output", "local_files")}
-    # "find the total" contains search/data words, but the model judged it needs nothing: no tools are added.
-    plan = _plan()
-    PromptPlanner()._apply_web_policy(plan, "find the total of 3 and 4", names, {"worker": []}, needs)
-    PromptPlanner()._apply_knowledge_policy(plan, "find the total of 3 and 4", names, {"worker": []}, needs)
-    assert plan.agents[0].requested_tools == []
-    # A request with none of the words, judged to need job listings and the web, gets both.
-    plan = _plan()
-    PromptPlanner()._apply_web_policy(plan, "who wants a data engineer in Pune", names, {"worker": []},
-                                      {**needs, "collect_many": True, "web_search": True})
-    assert {"web_collect", "web"} <= set(plan.agents[0].requested_tools)
-
-
-def test_integration_apps_come_from_the_judgement():
-    names = {"int__telegram_001__search_messages", "int__telegram_001__list_chats", "int__telegram_001__send_message"}
-    plan = _plan()
-    PromptPlanner()._apply_integration_policy(plan, "message my bot that I'm done", names, {"worker": []},
-                                              {"send_chat_message": True, "_apps": ["telegram_001"]})
-    assert "int__telegram_001__send_message" in plan.agents[0].requested_tools
 
 
 def test_retry_is_replanned_and_an_unconfirmed_answer_is_kept(monkeypatch):

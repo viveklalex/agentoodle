@@ -46,7 +46,7 @@ async def create(db, r: Request) -> dict[str, Any] | None:
     system = _WRITE + "\nTOOLS:\n" + ("\n".join(f"- {n}: {t.description[:160]}" for n, t in have.items()) or "- none") + "\nJSON only."
     note = ""
     for _ in range(3):
-        reply = await OllamaClient().chat([{"role": "system", "content": system + note}, *r.history[-4:], {"role": "user", "content": r.text}],
+        reply = await OllamaClient().chat([{"role": "system", "content": system + note}, *r.history, {"role": "user", "content": r.text}],
                                           model=r.model, temperature=0.1, response_format=schema, max_tokens=2500)
         got = json.loads(reply.get("content") or "{}")
         known = have.get(str(got.get("already") or ""))

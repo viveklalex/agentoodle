@@ -17,19 +17,21 @@ Needs only ``mcp`` (no database): the desktop host helper runs it on the host fo
 from __future__ import annotations
 
 import argparse
+import asyncio
 import fnmatch
 import html
 import json
 import os
 import mimetypes
 import re
+import stat
 import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-MAX_READ_CHARS = 40_000
+PART = 1_000_000              # characters of a file at once, when nobody asks for less
 TEXT_SUFFIXES = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".xml", ".log", ".ini", ".cfg", ".toml",
                  ".py", ".js", ".ts", ".java", ".sql", ".sh", ".ps1", ".bat", ".css", ".tex", ".rtf", ".eml", ".env.example"}
 SKIP = {"node_modules", "__pycache__", "venv", ".venv", "dist", "build", "$RECYCLE.BIN"}      # generated: never what was meant
@@ -136,12 +138,6 @@ def _pdf_text(path: Path) -> str | None:
         return None
 
 
-def _html_text(text: str) -> str:
-    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", "", text)
-    text = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h\d|tr)>", "\n", text)
-    return re.sub(r"\n{3,}", "\n\n", html.unescape(re.sub(r"<[^>]+>", "", text))).strip()
-
-
 MOST_UNPACKED = 60_000_000     # characters taken out of one packed file, so that a small file cannot unpack without end
 
 
@@ -180,8 +176,6 @@ def read_text(path: Path) -> tuple[str | None, str]:
     if suffix == ".pdf":
         text = _pdf_text(path)
         return (text, "pdf") if text is not None else (None, "pdf (text extraction not installed here)")
-    if suffix in {".html", ".htm"}:
-        return _html_text(path.read_text(encoding="utf-8", errors="replace")), "html"
     if suffix not in TEXT_SUFFIXES and zipfile.is_zipfile(path):
         return _packed_text(path)
     raw = path.read_bytes()   # the whole file: callers page through it with offset, nothing is dropped
@@ -314,7 +308,7 @@ def passages(text: str, contains: str, limit: int, start: int = 0) -> tuple[list
     return out, None
 
 
-def tool_read_file(path: str, max_chars: int = 20_000, config: Path | None = None, offset: int = 0, contains: str = "") -> dict[str, Any]:
+def tool_read_file(path: str, max_chars: int = 0, config: Path | None = None, offset: int = 0, contains: str = "") -> dict[str, Any]:
     file = resolve(path, config=config)
     if file.is_dir():                                       # what is in a folder is what reading it can mean
         return tool_list_directory(path, config=config)
@@ -326,16 +320,16 @@ OPEN_WITH_CODE = ("There is no plain text to take out of this format here, but i
                   "Or use a program on the computer through the terminal. Say what you found out about the format when nothing opens it.")
 
 
-def read_part(file: Path, max_chars: int = 20_000, offset: int = 0, contains: str = "") -> dict[str, Any]:
+def read_part(file: Path, max_chars: int | None = None, offset: int = 0, contains: str = "") -> dict[str, Any]:
     """One part of a file of any size, or only the passages about something."""
     if not file.exists():
         return {"ok": False, "error": f"No such file: {file}"}
     if file.is_dir():
         return {"ok": False, "error": f"{file} is a folder; use the action list."}
-    limit, start, contains = max(500, min(int(max_chars or 20_000), MAX_READ_CHARS)), max(0, int(offset or 0)), str(contains or "").strip()
+    limit, start, contains = max(500, int(max_chars or PART)), max(0, int(offset or 0)), str(contains or "").strip()
     info = _entry(file)
     try:
-        if (info["size"] or 0) > HUGE and file.suffix.lower() not in {".docx", ".pdf", ".html", ".htm"}:
+        if (info["size"] or 0) > HUGE and file.suffix.lower() not in {".docx", ".pdf"}:
             with file.open("rb") as f:
                 if b"\x00" not in f.read(4096):
                     part = _huge(file, limit, start, contains)
@@ -363,30 +357,80 @@ def read_part(file: Path, max_chars: int = 20_000, offset: int = 0, contains: st
     return out
 
 
+LOOK = 15.0                   # seconds until a search says what it has so far; it goes on where it was when asked again
+_searches: dict[tuple, dict[str, Any]] = {}
+
+
+def _elsewhere(item: os.DirEntry) -> bool:
+    """A folder that only leads to another place: followed, a search could go round in a circle."""
+    return item.is_symlink() or getattr(item.stat(follow_symlinks=False), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+
+
+def _walk(folder: Path):
+    """Every file under the folder, the nearest first: a person's own folders before the system's and before generated ones, which come last but do come."""
+    from collections import deque
+
+    system = {os.path.normcase(v) for k in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA") if (v := os.environ.get(k))}
+    home = str(Path.home())
+    inside = os.path.normcase(home).startswith(os.path.normcase(str(folder)).rstrip("\\/") + os.sep)
+    soon, late, seen = deque([home, str(folder)] if inside else [str(folder)]), deque(), set()
+    while soon or late:
+        here = (soon or late).popleft()
+        if (key := os.path.normcase(here)) in seen:
+            continue
+        seen.add(key)
+        yield None, here
+        try:
+            for item in os.scandir(here):
+                try:
+                    if not item.is_dir():
+                        yield item.path, here
+                    elif not item.name.startswith(".") and not _elsewhere(item):
+                        (late if item.name in SKIP or os.path.normcase(item.path) in system else soon).append(item.path)
+                except OSError:
+                    continue
+        except OSError:
+            continue
+
+
 def tool_search_files(path: str = "", pattern: str = "*", contains: str = "", max_results: int = 100,
-                      config: Path | None = None) -> dict[str, Any]:
+                      config: Path | None = None, offset: int = 0) -> dict[str, Any]:
+    """A drive has millions of files: the search tells what it has after some seconds and goes on from there when it is asked again with next_offset.
+    (Before, it went through all of C: in alphabetical order, for minutes, and held up every other call; 2026-12-25.)"""
     folder = resolve(path or ".", config=config)
     if not folder.is_dir():
         return not_there(folder, "folder", config)
-    needle = contains.lower().strip()
-    hits: list[dict[str, Any]] = []
-    for current, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        for name in files:
-            if not fnmatch.fnmatch(name.lower(), (pattern or "*").lower()):
-                continue
-            file = Path(current) / name
+    needle, wanted, offset = contains.lower().strip(), (pattern or "*").lower(), max(0, int(offset or 0))
+    key = (str(folder), wanted, needle)
+    if offset == 0 or key not in _searches:
+        _searches.pop(key, None)
+        while len(_searches) >= 20:
+            _searches.pop(next(iter(_searches)))
+        _searches[key] = {"files": _walk(folder), "hits": [], "folders": 0, "done": False}
+    look = _searches[key]
+    upto, until = offset + max(1, int(max_results or 100)), time.monotonic() + LOOK
+    while not look["done"] and len(look["hits"]) <= upto and time.monotonic() < until:
+        file, _ = next(look["files"], ("", ""))
+        if file is None:
+            look["folders"] += 1
+        elif not file:
+            look["done"] = True
+        elif fnmatch.fnmatch(os.path.basename(file).lower(), wanted):
             if needle:
                 try:
-                    text, _ = read_text(file)
+                    text, _ = read_text(Path(file))
                 except (OSError, zipfile.BadZipFile, KeyError, ValueError):
                     continue
                 if not text or needle not in text.lower():
                     continue
-            hits.append(_entry(file, folder))
-            if len(hits) >= max(1, min(int(max_results or 100), 500)):
-                return {"ok": True, "path": str(folder), "matches": hits, "truncated": True}
-    return {"ok": True, "path": str(folder), "matches": hits, "truncated": False}
+            look["hits"].append(_entry(Path(file), folder))
+    page = look["hits"][offset:upto]
+    out = {"ok": True, "path": str(folder), "matches": page, "folders_searched": look["folders"], "finished": look["done"] and len(look["hits"]) <= upto}
+    if not out["finished"]:
+        out["next_offset"] = offset + len(page)
+        out["note"] = ("There are more matches" if len(look["hits"]) > upto else "Not everything has been searched yet") + (
+            f": the same search with offset={out['next_offset']} goes on from here. A folder nearer to the file is faster.")
+    return out
 
 
 def tool_write_text_file(path: str, content: str, overwrite: bool = False, config: Path | None = None) -> dict[str, Any]:
@@ -414,6 +458,7 @@ def tool_move_path(source: str, destination: str, config: Path | None = None) ->
         dst = dst / src.name
     if dst.exists():
         return {"ok": False, "error": f"{dst} already exists."}
+    dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dst))
     return {"ok": True, "from": str(src), "to": str(dst)}
 
@@ -520,10 +565,41 @@ CHANGE_ACTIONS = ("write", "append", "mkdir", "copy", "move", "delete", "open")
 ACTIONS = READ_ACTIONS + CHANGE_ACTIONS
 
 
+def each(args: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """A call for many files as the single calls it stands for. The tool and everything that watches it (folder rules, what stays with the owner, undo,
+    deliveries) read a list through this one function, so a list is no way round any of them."""
+    args = dict(args or {})
+    pairs = args.pop("pairs", None)
+    if isinstance(pairs, str):
+        try:
+            pairs = json.loads(pairs)
+        except ValueError:
+            pairs = None
+    if isinstance(pairs, dict):
+        pairs = [pairs]
+    if not isinstance(pairs, list) or not pairs:
+        return [args]
+    alone = {k: v for k, v in args.items() if k not in {"path", "destination"}}
+    return ([args] if args.get("path") else []) + [{**alone, "path": str(p.get("path") or ""), "destination": str(p.get("destination") or "")} for p in pairs if isinstance(p, dict)]
+
+
+def _many(action: str, pairs: Any, path: str, destination: str, config: Path | None) -> dict[str, Any]:
+    if action not in {"move", "copy"}:
+        return {"ok": False, "error": "`pairs` is for move and copy."}
+    done, failed = [], []
+    for one in each({"path": path, "destination": destination, "pairs": pairs}):
+        said = files_action(action, path=one["path"], destination=one["destination"], config=config) if one["path"] and one["destination"] else {"error": "It needs a path and a destination."}
+        if said.get("ok"):
+            done.append({"from": said["from"], "to": said["to"]})
+        else:
+            failed.append({"path": one["path"], "destination": one["destination"], "error": said.get("error")})
+    return {"ok": not failed, "done": len(done), "failed": failed, "files": done, **({"error": f"{len(failed)} of {len(done) + len(failed)} were not done, see `failed`; the others were."} if failed else {})}
+
+
 def files_action(action: str, path: str = "", destination: str = "", content: str = "", pattern: str = "*",
-                 contains: str = "", depth: int = 1, max_chars: int = 20000, max_results: int = 100,
+                 contains: str = "", depth: int = 1, max_chars: int = 0, max_results: int = 100,
                  overwrite: bool = False, recursive: bool = False, include_hidden: bool = False,
-                 config: Path | None = None, offset: int = 0) -> dict[str, Any]:
+                 config: Path | None = None, offset: int = 0, pairs: Any = None) -> dict[str, Any]:
     action = (action or "").strip().lower()
     aliases = {"ls": "list", "dir": "list", "list_directory": "list", "read_file": "read", "cat": "read", "open_file": "open",
                "find": "search", "grep": "search", "search_files": "search", "rm": "delete", "remove": "delete",
@@ -535,7 +611,7 @@ def files_action(action: str, path: str = "", destination: str = "", content: st
         "list": lambda: tool_list_directory(path, depth=depth, include_hidden=include_hidden, config=config),
         "read": lambda: tool_read_file(path, max_chars=max_chars, config=config, offset=offset, contains=contains),
         "view": lambda: tool_view_image(path, config=config),
-        "search": lambda: tool_search_files(path, pattern=pattern, contains=contains, max_results=max_results, config=config),
+        "search": lambda: tool_search_files(path, pattern=pattern, contains=contains, max_results=max_results, config=config, offset=offset),
         "write": lambda: tool_write_text_file(path, content, overwrite=overwrite, config=config),
         "append": lambda: tool_append_text(path, content, config=config),
         "mkdir": lambda: tool_create_directory(path, config=config),
@@ -544,6 +620,8 @@ def files_action(action: str, path: str = "", destination: str = "", content: st
         "delete": lambda: tool_delete_path(path, recursive=recursive, config=config),
         "open": lambda: tool_open_path(path, config=config),
     }
+    if pairs:
+        return _many(action, pairs, path, destination, config)
     if action not in calls:
         return {"ok": False, "error": f"Unknown action '{action}'. Use one of: {', '.join(ACTIONS)}."}
     try:
@@ -562,22 +640,23 @@ def build_server():
     mcp = FastMCP("computer_files")
 
     @mcp.tool()
-    def files(action: str, path: str = "", destination: str = "", content: str = "", pattern: str = "*",
-              contains: str = "", depth: int = 1, max_chars: int = 20000, max_results: int = 100,
-              overwrite: bool = False, recursive: bool = False, include_hidden: bool = False, offset: int = 0):
+    async def files(action: str, path: str = "", destination: str = "", content: str = "", pattern: str = "*",
+              contains: str = "", depth: int = 1, max_chars: int = 0, max_results: int = 100,
+              overwrite: bool = False, recursive: bool = False, include_hidden: bool = False, offset: int = 0, pairs: list[dict[str, str]] | None = None):
         """Everything with files and folders on the user's computer, in one tool. Pick an action:
         - info: where agents may work (whole computer or chosen folders), the home folder, whether writing is allowed.
-        - list: the contents of folder `path` (depth 1-4). - read: the text of file `path` (txt, md, csv, json, html,
-          docx, pdf...); a long file comes in parts: read again with `offset` = next_offset for the rest, or give `contains` to get only the passages about something. - search: files under `path` whose name matches `pattern` (glob such as *.pdf) and/or whose text
-          contains `contains`. - view: look at image `path` (png, jpg, webp…); you receive the picture itself.
+        - list: the contents of folder `path` (depth 1-4). - read: file `path` as it is stored (code, html, txt, md, csv, json...), of docx and
+          pdf the text; a long file comes in parts: read again with `offset` = next_offset for the rest, or give `contains` to get only the passages about something. - search: files under `path` whose name matches `pattern` (glob such as *.pdf) and/or whose text
+          contains `contains`; with next_offset in the answer it is not finished: the same search with `offset` goes on. - view: look at image `path` (png, jpg, webp…); you receive the picture itself.
         - write: create file `path` with `content` (overwrite=true to replace). - append: add `content` to file `path`.
-        - mkdir: create folder `path`. - copy / move: `path` to `destination` (move also renames).
+        - mkdir: create folder `path`. - copy / move: `path` to `destination` (move also renames; nothing is written over, a missing folder is made).
+          Many files go in one call: `pairs`, a list of {"path", "destination"}.
         - delete: file or folder `path` (recursive=true for a non-empty folder). - open: open `path` in its default app.
         Paths: absolute (C:\\Users\\me\\Downloads, /home/me, ~/Documents) or relative to the home folder
-        ("Downloads/report.pdf"). Reading never needs approval; changing or opening files waits for the person."""
-        result = files_action(action, path=path, destination=destination, content=content, pattern=pattern,
+        ("Downloads/report.pdf"); outputs/ is the folder where what agents make for the person is kept, the same one code sees as outputs/. Reading never needs approval; changing or opening files waits for the person."""
+        result = await asyncio.to_thread(files_action, action, path=path, destination=destination, content=content, pattern=pattern,
                               contains=contains, depth=depth, max_chars=max_chars, max_results=max_results,
-                              overwrite=overwrite, recursive=recursive, include_hidden=include_hidden, offset=offset)
+                              overwrite=overwrite, recursive=recursive, include_hidden=include_hidden, offset=offset, pairs=pairs)
         if isinstance(result, dict) and result.get("_image") is not None:
             from mcp.server.fastmcp import Image
 

@@ -112,6 +112,11 @@ def _load(job: Any, ref: str) -> str | None:
     return gzip.decompress(file.read_bytes()).decode("utf-8", "replace") if file is not None and file.is_file() else None
 
 
+def whole(job: Any, ref: Any) -> str | None:
+    """All of a kept text; None when it is gone."""
+    return _load(job, str(ref)) if ref else None
+
+
 def _low(text: str) -> str:
     return text.lower() if len(text.lower()) == len(text) else text                     # a few letters change their length in small print
 

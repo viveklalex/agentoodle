@@ -25,9 +25,9 @@ class ScriptedOllama:
         self.agent_turns, self.critic_turns, self.critic_calls = list(agent_turns), list(critic_turns), 0
 
     async def chat(self, messages, model=None, tools=None, temperature=0.2, response_format=None, max_tokens=None, think=None):
-        if isinstance(response_format, dict) and "demands" in json.dumps(response_format):
+        if isinstance(response_format, dict) and "problems" in json.dumps(response_format):
             self.critic_calls += 1
-            return {"content": json.dumps({"demands": [], "lost": [], "unfounded": [], "stray": [], "fix": "", "refused": False, **self.critic_turns.pop(0)})}
+            return {"content": json.dumps({"problems": [], "fix": "", "refused": False, **self.critic_turns.pop(0)})}
         return {"content": self.agent_turns.pop(0)}
 
     async def supports_vision(self, model):
@@ -39,7 +39,7 @@ def test_false_claim_is_sent_back_and_corrected():
     engine.ollama = ScriptedOllama(
         agent_turns=["A folder named 'vivek' has been successfully created on your desktop.",
                      "I could not create the folder: I have no tool for it in this job. Please allow the files tool."],
-        critic_turns=[{"unfounded": ["has been successfully created on your desktop"], "fix": "Create it with the files tool or say it was not done."}, {}])
+        critic_turns=[{"problems": ["has been successfully created on your desktop"], "fix": "Create it with the files tool or say it was not done."}, {}])
     with SessionLocal() as db:
         agent = Agent(name="folder-maker", role="specialist", system_prompt="Do the task.")
         task = Task(prompt="Create a folder named vivek on my desktop", status="running", agent_ids=[])
@@ -67,7 +67,7 @@ def test_procedure_summary_keeps_reusable_steps_only():
 
 def test_the_better_answer_reaches_the_next_step():
     engine = Orchestrator()
-    engine.ollama = ScriptedOllama(["1. GitLab fits.", "Let me check."], [{"lost": ["shortlist the jobs"]}, {"lost": ["shortlist the jobs"], "stray": ["check"]}])
+    engine.ollama = ScriptedOllama(["1. GitLab fits.", "Let me check."], [{"problems": ["shortlist the jobs"]}, {"problems": ["shortlist the jobs", "check"]}])
     with SessionLocal() as db:
         agent, task = Agent(name="shortlister-x", role="analyst", system_prompt="Shortlist."), Task(prompt="shortlist the jobs", status="running", agent_ids=[])
         db.add_all([agent, task])

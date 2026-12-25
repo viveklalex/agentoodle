@@ -23,7 +23,6 @@ import httpx
 
 ONLY_READS = {"readOnlyHint": True}          # said to whoever connects, so that what is new can be looked at without asking
 TIMEOUT = 30
-MAX_TEXT = 20_000
 
 
 def _env(name: str, default: str = "") -> str:
@@ -42,7 +41,7 @@ def _result(resp: httpx.Response) -> Any:
     try:
         return resp.json()
     except ValueError:
-        return {"ok": True, "text": resp.text[:MAX_TEXT]}
+        return {"ok": True, "text": resp.text}
 
 
 # ------------------------------------------------------------------ Microsoft Graph
@@ -115,7 +114,7 @@ def build_msgraph():
             data = {"id": data.get("id"), "subject": data.get("subject"),
                     "from": ((data.get("from") or {}).get("emailAddress") or {}).get("address"),
                     "to": [r["emailAddress"]["address"] for r in data.get("toRecipients") or []],
-                    "received": data.get("receivedDateTime"), "body": (data["body"].get("content") or "")[:MAX_TEXT]}
+                    "received": data.get("receivedDateTime"), "body": (data["body"].get("content") or "")}
         return _dump(data)
 
     @server.tool()
@@ -169,7 +168,7 @@ def build_msgraph():
             return _dump({"ok": False, "error": str(exc)})
         if resp.status_code >= 400:
             return _dump({"ok": False, "status": resp.status_code, "error": resp.text[:300]})
-        return _dump({"ok": True, "path": path, "content": resp.text[:MAX_TEXT]})
+        return _dump({"ok": True, "path": path, "content": resp.text})
 
     @server.tool(annotations=ONLY_READS)
     def teams_list_channels() -> str:

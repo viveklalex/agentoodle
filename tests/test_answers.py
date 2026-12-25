@@ -272,4 +272,4 @@ def test_how_much_an_agent_reads_follows_its_model(monkeypatch):
 
     talk = [{"role": "user", "content": "q"}] + [{"role": "user", "content": "y" * 15_000} for _ in range(8)]
     assert context.fit(talk, 65536, local=False) == talk                        # 120,000 characters fit this model
-    assert sum(len(m["content"]) for m in context.fit(talk, 65536)) < 60_000    # the local server takes no more
+    assert sum(len(m["content"]) for m in context.fit(talk, 65536, local=True)) < 60_000    # the local server takes no more

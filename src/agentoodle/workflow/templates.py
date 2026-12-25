@@ -6,7 +6,6 @@ the workflow turns that off — so a reused workflow does not ask the same quest
 """
 from __future__ import annotations
 
-import re
 from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -158,33 +157,8 @@ def set_schedule(db: Session, wf: WorkflowTemplate, cron: str | None, tz: str | 
     return {"cron_expression": wf.cron_expression, "timezone": wf.timezone, "description": f"cron {wf.cron_expression}"}
 
 
-async def choose_saved(db: Session, prompt: str) -> WorkflowTemplate | None:
-    """The model decides whether the request asks to run one of the saved workflows (by meaning, so "do my morning
-    digest again" finds "Daily news digest"). No saved workflows → no model call. Without an answer none is run: a guess would start work nobody asked for."""
-    import json as _json
-
-    saved = list(db.scalars(select(WorkflowTemplate).where(WorkflowTemplate.status == "active")))
-    if not saved:
-        return None
-    names = [wf.name for wf in saved][:60]
-    menu = "\n".join(f"- {wf.name}: {(wf.description or '')[:160]}" for wf in saved[:60])
-    schema = {"type": "object", "properties": {"workflow": {"type": "string", "enum": [*names, "none"]},
-                                               "reason": {"type": "string"}}, "required": ["workflow", "reason"]}
-    try:
-        from agentoodle.llm.decider import configured_decision_model
-        from agentoodle.llm.ollama import OllamaClient
-
-        r = await OllamaClient().chat(
-            [{"role": "system", "content": "The person has these saved workflows:\n" + menu + "\nDoes their message ask to "
-                                           "RUN one of them now (by name or by clearly describing it)? A new or different "
-                                           "request, a question about a workflow, or editing one is \"none\". Reply JSON "
-                                           "{\"workflow\": \"<exact name>\"|\"none\", \"reason\": \"...\"}."},
-             {"role": "user", "content": prompt[:2000]}],
-            model=configured_decision_model(db), temperature=0.0, response_format=schema, max_tokens=120)
-        pick = _json.loads(r.get("content") or "{}").get("workflow")
-    except Exception:  # noqa: BLE001
-        return None
-    return next((wf for wf in saved if wf.name == pick), None)
+def saved(db: Session) -> list[WorkflowTemplate]:
+    return list(db.scalars(select(WorkflowTemplate).where(WorkflowTemplate.status == "active").order_by(WorkflowTemplate.name)))
 
 
 def from_task(task: Task) -> dict[str, Any]:

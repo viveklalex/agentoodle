@@ -122,7 +122,7 @@ def normalise(h: dict[str, Any]) -> dict[str, Any]:
             "workspace": h.get("workspace") or h.get("cwd") or h.get("project"),
             "title": h.get("title") or "", "when": _when(h.get("created_at") or h.get("timestamp") or h.get("date")),
             "path": h.get("source_path"), "line": h.get("line_number") or h.get("line"),
-            "text": _scrub(str(text))[:1200], "score": h.get("score"), "source": "cass"}
+            "text": _scrub(str(text)), "score": h.get("score"), "source": "cass"}
 
 
 def search(query: str, limit: int = 10, agent: str | None = None, workspace: str | None = None, days: int | None = None,

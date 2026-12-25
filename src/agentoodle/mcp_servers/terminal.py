@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 SYSTEM = platform.system()
-OUTPUT_LIMIT = 16_000
+OUTPUT_LIMIT = 20_000_000          # only against a program that prints without end: the platform keeps the whole and shows what the model can read
 MAX_BACKGROUND = 8
 SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "DATABASE_URL", "CREDENTIAL", "MYSQL", "POSTGRES",
                   "FERNET", "BOT_", "AUTH")

@@ -30,7 +30,7 @@ def test_router_branches_depend_on_router_and_unchosen_are_skipped():
 
 def test_refine_spec_parsing():
     pol = em.build_policies([{"key": "a", "name": "A", "refine": {"until": "tests pass", "max_rounds": 9}}])
-    assert pol["a"].refine == {"until": "tests pass", "reviewer": "", "max_rounds": 5}
+    assert pol["a"].refine == {"until": "tests pass", "reviewer": "", "max_rounds": 9}
     assert em.build_policies([{"key": "a", "name": "A", "refine": {}}])["a"].refine is None
 
 
@@ -187,6 +187,10 @@ def test_map_runs_one_subagent_per_item_with_bounded_concurrency(monkeypatch):
                 raise RuntimeError("boom")
             return {"output": f"ok {node['map_item']}"}
 
+    async def away(self, *a, **k):
+        raise RuntimeError("no model here")
+
+    monkeypatch.setattr("agentoodle.llm.ollama.OllamaClient.chat", away)
     monkeypatch.setattr(em, "add_execution_event", lambda *a, **k: None)
     pol = em.build_policies([{"key": "m", "name": "M", "map": {"from": "src", "max_items": 5000, "concurrency": 16}}])["m"]
     out = asyncio.run(em.AgentExecutionManager._run_map(Mgr(), "m", {"key": "m", "name": "M"}, pol,
@@ -249,3 +253,31 @@ def test_capacity_gate_follows_machine(monkeypatch):
     assert peak[0] == 3
     s = capacity.snapshot(fresh=True)
     assert s["parallel"] >= 1 and s["limited_by"] in {"memory", "cpu", "model"}
+
+
+def test_who_waits_is_called_in_turn_and_a_growing_machine_lets_more_in(monkeypatch):
+    from agentoodle import capacity
+
+    size, order = [2], []
+    monkeypatch.setattr(capacity, "parallel", lambda *a, **k: size[0])
+    monkeypatch.setattr(capacity.AdaptiveGate, "LOOK", 0.01)
+
+    async def main():
+        gate, leave = capacity.AdaptiveGate(), asyncio.Event()
+
+        async def one(n):
+            async with gate:
+                order.append(n)
+                await leave.wait()
+        runs = [asyncio.create_task(one(n)) for n in range(6)]
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert order == [0, 1]
+        runs[2].cancel()                                     # one that waits is stopped: it takes nobody's place
+        size[0] = 4
+        await asyncio.sleep(0.1)
+        assert order == [0, 1, 3, 4] and gate.active == 4
+        leave.set()
+        await asyncio.gather(*runs, return_exceptions=True)
+        assert order == [0, 1, 3, 4, 5] and gate.active == 0 and not gate._line
+    asyncio.run(main())

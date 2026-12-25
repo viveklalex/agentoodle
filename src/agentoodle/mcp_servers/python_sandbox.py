@@ -32,7 +32,7 @@ import venv
 from pathlib import Path
 
 DEFAULT_PACKAGES = "pandas numpy openpyxl"
-OUTPUT_LIMIT = 12_000
+OUTPUT_LIMIT = 20_000_000          # only against a program that prints without end: the platform keeps the whole and shows what the model can read
 SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "DATABASE_URL", "CREDENTIAL", "MYSQL", "POSTGRES")
 
 
@@ -129,6 +129,10 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
         if host and saved:
             # Tell the person where the files really are on their computer, not the path inside the container.
             result["saved_on_your_computer"] = [host.rstrip("/\\") + "/" + c[len("outputs/"):] for c in saved[:100]]
+        inside = [c.replace("\\", "/") for c in changed if not c.replace("\\", "/").startswith("outputs/")]
+        if inside:
+            # "Saved" was reported for a table that lay in the agents' own folder, where the person cannot see it (2026-12-25).
+            result["only_in_the_agents_workspace"] = {"files": inside, "note": "The person cannot see these. What is meant for them has to be in outputs/."}
         return result
 
     @server.tool()
@@ -143,11 +147,11 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
 
     if node:
         @server.tool()
-        def run_javascript(code: str, timeout_seconds: int = 60) -> str:
+        def run_javascript(javascript: str, timeout_seconds: int = 60) -> str:
             """Run JavaScript (Node.js, ES modules, top-level await) in the workspace folder: for JavaScript the person gave or asked for,
             and for JSON or date work. No npm packages and no other programs; Python is better for tables and statistics.
             console.log() every value you will report. Save files for the person under outputs/."""
-            return json.dumps(run(code, timeout_seconds, ".mjs"), ensure_ascii=False)
+            return json.dumps(run(javascript, timeout_seconds, ".mjs"), ensure_ascii=False)
 
     @server.tool()
     def analyze_table(path: str, max_rows: int = 10) -> str:

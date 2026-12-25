@@ -41,6 +41,7 @@ from sqlalchemy import Boolean, DateTime, JSON, String, Text, Uuid, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from agentoodle.db import Base
+from agentoodle.mcp_servers.local_files import each
 
 DENY_HOURS = 24
 
@@ -201,6 +202,24 @@ def _workspace_target(raw: str) -> str:
     return str((Path(get_settings().workspace_dir) / rel.lstrip("/\\")).resolve())
 
 
+def placed(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """"outputs/" is one folder for every tool. The files tool took it for a folder in the person's home: a table copied "to outputs" lay in C:/Users/<name>/outputs,
+    and the code that looked for it in outputs/ found nothing (2026-12-25)."""
+    from agentoodle.tools.gateway import place_on_computer
+
+    def there(raw: Any) -> Any:
+        rel = re.sub(r"^(\./)+", "", raw.strip().replace("\\", "/")) if isinstance(raw, str) else ""
+        rel += "/" if rel == "outputs" else ""
+        return place_on_computer(rel).get("path_on_computer", raw)
+
+    if not name.endswith("computer_files__files"):
+        return args
+    out = {k: there(v) if k in {"path", "destination"} else v for k, v in args.items()}
+    if out.get("pairs"):
+        out["pairs"] = [{"path": there(one.get("path")), "destination": there(one.get("destination"))} for one in each({"pairs": out["pairs"]})]
+    return out
+
+
 FILE_ACTIONS = {"write": "write", "write_file": "write", "save": "write", "append": "append", "mkdir": "mkdir",
                 "create_directory": "mkdir", "make_dir": "mkdir", "copy": "copy", "cp": "copy", "move": "move", "mv": "move",
                 "rename": "move", "delete": "delete", "rm": "delete", "remove": "delete", "open": "open", "open_file": "open"}
@@ -208,8 +227,10 @@ EXEC_EXT = {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".lnk", ".com
 
 
 def effects(name: str, args: dict[str, Any] | None) -> list[Effect]:
-    args = dict(args or {})
+    args = placed(name, dict(args or {}))
     if name.endswith("computer_files__files"):
+        if args.get("pairs"):
+            return [e for one in each(args) for e in effects(name, one)]
         action = FILE_ACTIONS.get(str(args.get("action") or "").strip().lower())
         if action is None:
             return []
@@ -358,6 +379,9 @@ _PATH_KEYS = ("path", "paths", "destination", "file", "file_path", "folder", "di
 
 def call_paths(name: str, args: dict[str, Any]) -> list[str]:
     """Absolute host paths a tool call touches, from its arguments (any tool, not a per-tool list)."""
+    args = placed(name, args)
+    if name.endswith("computer_files__files") and args.get("pairs"):
+        return [p for one in each(args) for p in call_paths(name, one)]
     out: list[str] = []
     for key in _PATH_KEYS:
         vals = args.get(key)
@@ -437,19 +461,19 @@ def _free_mode(db: Session) -> bool:
     return risk_mode(db) in {"supervised", "allow"}
 
 
-_SANDBOX = ("mcp__python__", "custom__")       # code that runs beside the platform, not on the person's computer
+SANDBOX = ("mcp__python__", "custom__")       # code that runs beside the platform, not on the person's computer
 
 
 def _only_moved(name: str, effs: list[Effect]) -> bool:
-    """A file or folder gets another name or place among ordinary files, and nothing stands there yet. The computer tool itself refuses to
+    """Files or folders get another name or place among ordinary files, and nothing stands there yet. The computer tool itself refuses to
     move onto something that exists (this process may not see the person's disk)."""
-    return name.endswith("computer_files__files") and [e.op for e in effs] == ["move", "create"] and all(free_to_write(e.target) for e in effs)
+    return name.endswith("computer_files__files") and bool(effs) and [e.op for e in effs] == ["move", "create"] * (len(effs) // 2) and all(free_to_write(e.target) for e in effs)
 
 
 def owners_own(name: str, effs: list[Effect]) -> bool:
     """What stays with the owner, whatever mode is chosen: deleting, installing and commands (the constitution), and every move that is not a
     plain one. Plain moves are looked at by the supervisor (owner's decision, 2026-12-24): tidying 24 files asked for each one, half an hour each."""
-    return not _only_moved(name, effs) and any(e.op in {"delete", "move", "install"} or (e.op == "execute" and not name.startswith(_SANDBOX)) for e in effs)
+    return not _only_moved(name, effs) and any(e.op in {"delete", "move", "install"} or (e.op == "execute" and not name.startswith(SANDBOX)) for e in effs)
 
 
 async def _looked_at(db: Session, task_id: Any, agent: Any, name: str, args: dict[str, Any], effs: list[Effect]) -> tuple[dict[str, Any] | None, bool]:
@@ -488,7 +512,8 @@ async def _copy_kept(name: str, args: dict[str, Any], effs: list[Effect]) -> tup
 
 async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | None, task_id: Any = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """(refusal or None, arguments to use). Asks the owner and waits when the call changes something."""
-    args = dict(args or {})
+    key = call_key(name, args)                              # as it was approved, word for word
+    args = placed(name, dict(args or {}))
     if mode() == "off":
         return None, args
     effs = effects(name, args)
@@ -501,7 +526,6 @@ async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | Non
     if settled:
         return settled, args
     agent_name = getattr(agent, "name", "agent")
-    key = call_key(name, args)
     if f"{task_id}:{key}" in _APPROVED.get() or f"overseer:{key}" in _APPROVED.get():
         # The owner just approved this exact call: that is newer than any earlier refusal.
         _record(db, key, effs, True, task_id, agent_name, "approved in the per-call review", used=True)

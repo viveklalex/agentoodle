@@ -6,7 +6,6 @@ from agentoodle.llm.ollama import OllamaClient, OllamaError
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(OllamaClient, "_vision_down_until", 0.0)
     c = OllamaClient()
 
     async def model():
@@ -17,7 +16,7 @@ def client(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_vision_model_that_is_down_is_skipped_and_rests(client, monkeypatch):
+async def test_a_vision_model_that_is_down_never_fails_the_job_and_is_asked_again(client, monkeypatch):
     tries = []
 
     async def down(**_):
@@ -26,7 +25,7 @@ async def test_a_vision_model_that_is_down_is_skipped_and_rests(client, monkeypa
 
     monkeypatch.setattr(client, "chat", down)
     assert await client.read_images(["QUJD"]) is None
-    assert await client.read_images(["QUJD"]) is None and len(tries) == 1
+    assert await client.read_images(["QUJD"]) is None and len(tries) == 2      # it used to rest for two minutes after one refusal (2026-12-25)
 
 
 @pytest.mark.asyncio

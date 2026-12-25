@@ -86,6 +86,10 @@ def _before_tool(db: Session, name: str, args: dict[str, Any], task_id=None) -> 
     ids: list[str] = []
     try:
         targets: list[Path] = []
+        if name.endswith("computer_files__files") and args.get("pairs"):
+            from agentoodle.mcp_servers.local_files import each
+
+            return [i for one in each(args) for i in _before_tool(db, name, one, task_id)]
         if name.endswith("computer_files__files"):
             action = str(args.get("action") or "").lower()
             if action not in CHANGING:
@@ -113,6 +117,34 @@ def _before_tool(db: Session, name: str, args: dict[str, Any], task_id=None) -> 
     except Exception:  # noqa: BLE001 — undo is a safety net; it must never block the action itself
         db.rollback()
     return ids
+
+
+def before_code(name: str, args: dict[str, Any], task_id=None) -> tuple[list[str], list[str]] | None:
+    """(files a program names that are there now and of which a copy is kept, those that could not be copied); None for a tool that runs no program. Every other way of
+    writing a file could be undone; a program's could not, so the guard had to fear the worst of a program that saved the very table it was asked for (2026-12-25)."""
+    from agentoodle.config import get_settings
+    from agentoodle.db import SessionLocal
+    from agentoodle.fsguard import SANDBOX
+
+    if not name.startswith(SANDBOX):
+        return None
+    root, said = Path(get_settings().workspace_dir), "\n".join(str(v) for v in args.values())
+    there = [p for p in (*root.glob("*"), *(root / "outputs").rglob("*")) if p.name in said and p.is_file()]
+    kept, not_kept = [], []
+    with SessionLocal() as db:
+        for p in there:
+            rel = p.relative_to(root).as_posix()
+            try:
+                last = db.scalar(select(Snapshot).where(Snapshot.path == str(p), Snapshot.stored_at.is_not(None)).order_by(Snapshot.created_at.desc()).limit(1))
+                old = Path(last.stored_at) if last else None
+                same = old is not None and old.exists() and (old.stat().st_size, int(old.stat().st_mtime)) == (p.stat().st_size, int(p.stat().st_mtime))
+                got = last if same else snapshot(db, p, reason=f"before {name}", task_id=task_id)
+                (kept if got is not None and got.stored_at else not_kept).append(rel)
+                db.commit()
+            except Exception:  # noqa: BLE001 - what could not be copied is said to be so
+                db.rollback()
+                not_kept.append(rel)
+    return kept, not_kept
 
 
 def recent(db: Session, limit: int = 50, task_id: str | None = None) -> list[dict[str, Any]]:

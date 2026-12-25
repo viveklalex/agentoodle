@@ -183,7 +183,7 @@ async def ingest(db: Session, text: str, *, source: str = "owner", actor: str = 
     trace: dict[str, Any] = {"facts": [], "entities": [], "patterns": [], "domains_created": [], "relations": [],
                              "consolidated": [], "held_for_authorization": [], "discarded": []}
     # 1. INFORMATION ANALYSIS
-    a = {} if source == "behaviour" else (await _llm(ANALYSE, text[:6000]) or {})
+    a = {} if source == "behaviour" else (await _llm(ANALYSE, text) or {})
     facts = [f for f in (a.get("facts") or []) if isinstance(f, dict) and str(f.get("statement") or "").strip()]
     if not facts:   # model unavailable / nothing parsed: keep the owner's words as one explicit fact
         facts = [{"statement": text.strip()[:1000], "memory_type": "explicit", "entities": [], "sensitive": bool(SENSITIVE_HINT.search(text))}]
@@ -202,7 +202,7 @@ async def ingest(db: Session, text: str, *, source: str = "owner", actor: str = 
         trace["entities"].append({"name": name, "kind": ent.kind, "new": created, "mentions": ent.mentions})
     # 3–8 per fact
     touched: set[uuid.UUID] = set()
-    ctx = {"input_vec": embed(text[:2000]), "chosen": {}, "new_ids": set(), "text": text[:1500], "new_by_name": {}}
+    ctx = {"input_vec": embed(text[:2000]), "chosen": {}, "new_ids": set(), "text": text, "new_by_name": {}}
     await _plan_placements(db, facts)
     for f in facts:
         res = await _place_fact(db, f, ent_ids, source, actor, trace, ctx)
@@ -411,7 +411,7 @@ def _store(db: Session, statement: str, mtype: str, f: dict, vec, domain: Memory
 async def _create_domain(db: Session, statements: list[str], sensitive: bool, reason: str, trace: dict, actor: str = "engine",
                          context: str = "", name: str = "", description: str = "", why: str = "") -> MemoryDomain:
     n = {"name": name, "description": description} if name else \
-        (await _llm(NAME_DOMAIN, json.dumps({"facts": statements[:12], "said_in_context": context[:1200]})) or {})
+        (await _llm(NAME_DOMAIN, json.dumps({"facts": statements, "said_in_context": context})) or {})
     name = str(n.get("name") or "").strip()[:80] or " ".join(statements[0].split()[:4])
     perms = default_permissions(db)
     d = MemoryDomain(name_enc=encrypt(db, name), description_enc=encrypt(db, str(n.get("description") or "")[:300]),

@@ -10,7 +10,7 @@ from agentoodle.apps.workspace import workspace_manager
 from agentoodle.apps.generator import app_generator
 from agentoodle.db import SessionLocal
 from agentoodle.models import Task
-from agentoodle.planning.prompt_planner import PromptPlanner, prompt_planner
+from agentoodle.planning.prompt_planner import prompt_planner
 from agentoodle.planning.service import plan_submission_service
 from agentoodle.services.agents import seed_default_agents
 
@@ -27,7 +27,7 @@ def test_submitted_plan_persists_agent_ids_for_execution(monkeypatch):
     plan = {
         "summary": "Write a note",
         "agents": [{"key": "writer", "name": "Note Writer", "role": "reporter",
-                    "system_prompt": "Write a concise note for the user.", "requested_tools": []}],
+                    "system_prompt": "Write a concise note for the user.", "description": "Do it", "tools": [], "depends_on": []}],
     }
     monkeypatch.setattr(prompt_planner.ollama, "chat", _fake_planner_chat(plan))
     with SessionLocal() as db:
@@ -39,24 +39,6 @@ def test_submitted_plan_persists_agent_ids_for_execution(monkeypatch):
         node = stored.plan_json["agents"][0]
         assert node["agent_id"] == stored.agent_ids[0]
         assert stored.plan_json["agent_id_map"] == {"writer": stored.agent_ids[0]}
-
-
-def test_planner_normalizes_template_echo_roles(monkeypatch):
-    plan = {
-        "summary": "x",
-        "agents": [{"key": "a1", "name": "Agent One",
-                    "role": "researcher|analyst|validator|reporter|coordinator|specialist",
-                    "lifecycle_type": "persistent|session|task", "system_prompt": "Do the assigned work."},
-                   {"key": "a2", "name": "Agent Two", "role": "Senior Researcher",
-                    "system_prompt": "Do the assigned work."}],
-    }
-    monkeypatch.setattr(prompt_planner.ollama, "chat", _fake_planner_chat(plan))
-    result = asyncio.run(prompt_planner.plan("Summarize something"))
-    by_key = {agent["key"]: agent for agent in result["agents"]}
-    assert by_key["a1"]["role"] == "specialist"
-    assert by_key["a1"]["lifecycle_type"] == "task"
-    assert by_key["a2"]["role"] == "researcher"
-    assert PromptPlanner._normalize_choice("reporter", PromptPlanner.ROLES, "specialist") == "reporter"
 
 
 def test_board_falls_back_to_json_storage_when_mysql_is_unavailable(monkeypatch):
@@ -145,25 +127,6 @@ def test_text_tool_calls_are_recovered():
     assert OllamaClient.parse_text_tool_calls('{"name": "rm_rf", "arguments": {}}', names) == []
 
 
-def test_planner_builds_one_job_leader_with_assistants(monkeypatch):
-    plan = {"summary": "Collect news", "agents": [
-        {"key": "site_a", "name": "Site A Reader", "role": "researcher", "system_prompt": "Read site A headlines."},
-        {"key": "site_b", "name": "Site B Reader", "role": "researcher", "system_prompt": "Read site B headlines."},
-        {"key": "b1", "name": "B Helper", "role": "researcher", "parent_key": "site_b", "system_prompt": "Help Site B Reader."},
-        {"key": "b2", "name": "B Sub Helper", "role": "researcher", "parent_key": "b1", "system_prompt": "Help the B Helper agent."},
-    ]}
-    monkeypatch.setattr(prompt_planner.ollama, "chat", _fake_planner_chat(plan))
-    result = asyncio.run(prompt_planner.plan("Collect news from two sites"))
-    roots = [a for a in result["agents"] if not a["parent_key"]]
-    assert len(roots) == 1 and roots[0]["role"] == "coordinator"
-    assert result["job"]["leader_key"] == roots[0]["key"]
-    by_key = {a["key"]: a for a in result["agents"]}
-    assert by_key["site_a"]["parent_key"] == roots[0]["key"]
-    # b2 would be depth 4 under the new leader; it is re-attached within the depth limit.
-    from agentoodle.agents.subagent_manager import subagent_manager
-    subagent_manager.validate_plan(result["agents"])
-
-
 def test_reminder_schedule_creates_notify_reminder_not_agent_job(monkeypatch):
     """Bug #1: 'drink water every 5 minutes' became a recurring agent job. A schedule of kind=reminder must create a
     notify-only reminder (fired by the scheduler without agents or a model) and no agents."""
@@ -172,7 +135,7 @@ def test_reminder_schedule_creates_notify_reminder_not_agent_job(monkeypatch):
         "summary": "Drink water reminder", "run_now": False, "final_output": "", "unmet_requirements": [],
         "schedule": {"kind": "reminder", "message": "Drink water", "cron_expression": "*/5 * * * *",
                      "timezone": "Asia/Kolkata", "description": "Every 5 minutes"},
-        "agents": [{"key": "reminder", "name": "Reminder", "role": "reporter", "system_prompt": "Remind the person to drink water.", "requested_tools": []}],
+        "agents": [{"key": "reminder", "name": "Reminder", "role": "reporter", "system_prompt": "Remind the person to drink water.", "description": "Do it", "tools": [], "depends_on": []}],
     }
     monkeypatch.setattr(prompt_planner.ollama, "chat", _fake_planner_chat(plan))
     with SessionLocal() as db:
@@ -232,7 +195,7 @@ def test_the_platforms_own_work_never_takes_the_last_place():
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
         db.query(Task).filter(Task.status.in_(["queued", "running"])).update({"status": "cancelled"})
-        kinds = [{"type": "overseer"}, {"type": "schedule", "investigation_id": "x"}] * CONCURRENCY
+        kinds = [{"type": "overseer"}, {"type": "schedule", "investigation_id": "x"}, {"type": "schedule", "read_only": True}] * CONCURRENCY
         db.add_all([Task(prompt=f"own {i}", status="queued", trigger_json=k, available_at=now, created_at=now - timedelta(hours=3)) for i, k in enumerate(kinds)])
         db.commit()
     taken = [TaskWorker().claim_one() for _ in range(CONCURRENCY)]

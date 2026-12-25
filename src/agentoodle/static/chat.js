@@ -241,8 +241,8 @@
     }
     if (payload.decision) {
       const d = payload.decision;
-      html += `<details class="decision-badge"><summary>⚖ Decided: <b>${esc(String(d.intent).replace(/_/g, ' + '))}</b> · ${Math.round((d.confidence || 0) * 100)}% · ${esc(d.model)}</summary>
-        <p>${esc(d.reason || '')}</p><small>${d.source === 'model' ? `Decision model, ${Math.round(d.latency_ms || 0)} ms` : 'Keyword fallback'} · hints ${esc(Object.entries(d.hints || {}).filter(([, v]) => v).map(([k]) => k).join(', ') || 'none')}</small></details>`;
+      html += `<details class="decision-badge"><summary>⚖ Decided: <b>${esc(String(d.intent).replace(/_/g, ' + '))}</b> · ${esc(d.model)}</summary>
+        <p>${esc(d.reason || '')}</p><small>${d.source === 'model' ? `${Math.round(d.latency_ms || 0)} ms` : 'no answer from the model'} · hints ${esc(Object.entries(d.hints || {}).filter(([, v]) => v && v.length !== 0).map(([k]) => k).join(', ') || 'none')}</small></details>`;
     }
     const viz = window.AgentoodleViz;
     if (viz && payload.kind === 'analysis' && payload.analysis) html += viz.analysisCard(payload.analysis);

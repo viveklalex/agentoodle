@@ -72,6 +72,6 @@ def test_agent_and_checker_know_what_was_really_saved():
             {"name": "workspace_write", "arguments": {"path": "draft.md", "content": "half"}, "result": {"ok": True}},
             {"name": "document_write", "arguments": {"title": "Lost", "format": "pdf", "markdown": "x"}, "result": {"ok": False}}]
     record = proof.record_of_files(used)
-    assert "C:/x/Papers.pdf: 4 words" in record and "second" in record and "first" not in record and "Lost" not in record and "draft.md: 1 words" in record
+    assert "C:/x/Papers.pdf: 3 words" in record and "second" in record and "first" not in record and "Lost" not in record and "draft.md: 1 words" in record
     assert proof.with_files("I could not save it.", used).endswith("Also saved here:\n- C:/x/Papers.pdf")
     assert proof.with_files("It is in Papers.pdf", used) == "It is in Papers.pdf" and proof.with_files("", used) == ""

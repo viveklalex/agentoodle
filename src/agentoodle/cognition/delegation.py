@@ -130,7 +130,7 @@ def prompt_for(inv: Investigation) -> str:
     if sc.get("paths"):
         where += "\nFocus on: " + ", ".join(sc["paths"][:10])
     if sc.get("context"):
-        where += f"\nWhat triggered this: {str(sc['context'])[:1500]}"
+        where += f"\nWhat triggered this: {sc['context']}"
     if sc.get("why"):
         where += f"\nWhy the person may care: {sc['why']}\nWhat they are doing: {sc.get('signal') or ''}"
     rule = ("You may only read, search and analyse. Changing files, running commands that change things or sending "
@@ -212,7 +212,7 @@ def dispatch(db: Session) -> int:
 
 def parse_report(text: str) -> dict[str, Any]:
     """The JSON block at the end of a specialist's answer (tolerant: last parseable object with findings)."""
-    return {"summary": (text or "")[:1500], "findings": [], "follow_ups": [], **_block(text)}
+    return {"summary": (text or ""), "findings": [], "follow_ups": [], **_block(text)}
 
 
 def _block(text: str) -> dict[str, Any]:
@@ -261,7 +261,7 @@ async def read_reports(db: Session, chat, limit: int = 3) -> int:
             break
         done += 1
         reply = await chat("decision", [{"role": "system", "content": _FINDINGS}, {"role": "user", "content": json.dumps(
-            {"OBJECTIVE": inv.objective[:600], "REPORT": text[:14000]}, ensure_ascii=False)}], _FINDINGS_SCHEMA)
+            {"OBJECTIVE": inv.objective, "REPORT": text}, ensure_ascii=False)}], _FINDINGS_SCHEMA)
         try:
             got = json.loads(reply.get("content") or "{}")
         except json.JSONDecodeError:

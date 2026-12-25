@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from agentoodle.db import get_db
+from agentoodle.mcp_servers.local_files import each
 from agentoodle.models import ChatMessage, ChatSession, GeneratedApp, Task
 
 router = APIRouter(prefix="/api/v1/deliveries", tags=["deliveries"])
@@ -69,7 +70,7 @@ def _artifacts(task: Task) -> dict[str, Any]:
             # Files saved on the person's computer (outside the workspace): the tool reports the real path.
             on_pc = [str(res.get(k)) for k in ("path_on_computer",) if isinstance(res.get(k), str)]
             if name.endswith("computer_files__files") and str(args.get("action", "")).lower() in {"write", "append", "copy", "move", "save", "write_file"}:
-                on_pc.append(str(args.get("destination") or args.get("path") or ""))
+                on_pc += [str(one.get("destination") or one.get("path") or "") for one in each(args)]
             for host_path in filter(None, on_pc):
                 rel = _outputs_rel(host_path)
                 if rel and _safe(rel):
@@ -277,10 +278,10 @@ async def follow_up(task_id: UUID, payload: FollowUp, db: Session = Depends(get_
         flag_modified(task, "result")
         db.commit()
     final = str(result.get("final_output") or task.error or "(no output)")
-    files = ", ".join(f["path"] for f in _artifacts(task)["files"][:10])
+    files = ", ".join(f["path"] for f in _artifacts(task)["files"])
     context = (f"This message is a follow-up about a finished job (id {task.id}, status {task.status}).\n"
-               f"Original request: {task.prompt[:1500]}\n"
-               f"Job output:\n{final[:6000]}" + (f"\nFiles the job wrote (workspace paths): {files}" if files else ""))
+               f"Original request: {task.prompt}\n"
+               f"Job output:\n{final}" + (f"\nFiles the job wrote (workspace paths): {files}" if files else ""))
     return await chat(ChatRequest(prompt=payload.prompt, session_id=UUID(sid), context=context), db)
 
 

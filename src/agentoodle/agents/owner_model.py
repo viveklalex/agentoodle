@@ -125,7 +125,7 @@ def signals(db: Session, since: datetime) -> list[dict[str, Any]]:
         found.append({"at": _aware(m.created_at), "text": m.text, "before": None, "where": "Overseer"})
     for r in db.scalars(select(ApprovalRequest).where(ApprovalRequest.decided_at > since, ApprovalRequest.status == "rejected").order_by(ApprovalRequest.decided_at).limit(AT_ONCE)):
         if _by_owner(r.decided_by) and (r.decision_reason or "").strip():            # a bare no says nothing about why
-            found.append({"at": _aware(r.decided_at), "text": f"I turned this down: {r.decision_reason}", "before": f"{r.resource_name}: {(r.description or '')[:300]}", "where": "approval"})
+            found.append({"at": _aware(r.decided_at), "text": f"I turned this down: {r.decision_reason}", "before": f"{r.resource_name}: {r.description or ''}", "where": "approval"})
     return [s for s in sorted(found, key=lambda s: s["at"]) if (s["text"] or "").strip()][:AT_ONCE]
 
 
@@ -135,8 +135,8 @@ def _flat(text: str) -> str:
 
 async def _read(signal: dict[str, Any], client: Any) -> list[dict[str, Any]] | None:
     """What this signal shows, each note checked by itself. None: no model answered."""
-    text = signal["text"][:2000]
-    got = await judge.ask(_READ, f"MESSAGE: {text}" + (f"\nBEFORE: {str(signal['before'])[:300]}" if signal["before"] else ""),
+    text = signal["text"]
+    got = await judge.ask(_READ, f"MESSAGE: {text}" + (f"\nBEFORE: {signal['before']}" if signal["before"] else ""),
                           {"type": "object", "required": ["entries"], "properties": {"entries": {"type": "array", "maxItems": 4, "items": {
                               "type": "object", "required": ["words", "statement"], "properties": {"words": {"type": "string"}, "statement": {"type": "string"}}}}}}, client=client, max_tokens=500)
     if got is None:

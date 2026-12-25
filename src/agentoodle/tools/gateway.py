@@ -117,7 +117,7 @@ def _desktop_input_seen(agent: Agent, name: str, args: dict[str, Any], result: A
             _unverified_typing.pop(k, None)
         return
     if action in {"type_text", "set_value"} and isinstance(result, dict) and result.get("ok", True):
-        if "unverifiable" in str(result)[:4000]:
+        if "unverifiable" in str(result):
             target = args.get("pid") or args.get("window_id") or args.get("element_token")
             import time as _t
             _unverified_typing[(str(agent.id), str(target), str(args.get("text") or args.get("value") or ""))] = _t.time()
@@ -157,6 +157,9 @@ def refused_as_read_only(db: Session, task_id, name: str, arguments: dict[str, A
 def _given_up(item: dict[str, Any]) -> bool:
     """Its own maker says that it is out of date and names what to use instead."""
     return bool(re.search(r"(?:^|\. )DEPRECATED\b", str(((item.get("schema") or {}).get("function") or {}).get("description") or "")))
+
+
+CHANGES_THE_PAGE = {f"browser_{x}" for x in ("navigate", "navigate_back", "click", "type", "press_key", "select_option", "fill_form", "handle_dialog")}
 
 
 class ToolGateway:
@@ -217,8 +220,10 @@ class ToolGateway:
             "work_memory_search": {
                 "type": "function", "function": {
                     "name": "work_memory_search",
-                    "description": "Search the shared work-memory graph: findings, results, decisions and artifacts that any agent recorded in earlier or current jobs. Use it before starting research to reuse prior work.",
-                    "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]},
+                    "description": "Search and explore memory: what any agent found, decided, saved or learned in earlier or current jobs, and what you kept for yourself. With query you get what fits by meaning "
+                                   "or words; start goes on from there; without query the newest. With id you open one memory whole and see what it is linked to; open those to follow the trail. A job_id opens that job as it went.",
+                    "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "id": {"type": "string", "description": "a memory to open"},
+                                                                    "limit": {"type": "integer"}, "start": {"type": "integer", "description": "skip that many results"}}},
                 },
             },
             "tool_create": {
@@ -237,12 +242,13 @@ class ToolGateway:
             "work_memory_record": {
                 "type": "function", "function": {
                     "name": "work_memory_record",
-                    "description": "Save a finding, result, decision or artifact to the shared work-memory graph so other agents and future jobs can use it.",
+                    "description": "Write into memory. Save a finding, result, decision or artifact (title and summary) so that other agents and later jobs can use it. With id you put right a memory "
+                                   "that is wrong or out of date: what you give takes the place of what stood there; with forget=true it goes. You can change what you, this job or an earlier run of it wrote.",
                     "parameters": {"type": "object", "properties": {
                         "title": {"type": "string"}, "summary": {"type": "string"},
+                        "id": {"type": "string", "description": "the memory to change or forget"}, "forget": {"type": "boolean"}, "why": {"type": "string", "description": "why it is changed or forgotten"},
                         "kind": {"type": "string", "enum": ["finding", "decision", "artifact", "result", "dataset", "note"]},
-                        "related_to": {"type": "array", "items": {"type": "string"}, "description": "ids of related work-memory nodes"}},
-                        "required": ["title", "summary"]},
+                        "related_to": {"type": "array", "items": {"type": "string"}, "description": "ids of related work-memory nodes"}}},
                 },
             },
             "web": {"type": "function", "function": {
@@ -251,13 +257,15 @@ class ToolGateway:
                                 "in parallel (a real browser for pages that block plain fetching) and return numbered sources "
                                 "with excerpts to cite. 'news': choose this for anything current — news, latest or recent "
                                 "events, what happened today/this week, live scores, today's prices — it adds news feeds and "
-                                "sorts newest first. 'search': result links only. 'fetch': read one URL (a long page comes in parts: give find the "
-                                "words you look for and get the parts about them, or read on with start). 'crawl': read up to max_pages pages of "
+                                "sorts newest first. 'search': results with what the search service says of each page. 'fetch': read one URL, all of it. Many pages build "
+                                "themselves with scripts: when something that should be there is not (a price, a list, a table), fetch it again with look=true: "
+                                "a real browser opens it, scrolls to its end, and you also get a picture of it. To click or type on it take the browser. 'crawl': read up to max_pages pages of "
                                 "one site. 'wikipedia': look something up in Wikipedia. Answer only from what it returns and cite [n] sources."),
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["research", "news", "search", "fetch", "crawl", "wikipedia"]},
                     "query": {"type": "string"}, "url": {"type": "string"},
-                    "find": {"type": "string", "description": "with fetch: words to look for in the whole page"},
+                    "find": {"type": "string", "description": "with fetch: words you look for on the page"},
+                    "look": {"type": "boolean", "description": "with fetch: open it in the real browser and see it"},
                     "start": {"type": "integer", "description": "with fetch: read on from here (next_start of the last call)"},
                     "max_items": {"type": "integer", "description": "how many sources (default 10, up to 25)"},
                     "site": {"type": "string", "description": "optional domain to restrict to"},
@@ -304,8 +312,9 @@ class ToolGateway:
             "world_recall": {"type": "function", "function": {
                 "name": "world_recall",
                 "description": "Recall what the platform knows about something from its world graph: projects, files, code "
-                               "symbols, people, jobs and facts connected to it (current facts, with history kept).",
-                "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+                               "symbols, people, jobs and facts connected to it (current facts, with history kept). With id you open one of them: all of its facts, what happened "
+                               "with it and its neighbours, which you can open in turn.",
+                "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "id": {"type": "string", "description": "one of the things found, to open"}}}}},
             "history_search": {"type": "function", "function": {
                 "name": "history_search",
                 "description": "Search the person's past coding-agent conversations (Claude Code, Cursor, Codex, Gemini, "
@@ -428,13 +437,13 @@ class ToolGateway:
             "document_write": {
                 "type": "function", "function": {
                     "name": "document_write",
-                    "description": ("Create a well-formatted document (report, brief, letter, resume, plan) and save it as Markdown, PDF or Word. Give a title "
-                                    "and the body in Markdown: ## headings, - lists, | tables |, ``` code ```, [links](url). Saved in "
+                    "description": ("Create a well-formatted document (report, brief, letter, resume, plan) and save it as Markdown, PDF or Word. The document "
+                                    "holds exactly the Markdown you give, from its first line on: # title, ## headings, - lists, | tables |, ``` code ```, [links](url). Saved in "
                                     "the outputs folder on the person's computer unless 'path' names another place (a full "
                                     "computer path or folder). The person sees it as a file card they can open."),
                     "parameters": {"type": "object", "properties": {
-                        "title": {"type": "string"},
-                        "markdown": {"type": "string", "description": "the document body in Markdown"},
+                        "title": {"type": "string", "description": "names the file and its card; it is not written into the document"},
+                        "markdown": {"type": "string", "description": "the whole document in Markdown, with its heading where it needs one"},
                         "path": {"type": "string", "description": "optional file or folder; default outputs/<title>.md. A name without a full path is kept in outputs/, the person's folder"},
                         "format": {"type": "string", "enum": ["md", "pdf", "docx"], "description": "pdf or docx for something to send or print; default md"},
                         "max_pages": {"type": "integer", "description": "pdf only: set it smaller so that it fits on this many pages, e.g. 1 for a resume"},
@@ -738,7 +747,7 @@ class ToolGateway:
         import json as _json
         import time as _time
         wanted = str(args.get("name") or args.get("bundle_id") or "").strip()
-        text = _json.dumps(result, ensure_ascii=False)[:6000] if isinstance(result, dict) else str(result)
+        text = _json.dumps(result, ensure_ascii=False) if isinstance(result, dict) else str(result)
         failed = isinstance(result, dict) and result.get("ok") is False
         if failed and wanted and not args.get("path"):
             apps = await self._call_mcp(agent, "mcp__cua__list_apps", {}, db)
@@ -758,7 +767,7 @@ class ToolGateway:
                 retry = {"aumid": found["bundle_id"]} if found.get("kind") == "uwp" and "!" in str(found.get("bundle_id")) else (
                     {"path": str(found.get("launch_path") or found.get("bundle_id")).strip('"')})
                 result = await self._call_mcp(agent, "mcp__cua__launch_app", retry, db)
-                text = _json.dumps(result, ensure_ascii=False)[:6000]
+                text = _json.dumps(result, ensure_ascii=False)
                 failed = isinstance(result, dict) and result.get("ok") is False
                 if not failed:
                     result.setdefault("content", []).append(f"(The name lookup was slow, so I launched {found.get('name')} by its path.)")
@@ -857,8 +866,14 @@ class ToolGateway:
                         create = f"mcp__{server}__create_directory"
                         if create in mcp_bridge.external_tools:
                             await mcp_bridge.call(create, {"path": str(parent)})
-        result = await mcp_bridge.call(name, arguments)
-        if server == "playwright" and remote == "browser_navigate" and result.get("ok"):
+        if server == "playwright":
+            from agentoodle.web.research import browser_lock
+
+            async with browser_lock:          # not while a page is read in another tab
+                result = await mcp_bridge.call(name, arguments)
+        else:
+            result = await mcp_bridge.call(name, arguments)
+        if server == "playwright" and remote in CHANGES_THE_PAGE and result.get("ok"):       # what the page shows now comes with the answer
             snapshot_tool = "mcp__playwright__browser_snapshot"
             if snapshot_tool in mcp_bridge.external_tools and permission_engine.can_use_tool(agent, snapshot_tool, db=db, arguments={}):
                 page = await mcp_bridge.call(snapshot_tool, {})
@@ -930,19 +945,36 @@ class ToolGateway:
         return {"ok": True, "delivered": "desktop notification and the Agentoodle bell"}
 
     async def _work_memory_search(self, args: dict[str, Any]) -> dict[str, Any]:
-        from agentoodle.memory.work_graph import search_work
+        from uuid import UUID
 
-        with SessionLocal() as db:
-            return {"ok": True, "results": search_work(db, str(args.get("query") or ""), int(args.get("limit") or 8), task_id=args.get("_caller_task_id"))}
+        from agentoodle.memory.work_graph import open_memory, search_work
+
+        def run() -> dict[str, Any]:
+            with SessionLocal() as db:
+                agent = db.get(Agent, UUID(str(args["_caller_agent_id"]))) if args.get("_caller_agent_id") else None
+                if args.get("id"):
+                    return open_memory(db, str(args["id"]), agent, args.get("_caller_task_id"))
+                limit, start = int(args.get("limit") or 8), int(args.get("start") or 0)
+                found = search_work(db, str(args.get("query") or ""), limit, args.get("_caller_task_id"), agent, start)
+                return {"ok": True, "results": found, **({"more": f"start={start + len(found)} goes on"} if len(found) >= min(max(limit, 1), 30) else {})}
+
+        return await asyncio.to_thread(run)
 
     async def _work_memory_record(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID
 
-        from agentoodle.memory.work_graph import record_work
+        from agentoodle.memory.work_graph import change_memory, record_work
         from agentoodle.models import Task
 
         with SessionLocal() as db:
             agent = db.get(Agent, UUID(str(args["_caller_agent_id"])))
+            if args.get("id"):
+                done = change_memory(db, str(args["id"]), agent, args.get("_caller_task_id"), str(args.get("title") or ""), str(args.get("summary") or ""),
+                                     args.get("forget") is True, str(args.get("why") or ""))
+                db.commit()
+                return done
+            if not str(args.get("title") or "").strip() or not str(args.get("summary") or "").strip():
+                return {"ok": False, "error": "A new memory needs a title and a summary; to change or forget one give its id."}
             task = db.get(Task, UUID(str(args["_caller_task_id"]))) if args.get("_caller_task_id") else None
             node = record_work(db, agent, task, str(args.get("title") or ""), str(args.get("summary") or ""),
                                str(args.get("kind") or "finding"), related_to=list(args.get("related_to") or []))
@@ -1031,11 +1063,13 @@ class ToolGateway:
         if action == "wikipedia":
             return await web.wikipedia_search(query, min(n, 10))
         if action == "fetch" or url and action == "find":
-            page = await web.web_fetch(url, int(args.get("max_chars") or 8000), start=int(args.get("start") or 0), find=str(args.get("find") or ""))
+            if args.get("look") is True:
+                return await rs.look(url)
+            page = await web.web_fetch(url, int(args.get("max_chars") or 0) or None, start=int(args.get("start") or 0), find=str(args.get("find") or ""))
             if (not page.get("ok") or (len(str(page.get("text") or "")) < 400 and not page.get("page_chars"))) and url:
                 text = await rs.browser_text(url)
                 if text:
-                    return {"ok": True, "url": url, "via": "browser", "text": text[:8000]}
+                    return {"ok": True, "url": url, "via": "browser", "text": text}
             return page
         if action == "crawl":
             return await web.web_crawl(url, int(args.get("max_pages") or 10), path_contains=args.get("path_contains"))
@@ -1073,8 +1107,11 @@ class ToolGateway:
     async def _world_recall(self, args: dict[str, Any]) -> dict[str, Any]:
         from agentoodle.cognition import memory as cog_memory
 
-        with SessionLocal() as db:
-            return {"ok": True, "items": cog_memory.recall(db, str(args.get("query") or ""), limit=10)}
+        def run() -> dict[str, Any]:
+            with SessionLocal() as db:
+                return cog_memory.open_thing(db, str(args["id"])) if args.get("id") else {"ok": True, "items": cog_memory.recall(db, str(args.get("query") or ""), limit=10)}
+
+        return await asyncio.to_thread(run)
 
     async def _history_search(self, args: dict[str, Any]) -> dict[str, Any]:
         from agentoodle.cognition import cass
@@ -1334,7 +1371,7 @@ class ToolGateway:
 
         from agentoodle.mcp_servers.local_files import read_part
 
-        out = await _asyncio.to_thread(read_part, path, int(args.get("max_chars") or 40_000), int(args.get("offset") or 0), str(args.get("contains") or ""))
+        out = await _asyncio.to_thread(read_part, path, int(args.get("max_chars") or 0) or None, int(args.get("offset") or 0), str(args.get("contains") or ""))
         out["path"] = str(path.relative_to(self.workspace))
         if "text" in out:
             out["content"] = out.pop("text")
@@ -1673,7 +1710,7 @@ def what_is_written(name: str, args: dict[str, Any]) -> tuple[str, str]:
     if kind in KINDS and not raw.lower().endswith("." + kind):
         raw = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", raw) + "." + kind
     body = _tidy_markdown(str(args.get("markdown") or args.get("content") or "").strip())
-    return raw, (body if body.startswith("# ") else f"# {title}\n\n{body}") + "\n"
+    return raw, body + "\n"                 # what the agent wrote and nothing else: a letter to a manager got its own file name as first line (2026-12-25)
 
 
 def _never_text(name: str) -> bool:

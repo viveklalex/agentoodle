@@ -1,6 +1,6 @@
 # CONTEXT.md — Agentoodle: where things stand (read this first in a new session)
 
-Last updated: 2026-12-23 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
+Last updated: 2026-12-25 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
 
 > **Newest status is §14 at the bottom (2026-12-22). Update this file with every change.** Older: §11 (2026-12-15): what changed, what was found, and the agreed to-do list in order.**
 > §§5–10 are history from 2026-12-09/10 and may be out of date.
@@ -17,10 +17,14 @@ LLM APIs, no tenants (single user).
 
 ## 2. The person's rules (non-negotiable)
 
+> **The heart of Agentoodle (owner, 2026-12-25), above everything below: no hard-coding, no code in place of intelligence, no cap, no limit, no cutoff.** Agents decide, plan and make
+> their own tools. A model gets the whole page, screen, result or talk, and the agent itself takes out what it needs. When a run fails, look first for an old limit, cut or fixed flow and
+> remove it, instead of adding code. What stays: the constitution, permissions, the block on suspicious actions, robot checks of websites, and stopping an agent that only repeats itself.
+
 1. **No hard-coding, no patching per case.** "Just AI agent intelligence." Build generic primitives (planner, tools,
    scheduler, decision model, critic, `tool_create`) and let the models compose them. Don't add regex/keyword special
    paths for a feature. Reuse what exists before creating ("don't create, do with what we already have").
-2. **Memory:** each agent has its own private memory. The common memory (chat, profile, shared findings) belongs to the
+2. **Memory:** each agent has its own private memory (who else reads it: `memory/access.py`, 14.19, 25 Dec). The common memory (chat, profile, shared findings) belongs to the
    orchestrator. Agents only get common memories the orchestrator hands them (relevant matches), or when the plan allows.
    The knowledge layer, tools and approvals stay shared.
 3. **Outputs go to a normal folder on the computer**: `AGENTOODLE_OUTPUT_DIR` (this machine: `C:/Users/conne/Documents/Agentoodle`), never only inside Docker.
@@ -305,7 +309,7 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   `fit`), tool schemas ranked to fit (`fit_tools`). Both clients (llama.cpp, Ollama) use it.
 - Prompt injection "rule of two" (`taint.py`): after reading untrusted content, high-risk actions toward destinations the
   owner did not name go to the owner.
-- Self-learning: `overseer/learning.py` `reflect()` writes lessons from failed jobs; `write_learned_skill` rewrites
+- Self-learning: `overseer/learning.py` `overseer/playbook.py` grades every finished job, keeps notes and rewrites the guide of its kind (14.19, 25 Dec); `write_learned_skill` rewrites
   `learned-*` skills (never the owner's); lessons reach new jobs by meaning through `hints_for`.
 - Overseer notify triage: routine notes go to the digest; urgent ones interrupt; same message muted for 6 h.
 - Jobs (`jobs/service.py`): `runner_for` — a job that is only a prompt (manual or scheduled) runs as the Main
@@ -478,7 +482,7 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
 
 ### 14.4 Self-improvement (memory, skills, code, model, evals)
 - Memory: working (facts, episodes, lessons, profile). Skills: procedures and learned-* skills are written from jobs.
-- **Eval gate (new):** a rewritten lesson is on trial for 3 jobs and is kept only when they do at least as well as with
+- **Replaced on 25 Dec 2026 by `overseer/playbook.py` (14.19):** a rewritten lesson is on trial for 3 jobs and is kept only when they do at least as well as with
   the version before (first version: as without a lesson), else taken back with its skill (learning.gate_lesson;
   shown under Overseer > intelligence). Procedures already had trusted/retired.
 - Code: agents can propose tools (tool_create, owner approves); the platform does not rewrite its own source, on purpose.
@@ -510,7 +514,7 @@ The §11.4 list still stands. On top of it, the owner asked for six big changes.
   official page the model names is opened directly, so many facts need no search engine.
 - **Search (web/service.py):** keyed engines first (Brave, Tavily, Exa: Web search page), else all free sources at once (own SearXNG in
   docker-compose, DuckDuckGo, Bing, Marginalia, Wikipedia by subject, Bing News feed), filtered for relevance. A source that refuses
-  or hangs rests 15 minutes and is never worked around. No Google anywhere except in a real browser on request (owner's rule).
+  or hangs rests 15 minutes and is never worked around. No Google anywhere except in a real browser on request or, since 2026-12-25, when search finds nothing (owner's rule).
   Free sources alone are weak for broad research: one free API key is the real fix. web_fetch/web_crawl refuse internal addresses.
 - Sums are calculated, not guessed: the model lists the formulas from the question alone (shown an answer it bends them to fit), the
   platform calculates (AST, plain arithmetic only), the answer is written with the exact results. 29 of 30 measured.
@@ -1095,6 +1099,148 @@ Open: the Overseer refused an agent that wanted to read a draft of its own job i
 - *Long lists stay in sight*: the note "you just called this" is gone (it forbade asking for the rest), `limit` is gone from `web_collect`, and `context.reserve` sets aside the real size of the tools instead of a third of the window. When a talk still outgrows the window, its oldest turns are kept whole on the shelf as well and the agent gets the way back to them (`result_read`), not only one line for each.
 - *Time*: `_run_with_deadline` counts from the last new thing the agent got (`PauseClock.moved`); an agent that gets on is never stopped. Only a time the plan itself sets is for the whole step.
 - *Thinking*: never limited. A thinking model gets all the room the talk leaves in its window as `max_tokens` (it was 4096 + the answer), considerations have no word limit, and `engine.AS_NEEDED` tells the agent to think shortly where the next step is plain and as long as it takes where it judges or writes. A token limit on thoughts (`reasoning_budget`) works and is fast, but the owner does not want it: do not bring it back.
+
+**Nothing is cut, the reading size finds itself, and the agents learn from every run (owner's wishes, 2026-12-25).**
+- *Nothing a model reads is cut* (`tests/test_nothing_cut.py`). `llamacpp.to_openai` trimmed every talk a second time, and because it did not say for which server, to what the local one takes: 57,000 characters, whatever the model could read. So the larger window had no effect on real jobs, and a test that asked the model directly could not show it. `context.fit` now has to be told `local=`. About 100 further `[:N]` on the way to a model are gone: the supervisor judged the first 1,500 characters of an action and had 2,500 of the owner's constitution (4,219), the ethics review 6,000 of a goal, the reviewer 4,000 of the request, `web_collect` dropped what came after the 120th dated thing, the chat 2,000 of each message, a saved step 200 entries. Rule: never write `text[:N]` for something a model reads. What is longer than a model's real window stays whole on the shelf with the way to it (`shelf.shown`), as long memories do now. Short titles and lines for the screen stay short.
+- *The reading size finds itself* (`llm/window.py`): a model gets a text of 10,000 tokens with a hidden word, then twice as much, until it does not find the word twice in a row. The largest it understood is written to the registry (`ctx`, `measured`), again after 7 days (`worker._window_safe`). The 120b model: 776,870 tokens (65,536 was set at first, 262,144 by hand). A real call that is refused or gets no answer is tried once with three quarters (`_with_less`); only when that helps is the smaller size kept, for a day.
+- *Learning from every run* (`overseer/playbook.py`, in place of `reflect` and `gate_lesson`): lessons came only from failed jobs and only from tool names, so a job that found 64 things and handed on 7 counted as a success. Now, after every job: (1) the model reads the whole run and grades the result; (2) it names what happened, why, and one note for the next time (ACE, arXiv 2510.04618: notes are added and counted one by one, never rewritten as a whole; one that harmed twice and more often than it helped goes); (3) it writes the guide for this kind of work from the notes alone (GEPA, arXiv 2507.19457). Beside the request it had only written the request down once more. A new guide is on trial for 2 graded runs; when they are graded worse than those before, the old one comes back and the text is remembered as tried. A note on a tool goes to every agent that holds the tool. Agents get it as their team's experience, not as an order (`engine._own_notes`, events `experience.offered` and `experience.learned`). The old lessons moved in (`adopt`). Each job is finished with by itself, so nothing is locked while the model thinks.
+- *A computer that slept* no longer starts its running job twice (`worker.holding`), and the platform's own scheduled work never takes the last free place.
+- *Who reads and changes which memory* (`memory/access.py`, owner's rule): the orchestrator and the Overseer read everything, every agent's memory and every job as it went. Any other agent reads the common memory, all of its own, and that of the agents its work is tied to (`circle`: those it builds on and those that build on it, directly or not, who gave it its part, whom it gave one). Before, an agent that asked its memory got the common one only, and the orchestrator in the chat as well.
+- *Search and explore:* `work_memory_search` compared the words with the title only, so agents asked again with other words and were stopped for repeating themselves (111 of 615 calls in 3 days). It now finds by meaning and by words in all of the text, over all memories; the search by meaning had looked at the newest 400 of 4,950. `start` goes on, `id` opens one memory whole with what it is linked to, a `job_id` opens that job as it went. `world_recall` opens a thing with `id` the same way. Every agent holds both memory tools, also one without other tools. On the real data 0.5 s for an agent and 1.3 s for the orchestrator; the first search after a start 13 s (the vectors are loaded).
+- *Agents put memory right:* `work_memory_record` with `id` changes a memory, with `forget` lets it go. An agent may do so with what it, its job or an earlier run of it wrote, the orchestrator with any. What stood there before stays with it (`provenance.earlier`), a forgotten one has the scope `forgotten` and can come back for 30 days; both are in the audit log.
+- *The log leads to the whole:* a tool result, an answer or a thought that is longer than its preview is kept on the shelf and the event says where (`result_ref`, `said_ref`; 7 days). The learner and who opens a job read them whole; only when all of it is longer than the model's window do the longest give way (`playbook._fair`).
+- *Nobody puts the planned agents together any more* (`_merge_sequential_chain` removed, 2026-12-25): the owner asked for three agents, the planner planned three, and code made one of them. The planner is told instead that who asks for a team gets that team.
+
+**Search and reading pages as OpenClaw does it, and further (owner's wish, 2026-12-25).**
+- *What was wrong:* the first of the ten everyday tasks named the price of a GIGABYTE motherboard as Flipkart's price for a Raspberry Pi. Three causes: (1) search found nothing useful (DuckDuckGo answers this address with a robot check, our SearXNG has little else behind it, Bing's result page gave unrelated pages); (2) the briefing before the plan read 5,000 characters picked from the page, and passages from different places were joined as if they were one text; (3) the briefing passed the answer on as a "fact already found". The page itself has no price: the board is sold out there, which only the button "Notify Me" says.
+- *Search* (`web/service.py`): the owner's keys, then the services made for agents that need no key (`FOR_AGENTS`: Exa and Parallel; OpenClaw offers the latter as "Parallel Search (Free)"), then the other free sources. They speak MCP; what a service wants to be told is read from its own description, so a further one needs a line with its address in `PROVIDERS`. Measured: right pages in 0.6 to 2 s where there were none. They have a free rate limit: who refuses rests 15 minutes and the next kind is asked. Search words go to these two companies (switch them off on the Web search page). Bing's result page is removed (its robots.txt says no).
+- *One site means that site:* `site` or `site:` in the words; pages of other sites are dropped.
+- *Search finds nothing:* no fixed order in code. The answer tells which other ways there are (`OTHER_WAYS`): other words, sites the agent knows, Wikipedia for the official address, crawling, the person's own browser with DuckDuckGo or Google (allowed by the owner on 2026-12-25 for this case). The agent chooses. A robot check is never answered: tested, Google shows one to our browser, DuckDuckGo and Bing show no results.
+- *Reading a page:* `fetch` gives all of it (it stopped at 8,000, at most 20,000 characters), says how many links are not shown, and adds what the page states for programs (`data_in_source`: name, price, date). With `find`, a gap between passages is marked. `look=true` opens the page in the real browser with its scripts, scrolls to the end and adds a picture (10 to 12 s). It has a tab of its own, and no other step in the browser comes between (`research.browser_lock`), so it does not take away the page another agent is clicking on.
+- *The briefing* reads whole pages and leaves to the team what the request asks to find out.
+- Still open: two agents of one worker that both click in the browser share one page.
+
+**No last step, everybody knows what is connected, one reader for the screen agent (owner's wishes, 2026-12-25, afternoon).**
+- *Correction:* the entry "Nothing is cut" above missed the two loops that work on a screen and several limits. Gone now: the last step of an agent (`max_tool_rounds_total`), the cut request, the 6,000 and 14,000 characters of the desktop loop, `MAX_TEXT` of the adapters, the reading size of local files, the number of tool requests per run. The output of a program keeps a guard of 20 million characters against endless output. `browser_loop.py` is deleted: an agent uses the browser through the general loop.
+- *Everybody knows what is connected* (`tools/ten.py`, `connected()`, `for_agent()`): a job in the person's own browser was planned as "not possible" because the step before the plan did not know the team's abilities. Every agent, the orchestrator with its briefing, and the Overseer now get the live list of connected apps, plugins and MCP servers with their calls, and the tools agents wrote. It is read from the catalogue, not written down anywhere.
+- *The person's own browser* (`desktop_loop.py`): minimized windows are really brought back; the agent opens a window of its own (`launch_app` with `arguments`) and leaves the person's windows alone; steps of a plan that were not run are named. After the job the model says which of the places the job itself opened are closed (`tidy`, event `desktop.tidy`); windows that were there before are never offered to it.
+- *One thinking reader instead of the old checking machinery:* a right answer (two shops, price, stock, address) was refused five times and the job failed. Code cut the request into parts, wanted a log line or a quote per part, and compared the words with the LAST window only, so what stood on the first shop's page counted as never seen. `split`, `_cut`, `_part_done`, `_proof`, `_broke`, `effects`, `would_undo` and the separate report are gone (1,101 to 877 lines). Now one model call with thinking sees the request, what was open before, every action with its result, everything the windows showed, and the agent's answer, and says done, what is missing, and whether the agent gets on. The agent's own words are the answer. An agent is stopped only when it says done three times without doing anything in between, repeats a step without effect, or the reader sees no progress.
+- *Thinking and answering in one call* (`llm/ollama.py`, `_in_form`): a model that thinks often gives the asked form at once; the second call is made only when it did not. When a hosted model thinks, its maker's own temperature is used. The first step of a screen job took 12 s instead of 176 s.
+- *The briefing briefs and does nothing else* (`planning/brief.py`): it had web tools, so it did the job itself, badly, and told the agent "I wasn't able to open your own browser" with prices from search results. It now answers in a form: the briefing, and what must be looked up first (mostly nothing); the platform looks it up. 31 to 51 s instead of more than two minutes for the three requests tried.
+- *Only silence counts, never how long a model thinks* (`llm/llamacpp.py`, `_streamed`): answers of hosted models were waited for in one piece with a limit of 600 s, which cut longer thinking off and could not tell it from a dead line; one job hung in a single call for more than 6 minutes. They are now streamed, tool calls included: 180 s without any word (`SILENCE`) means the line is dead and the call is made again; an answer that breaks off in the middle is not taken for a whole one; and an agent whose model is thinking counts as at work.
+- *A web page file is read as it is stored* (`local_files.py`): only its visible text was given, without a word about it. Agents looked for its scripts, took this for a limit of 4,600 characters and reported themselves blocked.
+- *Updates reach the tools on the PC* (`desktop_host.py`, `Line`, `Upstream`): the helper starts its file tool anew when the code is newer, but one call that never came back held that up, and every agent went on reading only 20,000 characters. New calls now get the new version at once; the old one goes when its last call is answered. The helper itself was restarted on 25 Dec, 14:01 (with the owner's OK). It needs about 40 s to start.
+
+#### Follow-ups know everything; the screen agent sees the page, keeps to one window and tidies up when stopped (2026-12-25, later)
+
+- **Follow-up questions and tasks.** A follow-up task got only its own sentence, and the chat kept "a job was started" instead of what the job brought. Now `api/routes/chat.py`
+  `_history` is the whole conversation with each job's whole result, error and files where the job was started (`_job_said`); `submit(..., talk=...)` gives it to the briefing, the planner,
+  every agent, the reader of the screen agent and the reviewer (`planning/brief.py` `TALK`, `said_before`, `talk_of`, `for_agents`). The last fixed history lengths of the chat helpers are gone.
+  The supervisor of suspicious actions still sees only the person's own request.
+- **Hidden windows.** A window behind others gives its frame and not the page: one job read the same 24 controls 17 times, and one scroll later there were 411 with price and stock.
+  `read_screen` now puts the window in front, reads it again, and takes the picture too when the text says nothing new. A picture model that refuses once (HTTP 503) is asked again;
+  the two minutes' rest and the untrue "reading again will not help" are gone.
+- **The talk is never wiped.** After a repeated step the screen agent's conversation used to be deleted, and with it the shop it had already read.
+- **Windows.** The agent is told that every `launch_app` opens one more window and that one of its own is enough. A job the person stops closes its windows as well (`run`, `leave`);
+  one that is only interrupted keeps them and goes on in them.
+- **Decided by the owner, still to do:** the orchestrator becomes part of the Overseer (one chat, one memory, one name) after the everyday tasks are committed; the guard stays separate.
+
+#### The old code rules are gone: chat, planner and last reader decide by thinking (2026-12-25, evening)
+
+The owner: "remove all these old code rules permanently". Code that changed or overruled what the model had decided was taken out, not switched off.
+
+- **Chat (`llm/decider.py`, 542 -> about 200 lines).** One thinking decision: answer, job, board ..., with what has to be read first (known pages and search results are read at the same time).
+  Gone: the flags that turned an answer into a job, the proof and quote checks, the claim checks, sums appended by code. When the pages do not answer the question the model hands it to agents itself.
+  A follow-up on a finished job is answered from the conversation in seconds; it used to start a new job of four minutes.
+- **Planner (`planning/prompt_planner.py`, 1150 -> about 480 lines; `planning/wiring.py` and `planning/local_scope.py` deleted).** The model is told how the platform works and what can be given to an agent
+  (`choices`: the ten tools, every connected app and every tool an agent wrote, by name) and writes the plan. The code only says whether the plan can be run (`_read`, `one_end`, `_times`): an unknown tool,
+  a circle, two ends, an unreadable time go back to the model with the reason. The same fault twice: one agent with everything carries out the request. Gone: the needs questions, the tool policies,
+  tool kits, ordering by role, the second judgement on schedules, path patterns. Rights did not change: risky actions are checked when they are done.
+  An agent with `screen` works with the screen only; `screen_look` (take a picture, see windows) goes together with other tools.
+- **Last reader (`orchestration/reviewer.py`).** One question: would this person be content, and could they rely on it? {problems, fix, refused}. The list of demands/lost/unfounded/stray and the code that
+  checked the model's copies are gone; the model had argued with those rules for up to three minutes.
+- **Skills.** An agent gets the skills chosen for it by meaning; none is attached any more because of a tool name.
+- **Questions about a connected app (`integrations/platform/ask.py`).** No limit of 8 looks, no cut at 24,000 characters; it ends when the model has its answer or only repeats itself.
+- **Outages of the model service.** `ModelAway` (`llm/ollama.py`): the agent's working state is kept and the next try goes on where it was. A picture the service refuses to look at is left out and said so.
+- Review rounds a person asks for are no longer capped at five.
+
+**Waiting in line, and files the person cannot see (same evening).** `capacity.AdaptiveGate` is a line now: whoever is next is called, instead of
+waking everybody each time one finishes (that grew with the square of the list). The worker's standstill log names Agentoodle's own code, not the
+last twelve lines of a library. Live test of a follow-up task ("now save these three shops as a small Excel file"): the file was right, but lay in the
+agents' own folder while the answer said "saved". The code tool now says which files the person cannot see (`only_in_the_agents_workspace`), so the
+agent puts it right itself; nothing is moved behind its back.
+
+**One decision for every chat message (same evening).** "Where did the trip plan want us to stay?", asked in a new chat, went to Gmail for four minutes:
+three small choices ran before the real decision (saved workflow? chart, agent or tool? connected app?), and the one that picks the app did not know
+that the platform has jobs. Now `llm/decider.py` thinks first, with everything in view (conversation, what memory gives at first sight, accounts, saved
+workflows, local data), and chooses: answer / look (memory and connected accounts, with reading tools) / job / make (chart, picture, agent, tool, board
+change) / workflow / analyze / dashboard / board / board_and_job. Only a yes or no to a question the chat asked itself comes before it.
+`chatcaps.understand` now only says what exactly is to be made, `templates.choose_saved` is gone, `ask.answer(places=...)` looks into memory too.
+Searching files on the computer: nearest folders first, an answer within 15 s, `offset` goes on where it was (it went through all of C: for minutes
+and held up every other call). Planner and briefing are told which folder is the person's.
+
+**Planning is one thought (same evening).** The briefing was a model run of its own before the planner, which then thought about the same request again:
+two minutes before the work began. The planner now writes `briefing` with the plan and may ask for `look_up` (searches or pages; it plans again with
+what was found, only after the ethics review allowed the request). `planning/brief.think` is gone; `plan["brief"]` and what the agents read stay as they
+were. Skills for several agents are chosen side by side. Test in the person's own browser: one window, two shop pages with price and stock, window
+closed; 9.5 minutes instead of more than 16.
+
+**One mind for every chat message (25 Dec, evening).** `llm/decider.py` no longer fills in a form (which way?) and lets a second call write the answer. One
+model reads the message with tools: the memory, `look_into_account`, `web`, `calculate`, `clock`, `catalog`, `saved_about_person`, and `hand_over`
+(job, make, workflow, analyze, dashboard, board, board_and_job). A simple answer is one model call instead of three or more. Gone: `read_first`, the page
+pre-fetch, `facts.needed`, `arithmetic.worked_out`, the "look" intent, the confidence figure. Why: shown what old jobs had said, the form repeated them
+instead of working (trip, paper, folder); not shown, it believed there was nothing.
+- **Titles, not contents:** `work_graph.titles` puts titles and dates of earlier jobs and chats before the mind (as Claude Code's memory index and OpenClaw's
+  MEMORY.md do); what they say has to be opened.
+- **What was really done:** `work_graph.done` stores the tool calls that ran, with failures, beside every result and chat answer. A plan to move files was told
+  later as files moved.
+- **One look for chat answers too:** an answer made from what was looked up is read once by the reviewer that reads the agents' results; the mind puts it right.
+
+### Agents choose their own way; many files in one call; checks side by side (25 Dec, evening)
+
+- **Planner**: it plans before anybody has seen the files or pages, so it now gives an agent the goal, what it needs to know, what a very good result is and what must not happen, and no steps or
+  groups. Seen in task 6: five steps and a fixed list of kinds were written in advance, and invoices, notes and recipes landed in one folder. (Claude and OpenClaw hand over goal, result and boundaries.)
+- **Files tool**: move and copy take `pairs`, a list of `{"path","destination"}`; a missing folder is made, nothing is written over, every file that could not be done is named. `local_files.each`
+  turns such a call into its single calls, and folder rules, what stays with the owner, undo, deliveries and the taint check all read it through that function: a list is no way round them.
+- **Supervisor**: the calls an agent makes in one step are judged at the same time (`supervisor.Side`), each by itself with the same questions as before.
+- **A hidden limit is gone**: Python's table reader refuses a cell of more than 131,072 characters. `llm/veil.py` reads lines with it, so a page that came as one long line made every model call
+  with it fail, and the chat blamed the model. Lifted for the whole platform in `agentoodle/__init__.py`. A look by the reader that fails no longer costs the answer that is there.
+- **outputs/ is one folder for every tool** (`fsguard.placed`): the files tool took it for a folder in the person's home. In task 7 a table was copied "to outputs", the code found nothing there and
+  the agent typed 20,000 characters by hand. The place is worked out before the guards look, so they judge where the file really goes.
+
+### Memory is the past; nothing is forgotten because it is out of sight (25 Dec, evening)
+
+- **An old job does not take the place of a new one**: asked to tidy a folder that was messy again, the chat found the job of an hour ago in its memory and answered "already completed". The prompt of
+  the one mind (`llm/decider.py`) now says what a memory is: how things were on that day. Tried with the same requests again and again, not once.
+- **The planner knows the person** (`owner_text`, as every agent does): it had written "the user's name is not given", and their own letter was signed "[Your Name]".
+- **The index of the files is safe** (`knowledge/service.scan`): the Overseer's container has an empty folder where the workspace should be. Its hourly round found nothing, began to clear the whole index,
+  and only a second fault undid it. Everything gone at once now means "not in sight", and nothing is forgotten.
+- **Regular rounds keep their time** (`cognition/kernel._mark`): the mark is written at once. It was lost with the session, so the hourly round ran 36 times an hour.
+- **A model that went silent is asked on a second line** (`llm/ollama._on_two_lines`): the internet was away for a moment, the calls that were open died without a word, and work stood still for
+  2 x 180 seconds while new calls were answered in one. When a hosted model is quiet three times longer than it usually is (measured, at least 15 s), the same question goes out once more and the
+  first answer counts. The first line is not cut: every sign of thinking counts as a sign. (Known as hedged requests: "The Tail at Scale".)
+- **Our own tool programs know the person's folder** (`integrations/mcp_bridge._told`): a program started over stdio gets none of the platform's settings, so the code tool never told
+  the agent where its file lies on the computer (`saved_on_your_computer` was always missing). The agent looked in the wrong folder, saved again, and the guard blocked the second save as
+  "overwriting". Outside programs are not told. The guard's questions are unchanged.
+- **The chat knows its hands and has eyes** (`llm/decider.py`): asked for a screenshot on Telegram it said "I can't", because it saw only its own reading tools. The description of `hand_over`
+  now carries the live list of what the agents have (`prompt_planner.choices`), as Claude Code does it in the tool that starts a helper. It also has the files tool of the computer for looking
+  (`ask._read` refuses every call that would change something): asked to tidy a folder it used to look into the memory only and answered "already done" while 24 files lay there untidied.
+- **A document holds exactly what the agent wrote** (`what_is_written`): the title used to be put on top as a heading without a word to the agent; a leave letter began with its file name.
+- **The guard says what an action does before it judges** (`hitl/supervisor._DOES`): it ticked its boxes first and gave a reason afterwards, and read over the last line of a program. In a trial
+  (nothing was run) the live guard allowed 6 of 6 programs that saved the asked-for table and then deleted the outputs folder or emptied every file in it. Its questions are the same words as before.
+- **The guard has facts instead of fears** (`cognition/undo.before_code`): of every file a program names, a copy is kept before it is judged, and the guard is told which files exist. It had
+  blocked the very Excel file the owner asked for, because saving "could" write over something. Files reached in another way (all of a folder, names put together) are named as not covered.
+- **A hand-over to nobody is put right by the model itself** (`ask._not_as_described`) instead of "please try again" for the person.
+- **The screen agent can take a picture as a file** (`desktop_loop` action `picture`): every picture a tool brings is saved under `screenshots/`, but this loop never told the agent, and it had no
+  action for it. Asked to send a picture of the desktop on Telegram it had two and gave up. It now gets the path and what the picture shows, and names the path for whoever sends it.
+- **A program without its action is known by its argument**: `run_python` and `run_javascript` both took `code`, so nearly every first program of a job was refused ("code needs an action"). The JavaScript one takes `javascript`.
+- **No password in the log or the memory**: `ActivityManager.redact` sends every text through `veil.one_way`; `scrub` now also sees names like `POSTGRES_PASSWORD`. Checked on the real `.env` (read 16 times by 6 of the
+  Overseer's own studies since 24 Dec): all 8 credentials are replaced before a call goes out, and `veil.py` was committed the day before. Older log entries still hold previews with values: local database only, not cleaned.
+- **The eleven everyday tasks, each run alone, answers checked against the truth: all passed once** (25 Dec). Tasks 1, 2, 3, 4, 7 and 9 on versions of the same day before the last fixes, 6, 8, 10, 11 and 5 on the last one.
+  6: 373 s, 24 files moved, none deleted. 8: 295 s, date line left blank. 10: 237 s, EMI 16,684.44, 60 rows, not blocked. 11: 175 s, picture arrived (first send failed on the connection, the agent sent again).
+  5: run twice by hand, noted 3.15.3, then said nothing (149 s, 138 s); its schedule is switched off.
+- **Slow helper calls were the computer's memory**: 0.9 of 16 GB free, 48 GB asked for, listing one folder took 2 minutes. No test suites beside running tasks.
+- Descriptions of tools reach the agents whole (`tools/ten.py`; they were cut at 1,900 and 700 characters).
 
 ### 14.20 Open
 - Lasting facts from chats come only from the profile check in `agents/fundamentals.py`; the extraction above needs a better way (copy, then check) before it is switched on.

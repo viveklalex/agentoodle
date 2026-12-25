@@ -49,10 +49,10 @@ def entries(result: dict[str, Any]) -> list[dict[str, Any]]:
     return list(found.values())
 
 
-def kept(result: dict[str, Any], most: int = 200, chars: int = 4000) -> dict[str, Any]:
+def kept(result: dict[str, Any]) -> dict[str, Any]:
     """What a saved step keeps of its entries: a job that goes on after a restart handed over a list without a single link or text."""
-    rows, lines, read = entries(result)[:most], linked(result), files_read(result)
-    return {**({KEPT: [{**r, "text": str(r["text"])[:chars]} for r in rows]} if rows else {}), **({LINKED: lines} if lines else {}), **({READ: read} if read else {})}
+    rows, lines, read = entries(result), linked(result), files_read(result)
+    return {**({KEPT: rows} if rows else {}), **({LINKED: lines} if lines else {}), **({READ: read} if read else {})}
 
 
 READ = "files_read"

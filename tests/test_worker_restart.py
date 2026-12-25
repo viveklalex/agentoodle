@@ -201,3 +201,12 @@ def test_a_step_that_is_done_again_goes_on_in_the_same_talk(monkeypatch):
     working_state.clear(task_id, working_state.step_key(agent_id, "a|"))
     asyncio.run(go())
     assert made == ["history_search"] * 2                       # the manager was done with it: a later run begins anew
+
+
+def test_a_computer_that_slept_does_not_begin_its_running_job_twice():
+    task_id = _task(status="running", locked_by="me", locked_at=datetime.now(timezone.utc) - timedelta(hours=9))
+    worker = TaskWorker()
+    worker.holding.add(task_id)                             # it is still at it
+    assert worker.claim_one() != task_id and _get(task_id).status == "running"
+    worker.holding.discard(task_id)
+    assert task_id in {worker.claim_one(), worker.claim_one()}

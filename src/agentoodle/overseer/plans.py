@@ -99,7 +99,7 @@ async def from_text(db: Session, text: str) -> dict[str, Any]:
     said = await read(text, today)
     dates = dates_of(said["times"], tz)
     hint = ("\nDATES ALREADY RESOLVED (use exactly these): " + json.dumps(dates)) if dates else ""
-    r = await _llm(PARSE.format(today=today, tz=tz, actions=sorted(STEP_ACTIONS)) + hint, text[:2000], max_tokens=900) or {}
+    r = await _llm(PARSE.format(today=today, tz=tz, actions=sorted(STEP_ACTIONS)) + hint, text, max_tokens=900) or {}
     if not r.get("steps"):
         raise ValueError("I could not turn that into a plan; say what should happen, when, and on what condition.")
     return create(db, str(r.get("goal") or text)[:500], enforce(text, r["steps"], dates, said), created_by="owner")
@@ -127,7 +127,7 @@ async def read(text: str, today: str = "") -> dict[str, Any]:
     """What the owner's words state. Every name and time has to stand in them: what the model adds is dropped."""
     from agentoodle.llm.judge import ask
 
-    said = await ask(_READ.format(today=today or f"{_now():%A %Y-%m-%d}"), f"MESSAGE: {text[:2000]}", _READ_SCHEMA, max_tokens=500) or {}
+    said = await ask(_READ.format(today=today or f"{_now():%A %Y-%m-%d}"), f"MESSAGE: {text}", _READ_SCHEMA, max_tokens=500) or {}
     has = lambda x: bool(str(x or "").strip()) and str(x).strip().lower() in text.lower()      # noqa: E731
     waits = "no_reply" if said.get("only_if_no_answer") is True else "reply" if said.get("only_if_answered") is True else "no condition"
     return {"times": [t for t in said.get("times") or [] if isinstance(t, dict) and has(t.get("words"))],

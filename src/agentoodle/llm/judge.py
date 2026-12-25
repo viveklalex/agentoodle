@@ -41,7 +41,7 @@ async def which(question: str, kinds: dict[str, str], texts: list[str], *, clien
     async def some(part: list[str]) -> None:
         names = [f"t{i}" for i in range(len(part))]
         schema = {"type": "object", "required": names, "properties": {n: {"type": "string", "enum": list(kinds)} for n in names}}
-        said = await ask(system, "\n\n".join(f"{n}: {t[:1500]}" for n, t in zip(names, part)), schema, client=client, max_tokens=60 + 30 * len(part))
+        said = await ask(system, "\n\n".join(f"{n}: {t}" for n, t in zip(names, part)), schema, client=client, max_tokens=60 + 30 * len(part))
         for n, t in zip(names, part):
             if (said or {}).get(n) in kinds:
                 _known[_key(question, kinds, t)] = said[n]

@@ -16,11 +16,11 @@ TEN: dict[str, str] = {
     "files": "Files and folders, on the person's computer and in the workspace: list, find, read, write, move, delete. A report, letter or other document, also as PDF or "
              "Word, is made with the action document_write. Any format: what cannot be read here is opened with code",
     "code": "Calculate, work with tables and data, write a program and run it. What no other tool can do is done by a program you write",
-    "browser": "A real web browser: open a page, click, type, fill in forms",
-    "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start a program, click, type, the clipboard",
+    "browser": "A real web browser of its own: open a page, click, type, fill in forms, take a picture of it. After each step you get the page as it is now. A page that asks whether you are a robot has said no: leave it alone and go another way. The person's own browser, with what they are signed in to, is on their screen",
+    "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start a program, click, type, the clipboard. A browser opens an address as a tab among the person's own pages: ask it for a window of its own, with its start option for that. What you opened only to get something done you close again when you are done, never anything of the person",
     "terminal": "Run a command in the shell of the person's computer. For files, the screen and the clipboard there are tools of their own",
     "apps": "The person's connected accounts and apps, and their boards and records",
-    "memory": "What was learned and done before: look it up, write down what later work needs, read on in a long result that was cut",
+    "memory": "What was learned and done before: look it up, open it and follow its links, write down what later work needs, put right or forget what is wrong, read on in a long result that was cut",
     "message": "Tell the person something, or remind them at a time",
     "team": "Ask or tell another agent of this job something, start agents for a part of the work, follow or stop them, find, use or save a skill, ask for a tool you do not have",
 }
@@ -40,6 +40,40 @@ def of(name: str) -> str:
     if name.startswith("mcp__"):
         return _SERVERS.get(name.split("__")[1], "apps")
     return "code" if name.startswith("custom__") else _OWN.get(name, "apps")
+
+
+def connected(catalog: list[dict[str, Any]] | None = None) -> str:
+    """What is connected right now beside the platform's own tools: every app, plugin and MCP server with the calls it has, and the tools agents wrote.
+    Everybody who thinks or works here is told it, so that nobody has to guess whether something is there (the owner, 2026-12-25)."""
+    if catalog is None:
+        from agentoodle.tools.gateway import tool_gateway
+
+        catalog = tool_gateway.catalog()
+    apps: dict[str, list[str]] = {}
+    for t in catalog:
+        name = t["name"]
+        if name.startswith("custom__"):
+            apps.setdefault("tools written by agents", []).append(name)
+        elif name.startswith(("mcp__", "int__")) and of(name) == "apps":
+            apps.setdefault(t.get("server") or name.split("__")[1], []).append(_short(name))
+    return "\n".join(f"- {app}: {', '.join(calls)}" for app, calls in apps.items())
+
+
+def told(catalog: list[dict[str, Any]]) -> str:
+    """What a team with these small tools can do, in words: for whoever plans or briefs it."""
+    have = {of(t["name"]) for t in catalog}
+    there = connected(catalog)
+    return "\n".join(f"- {k}: {v}" for k, v in TEN.items() if k in have) + (f"\nCONNECTED NOW, ready to use:\n{there}" if there else "")
+
+
+def for_agent() -> str:
+    """The same for one agent at work: what it holds stands in its tool list, the rest it can ask for."""
+    try:
+        there = connected()
+    except Exception:  # noqa: BLE001 - known or not, the agent has its own tools
+        return ""
+    return ("\n\nCONNECTED TO THIS PLATFORM NOW (what you hold of it is in your tool list; if your task needs another call of it, ask for that with request_tool, "
+            f"and never say that something listed here is missing):\n{there}") if there else ""
 
 
 def _fn(spec: dict[str, Any]) -> dict[str, Any]:
@@ -105,12 +139,12 @@ def _one(name: str, specs: list[dict[str, Any]]) -> dict[str, Any]:
         if own is not None:
             if tool not in said:
                 same = [a for a, (t, _) in actions.items() if t == tool]
-                lines.append(f"- {', '.join(same)}: {' '.join(str(fn.get('description') or '').split())[:1900]}")
+                lines.append(f"- {', '.join(same)}: {' '.join(str(fn.get('description') or '').split())}")
                 said.add(tool)
             continue
         shape = fn.get("parameters") or {}
         needs = list(shape.get("required") or [])
-        lines.append(f"- {shown_as}{'(' + ', '.join(needs) + ')' if needs else ''}: {_first(fn.get('description'), 110) if many else ' '.join(str(fn.get('description') or '').split())[:700]}")
+        lines.append(f"- {shown_as}{'(' + ', '.join(needs) + ')' if needs else ''}: {_first(fn.get('description'), 110) if many else ' '.join(str(fn.get('description') or '').split())}")
     props: dict[str, Any] = {"action": {"type": "string", "enum": list(actions)}}
     if many:
         props["arguments"] = {"type": "object", "description": "what the action needs, by name; called without it, the tool answers with what the action takes"}

@@ -82,7 +82,7 @@ def is_watched(conn: IntegrationConnection) -> bool:
 def _about(conn: IntegrationConnection, item: IntegrationItem) -> str:
     at = f" | {item.occurred_at:%Y-%m-%d %H:%M} UTC" if item.occurred_at else ""
     at += f" (moved, it was {item.raw['was'][:16].replace('T', ' ')} UTC)" if (item.raw or {}).get("was") else ""
-    return f"[{conn.name}] {item.author or 'unknown'}{at}\n{(item.text or '').strip()[:1200]}"
+    return f"[{conn.name}] {item.author or 'unknown'}{at}\n{(item.text or '').strip()}"
 
 
 def _wishes(owner: str, learned: dict[str, Any], note: str | None = None) -> str:
@@ -103,7 +103,7 @@ def _remembered(text: str) -> str:
         from agentoodle.overseer.vault.store import vault_session
 
         with vault_session() as vdb:
-            return "\n".join(f"- {m['statement'][:240]}" for m in search(vdb, text[:600], purpose="does a new entry in an app matter", limit=5))
+            return "\n".join(f"- {m['statement']}" for m in search(vdb, text[:600], purpose="does a new entry in an app matter", limit=5))
     except Exception as exc:  # noqa: BLE001 - a locked vault only makes the look less well informed
         logger.info("memory not used for this look: %s", exc)
         return ""
@@ -161,20 +161,20 @@ async def _say(conn: IntegrationConnection, about: str, owner: str, client: Any,
             await mcp_bridge.resume_server(conn.namespace)
         with SessionLocal() as db:
             looked, text = await ask.look(db, ask._tools(conn), [
-                {"role": "system", "content": _SAY.format(app=conn.name, clock=clock_line(None), owner=owner[:1500])}, {"role": "user", "content": f"THE ENTRY:\n{about}"}], client=client, most=4)
+                {"role": "system", "content": _SAY.format(app=conn.name, clock=clock_line(None), owner=owner)}, {"role": "user", "content": f"THE ENTRY:\n{about}"}], client=client, most=4)
     except Exception as exc:  # noqa: BLE001 - the plain facts are told then
         logger.info("an entry could not be read whole: %s", type(exc).__name__)
         return ""
     text = re.sub(r"https?://\S+", "(the link is in the entry)", ask.without_pictures(text)).strip()
     seen = " ".join([about, clock_line(None), *(x["got"] for x in looked)])
     if old and any(x["ok"] for x in looked):
-        read = " ".join([about, *(x["got"] for x in looked)])[:6000]
+        read = " ".join([about, *(x["got"] for x in looked)])
         if (await judge.which(_LIES_AHEAD[0].format(clock=clock_line(None)), _LIES_AHEAD[1], [read], client=client))[0] == "over":
             return None
     known = {n.lstrip("0") for n in re.findall(r"\d+", seen)}
     if not any(x["ok"] for x in looked) or not text or any(n.lstrip("0") not in known for n in re.findall(r"\d+", text)):
         return ""
-    return text[:900]
+    return text
 
 
 def mood(text: str) -> tuple[str, str]:

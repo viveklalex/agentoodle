@@ -69,8 +69,7 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = 2.0
     scheduler_poll_seconds: float = 5.0
     task_lock_timeout_seconds: int = 300  # 5 missed 60 s heartbeats = the worker is gone
-    max_tool_rounds: int = 4                 # after so many steps the agent is asked whether it has enough
-    max_tool_rounds_total: int = 20          # and it goes on by itself while it learns something new, up to this many
+    max_tool_rounds: int = 4                 # after so many steps the agent is asked whether it has enough; it goes on for as long as it learns something new
     max_parallel_agents: int = 0          # 0 = decided live from free memory, CPU and the model queue
     # Agent Execution Manager: per-agent retries, timeout and fallback model (a node may override each).
     agent_max_attempts: int = 2

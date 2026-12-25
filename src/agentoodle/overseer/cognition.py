@@ -118,7 +118,8 @@ async def run(brain: Any, db: Session, force: bool = False) -> dict[str, Any]:
         out["learning"] = await learn(db)
         if out["learning"].get("learned"):
             _say(db, "learning", f"Learned from {out['learning']['learned']} finished job(s)"
-                                 f" ({out['learning'].get('new_procedures', 0)} new reusable procedure(s)).")
+                                 f" ({out['learning'].get('new_notes', 0)} new note(s), {len(out['learning'].get('guides') or [])} guide(s) changed,"
+                                 f" {out['learning'].get('new_procedures', 0)} new reusable procedure(s)).")
     except Exception as exc:  # noqa: BLE001
         logger.warning("learning skipped: %s", exc)
 

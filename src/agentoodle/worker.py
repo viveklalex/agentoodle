@@ -38,6 +38,7 @@ class TaskWorker:
         self.worker_id = f"{socket.gethostname()}-{os.getpid()}"
         self.stopping = False
         self.running: set[asyncio.Task] = set()
+        self.holding: set[UUID] = set()       # the jobs this worker is at
 
     def stop(self) -> None:
         """The platform is being stopped or updated: take no new job and hand the running ones back (see _hand_back)."""
@@ -65,13 +66,14 @@ class TaskWorker:
             # A cancel that was asked for while its worker died (or before it ever ran) is finished here: no worker
             # holds it any more, so nothing else would ever complete the cancel.
             for orphan in db.scalars(select(Task).where(Task.status == "cancel_requested",
-                                                        (Task.locked_at.is_(None)) | (Task.locked_at < stale_before))
+                                                        (Task.locked_at.is_(None)) | (Task.locked_at < stale_before), Task.id.not_in(self.holding))
                                      .limit(50).with_for_update(skip_locked=True)):
                 orphan.status, orphan.finished_at, orphan.locked_by, orphan.locked_at = "cancelled", now, None, None
                 orphan.error = orphan.error or "Cancelled (the cancel was completed after a worker restart)."
             stale_tasks = list(db.scalars(
                 select(Task)
-                .where(Task.status == "running", Task.locked_at.is_not(None), Task.locked_at < stale_before)
+                # Its own jobs are not abandoned: the computer had slept, the lease looked old, and the worker began a job a second time beside the first (2026-12-24).
+                .where(Task.status == "running", Task.locked_at.is_not(None), Task.locked_at < stale_before, Task.id.not_in(self.holding))
                 .limit(50)
                 .with_for_update(skip_locked=True)
             ))
@@ -90,7 +92,8 @@ class TaskWorker:
                     stale.error = stale.error or "Worker lease expired; retry limit exhausted"
             # One place always stays free for a person: after a start three investigations of the platform itself held all of them, and the
             # job the owner waited for stood in line behind them (2026-12-24).
-            own = or_(func.coalesce(Task.trigger_json["type"].as_string(), "") == "overseer", Task.trigger_json["investigation_id"].as_string().is_not(None))
+            own = or_(func.coalesce(Task.trigger_json["type"].as_string(), "") == "overseer", Task.trigger_json["investigation_id"].as_string().is_not(None),
+                      func.coalesce(Task.trigger_json["read_only"].as_boolean(), False))        # only what the platform starts for itself is marked so
             busy = db.scalar(select(func.count()).select_from(Task).where(Task.status == "running", own)) or 0
             stmt = (
                 select(Task)
@@ -158,6 +161,14 @@ class TaskWorker:
         except Exception:
             logger.exception("Integration sync failed")
 
+    async def _window_safe(self) -> None:
+        try:
+            from agentoodle.llm import window
+
+            await window.keep_known()
+        except Exception:
+            logger.exception("Could not measure how much the model reads")
+
     async def _sync_plugins_safe(self) -> None:
         try:
             changed = await mcp_bridge.sync_installed()
@@ -184,6 +195,7 @@ class TaskWorker:
 
     async def run_claimed(self, task_id: UUID) -> bool:
         logger.info("Claimed task %s", task_id)
+        self.holding.add(task_id)
         heartbeat = asyncio.create_task(self._keep_task_lease(task_id))
         try:
             try:
@@ -236,6 +248,7 @@ class TaskWorker:
         finally:
             from agentoodle.orchestration import desktop_lease
 
+            self.holding.discard(task_id)
             desktop_lease.release(task_id)
             heartbeat.cancel()
             try:
@@ -290,6 +303,8 @@ class TaskWorker:
 
                         with SessionLocal() as db:
                             space.tell(db)
+                    if getattr(self, "_window_task", None) is None or self._window_task.done():
+                        self._window_task = asyncio.create_task(self._window_safe())
                     last_cleanup = loop.time()
                 if not found:
                     await asyncio.sleep(self.settings.worker_poll_seconds)
@@ -324,7 +339,8 @@ def _start_loop_watchdog(loop: asyncio.AbstractEventLoop, stall_seconds: float =
             if lag > stall_seconds and time.monotonic() - reported > 30:
                 reported = time.monotonic()
                 frame = sys._current_frames().get(main_id)
-                stack = "".join(traceback.format_stack(frame)[-12:]) if frame else "(no frame)"
+                lines = traceback.extract_stack(frame) if frame else []       # our own code and what it called last: the library's own way down says nothing
+                stack = "".join(traceback.format_list([x for x in lines if "agentoodle" in x.filename] + lines[-1:])) or "(no frame)"
                 logger.warning("Worker event loop blocked for %.0fs; blocking code:\n%s", lag, stack)
 
     threading.Thread(target=watch, name="loop-watchdog", daemon=True).start()

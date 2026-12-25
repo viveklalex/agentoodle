@@ -18,7 +18,7 @@ def test_javascript_works_in_the_workspace_and_only_there(tmp_path, monkeypatch)
     server = python_sandbox.build_server(tmp_path / "ws", tmp_path / "sandbox", "")
 
     def js(code):
-        found = asyncio.run(server.call_tool("run_javascript", {"code": code}))
+        found = asyncio.run(server.call_tool("run_javascript", {"javascript": code}))
         return json.loads((found[0] if isinstance(found, tuple) else found)[0].text)
 
     done = js("import fs from 'node:fs'; fs.writeFileSync('sum.txt', String([1,2,3].reduce((a,b)=>a+b))); console.log(fs.readFileSync('sum.txt','utf8'), process.env.SOME_API_KEY)")
@@ -29,3 +29,38 @@ def test_javascript_works_in_the_workspace_and_only_there(tmp_path, monkeypatch)
         refused = js(bad)
         assert not refused["ok"] and "ERR_ACCESS_DENIED" in refused["stderr"], refused
     assert (tmp_path / "private.txt").read_text(encoding="utf-8") == "private"
+
+
+def test_a_file_the_person_cannot_see_is_told_as_such(tmp_path, monkeypatch):
+    monkeypatch.setattr(python_sandbox, "ensure_sandbox", lambda root, packages: Path(sys.executable))
+    monkeypatch.setattr(python_sandbox, "output_dir_on_computer", lambda: "C:/Users/me/Documents/Agentoodle")
+    server = python_sandbox.build_server(tmp_path / "ws", tmp_path / "sandbox", "")
+
+    def py(code):
+        found = asyncio.run(server.call_tool("run_python", {"code": code}))
+        return json.loads((found[0] if isinstance(found, tuple) else found)[0].text)
+
+    inside = py("open('prices.csv', 'w').write('a')")
+    assert inside["only_in_the_agents_workspace"]["files"] == ["prices.csv"] and "saved_on_your_computer" not in inside
+    out = py("import os; os.makedirs('outputs', exist_ok=True); open('outputs/prices.csv', 'w').write('a')")
+    assert out["saved_on_your_computer"] == ["C:/Users/me/Documents/Agentoodle/prices.csv"] and "only_in_the_agents_workspace" not in out
+
+
+def test_only_our_own_tool_programs_are_told_the_persons_folder(monkeypatch):
+    from agentoodle.integrations.mcp_bridge import _told
+
+    monkeypatch.setenv("AGENTOODLE_OUTPUT_DIR", "C:/Users/me/Documents/Agentoodle")
+    assert _told(["-m", "agentoodle.mcp_servers.python_sandbox"], None) == {"AGENTOODLE_OUTPUT_DIR": "C:/Users/me/Documents/Agentoodle"}
+    assert _told(["-y", "some-outside-server"], {"KEY": "k"}) == {"KEY": "k"} and _told(["x"], None) is None
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+def test_a_program_without_its_action_is_known_by_its_argument(tmp_path, monkeypatch):
+    """Python and JavaScript both took "code", so nearly every first program of a job was refused for want of an action (2026-12-25)."""
+    from agentoodle.tools import ten
+
+    monkeypatch.setattr(python_sandbox, "ensure_sandbox", lambda root, packages: Path(sys.executable))
+    listed = asyncio.run(python_sandbox.build_server(tmp_path / "ws", tmp_path / "sandbox", "").list_tools())
+    specs = [{"type": "function", "function": {"name": f"mcp__python__{t.name}", "description": t.description, "parameters": t.inputSchema}} for t in listed]
+    for argument, tool in (("code", "run_python"), ("javascript", "run_javascript")):
+        assert ten.real("code", {argument: "1"}, specs) == (f"mcp__python__{tool}", {argument: "1"}, "")

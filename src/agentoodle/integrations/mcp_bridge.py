@@ -159,6 +159,15 @@ def is_enabled(name: str, toggles: dict[str, bool]) -> bool:
     return name not in DEFAULT_OFF
 
 
+def _told(args: list[str], env: dict[str, Any] | None) -> dict[str, str] | None:
+    """What a tool program is told besides the usual. A program started this way gets none of the platform's settings by itself, so the code tool never knew where on
+    the person's computer its files lie: agents looked for them in the wrong place and saved them again (2026-12-25). Only our own programs are told the folder."""
+    told = {str(k): str(v) for k, v in (env or {}).items()}
+    if any(a.startswith("agentoodle.") for a in args) and os.environ.get("AGENTOODLE_OUTPUT_DIR"):
+        told.setdefault("AGENTOODLE_OUTPUT_DIR", os.environ["AGENTOODLE_OUTPUT_DIR"])
+    return told or None
+
+
 class MCPBridge:
     def __init__(self) -> None:
         self.settings = get_settings()
@@ -288,7 +297,7 @@ class MCPBridge:
             params = StdioServerParameters(
                 command=command,
                 args=args,
-                env={str(k): str(v) for k, v in (config.get("env") or {}).items()} or None,
+                env=_told(args, config.get("env")),
                 cwd=config.get("cwd"),
             )
             read_stream, write_stream = await stack.enter_async_context(stdio_client(params))

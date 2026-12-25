@@ -65,6 +65,53 @@ def test_the_desktop_helper_restarts_a_silent_server(monkeypatch):
     assert len(starts) == 2
 
 
+def test_an_update_reaches_the_tools_on_the_pc_although_a_call_hangs(monkeypatch):
+    """A call that never came back kept yesterday's file tool alive, and every agent read files with its old limit (2026-12-25)."""
+    dh = pytest.importorskip("agentoodle.desktop_host")
+    starts, ended, free = [], [], anyio.Event
+
+    class Session:
+        def __init__(self, *a): self.n = len(starts)
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a):
+            ended.append(self.n)
+            return False
+        async def initialize(self): starts.append(1)
+        async def call_tool(self, tool, args):
+            if tool == "hang":
+                await let_go.wait()
+            return self.n
+
+    class Client:
+        async def __aenter__(self): return None, None
+        async def __aexit__(self, *a): return False
+
+    monkeypatch.setattr(dh, "stdio_client", lambda params: Client())
+    monkeypatch.setattr(dh, "ClientSession", Session)
+
+    async def go():
+        global let_go
+        let_go, got = free(), []
+        up = dh.Upstream(lambda: None, own=True)
+
+        async def hang():
+            got.append(await up.call("hang", {}))
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(up.run)
+            with anyio.fail_after(5):
+                assert await up.call("read", {}) == 0
+                tg.start_soon(hang)
+                await anyio.sleep(0.05)
+                up.code = 1.0                                     # the code is newer than the running server
+                assert await up.call("read", {}) == 1 and not ended        # the new one answers, the old one still works
+                let_go.set()
+                await anyio.sleep(0.05)
+                assert got == [0] and ended == [0]                # it finished its call and went
+                assert await up.call("read", {}) == 1 and len(starts) == 2
+            tg.cancel_scope.cancel()
+    anyio.run(go)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="console windows exist on Windows only")
 def test_background_commands_have_no_console_window(monkeypatch):
     seen = []

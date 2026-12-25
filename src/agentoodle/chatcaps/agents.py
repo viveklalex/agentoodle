@@ -42,7 +42,7 @@ async def create(db, r: Request) -> dict[str, Any] | None:
               "instructions: how it should work, written to the agent: its goal, the steps, what to check before it answers, how the result looks, what it "
               "must not do; 80 to 200 words. tools: only those of TOOLS it really needs, none when it works on text it is given.\nTOOLS:\n"
               + "\n".join(f"- {n}: {d}" for n, d in tools.items()) + "\nJSON only.")
-    reply = await OllamaClient().chat([{"role": "system", "content": system}, *r.history[-4:], {"role": "user", "content": r.text}],
+    reply = await OllamaClient().chat([{"role": "system", "content": system}, *r.history, {"role": "user", "content": r.text}],
                                       model=r.model, temperature=0.2, response_format=schema, max_tokens=1500)
     got = json.loads(reply.get("content") or "{}")
     name, instructions = str(got.get("name") or "").strip()[:100], str(got.get("instructions") or "").strip()

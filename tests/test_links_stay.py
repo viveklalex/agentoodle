@@ -113,3 +113,11 @@ def test_a_document_with_a_bare_name_goes_to_the_persons_folder():
     assert place("trips/plan.md", format="pdf") == "outputs/trips/plan.pdf" and place("") == "outputs/A_plan.md"
     assert place("C:/Users/x/plan.pdf") == "C:/Users/x/plan.pdf" and place("../plan.pdf") == "../plan.pdf"
     assert what_is_written("workspace_write", {"path": "notes.md", "content": "x"})[0] == "notes.md"
+
+
+def test_a_document_holds_what_the_agent_wrote_and_nothing_else():
+    """A letter to a manager began with its own file name (2026-12-25)."""
+    from agentoodle.tools.gateway import what_is_written
+
+    place, text = what_is_written("document_write", {"title": "Leave_Application_5_January", "markdown": "25 December 2026\n\nDear Sir,", "format": "docx"})
+    assert place == "outputs/Leave_Application_5_January.docx" and text.startswith("25 December 2026") and "Leave_Application" not in text

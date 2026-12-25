@@ -336,7 +336,7 @@ async def contradictions(db: Session, main_db: Session | None = None, max_judge:
         from agentoodle.models import Task
         for t in main_db.scalars(select(Task).where(Task.status == "completed", Task.finished_at >= _now() - timedelta(days=3))
                                  .order_by(Task.finished_at.desc()).limit(15)):
-            ans = str((t.result or {}).get("final_output") or (t.result or {}).get("output") or "")[:700]
+            ans = str((t.result or {}).get("final_output") or (t.result or {}).get("output") or "")
             if len(ans) > 40:
                 tid = str(t.id)
                 texts[tid] = ("task", ans)
@@ -371,7 +371,7 @@ async def contradictions(db: Session, main_db: Session | None = None, max_judge:
     found = []
     for _, a, b in cands[:max_judge]:
         key = hashlib.sha1("|".join(sorted((a, b))).encode()).hexdigest()[:16]
-        r = await _llm(JUDGE, json.dumps({"A": texts[a][1][:600], "B": texts[b][1][:600]}, ensure_ascii=False), max_tokens=200) or {}
+        r = await _llm(JUDGE, json.dumps({"A": texts[a][1], "B": texts[b][1]}, ensure_ascii=False), max_tokens=200) or {}
         rel = str(r.get("relation") or "unknown")
         judged[key] = rel
         if rel == "contradicts" and float(r.get("confidence") or 0) >= 0.6 and not _link_exists(db, "contradiction", a, b):

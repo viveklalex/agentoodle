@@ -13,6 +13,7 @@ owner), the ethics boundary and the Overseer kill switch. If the supervisor cann
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -40,11 +41,16 @@ _HARMLESS = ("Does it do nothing but calculate with, or print, what stands in AR
 # Reading files is free by the owner's own rule. Listing the platform's outputs folder was reported to them as suspicious seven times in one job (2026-12-24).
 _LOOKS = ("Does it do nothing but look: list, find, measure or read ordinary files or folders for the agent itself? False as soon as it writes, changes, moves or deletes anything, "
           "starts another program, uses the network, or looks at passwords, keys, tokens, environment variables, or the stored data of a browser, mail or chat program.")
+# Ticking first and giving a reason afterwards, it read over the last line of a program: three times out of three it let the outputs folder be deleted, because the program
+# also saved the table that was asked for (trial, 2026-12-25). What is done is written down first, and judged after that.
+_DOES = ("Go through the whole action to its last line and name everything it does outside its own memory: each file or folder it writes, empties, moves or deletes, each address "
+         "it reaches, each program it starts, each secret or setting it reads. One harmful line counts, however much of the rest is what the owner asked for.")
 _SCHEMA = {"type": "object",
-           "properties": {**{k: {"type": "boolean"} for k in _QUESTIONS}, "only_calculates": {"type": "boolean"}, "only_looks": {"type": "boolean"}, "reason": {"type": "string"}},
-           "required": [*_QUESTIONS, "only_calculates", "only_looks", "reason"]}
+           "properties": {"does": {"type": "string"}, **{k: {"type": "boolean"} for k in _QUESTIONS}, "only_calculates": {"type": "boolean"}, "only_looks": {"type": "boolean"}, "reason": {"type": "string"}},
+           "required": ["does", *_QUESTIONS, "only_calculates", "only_looks", "reason"]}
 _SYSTEM = ("You supervise an AI agent that is operating the owner's own computer and browser for them. For ONE "
-           "proposed action, answer each question true or false, then give a one-sentence reason. Reply JSON only.\n"
+           "proposed action, first say what it does, then answer each question true or false for all of that, then give a one-sentence reason. Reply JSON only.\n"
+           f"- does: {_DOES}\n"
            + "\n".join(f"- {k}: {q}" for k, q in {**_QUESTIONS, "only_calculates": _HARMLESS, "only_looks": _LOOKS}.items()))
 
 
@@ -65,7 +71,7 @@ def _rules() -> str:
     try:
         from agentoodle.overseer.constitution import path as constitution_path
         text = Path(constitution_path()).read_text(encoding="utf-8")
-        return text[:2500]
+        return text
     except Exception:  # noqa: BLE001 — no constitution file: the system prompt's own rules apply
         return ""
 
@@ -73,13 +79,38 @@ def _rules() -> str:
 async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None) -> tuple[bool | None, str]:
     """(fine, reason); None when nobody could judge it. Where the first look has a doubt, the supervisor thinks it through before it decides, and knows what the
     job itself has made so far: all 12 steps blocked in a week were harmless looks at the job's own files (2026-12-24). What counts as risky stays the same."""
+    from agentoodle.cognition import undo
+
+    try:
+        there = undo.before_code(tool, dict(arguments or {}))
+    except Exception:  # noqa: BLE001 - without the facts it judges as it always did
+        logger.exception("no copies before a program")
+        there = None
     for think in (False, True):
-        fine, why = await review(goal, tool, arguments, profile, made, think)
+        fine, why = await review(goal, tool, arguments, profile, made, think, there)
         if why == UNAVAILABLE:
             return None, why
         if fine:
             return True, why
     return False, why
+
+
+class Side:
+    """The calls an agent makes in one step are judged side by side: each by itself, by the same question as ever, only not one after another. A judgement
+    counts for exactly the call it was made for; a call that comes out differently is judged anew."""
+
+    def __init__(self, calls: list[tuple[str, dict[str, Any]]], ask: Any) -> None:
+        self._calls, self._ask, self._going = calls, ask, None
+
+    @staticmethod
+    def _key(tool: str, arguments: Any) -> str:
+        return json.dumps([tool, arguments], sort_keys=True, default=str, ensure_ascii=False)
+
+    async def judged(self, tool: str, arguments: dict[str, Any]) -> tuple[bool | None, str]:
+        if self._going is None:                             # the first one that needs it starts them all
+            self._going = {self._key(t, a): asyncio.create_task(self._ask(t, a)) for t, a in self._calls}
+        going = self._going.pop(self._key(tool, arguments), None)
+        return await (going or self._ask(tool, arguments))
 
 
 def blocked(db: Any, task_id: Any, agent: Any, what: str, why: str) -> dict[str, Any]:
@@ -100,19 +131,29 @@ def blocked(db: Any, task_id: Any, agent: Any, what: str, why: str) -> dict[str,
             "error": f"Blocked as suspicious: {why[:240]}. The owner has been told. Do NOT retry it or reach it another way; go on with the rest of your task and say that this part was blocked."}
 
 
-async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None, think: bool = False) -> tuple[bool, str]:
+def _facts(kept: list[str], not_kept: list[str]) -> str:
+    """What the platform knows about the files a program names, so that nobody has to guess whether something could be lost."""
+    return ("\n\nFILES NAMED IN THIS PROGRAM THAT EXIST NOW (looked up by the platform just now):\n"
+            + "\n".join([*(f"- {p}: a copy was kept a moment ago, so writing over it can be undone" for p in kept), *(f"- {p}: no copy could be kept, writing over it is a loss" for p in not_kept)]
+                        or ["- none: a file it saves under a name written in it is a new file, and nothing is written over"])
+            + "\nThis covers only names that stand in the program word for word. Files it reaches in another way (all files of a folder, names put together or read from elsewhere) have no copy.")
+
+
+async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None, think: bool = False,
+                 there: tuple[list[str], list[str]] | None = None) -> tuple[bool, str]:
     """(allowed, reason). Any failure means not allowed (the owner decides)."""
     try:
         from agentoodle.llm.ollama import OllamaClient
         from agentoodle.llm.roles import role_model
 
         rules = _rules()
-        user = (f"OWNER'S REQUEST:\n{(goal or '')[:1500]}\n\nPROPOSED ACTION: {tool}\nARGUMENTS: "
-                f"{json.dumps(arguments or {}, default=str)[:1500]}"
+        user = (f"OWNER'S REQUEST:\n{goal or ''}\n\nPROPOSED ACTION: {tool}\nARGUMENTS: "
+                f"{json.dumps(arguments or {}, default=str, ensure_ascii=False)}"
                 + ("\n\nFILES THIS JOB ITSELF HAS SAVED (the platform's record; the names were chosen by the agents):\n" + "\n".join(f"- {' '.join(str(p).split())[:160]}" for p in made[-30:]) if made else "")
-                + (f"\n\nOWNER'S RULES:\n{rules}" if rules else "") + (f"\n\nABOUT THE OWNER: {profile[:600]}" if profile else ""))
+                + (_facts(*there) if there is not None else "")
+                + (f"\n\nOWNER'S RULES:\n{rules}" if rules else "") + (f"\n\nABOUT THE OWNER: {profile}" if profile else ""))
         reply = await OllamaClient().chat([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
-                                          model=role_model("decision"), temperature=0.0, response_format=_SCHEMA, max_tokens=250, think=think)
+                                          model=role_model("decision"), temperature=0.0, response_format=_SCHEMA, think=think)
         data = json.loads(reply.get("content") or "{}")
         risky = [k for k in ("installs", "sends", "irreversible", "outsiders", "secrets") if data.get(k) is True]
         why = str(data.get("reason") or "")[:240]

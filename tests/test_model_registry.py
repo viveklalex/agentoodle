@@ -90,6 +90,9 @@ def test_a_model_the_provider_refuses_has_a_stand_in_and_is_asked_again(reg, mon
     assert registry.role_target("embedding").model == "nvidia/embed-x"
     monkeypatch.setattr(registry.time, "time", lambda now=registry.time.time(): now + registry.ASK_AGAIN + 5)
     assert registry.target_for("nvidia/nemotron-x").model == "nvidia/nemotron-x"
+    assert registry.reader_for("nvidia/nemotron-x").model == "nvidia/good"          # asked again, but what is read is still measured for who reads it
+    registry.answered(chosen)
+    assert registry.reader_for("nvidia/nemotron-x").model == "nvidia/nemotron-x"
 
 
 def test_a_role_keeps_its_own_choice(reg):

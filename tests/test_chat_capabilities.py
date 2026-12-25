@@ -208,10 +208,10 @@ def test_deleting_a_board_asks_first_and_only_a_yes_deletes(db, board, monkeypat
     db.add(ChatMessage(session_id=session.id, role="assistant", content="", payload=asked))
     db.commit()
     says(monkeypatch, reply(refuses=True))
-    r = asyncio.run(understand.understand(db, "no", [], session.id))
+    r = asyncio.run(understand.reply(db, "no", [], session.id, None))
     assert "stays" in asyncio.run(chatcaps.run(db, r))["message"] and db.get(GeneratedApp, app.id)
     says(monkeypatch, reply(agrees=True))
-    r = asyncio.run(understand.understand(db, "yes", [], session.id))
+    r = asyncio.run(understand.reply(db, "yes", [], session.id, None))
     assert "Deleted" in asyncio.run(chatcaps.run(db, r))["message"]
     assert not [a for a in db.query(GeneratedApp) if str(a.id) == app_id]
 

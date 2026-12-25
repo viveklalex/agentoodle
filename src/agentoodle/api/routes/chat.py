@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 
 import re
 from agentoodle.llm.priority import set_priority as set_llm_priority
@@ -17,7 +16,7 @@ from agentoodle.apps.meaning import NeedsAnswer
 from agentoodle.chatcaps.boards import ask as ask_about_board, change_board
 from agentoodle.apps.service import app_creation_service
 from agentoodle.db import get_db, released
-from agentoodle.models import Agent, DataSource, GeneratedApp, AppLineage, ApprovalRequest, ChatAttachment, ChatMessage, ChatSession
+from agentoodle.models import Agent, DataSource, GeneratedApp, AppLineage, ApprovalRequest, ChatAttachment, ChatMessage, ChatSession, Task
 from agentoodle.planning.service import plan_submission_service
 from agentoodle.schemas import ChatRequest, ChatSessionUpdate
 from agentoodle.security import require_api_key
@@ -128,6 +127,7 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
                        payload=jsonable_encoder({"attachments": [_attachment_out(a) for a in attachments]}) if attachments else {}))
     db.commit()
     session_id = session.id
+    from agentoodle import chatcaps
     from agentoodle.chatcaps import preferences
 
     goes_on = None
@@ -150,12 +150,6 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
         payload.prompt = prompt
 
     question = prompt  # the user's own words; data matching and analysis use only these
-    understood = None
-    if not payload.context and not payload.source_ids and not goes_on:       # stated at the same time as the checks below, so it adds no waiting
-        from agentoodle import chatcaps
-
-        understood = asyncio.create_task(chatcaps.understand(db, said, history, session_id, attachments,
-                                                             model=configured_decision_model(db), board_id=str(payload.app_id or "")))
     if payload.context:
         prompt = f"{prompt}\n\nContext (from the platform, not typed by the user):\n{payload.context}"
         payload.prompt = prompt
@@ -164,20 +158,11 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
         decision = None
         if goes_on:
             payload.app_id, payload.session_id = UUID(goes_on["board"]) if goes_on.get("board") else None, session_id
-            result = await _run_request(payload, db, board_override=True, automation_override=bool(goes_on.get("schedule")))
-        if result is None and not payload.app_id and not attachments and not payload.context:
-            # The orchestrator reuses a saved workflow when the request names it ("run the Daily jobs digest workflow").
-            from agentoodle.workflow import templates as workflow_templates
-
-            saved = await workflow_templates.choose_saved(db, prompt)
-            if saved:
-                task = await workflow_templates.run(db, saved, actor="orchestrator", trigger_type="chat")
-                result = {"kind": "workflow", "message": f"Reusing saved workflow “{saved.name}” "
-                          f"({'designed agents' if saved.mode == 'designed' else 'planner designs the agents'}). "
-                          f"Status: {task.status.replace('_', ' ')}.",
-                          "task": {"id": str(task.id), "status": task.status, "agent_ids": task.agent_ids,
-                                   "approval_count": None, "schedule_id": str(task.schedule_id) if task.schedule_id else None},
-                          "workflow": {"id": str(saved.id), "name": saved.name}}
+            result = await _run_request(payload, db, board_override=True, automation_override=bool(goes_on.get("schedule")), history=history)
+        plain = not payload.context and not payload.source_ids and not goes_on
+        if result is None and plain and not payload.app_id:            # the reply to "shall I delete it?" or "add this tool?" comes before anything else
+            request = await chatcaps.reply(db, said, history, session_id, configured_decision_model(db))
+            result = await chatcaps.run(db, request) if request else None
         learning = None
         if result is None and not payload.app_id and not attachments and not payload.context:
             # What the person says about themselves is understood by the model at the same time; the answer says what was really saved.
@@ -186,28 +171,21 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
             learning = asyncio.get_running_loop().create_task(learn_profile(question))
             _PROFILE_TASKS.add(learning)
             learning.add_done_callback(_PROFILE_TASKS.discard)
-        request = None
-        if result is None and understood is not None:
-            progress.phase("Understanding what you want")
-            request = await understood
-            request.full_text = prompt
-            result = await chatcaps.run(db, request)
-            if result:
-                add_execution_event(db, "decision.capability", f"Chat capability: {result['capability']['name']}",
-                                    details={**result["capability"], "prompt": said[:300], "session_id": str(session_id)})
-                db.commit()
-        if result is None and not payload.app_id and not payload.source_ids and not attachments:
-            from agentoodle.integrations.platform import ask
-            from agentoodle.llm.facts import clock_line
 
-            try:
-                found = await ask.answer(db, question, history, clock=clock_line(payload.timezone), on_look=lambda names: progress.phase(f"Looking into {names}"))
-            except Exception:  # noqa: BLE001 — then the message takes its usual way
-                logging.getLogger(__name__).exception("Looking into a connected app failed")
-                db.rollback()
-                found = None
-            if found:
-                result = {"kind": "answer", "message": found["message"], "looked": [{k: v for k, v in x.items() if k != "got"} for x in found["looked"]]}
+        async def by_own_means() -> dict | None:
+            """What the platform makes here itself: a chart, a picture, an agent, a tool, a change to a board."""
+            request = await chatcaps.understand(db, said, history, session_id, attachments, model=configured_decision_model(db), board_id=str(payload.app_id or ""))
+            request.full_text = prompt
+            made = await chatcaps.run(db, request)
+            if made:
+                add_execution_event(db, "decision.capability", f"Chat capability: {made['capability']['name']}",
+                                    details={**made["capability"], "prompt": said[:300], "session_id": str(session_id)})
+                db.commit()
+            return made
+
+        if result is None and plain and payload.app_id:                # a board chosen by hand: the message is about it
+            progress.phase("Understanding what you want")
+            result = await by_own_means()
         if result is None and not payload.app_id:
             from agentoodle.knowledge import analysis as kg_analysis
             from agentoodle.api.routes.knowledge import _prepare_in_thread
@@ -219,45 +197,52 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
             except Exception:  # noqa: BLE001 — analysis is optional; routing still works without it
                 data, data_context = {"route": "none", "score": 0, "doc_score": 0}, ""
             hints = {"files_attached": bool(payload.source_ids or attachments), "followup": bool(payload.context), "data_score": data["score"],
-                     "data_match": data["route"] in {"analytics", "documents"} and (data["score"] >= 2 or data["doc_score"] >= 2)}
-            from agentoodle.llm.facts import clock_line
-
+                     "data_match": data["route"] in {"analytics", "documents"} and (data["score"] >= 2 or data["doc_score"] >= 2),
+                     # Of a data file, a long document or a program only the beginning stands in the message; agents open all of it.
+                     "attached_files_shown_only_in_part": any(a.category in {"structured", "binary"} or len((a.profile or {}).get("text_preview") or "") >= 2900 for a in attachments)}
             from agentoodle.agents.fundamentals import open_work_text
+            from agentoodle.integrations.platform import ask
+            from agentoodle.llm.facts import clock_line
+            from agentoodle.workflow import templates as workflow_templates
             from agentoodle.agents.owner_model import owner_text
+            from agentoodle.memory.work_graph import titles
 
             work = open_work_text(db)
             context = (f"{_platform_context(db)} Current date and time for the user: {clock_line(payload.timezone)}. "
                        f"The user: {owner_text(db)}."
-                       + (f" Open work: {work}" if work else "") + _how_it_began(db, session_id, history))
-            from agentoodle.memory.manager import memory_manager, memory_text
-
-            # Memories from OTHER chats help write an answer, but would confuse the routing decision: they go to the
-            # answer writer only, and only when they actually match this message.
-            recalled = memory_text(memory_manager.relevant(db, None, question, limit=6, exclude_session=str(session_id),
-                                                           only_matches=True), 400)
-            progress.phase("Deciding how to handle it")
-            decision = await decide_intent(prompt, history, context, hints, db=db, data_context=data_context, recall=recalled,
-                                           timezone_name=payload.timezone, learning=learning)
-            add_execution_event(db, "decision.intent", f"Decision: {decision.intent} ({decision.confidence:.0%}) — {decision.reason}",
+                       + (f" Open work: {work}" if work else ""))
+            # What old jobs and other chats said is not laid before the decision: with it there, "that was done already" was the answer to every
+            # request made a second time, and nothing was done (2026-12-25). It is a place to look in, as an account is.
+            progress.phase("Thinking")
+            decision = await decide_intent(prompt, history, context, hints, db=db, data_context=data_context,
+                                           timezone_name=payload.timezone, learning=learning, accounts=list(ask.connected(db)),
+                                           workflows={w.name: w.description or "" for w in workflow_templates.saved(db)},
+                                           memory=titles(db, payload.timezone, but=session_id))
+            add_execution_event(db, "decision.intent", f"Decision: {decision.intent} — {decision.reason}",
                                 details={**decision.as_dict(), "reply": None, "prompt": prompt[:300], "session_id": str(session_id)})
             record_audit(db, "decision.intent", "chat_session", str(session_id),
                          {k: v for k, v in decision.as_dict().items() if k != "reply"}, actor_type="decision_model", actor_id=decision.model)
             db.commit()
             if decision.intent == "unavailable":
-                raise HTTPException(503, "I cannot reach my AI model right now, so I did not start anything. Please try again in a moment, or check it under "
-                                         f"Models. ({decision.reason})")
-            # Data files, long documents or binaries need agents with tools; a short text file can be answered directly.
-            needs_tools = any(a.category in {"structured", "binary"} or len((a.profile or {}).get("text_preview") or "") >= 2900 for a in attachments)
-            if decision.intent == "answer" and needs_tools:
-                decision.intent, decision.reason = "job", decision.reason + " (attached files need tools to read fully)"
-            if decision.intent == "answer" and request is not None and request.elsewhere == "files":
-                decision.intent, decision.reason = "job", decision.reason + " (the file has to be opened: an agent does that)"
+                raise HTTPException(503, "I could not think this through just now, so I did not start anything. Please try again in a moment. "
+                                         f"({decision.reason})")
             if decision.intent == "answer" and not payload.source_ids:
-                result = {"kind": "answer", "message": decision.reply.strip()}
+                result = {"kind": "answer", "message": ask.without_pictures(decision.reply), **({"looked": decision.hints["looked"]} if decision.hints.get("looked") else {})}
+            elif decision.intent == "make":
+                result = await by_own_means()
+            elif decision.intent == "workflow":
+                saved = next((w for w in workflow_templates.saved(db) if w.name == decision.hints["workflow"]), None)
+                if saved:
+                    task = await workflow_templates.run(db, saved, actor="orchestrator", trigger_type="chat")
+                    result = {"kind": "workflow", "message": f"Reusing saved workflow “{saved.name}” "
+                              f"({'designed agents' if saved.mode == 'designed' else 'planner designs the agents'}). "
+                              f"Status: {task.status.replace('_', ' ')}.",
+                              "task": {"id": str(task.id), "status": task.status, "agent_ids": task.agent_ids,
+                                       "approval_count": None, "schedule_id": str(task.schedule_id) if task.schedule_id else None},
+                              "workflow": {"id": str(saved.id), "name": saved.name}}
             elif decision.intent == "analyze":
                 result = await kg_analysis.analyze(db, question)
-                if request is not None and request.elsewhere and _nothing_found(result):
-                    # The tables were never where the facts are: an agent opens the file (or the page) instead of "no record of it".
+                if _nothing_found(result):                   # the tables were not where it stands: agents look further instead of "no record of it"
                     result, decision.intent = None, "job"
                     decision.reason += " (not in the connected data: looked up where the facts are)"
             elif decision.intent == "dashboard":
@@ -273,9 +258,9 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
             board = decision.intent in {"board", "board_and_job"} if decision else None
             schedule = decision.intent == "board_and_job" if decision else None
             payload.session_id = session_id
-            decision_info = {k: v for k, v in decision.as_dict().items() if k in ("intent", "confidence", "model", "reason")} if decision else None
+            decision_info = {k: v for k, v in decision.as_dict().items() if k in ("intent", "model", "reason")} if decision else None
             progress.phase("Planning the job (choosing agents and tools)")
-            result = await _run_request(payload, db, board_override=board, automation_override=schedule, decision=decision_info)
+            result = await _run_request(payload, db, board_override=board, automation_override=schedule, decision=decision_info, history=history)
         if decision:
             result["decision"] = {k: v for k, v in decision.as_dict().items() if k != "reply"}
     except HTTPException as exc:
@@ -291,9 +276,11 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
     if result.get("kind") != "error":
         try:  # the conversation is part of shared memory, so later chats and every agent can recall it
             from agentoodle.memory.manager import memory_manager
+            from agentoodle.memory.work_graph import done
 
             memory_manager.remember_shared(
-                db, f"Chat: {question[:200]}", {"user": question[:2000], "assistant": _said(result.get("message"), result)[:2000]},
+                db, f"Chat: {question[:200]}", {"user": question, "assistant": _said(result.get("message"), result),
+                                                 **({"really_done": done(result.get("looked") or [])} if result.get("kind") == "answer" else {})},
                 node_type="conversation", memory_type="wm", days=90,
                 provenance={"source": "chat", "session_id": str(session_id), "at": datetime.now(timezone.utc).isoformat()})
         except Exception:
@@ -332,19 +319,26 @@ def _session_title(prompt: str) -> str:
     return (title[:57] + "…") if len(title) > 58 else title or "New chat"
 
 
-def _history(db: Session, session_id: UUID, limit: int = 20) -> list[dict[str, str]]:
-    rows = list(db.scalars(select(ChatMessage).where(ChatMessage.session_id == session_id)
-                           .order_by(ChatMessage.created_at.desc()).limit(limit)))
-    return [{"role": row.role, "content": _said(row.content, row.payload if row.role == "assistant" else None)[:2000]}
-            for row in reversed(rows) if row.content]
+def _history(db: Session, session_id: UUID) -> list[dict[str, str]]:
+    """The whole conversation. Where a job was started stands what it brought: a later "which of them is cheaper?" or "save that as Excel" is about it."""
+    rows = db.scalars(select(ChatMessage).where(ChatMessage.session_id == session_id).order_by(ChatMessage.created_at))
+    return [{"role": row.role, "content": _job_said(db, row.payload) or _said(row.content, row.payload) if row.role == "assistant" else row.content} for row in rows if row.content]
 
 
-def _how_it_began(db: Session, session_id: UUID, history: list[dict[str, str]]) -> str:
-    """The first question of a long chat, which the answer writer no longer sees in the last messages."""
-    if len(history) < 16:
+def _job_said(db: Session, payload: dict | None) -> str:
+    from agentoodle.api.routes.deliveries import _artifacts
+
+    try:
+        task = db.get(Task, UUID(str(((payload or {}).get("task") or {}).get("id") or "")))
+    except ValueError:
         return ""
-    row = db.scalar(select(ChatMessage).where(ChatMessage.session_id == session_id, ChatMessage.role == "user").order_by(ChatMessage.created_at).limit(1))
-    return f" The person's very first message in this chat was: “{row.content[:400]}”." if row else ""
+    if task is None:
+        return ""
+    if task.finished_at is None and task.status not in {"completed", "failed", "cancelled"}:
+        return f"(the platform started job {task.id} for this request; it is {task.status.replace('_', ' ')} and has no result yet)"
+    files = [f.get("on_computer") or f["path"] for f in _artifacts(task)["files"]]
+    return (f"(job {task.id} for this request is {task.status}; its result:)\n{(task.result or {}).get('final_output') or task.error or '(nothing)'}"
+            + (f"\n(files it wrote: {', '.join(files)})" if files else ""))
 
 
 def _platform_context(db: Session) -> str:
@@ -352,7 +346,7 @@ def _platform_context(db: Session) -> str:
     from sqlalchemy import func
 
     from agentoodle.integrations.mcp_bridge import mcp_bridge
-    from agentoodle.models import Task
+
 
     servers = [name for name in mcp_bridge.servers if name not in mcp_bridge.disabled_servers
                and f"__error__{name}" not in mcp_bridge.external_tools]
@@ -412,7 +406,7 @@ def delete_session(session_id: UUID, db: Session = Depends(get_db)):
 
 
 async def _run_request(payload: ChatRequest, db: Session, board_override: bool | None = None,
-                       automation_override: bool | None = None, decision: dict | None = None) -> dict:
+                       automation_override: bool | None = None, decision: dict | None = None, history: list[dict[str, str]] | None = None) -> dict:
     """Jobs (agent workflows) and AI Boards: the original single entry point."""
     prompt = payload.prompt.strip()
     if not prompt:
@@ -481,7 +475,7 @@ async def _run_request(payload: ChatRequest, db: Session, board_override: bool |
                 # A new board is filled right away, then refreshed on its schedule.
                 task = await plan_submission_service.submit(
                     db, prompt, timezone_name=payload.timezone, run_now=True, retain_memory=payload.retain_memory,
-                    resource_context=resource_context, tool_scopes=tool_scopes, trigger=_chat_trigger(payload, app_id=str(app.id), decision=decision),
+                    resource_context=resource_context, tool_scopes=tool_scopes, trigger=_chat_trigger(payload, app_id=str(app.id), decision=decision), talk=history,
                 )
                 app.created_by_task_id = task.id
                 db.add(AppLineage(app_id=app.id, task_id=task.id, relation_type="derived_from", details={"via": "chat_workflow"}))
@@ -522,7 +516,7 @@ async def _run_request(payload: ChatRequest, db: Session, board_override: bool |
                        ("workspace_records_list", "workspace_record_upsert", "workspace_record_delete")}
         task = await plan_submission_service.submit(
             db, prompt, timezone_name=payload.timezone, run_now=None, retain_memory=payload.retain_memory,
-            resource_context=resource_context, tool_scopes=tool_scopes, trigger=_chat_trigger(payload, decision=decision),
+            resource_context=resource_context, tool_scopes=tool_scopes, trigger=_chat_trigger(payload, decision=decision), talk=history,
         )
         approvals = list(db.scalars(select(ApprovalRequest).where(ApprovalRequest.task_id == task.id)))
         db.commit()

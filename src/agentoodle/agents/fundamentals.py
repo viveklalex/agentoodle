@@ -175,7 +175,7 @@ def conversation_text(db, session_id: str | None, limit: int = 24) -> str:
                                .order_by(ChatMessage.created_at.desc()).limit(limit)))
     except Exception:  # noqa: BLE001
         return ""
-    lines = [f"{r.role}: {r.content[:700]}" for r in reversed(rows) if r.content]
+    lines = [f"{r.role}: {r.content}" for r in reversed(rows) if r.content]
     return "\n".join(lines)
 
 
@@ -212,11 +212,15 @@ RULES = """How you work (every agent):
 - Follow-up: if something remains open (waiting for approval, a step that failed, a reminder), say what and when."""
 
 
-def outputs_text() -> str:
-    """Where agents save what they make: a normal folder on the person's computer."""
+def their_folder() -> str:
+    """The folder on the person's computer where everything made for them is kept."""
     import os
 
-    host = os.environ.get("AGENTOODLE_OUTPUT_DIR", "").strip() or "~/Documents/Agentoodle"
+    return os.environ.get("AGENTOODLE_OUTPUT_DIR", "").strip() or "~/Documents/Agentoodle"
+
+
+def outputs_text() -> str:
+    host = their_folder()
     return ("Saving files: when the person names a folder or file path, save exactly there (computer files tool). "
             f"Otherwise save what you make (reports, documents, slides, spreadsheets, images, code) in {host} on their computer: "
             "with run_python write to the relative folder outputs/ (it IS that folder), or with the files tool write to that path. "

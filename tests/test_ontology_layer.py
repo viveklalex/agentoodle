@@ -152,6 +152,10 @@ def test_files_and_json_fill_the_same_graph_and_a_lost_store_is_loaded_again(tmp
         assert service.scan(db, k, store)["profiled"] == 0
         store.path.unlink()
         assert service.scan(db, k, store)["profiled"] == 2
+        (folder).rename(tmp_path / "elsewhere")
+        folder.mkdir()                                                                                # a process that does not see the files forgets nothing
+        gone = service.scan(db, k, store)
+        assert gone["removed"] == 0 and gone["unchanged"] == 2 and len(store.names()) == 2 and k.status == "ready"
         for d in db.scalars(select(KnowledgeDataset).where(KnowledgeDataset.source_id == k.id)):
             db.delete(d)
         db.delete(k)
@@ -177,7 +181,7 @@ def test_the_answer_goes_on_with_the_board_that_was_asked_for(shop, monkeypatch)
     from agentoodle.llm.decider import Decision
 
     async def board(*a, **k):
-        return Decision(intent="board", confidence=1.0, reason="", reply="", model="t", source="t")
+        return Decision(intent="board", reason="", reply="", model="t", source="t")
 
     monkeypatch.setattr(route, "_run_request", run)
     monkeypatch.setattr(route, "decide_intent", board)

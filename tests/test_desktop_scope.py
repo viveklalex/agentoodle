@@ -104,11 +104,12 @@ def test_a_new_tab_opened_for_the_job_is_its_own_until_another_place_shows():
     asyncio.run(scenario())
 
 
-def test_repeating_a_step_that_changes_nothing_ends_early_and_clears_the_history():
+def test_repeating_a_step_that_changes_nothing_ends_early_and_forgets_nothing():
     loop, desk, asked = _loop([MAIL], json.dumps({"action": "read_screen", "args": {}}))
     out = asyncio.run(loop.run("tell me the heading", ""))
     assert out["verified"] is False and "no progress" in out["output"] and len(asked) < 10
-    assert "DIFFERENT action" in asked[-1][1]["content"] and len(asked[-1]) == 3   # system, this turn, its reply
+    assert "DIFFERENT action" in asked[-1][-2]["content"]
+    assert len(asked[-1]) > 5 and "Task: tell me the heading\nStep 1/" in asked[-1][1]["content"]      # wiped, it forgot the shop it had read (2026-12-25)
 
 
 def test_what_was_open_before_is_told_to_the_check():
@@ -126,13 +127,9 @@ def test_looking_at_windows_does_not_use_up_the_chances_to_finish():
                      {"action": "done", "args": {"summary": "now done"}}])
 
     async def chat(messages, json_mode=False, schema=None, think=False):
-        if "check whether a computer task" in messages[0]["content"]:
+        if schema is dl.READER_SCHEMA:
             judged.append(1)
             return {"content": json.dumps({"done": len(judged) > 1, "missing": "" if len(judged) > 1 else "not written"})}
-        if "Write the final report" in messages[0]["content"]:
-            return {"content": "Everything was done."}
-        if "List the parts of a request" in messages[0]["content"]:
-            return {"content": "{}"}
         return {"content": json.dumps(next(script))}
 
     async def read(images):
@@ -140,7 +137,7 @@ def test_looking_at_windows_does_not_use_up_the_chances_to_finish():
 
     loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
     out = asyncio.run(loop.run("write a note", ""))
-    assert out["verified"] is True and out["output"].startswith("Everything was done") and len(judged) == 2
+    assert out["verified"] is True and out["output"] == "now done" and len(judged) == 2
 
 
 @pytest.mark.parametrize("step", [{"action": "launch_app", "args": {"name": "Notes"}}, {"name": "launch_app", "args": {"name": "Notes"}},
@@ -166,10 +163,8 @@ def test_a_plan_runs_without_asking_the_model_between_steps():
     calls = []
 
     async def chat(messages, json_mode=False, schema=None, think=False):
-        if "check whether a computer task" in messages[0]["content"]:
+        if schema is dl.READER_SCHEMA:
             return {"content": json.dumps({"done": True})}
-        if "List the parts of a request" in messages[0]["content"] or "Write the final report" in messages[0]["content"]:
-            return {"content": "Done."}
         calls.append(1)
         return {"content": json.dumps({"actions": [{"action": "focus_window", "window": "W0"}, {"action": "wait", "seconds": 1},
                                                    {"action": "done", "summary": "ok"}]})}
@@ -179,42 +174,6 @@ def test_a_plan_runs_without_asking_the_model_between_steps():
 
     loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
     assert asyncio.run(loop.run("look at the note", ""))["verified"] is True and len(calls) == 1
-
-
-def test_a_part_counts_only_with_proof_that_is_really_there():
-    log = ["launch_app Notes → CONFIRMED (Notes is open)", "type hi → NOT DONE: the person's own window"]
-    done = lambda kind, **p: dl.DesktopLoop._part_done(kind, p, log, 'Document "Example Domain"')
-    assert done("do", log_line="L1", shows_it=True) and done("do", log_line=1, shows_it=True)
-    assert not done("do", log_line=0, shows_it=True)             # claimed, but nothing in the log did it
-    assert not done("do", log_line=2, shows_it=True)             # that step failed
-    assert not done("do", log_line=9, shows_it=True)             # no such line
-    assert not done("do", log_line=1, shows_it=False)
-    assert done("limit", log_line=1, shows_it=True, broken=False) and not done("limit", log_line=1, broken=True)
-    assert done("tell", log_line=0, quote="example domain", shows_it=True)      # the information is there
-    assert not dl.DesktopLoop._part_done("tell", {"quote": "Example Domain", "shows_it": True}, log, 'Document "Example Domain"', "find the example domain")
-    assert not done("tell", log_line=0, quote="Welcome", shows_it=True)     # made-up words are not
-
-
-def test_parts_are_the_requests_own_text_and_nothing_is_lost():
-    def split(parts, goal):
-        async def chat(messages, json_mode=False, schema=None, think=False):
-            return {"content": json.dumps({"parts": [dict(zip(("first_words", "kind", "to_know"), p)) for p in parts]})}
-
-        loop = dl.DesktopLoop(None, None, SimpleNamespace(), SimpleNamespace(id=None), chat, None, lambda *a: None, lambda *a: None)
-        return [(p["kind"], p["part"]) for p in asyncio.run(loop.split(goal))]
-
-    # reworded ends, invented parts and a forgotten beginning do no harm
-    assert split([("open Notes app", "do", ""), ("close Notes", "do", ""), ("write hi", "do", "")], "Please open Notes and write hi") == [
-        ("do", "Please open Notes and"), ("do", "write hi")]
-    # carrying out and learning something needs both proofs; words that ask for nothing stay with their part
-    assert split([("On my PC", "context", ""), ("compute 2 x 3", "do", "the result")], "On my PC, compute 2 x 3") == [("do+tell", "On my PC compute 2 x 3")]
-    assert split([], "Open Notes") == [("do", "Open Notes")]
-
-
-def test_doing_and_telling_needs_both_proofs():
-    log = ["click {} → clicked"]
-    done = lambda **p: dl.DesktopLoop._part_done("do+tell", {"shows_it": True, **p}, log, "Display is 6", "compute 2 x 3")  # noqa: E731
-    assert done(log_line="L1", quote="display is 6") and not done(log_line="L1", quote="") and not done(log_line="", quote="display is 6")
 
 
 def test_a_launch_finds_the_window_another_process_opened(monkeypatch):
@@ -242,9 +201,7 @@ def test_a_launch_finds_the_window_another_process_opened(monkeypatch):
 
 
 def test_the_plan_format_is_made_from_the_action_list():
-    from agentoodle.orchestration import browser_loop as bl
-
-    for actions in (dl.ACTIONS, bl.ACTIONS):
+    for actions in (dl.ACTIONS,):
         steps = {s["properties"]["action"]["enum"][0]: s["properties"]["args"]["properties"]
                  for s in dl.plan_schema(actions)["properties"]["actions"]["items"]["anyOf"]}
         assert set(steps) == set(actions) and {"element", "text"} <= set(steps["type"]) and not steps["read_screen"]
@@ -252,26 +209,6 @@ def test_the_plan_format_is_made_from_the_action_list():
              for s in dl.plan_schema(dl.ACTIONS)["properties"]["actions"]["items"]["anyOf"]}
     assert kinds["type"] == {"text": {"type": "string"}, "element": {"type": "integer"}}
     assert kinds["launch_app"]["urls"]["type"] == "array" and kinds["wait"]["seconds"]["type"] == "integer"
-
-
-def test_finished_work_is_not_closed_or_saved_unless_asked():
-    def loop(goal_effects):
-        s = dl.DesktopLoop.__new__(dl.DesktopLoop)
-        s.goal, s.asked, s.current, s.labels, seen = "g", None, {"title": "T"}, {"3": "Button Close"}, []
-        s.parts = [{"kind": "do", "part": str(e)} for e in goal_effects]
-        s.event = lambda *a: seen.append(a)
-
-        async def chat(messages, json_mode=False, schema=None, think=False):
-            assert schema is dl.EFFECT_SCHEMA
-            lines = messages[1]["content"].splitlines()
-            effect = lambda t: "closes_or_discards" if "lose" in t or "F4" in t else "goes_on"  # noqa: E731
-            return {"content": json.dumps({"items": [{"n": i, "effect": effect(t)} for i, t in enumerate(lines, 1)]})}
-        s.chat = chat
-        return s
-    for act, args in (("key", {"key": "f4", "modifiers": ["alt"]}), ("click", {"element": 3}), ("close_window", {})):
-        assert asyncio.run(loop(["open it", "write it"]).would_undo(act, args)) == "closes_or_discards"
-        assert asyncio.run(loop(["open it", "close it"]).would_undo(act, args)) == ""
-    assert asyncio.run(loop(["open it"]).would_undo("key", {"key": "n", "modifiers": ["ctrl"]})) == ""
 
 
 def test_foreground_is_used_when_the_driver_advises_it_in_words_only():
@@ -301,3 +238,130 @@ def test_a_step_that_keeps_failing_is_not_tried_forever():
     loop.chat, loop.act = chat, act
     out = asyncio.run(loop.run("press it", ""))
     assert tried.count("click") == 2 and out["verified"] is False and "the control is locked" in out["output"]
+
+
+class MinimizedBrowser:
+    """The person's browser, minimized: as in life it opens the address there and draws the page only once it is on screen."""
+
+    def __init__(self):
+        self.window, self.calls = {"pid": 7, "window_id": 77, "title": "Speed Dial", "app_name": "Browser", "is_on_screen": False}, []
+
+    async def __call__(self, tool, args):
+        self.calls.append(tool)
+        if tool == "bring_to_front":
+            self.window = {**self.window, "is_on_screen": True}
+        if tool == "launch_app":
+            return {"ok": True, "structured_content": {}, "ready_window": {"pid": 7, "window_id": 77}}
+        if tool == "list_windows":
+            return {"ok": True, "structured_content": {"windows": [dict(self.window)]}}
+        page = "- [1] Edit \"https://shop.example/pi\"" if self.window["is_on_screen"] else ""
+        return {"ok": True, "structured_content": {"tree_markdown": page, "snapshot_id": "s"}}
+
+
+@pytest.mark.parametrize("action, args", [("launch_app", {"name": "Browser", "urls": ["https://shop.example/pi"]}), ("focus_window", {"window": "W0"})])
+def test_a_minimized_window_is_put_on_the_screen_before_it_is_read(action, args):
+    loop, _, _ = _loop([], "{}")
+    desk = loop.call = MinimizedBrowser()
+    asyncio.run(loop.observe())
+    said = asyncio.run(loop.act(action, args))
+    assert desk.calls.count("bring_to_front") == 1 and "CONFIRMED" in said and "and on screen" in said
+    assert loop.current["window_id"] == 77 and "shop.example" in asyncio.run(loop.observe())
+
+
+class Browser:
+    """The person's browser: asked for a new window it opens one, otherwise a tab in the window that is there."""
+
+    def __init__(self):
+        self.windows, self.calls = [{"pid": 7, "window_id": 1, "title": "My mail", "app_name": "Browser"}], []
+
+    async def __call__(self, tool, args):
+        self.calls.append((tool, args))
+        if tool == "launch_app" and args.get("additional_arguments"):
+            self.windows.append({"pid": 7, "window_id": 2, "title": "Pi 5", "app_name": "Browser"})
+        elif tool == "launch_app":
+            self.windows[0]["title"] = "Pi 5"
+        if tool == "hotkey" and args["keys"] == ["alt", "f4"]:
+            self.windows = [w for w in self.windows if w["window_id"] != args["window_id"]]
+        if tool == "hotkey" and args["keys"] == ["ctrl", "w"]:
+            self.windows[0]["title"] = "My mail"
+        if tool == "list_windows":
+            return {"ok": True, "structured_content": {"windows": [dict(w) for w in self.windows]}}
+        return {"ok": True, "structured_content": {"tree_markdown": '- [1] Edit "shop.example"', "snapshot_id": "s"}}
+
+
+@pytest.mark.parametrize("args, keys", [({"name": "Browser", "arguments": ["--new", "https://shop.example/pi"]}, ["alt", "f4"]),
+                                        ({"name": "Browser", "urls": ["https://shop.example/pi"]}, ["ctrl", "w"])])
+@pytest.mark.parametrize("close", [True, False])
+def test_what_the_job_opened_is_closed_when_nobody_needs_it_and_the_persons_window_never(args, keys, close, monkeypatch):
+    loop, _, asked = _loop([], json.dumps({"places": [{"n": 1, "why": "only read", "close": close}, {"n": 9, "why": "", "close": True}]}))
+    desk = loop.call = Browser()
+
+    async def now(_):
+        return None
+    monkeypatch.setattr(dl.asyncio, "sleep", now)
+    asyncio.run(loop.observe())
+    assert "CONFIRMED" in asyncio.run(loop.act("launch_app", args))
+    asyncio.run(loop.tidy("price of the Pi", {"output": "5,000"}))
+    assert [a["keys"] for t, a in desk.calls if t == "hotkey"] == ([keys] if close else [])
+    assert desk.windows[0]["window_id"] == 1 and "price of the Pi" in str(asked[-1])
+    asyncio.run(loop.observe())
+    assert 1 in loop.theirs
+
+
+def test_a_tab_is_left_alone_when_the_person_went_on_in_that_window():
+    loop, _, _ = _loop([], json.dumps({"places": [{"n": 1, "why": "", "close": True}]}))
+    desk = loop.call = Browser()
+    asyncio.run(loop.observe())
+    asyncio.run(loop.act("launch_app", {"name": "Browser", "urls": ["https://shop.example/pi"]}))
+    desk.windows[0]["title"] = "My bank"
+    asyncio.run(loop.tidy("x", {}))
+    assert not [t for t, _ in desk.calls if t == "hotkey"]
+
+
+def test_looking_again_puts_the_window_in_front_and_reads_it_as_a_picture_when_nothing_new_shows():
+    """Behind other windows a browser gave its frame and not the page; "read_screen" read the same frame again, 17 times (2026-12-25)."""
+    steps = iter([{"action": "launch_app", "args": {"name": "Browser"}}, {"action": "read_screen", "args": {}}, {"action": "give_up", "args": {"reason": "seen"}}])
+    asked, pictures, front = [], [], []
+
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        asked.append(str(messages[-1]["content"]))
+        return {"content": json.dumps(next(steps, {}))}
+
+    async def read(images):
+        pictures.append(images)
+        return "Price 20,049"
+    windows: list = []
+
+    async def call(tool, args):
+        if tool == "launch_app":
+            windows.append({"pid": 1, "window_id": 11, "title": "Shop"})
+            return {"ok": True, "structured_content": {}, "ready_window": {"pid": 1, "window_id": 11}}
+        if tool == "list_windows":
+            return {"ok": True, "structured_content": {"windows": list(windows)}}
+        front.append(tool == "bring_to_front")
+        frame = "\n".join(f'- [{i}] Button "b{i}"' for i in range(24))
+        return {"ok": True, "images": [{"data": "QUJD"}] if args.get("include_screenshot") else [], "structured_content": {"snapshot_id": "s", "window_title": "Shop", "tree_markdown": frame}}
+    loop, _, _ = _loop([], "{}")
+    loop.chat, loop.read_images, loop.call = chat, read, call
+    asyncio.run(loop.run("the price", ""))
+    assert front.count(True) == 1 and len(pictures) == 1
+    assert "20,049" not in asked[1] and "20,049" in asked[2]
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_a_job_the_person_stops_closes_its_windows_and_an_interrupted_one_keeps_them(stopped):
+    loop, _, _ = _loop([MAIL], json.dumps({"places": [{"n": 1, "why": "not needed", "close": True}]}))
+    loop.stopped, ended = lambda: stopped, []
+
+    async def work(*_):
+        raise asyncio.CancelledError
+
+    async def tidy(goal, result):
+        ended.append((loop.ending, result["output"]))
+    loop.work, loop.tidy = work, tidy
+
+    async def go():
+        with pytest.raises(asyncio.CancelledError):
+            await loop.run("x", "")
+    asyncio.run(go())
+    assert ended == ([(True, "The person stopped the job before it was done.")] if stopped else [])

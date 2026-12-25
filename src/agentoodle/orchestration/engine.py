@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import logging
+import itertools
 import json
 import re
 from datetime import datetime, timezone
@@ -17,7 +18,7 @@ from agentoodle import fsguard
 from agentoodle.config import get_settings
 from agentoodle.db import SessionLocal, released
 from agentoodle.communication.gateway import communication_gateway
-from agentoodle.llm.ollama import OllamaClient
+from agentoodle.llm.ollama import ModelAway, OllamaClient
 from agentoodle.memory import work_graph
 from agentoodle.memory.manager import memory_manager
 from agentoodle.models import Agent, AgentInstance, ExecutionEvent, Task
@@ -32,7 +33,7 @@ from agentoodle.turns import fair, off_loop, once
 from agentoodle.llm.context import result_chars
 from agentoodle.web import collect as web_collection
 from agentoodle.orchestration import shelf
-from agentoodle.planning.brief import for_agents
+from agentoodle.planning.brief import for_agents, talk_of
 
 logger = logging.getLogger(__name__)
 
@@ -380,6 +381,8 @@ class Orchestrator:
                                   "agentoodle.task_id": str(task.id)}):
             try:
                 result = await released(self._run_agent_inner(db, task, agent, user_input, previous_output, model_override, strict_output, step, given, note), db)
+            except ModelAway:           # the model service was away: the next try goes on where this one was
+                raise
             except Exception:           # it failed: the next try begins anew. A cut-off (CancelledError) is no failure and keeps its place.
                 working_state.clear(task.id, step)
                 raise
@@ -417,7 +420,7 @@ class Orchestrator:
         user_input = f"{user_input}{second_look.note(task)}"
         allow_shared = bool((agent.memory_policy or {}).get("allow_shared_memory", True))
         # Common memory is the orchestrator's. It shares with an agent that may not read it only what the job needs (`handed`).
-        memories, handed = await off_loop(_recall, agent.id, f"{task.prompt} {user_input}"[:2000], allow_shared, not allow_shared and not agent.is_system)
+        memories, handed = await off_loop(_recall, agent.id, task.id, f"{task.prompt} {user_input}"[:2000], allow_shared, not allow_shared and not agent.is_system)
         about = SimpleNamespace(id=task.id, prompt=task.prompt or "")
         experience, world = await once(("experience", task.id), _experience, about), await once(("world", task.id), _world_context, about)
         memory_lines = []
@@ -428,20 +431,18 @@ class Orchestrator:
         def since(node: Any) -> str:
             return "" if node.task_id is None or str(node.task_id) in mine or node.node_type == "user_profile" else f", from {work_graph.where_from(node, mine, runs)}"
 
-        budget = 3500  # characters of memory per agent prompt: enough context, without slowing every model call
+        # Of a long memory its beginning and end stand here and the way to all of it; none is left out.
+        told = lambda node: shelf.shown(json.dumps(node.content, ensure_ascii=False), 1500, str(task.id))  # noqa: E731
         for node in memories:
             if node.memory_type == "wm" and node.task_id != task.id:
                 continue
-            line = f"- [{node.memory_type}{since(node)}] {node.label}: {json.dumps(node.content, ensure_ascii=False)[:700]}"
-            if budget - len(line) < 0:
-                break
-            budget -= len(line)
-            memory_lines.append(line)
+            memory_lines.append(f"- [{node.memory_type}{since(node)}] {node.label}: {told(node)}")
         for node in handed:
-            memory_lines.append(f"- [from the orchestrator{since(node)}] {node.label}: {json.dumps(node.content, ensure_ascii=False)[:500]}")
+            memory_lines.append(f"- [from the orchestrator{since(node)}] {node.label}: {told(node)}")
         if handed:
             add_execution_event(db, "memory.shared_to_agent", f"Orchestrator shared {len(handed)} memories with {agent.name}",
                                 task_id=task.id, agent_id=agent.id, details={"labels": [n.label for n in handed]})
+        own_notes = await off_loop(_own_notes, task.id, task.prompt or "", agent.id)
         memory_context = "\n".join(memory_lines) if memory_lines else "No retained memory is available."
         system_prompt = (
             agent.system_prompt
@@ -454,7 +455,9 @@ class Orchestrator:
             + skills_prompt(db, agent)
             + _owner_expectations(task)
             + experience
+            + own_notes
             + world
+            + ten.for_agent()
             + "\n\n" + _fundamentals(db, task)
             + _desktop_procedure(agent)
         )
@@ -488,14 +491,14 @@ class Orchestrator:
         failures: dict[str, list[str]] = {}
         versions: list[tuple[str, dict[str, Any]]] = []      # every answer that was checked, with its verdict
         asked_tools: list[str] = []          # tools this agent asked for mid-run (request_tool)
-        from agentoodle.orchestration import browser_loop, desktop_loop, draft, proof, working_state
+        from agentoodle.orchestration import desktop_loop, draft, proof, working_state
         from agentoodle.orchestration.execution_manager import ToolsFailed
 
         solo = len((task.plan_json or {}).get("agents") or []) <= 1      # the loop owns the whole request: one-agent jobs
         direct = None
         # Every step that drives the screen uses the observe → act loop (not only one-agent jobs): in a planned job the
         # loop works on THIS step's part, and the judge checks that part, with the whole request as context.
-        loop_kind = "desktop" if desktop_loop.wants(agent) else "browser" if browser_loop.wants(agent) else None
+        loop_kind = "desktop" if desktop_loop.wants(agent) else None
         if loop_kind:
             # General observe → act loop: the model chooses one action per step from a fresh observation; the engine
             # executes it through the gateway (all guards apply) and a judge checks the final screen. No app rules.
@@ -504,7 +507,7 @@ class Orchestrator:
                 activity_manager.record(db, "tool.completed" if ok else "tool.failed", f"Tool {'completed' if ok else 'failed'}: {name}",
                                         task_id=task.id, agent_id=agent.id, level="info" if ok else "warning",
                                         details={"tool": name, "ok": ok, "arguments": args,
-                                                 "result_preview": json.dumps(result, ensure_ascii=False, default=str)[:1200]})
+                                                 **_logged(result, task.id)})
                 db.commit()
 
             def _event(kind: str, message: str, details: dict) -> None:
@@ -513,20 +516,29 @@ class Orchestrator:
 
             async def _chat(msgs: list[dict[str, Any]], json_mode: bool = False, schema: dict[str, Any] | None = None,
                             think: bool | None = None) -> dict[str, Any]:
-                self._check_cancel_requested(task.id, agent.id)
+                if not loop.ending:
+                    self._check_cancel_requested(task.id, agent.id)
                 return await self.ollama.chat(messages=msgs, model=model, tools=None, think=think,
                                               response_format=schema or ("json" if json_mode else None))
 
             async def _read(images: list[str]) -> str | None:
                 return await self.ollama.read_images(images, hint="a window on the person's desktop")
 
-            cls = desktop_loop.DesktopLoop if loop_kind == "desktop" else browser_loop.BrowserLoop
-            loop = cls(tool_gateway, db, agent, task, _chat, _read, _log, _event)
+            loop = desktop_loop.DesktopLoop(tool_gateway, db, agent, task, _chat, _read, _log, _event)
+            loop.talk = talk_of(task.plan_json)
+
+            def _stopped() -> bool:
+                try:
+                    self._check_cancel_requested(task.id, agent.id)
+                except WorkflowCancelled:
+                    return True
+                return False
+            loop.stopped = _stopped
             # A planned step's own part is its "specific responsibility"; the judge checks only that part.
             goal = task.prompt if solo else _own_part(user_input) or task.prompt
             context = ((_whole_request(task.prompt) + "\n\n" if not solo else "") + (f"{helped}\n\n" if (helped := for_agents(task.plan_json)) else "")
                        + f"What you know (memory, including procedures that worked before):\n{memory_context}"
-                       + skills_prompt(db, agent) + _owner_expectations(task))
+                       + skills_prompt(db, agent) + _owner_expectations(task) + ten.for_agent())
             kept = working_state.load(task.id, step_key) if step_key else None
             kept = kept if (kept or {}).get("loop") == loop.KIND and not note else None
             if step_key:
@@ -551,7 +563,6 @@ class Orchestrator:
                 pass
         last_verdict: dict[str, Any] | None = None
         every = max(1, int(self.settings.max_tool_rounds))
-        most = max(every, int(getattr(self.settings, "max_tool_rounds_total", 0) or 0))
         seen_calls: set[tuple[str, str]] = set()
 
         from agentoodle.tools.gateway import _changes_things
@@ -586,7 +597,7 @@ class Orchestrator:
         for attempt in range(resumed["attempt"] if resumed else 0, 0 if direct else critic_limit + 1):
             idle = 0                    # steps in a row that brought nothing new
             looked_again = 0            # answers put back because a colleague wrote meanwhile
-            for step in range(1, most + 2):
+            for step in itertools.count(1):      # no last step: it ends with an answer, or when nothing new comes any more
                 self._check_cancel_requested(task.id, agent.id)
                 cut_off, open_calls = open_calls, []
                 if in_team and not cut_off and (news := await off_loop(mail.new, SessionLocal, task.id, agent.id)):
@@ -620,14 +631,14 @@ class Orchestrator:
                         task_id=task.id,
                         agent_id=agent.id,
                         details={**{key: telemetry.get(key, 0) for key in ("prompt_tokens", "completion_tokens", "total_tokens", "latency_ms", "model")},
-                                 "assistant_text_preview": content[:1200], "tool_calls": [call.get("function", {}).get("name") for call in (response.get("tool_calls") or [])],
-                                 "thinking_preview": _thinking_of(response, content)[:2000], "step": len([m for m in messages if m.get("role") == "assistant"]) + 1},
+                                 **_said_whole(content, _thinking_of(response, content), task.id), "tool_calls": [call.get("function", {}).get("name") for call in (response.get("tool_calls") or [])],
+                                 "step": len([m for m in messages if m.get("role") == "assistant"]) + 1},
                     )
                     db.commit()
                 tool_calls = response.get("tool_calls") or []
                 if not tool_calls:
                     answer = content.strip()
-                    if in_team and looked_again < 2 and step <= most and (news := await mail.outstanding(
+                    if in_team and looked_again < 2 and (news := await mail.outstanding(
                             SessionLocal, task.id, agent.id, client=self.ollama, check=lambda: self._check_cancel_requested(task.id, agent.id))):
                         looked_again += 1
                         messages += [{"role": "assistant", "content": answer}, {"role": "user", "content": mail.told(news) + "\n\nThis came while you were finishing. Put in what "
@@ -636,21 +647,25 @@ class Orchestrator:
                     break
                 if not cut_off:
                     messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
-                for n, call in enumerate(tool_calls):
-                    self._check_cancel_requested(task.id, agent.id)
-                    keep_place(tool_calls[n:])
-                    function = call.get("function", {})
-                    tool_name = function.get("name")
-                    arguments = function.get("arguments") or {}
+
+                def meant(call: dict[str, Any]) -> tuple[Any, Any, str, Any, str]:
+                    """(name it was called by, tool before a gentler one took its place, tool, arguments, what is wrong with the call)"""
+                    called_as, arguments = (call.get("function") or {}).get("name"), (call.get("function") or {}).get("arguments") or {}
                     if isinstance(arguments, str):
                         try:
                             arguments = json.loads(arguments)
                         except json.JSONDecodeError:
                             arguments = {}
-                    called_as, (tool_name, arguments) = tool_name, replaced.call(str(tool_name), arguments)
+                    tool_name, arguments = replaced.call(str(called_as), arguments)
                     tool_name, arguments, wrong_call = ten.real(tool_name, arguments, tool_specs)
-                    arguments = tool_gateway.without_blanks(str(tool_name), arguments)
-                    asked_for, (tool_name, arguments) = tool_name, _read_instead(db, agent, tool_name, arguments)
+                    asked_for, (tool_name, arguments) = tool_name, _read_instead(db, agent, tool_name, tool_gateway.without_blanks(str(tool_name), arguments))
+                    return called_as, asked_for, tool_name, arguments, wrong_call
+
+                side = None
+                for n, call in enumerate(tool_calls):
+                    self._check_cancel_requested(task.id, agent.id)
+                    keep_place(tool_calls[n:])
+                    called_as, asked_for, tool_name, arguments, wrong_call = meant(call)
                     activity_manager.record(db, "tool.started", f"Calling tool: {tool_name}", task_id=task.id, agent_id=agent.id,
                                             details={"tool": str(tool_name), "arguments": arguments})
                     db.commit()
@@ -685,8 +700,12 @@ class Orchestrator:
                         # constitution keeps for them (sending, deleting, installing, commands), or when nobody could judge it.
                         from agentoodle.agents.fundamentals import load_profile, profile_text
                         from agentoodle.hitl import supervisor
-                        ok, why_sup = await supervisor.judged(task.prompt or "", str(tool_name), arguments, profile_text(load_profile(db)),
-                                                                    made=list(proof.saved_texts(_saved_in_job(db, task))))
+                        if side is None:
+                            about, made = profile_text(load_profile(db)), list(proof.saved_texts(_saved_in_job(db, task)))
+                            others = [m for m in map(meant, tool_calls[n:]) if not m[4] and hitl.effective_tool_policy(db, hitl_cfg, str(m[2]), m[3])[0] == "supervised"
+                                      and not fsguard.free_use(db, fsguard.effects(str(m[2]), m[3]))]
+                            side = supervisor.Side([(str(m[2]), m[3]) for m in others], lambda t, a: supervisor.judged(task.prompt or "", t, a, about, made=made))
+                        ok, why_sup = await side.judged(str(tool_name), arguments)
                         activity_manager.record(db, "tool.supervised", f"Supervisor {'allowed' if ok else 'did not allow'} {tool_name}: {why_sup}",
                                                 task_id=task.id, agent_id=agent.id, details={"tool": str(tool_name), "allowed": ok, "reason": why_sup})
                         db.commit()
@@ -773,7 +792,7 @@ class Orchestrator:
                                             task_id=task.id, agent_id=agent.id, level="info" if tool_ok else "warning",
                                             details={"tool": str(tool_name), "ok": tool_ok, "arguments": arguments,
                                                      "reviewed": review.status if review is not None else None,
-                                                     "result_preview": json.dumps(stored, ensure_ascii=False)[:1200]})
+                                                     **_logged(stored, task.id)})
                     db.commit()
                     if isinstance(result, dict) and result.get("images"):
                         # Base64 pixels are useless (and huge) as text: the model gets the saved file path(s) instead,
@@ -797,7 +816,7 @@ class Orchestrator:
                                     m["content"] = "(the same result came again further down)"
                             tool_content = word + tool_content
                         else:
-                            tool_content = word + f"This is your task, word for word:\n{(task.prompt or '')[:2500]}"
+                            tool_content = word + f"This is your task, word for word:\n{task.prompt or ''}"
                     messages.append({"role": "tool", "tool_name": str(called_as), "content": tool_content})
                     call_key = (str(tool_name), json.dumps(arguments, sort_keys=True, default=str))
                     if tool_ok and call_key not in seen_calls and not same:      # the same result under other arguments is no step ahead
@@ -843,7 +862,7 @@ class Orchestrator:
                 idle += 1
                 if idle >= every:
                     break               # nothing new for a while: answer from what is there
-                if step % every == 0 and step < most:
+                if step % every == 0:
                     messages.append({"role": "user", "content": (
                         f"You have taken {step} steps. If the results above answer the whole request, write the final answer now. "
                         "If a part of it is still missing, get exactly that part next, in another way than what failed.")})
@@ -866,7 +885,7 @@ class Orchestrator:
                                     f"{agent.name} got an empty reply when asked for its answer", task_id=task.id, agent_id=agent.id,
                                     level="info" if answer else "warning",
                                     details={**{k: last.get(k, 0) for k in ("prompt_tokens", "completion_tokens", "total_tokens", "latency_ms", "model")},
-                                             "assistant_text_preview": answer[:1200], "tool_calls": [], "closing": True})
+                                             **_said_whole(answer, "", task.id), "tool_calls": [], "closing": True})
             answer = proof.with_files(answer, used_tools)
             if not answer or critic_limit <= 0 or getattr(self.settings, 'critic_rounds', 2) <= 0:
                 break
@@ -875,7 +894,7 @@ class Orchestrator:
 
             if not reviewer.due(used_tools, not _hands_on(task, agent)):
                 break
-            verdict = await reviewer.review(self.ollama, task.prompt or user_input, answer, used_tools, model=role_model("critic", default=model),
+            verdict = await reviewer.review(self.ollama, "\n\n".join(filter(None, [task.prompt or user_input, talk_of(task.plan_json)])), answer, used_tools, model=role_model("critic", default=model),
                                             part=_own_part(user_input) if _hands_on(task, agent) else "", handed=given,
                                             others=None if _hands_on(task, agent) else _done_by_others(db, task, agent),
                                             job="" if _hands_on(task, agent) else reviewer.job_record(db, task, agent))
@@ -932,9 +951,9 @@ class Orchestrator:
         )
         try:
             # Every agent's result joins the shared work graph so other agents and later jobs can build on it.
-            from agentoodle.memory.work_graph import record_work
+            from agentoodle.memory.work_graph import done, record_work
             record_work(db, agent, task, f"{agent.name}: {task.prompt[:150]}", answer, kind="result",
-                        data={"tools_used": [str(item.get("name")) for item in used_tools][:20]}, source="agent_runtime")
+                        data={"really_done": done(used_tools)}, source="agent_runtime")
         except Exception:  # Work memory must never fail an otherwise successful agent run.
             pass
         if instance:
@@ -1030,11 +1049,9 @@ def _fundamentals(db, task) -> str:
         return ""
 
 
-def _whole_request(prompt: str | None, alone: bool = False, most: int = 12000) -> str:
+def _whole_request(prompt: str | None, alone: bool = False) -> str:
     """The person's own words for every agent of a job: its task if it works alone, otherwise the background of its part."""
     said = prompt or ""
-    if len(said) > most:                                   # a pasted document; wishes stand at its start or its end
-        said = f"{said[:most * 2 // 3]}\n[... {len(said) - most} characters left out ...]\n{said[-most // 3:]}"
     if alone:
         return f"The person's request:\n{said}"
     return ("BACKGROUND, the person's whole request in their own words. It is not your task: other agents do the other parts. Use it to understand what your part "
@@ -1048,7 +1065,7 @@ def _own_part(user_input: str) -> str:
         return ""
     # A run for one item of a list is judged by that item: each was sent back for not bringing all the others (2026-12-23).
     item = re.search(r"^Your item \(\d+ of \d+; do this one only\):.*?(?=\n\n|\Z)", user_input[own.end(1):], re.S | re.M)
-    return own.group(1).strip() + (f"\n{item.group(0).strip()[:1500]}\nThe other items are done by other runs; that they are not in this result is right." if item else "")
+    return own.group(1).strip() + (f"\n{item.group(0).strip()}\nThe other items are done by other runs; that they are not in this result is right." if item else "")
 
 
 def _saved_in_job(db: Session, task: Task) -> list[dict[str, Any]]:
@@ -1109,7 +1126,7 @@ def _circling(tool_name: str, arguments: Any, used: list[dict[str, Any]], goal: 
     if alike < 3 or now - known:                              # one new word is a new question: the same search for the next product
         return ""
     return (f"You have already asked {tool_name} almost this {alike} times; the results are above and another wording will not add to them. "
-            f"This is your task, word for word:\n{goal[:2500]}\nSay which of its steps are done, and do the next one that is not.")
+            f"This is your task, word for word:\n{goal}\nSay which of its steps are done, and do the next one that is not.")
 
 
 def _read_instead(db: Session, agent: Agent, name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -1143,10 +1160,10 @@ def _owner_expectations(task) -> str:
         return ""
 
 
-def _recall(agent_id: UUID, text: str, shared: bool, hand_over: bool) -> tuple[list, list]:
+def _recall(agent_id: UUID, task_id: UUID, text: str, shared: bool, hand_over: bool) -> tuple[list, list]:
     """What this agent remembers about its work, and what the orchestrator hands to it from the common memory."""
     with SessionLocal() as db:
-        return (memory_manager.relevant(db, db.get(Agent, agent_id), text, limit=16, include_shared=shared),
+        return (memory_manager.relevant(db, db.get(Agent, agent_id), text, limit=16, include_shared=shared, task_id=task_id),
                 memory_manager.relevant(db, None, text, limit=6, only_matches=True) if hand_over else [])
 
 
@@ -1155,7 +1172,33 @@ def _world_context(task) -> str:
     if os.environ.get("COGNITION_ENABLED", "true").lower() in {"0", "false", "no", "off"}:
         return ""
     from agentoodle.cognition.context import task_hint
-    return task_hint(task.prompt or "")
+    return task_hint(task.prompt or "", str(task.id))
+
+
+def _logged(result: Any, task_id: UUID) -> dict[str, str]:
+    """The log shows the beginning of a result; a longer one is kept whole and the log says where, for who reads the run later."""
+    text = json.dumps(result, ensure_ascii=False, default=str)
+    return {"result_preview": text[:1200], **({"result_ref": ref} if len(text) > 1200 and (ref := shelf.keep(text, str(task_id))) else {})}
+
+
+def _said_whole(said: str, thought: str, task_id: UUID) -> dict[str, str]:
+    """The same for what an agent said and thought."""
+    whole = shelf.keep(json.dumps({"said": said, "thought": thought}, ensure_ascii=False), str(task_id)) if len(said) > 1200 or len(thought) > 2000 else ""
+    return {"assistant_text_preview": said[:1200], "thinking_preview": thought[:2000], **({"said_ref": whole} if whole else {})}
+
+
+def _own_notes(task_id: UUID, prompt: str, agent_id: UUID) -> str:
+    """What the agents wrote down for themselves after earlier jobs of this kind, and about the tools this agent holds (overseer/playbook.py)."""
+    try:
+        from agentoodle.overseer import playbook
+
+        with SessionLocal() as db:
+            held = [(t.get("function") or {}).get("name") or "" for t in tool_gateway.available_for(db.get(Agent, agent_id))]
+            text = playbook.offer(db, str(task_id), prompt, held)
+        return f"\n\n{text}" if text else ""
+    except Exception as exc:  # noqa: BLE001 - a job never fails for its notes
+        logger.warning("own notes not read: %s", type(exc).__name__)
+        return ""
 
 
 def _experience(task) -> str:
