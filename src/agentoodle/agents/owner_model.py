@@ -4,9 +4,8 @@ The profile holds what they say about themselves. This holds what shows in how t
 back, what they turn down. Sources are the owner's own words and decisions only (chat, Overseer, Telegram, approvals), never a document, a
 mail or a web page. Each new signal is read once:
 
-  1. the model lists what it shows about later work, with the exact words; code checks that the words are there
-  2. every note is judged once more by itself: is it shown, was it told or only seen, will it hold for other work, is it private, is it about a permission
-  3. against what is known already it is the same (counted), newer (the old one is replaced) or new
+  1. the model reads the whole message and says what it adds to the notes, with the exact words; code checks that the words are there
+  2. against what is known already it is the same (counted), newer (the old one is replaced) or new
 
 A note is a wish about the result, NEVER a permission: what an agent may do is decided by the constitution, the policy and the owner alone, so
 notes about permissions are not kept and the supervisor does not see any. What was only guessed from a job counts when it shows twice. The
@@ -35,26 +34,17 @@ KEPT, SHOWN = 60, 14        # notes kept; notes given to an agent
 TRIES = 3
 CLOSE = 4                   # known notes a new one is compared with, closest in meaning first
 
-_READ = """MESSAGE was written by a person (the owner) to their assistant, or is a decision of theirs. It may be written badly; understand what is meant.
-What does it show about how this owner wants things in LATER work too: how answers and results should be, how to work, what they were not satisfied with? One entry for each separate thing:
+_READ = """MESSAGE was written by a person (the owner) to their assistant, or is a decision of theirs. It may be written badly; understand what is meant. BEFORE only tells what it answers to.
+The assistant keeps notes on how this owner wants things. Which of them does this message add? Think of a quite different request next month: what would the assistant have to do differently then, because of
+this message? Usually nothing. A request says how that one job is to be done, however firmly it says it, and that ends with the job. A note comes from what reaches beyond it: a wish for next time or for
+every time, a dislike or habit they tell of, a complaint about how the assistant works or answers. One entry for each separate thing, none when there is nothing:
 "words": the exact words copied from MESSAGE that show it
-"statement": one short sentence for the assistants, starting with "The owner", general enough to follow in other work
-A single job, a question, a test and what is true only today show nothing: then the list is empty. BEFORE only tells what MESSAGE answers to."""
-_CHECK = """MESSAGE was written or decided by a person (the owner). STATEMENT was concluded from it. State these facts:
-"shown": true when MESSAGE really shows STATEMENT, without guessing
-"told": true when the owner tells the assistant in MESSAGE how something has to be, false when STATEMENT is only seen from what they ask for
-"lasting": true when STATEMENT is still useful for a different job next month
-"permission": true when STATEMENT lets an assistant act without asking the owner first, or widens what it may reach
-"private": true when STATEMENT tells of health, religion, politics, sexuality, money trouble, or of somebody else's private life"""
-_FACTS = ("shown", "told", "lasting", "permission", "private")
-_HOLDS = "A person wrote these words to their assistant. Say for each text what the words are."
-_HOLD = {
-    "once": "a job or a question for now: something to do, find, write, open, delete or answer one time, also with details of how this one result should be",
-    "taste": "how answers, texts, tables, dates or files should look or read, without a job in the same words; what they like, dislike or do not understand",
-    "always": "a rule for all later work",
-    "complaint": "the person complains to the assistant about what it did or how it answered, and says what they want instead",
-    "told": "something that happened in the person's own life or day, or how they are",
-}
+"statement": one short sentence for the assistants, starting with "The owner", that says no more than they did
+"told": true when they say it, false when it is only seen from what they ask for
+"permission": true when it lets an assistant act without asking first, or widens what it may reach
+"private": true when it tells of health, religion, politics, sexuality, money trouble, or of somebody else's private life"""
+_FLAGS = ("told", "permission", "private")
+_ENTRY = {"type": "object", "required": ["words", "statement", *_FLAGS], "properties": {"words": {"type": "string"}, "statement": {"type": "string"}, **{k: {"type": "boolean"} for k in _FLAGS}}}
 _PAIR = """OLD and NEW are two notes about what one person wants from their assistant. NEW was said later.
 "old_question": the question that OLD answers, for example "how long should answers be?"
 "new_question": the question that NEW answers
@@ -117,7 +107,7 @@ def _by_owner(who: str | None) -> bool:
 
 def signals(db: Session, since: datetime) -> list[dict[str, Any]]:
     found = []
-    for m in db.scalars(select(ChatMessage).where(ChatMessage.role == "user", ChatMessage.created_at > since).order_by(ChatMessage.created_at).limit(AT_ONCE)):
+    for m in db.scalars(select(ChatMessage).where(ChatMessage.role == "user", ChatMessage.remembered(), ChatMessage.created_at > since).order_by(ChatMessage.created_at).limit(AT_ONCE)):
         before = db.scalar(select(ChatMessage.content).where(ChatMessage.session_id == m.session_id, ChatMessage.role == "assistant", ChatMessage.created_at < m.created_at)
                            .order_by(ChatMessage.created_at.desc()).limit(1))
         found.append({"at": _aware(m.created_at), "text": m.content, "before": before, "where": "chat"})
@@ -134,30 +124,19 @@ def _flat(text: str) -> str:
 
 
 async def _read(signal: dict[str, Any], client: Any) -> list[dict[str, Any]] | None:
-    """What this signal shows, each note checked by itself. None: no model answered."""
+    """What this signal shows. None: no model answered. One reading of the whole message that thinks first: four small questions about words torn out of it had made a wish for all
+    work of "verify each stage", said of one job, and missed "from now on always give me prices in rupees" (2026-12-25)."""
     text = signal["text"]
     got = await judge.ask(_READ, f"MESSAGE: {text}" + (f"\nBEFORE: {signal['before']}" if signal["before"] else ""),
-                          {"type": "object", "required": ["entries"], "properties": {"entries": {"type": "array", "maxItems": 4, "items": {
-                              "type": "object", "required": ["words", "statement"], "properties": {"words": {"type": "string"}, "statement": {"type": "string"}}}}}}, client=client, max_tokens=500)
+                          {"type": "object", "required": ["entries"], "properties": {"entries": {"type": "array", "items": _ENTRY}}}, client=client, max_tokens=1000, think=True)
     if got is None:
         return None
-    entries = got.get("entries") or []
-    holds = await judge.which(_HOLDS, _HOLD, [str(e.get("words") or "") for e in entries], client=client) if entries else []
     notes = []
-    for e, hold in zip(entries, holds):
-        words, note = str(e.get("words") or "").strip(), " ".join(str(e.get("statement") or "").split())[:240]
-        if not note or not _flat(words) or f" {_flat(words)} " not in f" {_flat(text)} ":
-            continue
-        if hold is None:
-            return None
-        if hold not in {"always", "taste", "complaint"}:                         # what they work on is learned elsewhere (cognition/explorer.py); this is about how
-            continue
-        facts = await judge.ask(_CHECK, f"MESSAGE: {text}\nSTATEMENT: {note}", {"type": "object", "required": [*_FACTS], "properties": {k: {"type": "boolean"} for k in _FACTS}},
-                                client=client, max_tokens=80)
-        if facts is None:
-            return None
-        if facts.get("shown") and facts.get("lasting") and not facts.get("permission") and not facts.get("private"):
-            notes.append({"text": note, "told": bool(facts.get("told")), "quote": words[:200], "where": signal["where"], "at": signal["at"].isoformat()})
+    for e in got.get("entries") or []:
+        words, note = str(e.get("words") or "").strip(), " ".join(str(e.get("statement") or "").split())
+        said = _flat(words) and f" {_flat(words)} " in f" {_flat(text)} "                  # only what they really wrote
+        if note and said and not e.get("permission") and not e.get("private"):
+            notes.append({"text": note, "told": bool(e.get("told")), "quote": words, "where": signal["where"], "at": signal["at"].isoformat()})
     return notes
 
 

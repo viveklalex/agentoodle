@@ -104,7 +104,7 @@ def signals(db: Session) -> list[str]:
     for folder, names in sorted(folders.items(), key=lambda kv: -sum(kv[1].values()))[:6]:
         out.append(f"Files worked on in {folder}: " + ", ".join(n for n, _ in names.most_common(6)))
     asked: list[str] = []
-    for m in db.scalars(select(ChatMessage).where(ChatMessage.role == "user", ChatMessage.created_at > now - timedelta(days=4)).order_by(ChatMessage.created_at.desc()).limit(80)):
+    for m in db.scalars(select(ChatMessage).where(ChatMessage.role == "user", ChatMessage.remembered(), ChatMessage.created_at > now - timedelta(days=4)).order_by(ChatMessage.created_at.desc()).limit(80)):
         text = " ".join((m.content or "").split())[:200]
         if len(text) > 25 and not any(_same(text, a) for a in asked):
             asked.append(text)

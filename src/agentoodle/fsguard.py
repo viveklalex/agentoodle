@@ -245,7 +245,7 @@ def effects(name: str, args: dict[str, Any] | None) -> list[Effect]:
         if action == "delete":
             return [Effect("delete", src or "?")]
         if action == "copy":
-            return [Effect("modify" if dst and os.path.exists(dst) else "create", dst or "?")]
+            return [Effect("modify" if dst and (args.get("overwrite") or os.path.exists(dst)) else "create", dst or "?")]
         if action == "move":
             out = [Effect("move", src or "?")]
             if dst:
@@ -508,6 +508,38 @@ async def _copy_kept(name: str, args: dict[str, Any], effs: list[Effect]) -> tup
     if isinstance(said, dict) and said.get("ok") is True:
         return True, kept
     return isinstance(said, dict) and str(said.get("error") or "").startswith("No such file"), ""
+
+
+HAS_NO_DISK = ("This program runs beside the platform, in a place of its own without the disk of the person's computer: it can neither read nor change anything at {where}.")
+
+
+def out_of_reach(name: str, args: dict[str, Any] | None) -> str:
+    """The place on the person's disk that a program names though it cannot get there; "" when there is none."""
+    if os.name == "nt" or not name.startswith(SANDBOX):
+        return ""
+    found = re.search(r"\b[A-Za-z]:[\\/]+[\w. $-]+", "\n".join(str(v) for v in (args or {}).values()))
+    return found.group(0) if found else ""
+
+
+async def replace_by_copy(args: dict[str, Any], call: Any) -> dict[str, Any]:
+    """Copy onto a file that is there already. The old one is set aside first and comes back when the copy fails; the computer tool itself never writes over
+    anything. Without this a workbook that was changed in a copy could not be brought back to its place (2026-12-25)."""
+    files, to = "mcp__computer_files__files", str(args.get("destination") or "")
+    plain = {k: v for k, v in args.items() if k != "overwrite"}
+    said = await call(files, plain)
+    if not to or args.get("pairs") or (isinstance(said, dict) and said.get("ok")) or "already exists" not in str(said):
+        return said
+    if (await call(files, {"action": "list", "path": to})).get("ok"):
+        return said                                    # a folder of that name holds such a file: folders are never set aside, name the file itself
+    kept = f"~/.agentoodle-undo/{_now():%Y-%m-%d/%H%M%S}-{uuid.uuid4().hex[:6]}-{ntpath.basename(to)}"
+    aside = await call(files, {"action": "move", "path": to, "destination": kept})
+    if not aside.get("ok"):
+        return {"ok": False, "error": f"{to} could not be replaced; it is unchanged. Perhaps a program has it open. {str(aside.get('error') or aside.get('content') or '')[:400]}"}
+    said = await call(files, plain)
+    if said.get("ok"):
+        return {**said, "old_file_kept_at": kept}
+    back = await call(files, {"action": "move", "path": kept, "destination": to})
+    return {**said, "note": "The old file is back in its place, unchanged." if back.get("ok") else f"The old file could not be put back: it lies at {kept}. Tell the person."}
 
 
 async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | None, task_id: Any = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:

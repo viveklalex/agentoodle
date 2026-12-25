@@ -372,8 +372,7 @@ class ToolGateway:
                 "parameters": {"type": "object", "properties": {
                     "need": {"type": "string", "description": "what you need to do, e.g. 'read the text of a PDF file'"},
                     "tool": {"type": "string", "description": "exact tool name to request (from a previous answer)"},
-                    "reason": {"type": "string", "description": "why this job needs it"}},
-                    "required": ["need"]}}},
+                    "reason": {"type": "string", "description": "why this job needs it"}}}}},
             "capability_search": {"type": "function", "function": {
                 "name": "capability_search",
                 "description": "Find what can do a job (apps, libraries, models, integrations) in Agentoodle's capability catalog and whether each is installed here, can be installed, needs an account, a paid plan, a GPU, or is not available on this OS. Use it before saying something is impossible, and before installing.",
@@ -680,7 +679,13 @@ class ToolGateway:
                 return refused
             try:
                 before = await self._window_titles(agent, db) if name == "mcp__cua__launch_app" else {}
-                result = await self._call_mcp(agent, name, dict(arguments or {}), db)
+                if name.endswith("computer_files__files") and str(arguments.get("action") or "").lower() in {"copy", "cp"} and arguments.get("overwrite"):
+                    result = await fsguard.replace_by_copy(arguments, lambda n, a: self._call_mcp(agent, n, a, db))
+                else:
+                    result = await self._call_mcp(agent, name, dict(arguments or {}), db)
+                if isinstance(result, dict) and (where := fsguard.out_of_reach(name, arguments)):
+                    result["note"] = (fsguard.HAS_NO_DISK.format(where=where) + " To change a file there: copy it to outputs/ with the files tool (mcp__computer_files__files; ask for it with request_tool if you do not hold it), work on that copy, "
+                                      "look at it, and copy it back with overwrite=true (the old file is kept). The shell of the person's computer reaches the disk too, but the person has to allow every command that changes something.")
                 if name == "mcp__cua__launch_app":
                     result = await self._launch_and_wait(agent, dict(arguments or {}), result, db, before)
             except Exception as exc:

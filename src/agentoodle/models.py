@@ -413,6 +413,11 @@ class ChatMessage(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
 
+    @classmethod
+    def remembered(cls):
+        """Not of a chat that was sent with retain_memory: false."""
+        return cls.payload["not_remembered"].as_boolean().is_not(True)
+
 
 class PluginInstall(Base, TimestampMixin):
     """An MCP server installed from the UI (catalog or custom), persisted for API and worker."""

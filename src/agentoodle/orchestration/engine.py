@@ -50,6 +50,18 @@ def _thinking_of(response: dict[str, Any], content: str) -> str:
 
 
 # Tools that could add a new way to do something; refused for the rest of a turn once the Overseer blocked an action.
+OTHER_WAY = """You worked on the person's screen for this first.
+WHAT YOU DID THERE, each action with its result:
+{done}
+
+HOW IT ENDED: {ended}
+
+WINDOWS YOU OPENED THAT ARE STILL OPEN (a file open in a program is often locked by it):
+{left}
+
+You can still look at the screen and close (kill_app) a program that is only yours; the tools that click and type are put away now. The screen is one way to a result, not the only one: what a program shows often lies in a file, and many programs take commands. Your task stands. Look first how things really are:
+something you did may have taken effect, or may lie unsaved in a window that is still open. Then get it done with the other tools you have, or ask for the one you need with request_tool, and look at the result afterwards.
+If it can only be done by the person, or was not allowed, say so plainly and do not work around it. Say in your result which way it was done."""
 WORKAROUND_TOOLS = {"capability_install", "capability_search", "tool_create", "plugin_install", "skill_install", "request_tool"}
 
 # How long a thought is, is the model's own decision; it is only told what is worth one.
@@ -459,7 +471,6 @@ class Orchestrator:
             + world
             + ten.for_agent()
             + "\n\n" + _fundamentals(db, task)
-            + _desktop_procedure(agent)
         )
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
@@ -489,7 +500,7 @@ class Orchestrator:
 
         critic_limit = min(reviewer.ROUNDS, max(0, int(getattr(self.settings, 'critic_rounds', 2))))
         failures: dict[str, list[str]] = {}
-        versions: list[tuple[str, dict[str, Any]]] = []      # every answer that was checked, with its verdict
+        versions: list[tuple[str, dict[str, Any], int]] = []      # every answer that was checked, with its verdict and how many tools had been used by then
         asked_tools: list[str] = []          # tools this agent asked for mid-run (request_tool)
         from agentoodle.orchestration import desktop_loop, draft, proof, working_state
         from agentoodle.orchestration.execution_manager import ToolsFailed
@@ -499,7 +510,18 @@ class Orchestrator:
         # Every step that drives the screen uses the observe → act loop (not only one-agent jobs): in a planned job the
         # loop works on THIS step's part, and the judge checks that part, with the whole request as context.
         loop_kind = "desktop" if desktop_loop.wants(agent) else None
+        before = working_state.load(task.id, step_key) if loop_kind and step_key else None
+        # The screen is one way to a result, not the only one. An agent that gets nowhere there goes on with other tools, in the ordinary talk
+        # below, where every call is supervised. Its screen tools stay out of it: only the loop keeps the person's own windows apart.
+        off_screen = bool(before) and "loop" not in before
+        in_hand = lambda: [t for t in tool_gateway.available_for(agent) if in_team or (t.get("function") or {}).get("name") != "agent_message"]  # noqa: E731
         if loop_kind:
+            in_hand_all, in_hand = in_hand, lambda: [t for t in in_hand_all() if not desktop_loop.acts(str((t.get("function") or {}).get("name")))]
+            own_windows: list[int] = list((before or {}).get("own_windows") or [])
+            tool_specs = in_hand()
+        else:
+            messages[0]["content"] += _desktop_procedure(agent)
+        if loop_kind and not off_screen:
             # General observe → act loop: the model chooses one action per step from a fresh observation; the engine
             # executes it through the gateway (all guards apply) and a judge checks the final screen. No app rules.
             def _log(name: str, args: dict[str, Any], result: Any) -> None:
@@ -553,7 +575,13 @@ class Orchestrator:
             answer, used_tools = direct["output"], direct["tools_used"]
             acted = any(a.split(" ", 1)[0] in {*loop.CHANGES, "launch_app"} for a in loop.actions)
             if not direct["verified"]:
-                raise ToolsFailed(direct["output"])
+                if any(isinstance(r := u.get("result"), dict) and r.get("blocked_by") in {"overseer", "owner"} for u in used_tools):
+                    raise ToolsFailed(direct["output"])               # refused is refused: no other way round it
+                _event("agent.other_way", f"{agent.name} gets nowhere on the screen and looks for another way", {"reason": direct["output"]})
+                left, own_windows = loop.left()
+                messages.append({"role": "user", "content": OTHER_WAY.format(left=left, done="\n".join(f"{i}. {a}" for i, a in enumerate(loop.actions, 1)) or "(nothing)", ended=direct["output"])})
+                used_tools, direct, off_screen = [{**u, "result": {"ok": desktop_loop._ok(u.get("result")), "text": desktop_loop._short(u.get("result"))}} for u in used_tools], None, True
+        if direct:
             try:   # learn: the next similar request starts from what worked
                 from agentoodle.memory.work_graph import record_work
                 record_work(db, agent, task, f"{loop_kind.title()} procedure: {goal[:150]}",
@@ -592,7 +620,7 @@ class Orchestrator:
             if step_key:
                 working_state.save(task.id, step_key, {
                     "messages": messages, "used_tools": used_tools, "open_calls": calls, "attempt": attempt, "failures": failures, "asked_tools": asked_tools,
-                    "owner_blocked": owner_blocked, "usage": usage, "verdict": last_verdict, "note": note, "run": run_id, "seen_calls": [list(c) for c in seen_calls]})
+                    "owner_blocked": owner_blocked, "usage": usage, "verdict": last_verdict, "note": note, "run": run_id, "own_windows": own_windows if loop_kind else [], "seen_calls": [list(c) for c in seen_calls]})
 
         for attempt in range(resumed["attempt"] if resumed else 0, 0 if direct else critic_limit + 1):
             idle = 0                    # steps in a row that brought nothing new
@@ -658,6 +686,9 @@ class Orchestrator:
                             arguments = {}
                     tool_name, arguments = replaced.call(str(called_as), arguments)
                     tool_name, arguments, wrong_call = ten.real(tool_name, arguments, tool_specs)
+                    if off_screen and (desktop_loop.acts(str(tool_name)) or str(tool_name) == "request_tool" and
+                                       desktop_loop.acts(str(arguments.get("tool") or arguments.get("need") or "").strip())):
+                        wrong_call = "The screen part of your work is over: what clicks and types there is not at hand any more. Use another way."
                     asked_for, (tool_name, arguments) = tool_name, _read_instead(db, agent, tool_name, tool_gateway.without_blanks(str(tool_name), arguments))
                     return called_as, asked_for, tool_name, arguments, wrong_call
 
@@ -666,6 +697,9 @@ class Orchestrator:
                     self._check_cancel_requested(task.id, agent.id)
                     keep_place(tool_calls[n:])
                     called_as, asked_for, tool_name, arguments, wrong_call = meant(call)
+                    if off_screen and str(tool_name) == desktop_loop.CUA + "kill_app" and not await desktop_loop.holds_only(
+                            lambda: tool_gateway.execute(db, agent, desktop_loop.CUA + "list_windows", {}, task_id=task.id), arguments.get("pid"), own_windows):
+                        wrong_call = "Not closed: this program is not one that you opened for this job, or it also holds windows of the person."
                     activity_manager.record(db, "tool.started", f"Calling tool: {tool_name}", task_id=task.id, agent_id=agent.id,
                                             details={"tool": str(tool_name), "arguments": arguments})
                     db.commit()
@@ -748,7 +782,7 @@ class Orchestrator:
                             result, granted = await tool_requests.handle(db, task, agent, arguments, hitl_cfg=hitl_cfg,
                                                                          check_cancel=cancel_check, asked=asked_tools)
                             if granted:
-                                tool_specs = tool_gateway.available_for(agent)
+                                tool_specs = in_hand()
                                 add_execution_event(db, "tool.granted_runtime", f"{agent.name} was granted {result.get('tool')}",
                                                     task_id=task.id, agent_id=agent.id, details={"tool": result.get("tool")})
                         elif review is not None and not review.proceed:
@@ -899,7 +933,7 @@ class Orchestrator:
                                             others=None if _hands_on(task, agent) else _done_by_others(db, task, agent),
                                             job="" if _hands_on(task, agent) else reviewer.job_record(db, task, agent))
             last_verdict = verdict
-            versions.append((answer, verdict))
+            versions.append((answer, verdict, len(used_tools)))
             add_execution_event(db, 'critic.' + verdict['verdict'],
                                 f"Critic: {verdict['verdict']}" + (f" — {'; '.join(verdict['problems'])[:400]}" if verdict['problems'] else ''),
                                 task_id=task.id, agent_id=agent.id, level='info' if verdict['verdict'] == 'pass' else 'warning',

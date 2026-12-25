@@ -62,7 +62,9 @@ async def handle(db: Session, task: Task, agent: Agent, arguments: dict[str, Any
     names = {item["name"] for item in catalog}
     have = set(agent.allowed_tools or [])
     need = str(arguments.get("need") or "").strip()
-    asked_for = str(arguments.get("tool") or "").strip()
+    asked_for = str(arguments.get("tool") or "").strip() or (need if need in names else "")      # the exact name given as the need is the name
+    if not need and not asked_for:
+        return {"ok": False, "error": "Say what you need in words (need) or give the exact name of a tool (tool)."}, False
     tool, comes = call(asked_for, {})
     tool = now(tool)
     reason = str(arguments.get("reason") or need).strip()[:600]

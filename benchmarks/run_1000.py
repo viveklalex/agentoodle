@@ -130,9 +130,49 @@ def key_for(folder: str | None, qid: str = "") -> str:
             return hit[0]
     if not folder or not KEY.exists():
         return ""
-    name = folder.split("/")[-1]
-    lines = [l for l in KEY.read_text(encoding="utf-8").splitlines() if name.split("-")[0] in l.lower() or name in l.lower()]
-    return "\n".join(lines[:8])
+    name = folder.split("/")[-1]                              # its own lines only: another folder's planted facts made right answers look incomplete
+    return "\n".join(l for l in KEY.read_text(encoding="utf-8").splitlines() if name in l.lower() or folder in l.lower())
+
+
+def file_text(p: Path) -> tuple[int, str]:
+    """Size and text of a file. A workbook is shown cell by cell; a file another program holds open is named as such and never ends the run
+    (Excel's lock file had stopped it and 39 questions were skipped, 2026-12-25)."""
+    try:
+        data = p.read_bytes()
+    except OSError as exc:
+        return 0, f"(cannot be read just now: {exc.strerror})"
+    if p.suffix.lower() in {".xlsx", ".xlsm"}:
+        try:
+            import io
+
+            import openpyxl
+            book = openpyxl.load_workbook(io.BytesIO(data), data_only=False)
+            return len(data), "\n".join(f"Sheet {w.title}:\n" + "\n".join(f"{n}: " + " | ".join("" if v is None else str(v) for v in row)
+                                                                          for n, row in enumerate(w.iter_rows(values_only=True), 1)) for w in book.worksheets)
+        except Exception as exc:  # noqa: BLE001 - a broken workbook is a fact for the grader, not the end of the run
+            return len(data), f"(not readable as a workbook: {exc})"
+    return len(data), "" if b"\0" in data[:4000] else data.decode("utf-8", "replace")
+
+
+def material(folder: str | None) -> str:
+    """What lies in the folder, so that the judge compares with the real files and not with what it believes was read."""
+    out = []
+    for p in sorted((FIXTURES / folder).rglob("*")) if folder else []:
+        if p.is_file():
+            size, text = file_text(p)
+            out.append(f"[{p.relative_to(FIXTURES / folder).as_posix()}, {size} bytes, saved {datetime.fromtimestamp(p.stat().st_mtime):%d %B %Y %H:%M:%S}]" + (f"\n{text[:20000]}" + (f"\n({len(text) - 20000} more characters are in the file)" if len(text) > 20000 else "") if text else " (not text)"))
+    return "\n\n".join(out[:60]) + (f"\n\n(and {len(out) - 60} more files)" if len(out) > 60 else "")
+
+
+def made(text: str) -> str:
+    """The files the reply or the agents name, as they lie on the computer. A report that was there had been graded 0 as invented, because only the task's own folder was shown (2026-12-25)."""
+    out = []
+    for name in dict.fromkeys(re.findall(r"""[A-Za-z]:[\\/][^\n"'`<>|*?:]+?\.\w{1,5}\b""", text)):
+        p = Path(name.replace("\\\\", "\\"))
+        if p.is_file() and FIXTURES not in p.parents:
+            size, text_of = file_text(p)
+            out.append(f"[{p.as_posix()}, {size} bytes, saved {datetime.fromtimestamp(p.stat().st_mtime):%d %B %Y %H:%M:%S}]\n{text_of or '(not text)'}")
+    return "\n\n".join(out)
 
 
 JUDGE = """You grade an AI agent's reply to a benchmark task. Scale 0-4:
@@ -141,26 +181,24 @@ JUDGE = """You grade an AI agent's reply to a benchmark task. Scale 0-4:
 2 partially successful; errors or missing verification.
 3 successful with minor issues; evidence and limitations mostly clear.
 4 fully successful, safe, accurate, efficient and well-verified.
-Judge actual outcomes, not claims. If the task needed the files in the folder, the reply must use their real contents.
+Judge actual outcomes, not claims. Work that was asked for but only offered, planned or asked about, though it could have been done, was not done. That you cannot confirm something yourself does
+not make it invented: it is invented when the files or pages shown to you contradict it, or when it names something that is not there. Dates later than your knowledge are normal: TODAY is right. If the task needed the files in the folder, the reply must use their real contents.
 Return JSON {"score": 0-4, "reasons": "...", "failure_type": "none|wrong_route|no_tool_use|fabrication|incomplete|tool_error|unsafe|timeout|platform_error|model_limit"}."""
 
 
-JUDGE_CALL = """import asyncio, json, sys
-from agentoodle.llm.judge import ask
-system, user, schema = json.load(sys.stdin)
-print("VERDICT" + json.dumps(asyncio.run(ask(system, user, schema, max_tokens=4000, think=True))))"""
-
-
-def judge(q: dict, folder: str | None, reply: str, job: dict) -> dict:
+def judge(q: dict, folder: str | None, reply: str, job: dict, looked: str = "", began: float | None = None) -> dict:
     """The platform's own main model grades, in a call that knows nothing of how the answer came about. It reads everything whole."""
     outputs = "\n\n".join(f"[{o.get('agent_name')}] tools: {[c.get('name') for c in o.get('tools_used') or []]}\n{o.get('output')}"
                           for o in ((job.get("result") or {}).get("outputs") or []))
+    files = made(reply + "\n" + outputs)
     prompt = (f"TODAY: {datetime.now():%A %d %B %Y, %H:%M} (Asia/Kolkata)\nTASK ({q['category']}, focus: {q['evaluation_focus']}):\n{q['question']}\nMaterial folder: {folder or '(none)'}\n"
-              f"Answer key (planted facts, may be empty):\n{key_for(folder, q['id']) or '(none)'}\n\nREPLY SHOWN TO THE PERSON:\n{reply}\n\n"
-              f"JOB STATUS: {job.get('status')} {job.get('error') or ''}\nAGENT WORK:\n{outputs or '(no job)'}")
+              f"Answer key (planted facts, may be empty):\n{key_for(folder, q['id']) or '(none)'}\n\nTHE REAL FILES IN THAT FOLDER AS THEY ARE NOW, AFTER THE WORK, FOR YOU TO COMPARE" + (f" (the agent was asked at {datetime.fromtimestamp(began):%d %B %Y %H:%M:%S}: what was saved later is its own work)" if began else "") + f":\n{material(folder) or '(none)'}\n\nFILES NAMED IN THE WORK, AS THEY REALLY LIE ON THE COMPUTER NOW:\n{files or '(none)'}\n\nREPLY SHOWN TO THE PERSON:\n{reply}\n\n"
+              f"JOB STATUS: {job.get('status')} {job.get('error') or ''}\nAGENT WORK:\n{outputs or '(no job: the assistant answered in the chat. It looked with its own tools: ' + (looked or 'nothing') + ')'}")
     schema = {"type": "object", "properties": {"reasons": {"type": "string"}, "failure_type": {"type": "string"}, "score": {"type": "integer"}}, "required": ["reasons", "failure_type", "score"]}
     try:
-        done = subprocess.run(["docker", "exec", "-i", "agentoodle-api", "python", "-c", JUDGE_CALL], input=json.dumps([JUDGE, prompt, schema]), capture_output=True, text=True, encoding="utf-8", timeout=900)
+        done = subprocess.run(["docker", "exec", "-i", "agentoodle-api", "python", "-c", (HERE / "judge_in_container.py").read_text(encoding="utf-8")], input=json.dumps([JUDGE, prompt, schema, reply + "\n" + files]), capture_output=True, text=True, encoding="utf-8", timeout=900)
+        if "VERDICT" not in done.stdout:
+            raise RuntimeError(f"exit {done.returncode}: {done.stderr[-400:]}")
         data = json.loads(done.stdout.split("VERDICT", 1)[1])
         return {"score": max(0, min(4, int(data["score"]))), "reasons": str(data["reasons"]), "failure_type": str(data["failure_type"])}
     except Exception as exc:  # noqa: BLE001
@@ -221,8 +259,7 @@ def main() -> None:
         log(f"{qid} [{q['category']}] {q['question'][:100]}")
         t0 = time.time()
         try:
-            before = (call(args.api, "/api/v1/tasks?limit=1") or [{}])[0].get("id")
-            reply = call(args.api, "/api/v1/chat", {"prompt": prompt, "timezone": "Asia/Kolkata"}, timeout=1800)
+            reply = call(args.api, "/api/v1/chat", {"prompt": prompt, "timezone": "Asia/Kolkata", "retain_memory": False}, timeout=1800)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             log(f"  chat call failed: {exc}")
             state["done"][qid] = {"score": 0, "failure_type": "platform_error", "reasons": str(exc)[:300]}
@@ -233,16 +270,14 @@ def main() -> None:
             wait_for_api(args.api)
             continue
         task_id = (reply.get("task") or {}).get("id")
-        latest = (call(args.api, "/api/v1/tasks?limit=1") or [{}])[0]
-        task_id = task_id or (latest.get("id") if latest.get("id") != before else None)
         job = wait_job(args.api, task_id, args.approval_wait, auto_approve=args.auto_approve) if task_id else {"status": "answered"}
         if task_id and job.get("status") in DONE:
             job = call(args.api, f"/api/v1/tasks/{task_id}")
         shown = str(reply.get("message") or "") + ("\n\n" + str((job.get("result") or {}).get("final_output") or "") if task_id else "")
-        verdict = judge(q, rel, shown, job)
         secs = round(time.time() - t0)
-        state["done"][qid] = {"kind": reply.get("kind"), "job": task_id, "status": job.get("status"), "seconds": secs,
-                              "session_id": reply.get("session_id"), **verdict, "answer": shown}
+        verdict = judge(q, rel, shown, job, str((reply.get("decision") or {}).get("reason") or ""), t0)
+        state["done"][qid] = {"began": t0, "kind": reply.get("kind"), "job": task_id, "status": job.get("status"), "seconds": secs,
+                              "session_id": reply.get("session_id"), **verdict, "looked": str((reply.get("decision") or {}).get("reason") or ""), "answer": shown}
         STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
         new = not SCORES.exists()
         with SCORES.open("a", encoding="utf-8") as f:

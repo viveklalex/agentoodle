@@ -15,18 +15,16 @@ from agentoodle.timeutil import now
 
 
 class Model:
-    def __init__(self, entries=(), place="new", gone=False, holds="always", **facts):
-        self.holds = holds
+    def __init__(self, entries=(), place="new", gone=False, **facts):
         self.entries, self.place, self.gone, self.asked = list(entries), place, gone, 0
-        self.facts = {"shown": True, "told": True, "lasting": True, "permission": False, "private": False, **facts}
+        self.facts = {"told": True, "permission": False, "private": False, **facts}
 
     async def chat(self, messages, **k):
         self.asked += 1
         if self.gone:
             raise RuntimeError("no connection")
         props = k["response_format"]["properties"]
-        said = {"entries": self.entries} if "entries" in props else self.facts if "shown" in props else {"t0": self.holds} if "t0" in props \
-            else {"old_question": "", "new_question": "", "same_question": self.place != "new", "agree": self.place == "same"}
+        said = {"entries": [{**e, **self.facts} for e in self.entries]} if "entries" in props else {"old_question": "", "new_question": "", "same_question": self.place != "new", "agree": self.place == "same"}
         return {"content": json.dumps(said)}
 
 
@@ -77,8 +75,8 @@ def test_a_correction_reaches_every_agent(owner):
     assert learn(db, model)["read"] == 0 and model.asked == asked             # read once
 
 
-@pytest.mark.parametrize("bad", [{"shown": False}, {"lasting": False}, {"permission": True}, {"private": True}, {"holds": "once"}, {"holds": "told"}])
-def test_what_is_not_shown_lasting_or_harmless_is_not_kept(owner, bad):
+@pytest.mark.parametrize("bad", [{"permission": True}, {"private": True}])
+def test_what_is_not_harmless_is_not_kept(owner, bad):
     db, says = owner
     says("no, too long, make it short please")
     assert learn(db, Model([SHORT], **bad)) == {"read": 1, "learned": 0} and om.learned_text(db) == ""
@@ -135,3 +133,15 @@ def test_the_supervisor_never_sees_what_was_learned():
     from agentoodle.orchestration import engine
     for module in (engine, supervisor, skills):
         assert "owner_text" not in inspect.getsource(module) and "learned_text" not in inspect.getsource(module)
+
+
+def test_a_chat_that_is_not_remembered_teaches_nothing(owner):
+    """A test question had become a wish of the owner for all work (2026-12-25)."""
+    db, says = owner
+    for _ in range(om.AT_ONCE + 1):
+        says("too long, make it short")
+    for m in db.query(ChatMessage).filter(ChatMessage.content == "too long, make it short"):
+        m.payload = {"not_remembered": True}
+    db.commit()
+    says("too long, make it short please")
+    assert learn(db, Model([SHORT])) == {"read": 1, "learned": 1}

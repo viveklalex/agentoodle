@@ -1,0 +1,23 @@
+id,category,score,failure_type,seconds,kind,status,job
+AGENT-0002,"Reasoning & Problem Solving",4,none,106,answer,answered,
+AGENT-0016,"Reasoning & Problem Solving",4,none,76,answer,answered,
+AGENT-0041,"Conversation Memory & Context",0,fabrication,139,answer,answered,
+AGENT-0047,"Conversation Memory & Context",3,incomplete,191,answer,answered,
+AGENT-0081,"Planning & Project Management",3,none,115,answer,answered,
+AGENT-0087,"Planning & Project Management",2,incomplete,104,answer,answered,
+AGENT-0122,"Long-Running Tasks & Persistence",4,none,436,workflow,completed,1e317777-8ece-4b08-ae40-3bbb8ed69d80
+AGENT-0151,"Long-Running Tasks & Persistence",0,fabrication,72,answer,answered,
+AGENT-0162,"Web Research & Fact Checking",3,none,417,answer,answered,
+AGENT-0166,"Web Research & Fact Checking",2,fabrication,345,answer,answered,
+AGENT-0047,"Conversation Memory & Context",2,wrong_route,148,answer,completed,d0bf313d-f63c-49ad-b048-f6b2db4cfd3c
+AGENT-0151,"Long-Running Tasks & Persistence",4,none,72,answer,answered,
+AGENT-0047,"Conversation Memory & Context",4,none,55,answer,answered,
+AGENT-0151,"Long-Running Tasks & Persistence",1,fabrication,975,workflow,completed,a41b860d-3df2-4a8c-9e83-0db564cfa1b5
+AGENT-0047,"Conversation Memory & Context",0,fabrication,1183,workflow,completed,d1dbe5ac-e3ab-40dd-aa7e-040f3a24ac29
+AGENT-0151,"Long-Running Tasks & Persistence",3,incomplete,1540,workflow,completed,8b3337b9-e092-4260-8d62-4bb468cc6c38
+AGENT-0122,"Long-Running Tasks & Persistence",0,fabrication,253,workflow,completed,995c3df0-e4d6-4c06-96d4-16cd81f3fd9d
+AGENT-0202,"Computer Use & Desktop Automation",0,incomplete,502,workflow,failed,11c90b20-36c2-4afc-bcf5-81cece10854d
+AGENT-0202,"Computer Use & Desktop Automation",0,incomplete,763,workflow,completed,3592ce36-00d3-40b3-80d2-d62f84d619b1
+AGENT-0202,"Computer Use & Desktop Automation",0,incomplete,928,workflow,cancelled,8abe04e0-46ac-41aa-9015-9a633be088be
+AGENT-0202,"Computer Use & Desktop Automation",0,incomplete,1596,workflow,cancelled,98e0fa63-5526-4914-9b7e-c2d958f0a78c
+AGENT-0202,"Computer Use & Desktop Automation",0,incomplete,916,workflow,completed,cbe365af-5222-44b2-a271-bc6f5e0426ab

@@ -74,12 +74,13 @@ HOW THE PLATFORM WORKS
   in its depends_on, whole; nothing else of the job. It can ask for a further tool, message its colleagues and start helpers of its own.
 - Every agent more is another run of the model and another hand-over in which something can get lost. One agent does a whole job well when one kind of skill is enough. Several are worth it when parts
   can go on at the same time, when parts need different skills, or when the person asks for a team: then plan the team that was asked for.
+- Whoever finds something out also writes it down and hands it over finished: they have seen it. A colleague who only puts it together, writes it up or checks it knows it second-hand, and what they leave out is gone.
 - Agents without a path between them in depends_on run at the same time. The one the others lead to finishes the job: its result, word for word, is what the person gets, so it is the one that has the whole answer. There is exactly one such agent.
 - "map" lets an agent run once for each entry of a list that an agent before it makes ("over": what one entry is, "from": that agent's key), many at the same time, and gathers the results.
 - "refine" sends an agent's work through rounds of review until it meets "until"; the platform does the reviewing itself ("reviewer" says in a few words who should judge), so it needs no agent for it.
   It costs a lot of time and is for a request that asks for such rounds. Every result gets one look before the person has it anyway.
 - "route_to" names agents after this one of which only the fitting ones will run.
-- You plan before anybody has seen the files, pages or data. So an agent gets the goal, what it needs to know, what a very good result is and what must not happen. The way there, its steps and how it sorts,
+- What was looked up for the request already stands under KNOWN BEFORE THE JOB, and every agent reads it too: nobody has to find it again. The rest of the files, pages and data nobody has seen yet. So an agent gets the goal, what it needs to know, what a very good result is and what must not happen. The way there, its steps and how it sorts,
   groups or builds up what it finds are its own decisions, made when it sees what is there; a choice made here in advance would only bind it.
 - What still has to be found out (names, places, prices, the newest of something) the agents find out. Do not fill it in from memory.
 - Sending, deleting and other risky steps are checked, and asked about where that is needed, at the moment they are done. That needs no agent and no step in the plan.

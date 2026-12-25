@@ -33,6 +33,8 @@ ACTIONS = {
     "click": "Click a control of the current window: {\"element\": <row number N shown as [N] in the controls list>}",
     "type": "Write text into one field or document of the current window: {\"text\": \"...\", \"element\": <row number N of the "
             "Edit or Document to write in>}. It is added to what is already there.",
+    "set": "Make a field, cell, slider or choice of the current window hold exactly this, in place of what it holds now: {\"value\": \"...\", \"element\": <row number N>}. "
+           "Surer than type where something is to be corrected or a single value filled in; not every control takes it, and then the result says so.",
     "key": "Press one key in the current window: {\"key\": \"return|tab|escape|up|down|...\", \"modifiers\": [optional ctrl/shift/alt]}",
     "scroll": "Scroll the current window: {\"direction\": \"down|up\", \"amount\": 3}",
     "read_screen": "Put the current window in front and read it again, as a picture too when its text shows nothing new: {}. A window behind others often gives only its frame and not the page in it: this is how to get the page.",
@@ -40,10 +42,10 @@ ACTIONS = {
     "close_window": "Close the current window: {}",
     "wait": "Wait for the app to finish loading: {\"seconds\": 1-10}",
     "done": "Finish: {\"summary\": \"your answer to the person, given to them as you write it: what you did and everything they asked to know, as you saw it\"}",
-    "give_up": "Stop because it cannot be done (or needs the person): {\"reason\": \"...\"}",
+    "give_up": "Stop working on the screen, because you get nowhere there or it needs the person: {\"reason\": \"...\"}. You can then go on with other tools (files, commands), if there is another way.",
 }
 # The CUA tool each action needs; actions the agent is not permitted to use are not offered.
-NEEDS = {"launch_app": "launch_app", "focus_window": "bring_to_front", "click": "click", "type": "type_text",
+NEEDS = {"launch_app": "launch_app", "focus_window": "bring_to_front", "click": "click", "type": "type_text", "set": "set_value",
          "key": "press_key", "scroll": "scroll", "close_window": "hotkey", "picture": "get_desktop_state"}
 STAGE_STEPS = 24   # after so many steps the reader looks whether the agent is getting on; one that only repeats itself is stopped. There is no other end.
 WRITABLE = {"Edit", "Document", "ComboBox"}
@@ -173,6 +175,17 @@ def _parse(text: str, actions: dict[str, str] | None = None) -> dict[str, Any] |
     return data if isinstance(data, dict) and data.get("action") in (actions or ACTIONS) else None
 
 
+def acts(tool: str) -> bool:
+    """A screen tool that does something there; those that only look, or close a program, are not meant."""
+    return tool.startswith(CUA) and tool[len(CUA):] not in {"list_windows", "list_apps", "get_window_state", "get_desktop_state", "kill_app"}
+
+
+async def holds_only(look: Callable[[], Awaitable[Any]], pid: Any, windows: list[int]) -> bool:
+    """Whether a program shows nothing but these windows of the job right now: the person may have opened something of their own in it meanwhile."""
+    there = [int(w.get("window_id") or 0) for w in (_sc(await look()).get("windows") or []) if str(w.get("pid")) == str(pid)]
+    return bool(there) and set(there) <= set(windows)
+
+
 def wants(agent) -> bool:
     """A desktop job: the planner gave this agent desktop input tools (generic; no keyword or app matching)."""
     requested = ({str(t) for t in ((getattr(agent, "metadata_json", None) or {}).get("requested_tools") or [])}
@@ -200,7 +213,7 @@ class DesktopLoop:
         "show is from before and is not your work: when asked to write something, write it yourself in a new document or "
         "tab, even if an old window shows the same text. One window of your own per program is enough; open a second one only when both have to be seen at once. ")
     # Input that changes something where it lands; scrolling and reading do not.
-    CHANGES = {"click", "type", "key", "close_window"}
+    CHANGES = {"click", "type", "set", "key", "close_window"}
 
     def __init__(self, gateway, db, agent, task, chat: Callable[..., Awaitable[dict]], read_images: Callable[..., Awaitable[str | None]],
                  record: Callable[[str, dict, Any], None], event: Callable[[str, str, dict], None]):
@@ -319,7 +332,8 @@ class DesktopLoop:
         pid, wid = int(self.current["pid"]), int(self.current["window_id"])
         if fresh and await self.bring_up(fresh):
             lines.append("The current window was minimized; it is on screen again.")
-        state = await self.call("get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": False, "max_elements": 2500})
+        state = await self.call("get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": False, "max_elements": 2500,
+                                                     "timeout_ms": 120000})        # its own second was often over before a busy program had answered
         sc = _sc(state)
         self.snapshot = str(sc.get("snapshot_id") or "")
         tree = str(sc.get("tree_markdown") or "")
@@ -370,7 +384,7 @@ class DesktopLoop:
     async def act(self, action: str, a: dict[str, Any]) -> str:
         cur = self.current or {}
         pid, wid = cur.get("pid"), cur.get("window_id")
-        need_window = action in {"click", "type", "key", "scroll", "close_window", "read_screen"}
+        need_window = action in {"click", "type", "set", "key", "scroll", "close_window", "read_screen"}
         if need_window and not cur:
             return "No current window: use launch_app or focus_window first."
         self.note_place(action)
@@ -408,7 +422,7 @@ class DesktopLoop:
                             "app_name": w.get("app_name") or w.get("app")}
             await self.bring_up(w)
             return await self.confirm_window("switched windows")
-        if action == "click":
+        if action in {"click", "set"}:
             n = str(a.get("element", "")).strip("[] ")
             if n in self.areas:
                 return (f"[{n}] is a whole area ({self.labels.get(n, 'container')}), not a control — clicking it does "
@@ -434,6 +448,12 @@ class DesktopLoop:
             r = await self.input("click", {"element_token": f"{self.snapshot}:{n}"})
             self.used[-1]["label"] = self.labels.get(n, f"row {n}")
             return _short(r)
+        if action == "set":
+            r = await self.input("set_value", {"element_token": f"{self.snapshot}:{n}", "value": str(a.get("value") or "")})
+            self.used[-1]["label"] = self.labels.get(n, f"row {n}")
+            if _ok(r):
+                self.wrote.add(int(wid or 0))
+            return _short(r)
         if action == "type":
             text = str(a.get("text") or "")
             before = self._count_in(self.last_text, text) if self.last_text else await self.text_count(text)
@@ -445,7 +465,7 @@ class DesktopLoop:
             if _sc(r).get("effect") == "confirmed":       # the driver read the text back from that exact element
                 self.confirmed.append(text[:120])
                 return f"CONFIRMED: \"{text[:80]}\" was written into {self.labels.get(target, 'the field')} of window \"{cur.get('title')}\" and read back."
-            return f"Typed {len(text)} characters. " + await self.confirm_text(text, before)
+            return f"Typed {len(text)} characters ({_short(r)}). " + await self.confirm_text(text, before)
         if action == "key":
             args = {"pid": pid, "window_id": wid, "key": str(a.get("key") or ""), "delivery_mode": "foreground"}
             if a.get("modifiers"):
@@ -549,6 +569,12 @@ class DesktopLoop:
             await asyncio.sleep(0.5)
         return "Close was sent but the tab is still open."
 
+    def left(self) -> tuple[str, list[int]]:
+        """The windows of this job that are still there: in words, and by their ids."""
+        mine = [w for w in self.windows if self.opened.get(int(w.get("window_id") or 0)) == ""]
+        return ("\n".join(f"- \"{w.get('title')}\" of {w.get('app_name') or w.get('app') or 'a program'} (pid {w.get('pid')})" for w in mine) or "- none",
+                [int(w.get("window_id") or 0) for w in mine])
+
     async def tidy(self, goal: str, result: dict[str, Any]) -> None:
         """What the job opened and nobody needs any more is closed again (owner's wish, 2026-12-25). Only what it opened itself, and the model says which."""
         if not self.opened or "close_window" not in self.offered():
@@ -597,13 +623,13 @@ class DesktopLoop:
         and no clear answer means no. A wrong refusal costs little: the job opens its own window or tab instead."""
         cur = self.current or {}
         wid, title = int(cur.get("window_id") or 0), str(cur.get("title") or "")
-        if self.own_place.get(wid) == title and (action == "type" or (action == "key" and not a.get("modifiers"))):
+        if self.own_place.get(wid) == title and (action in {"type", "set"} or (action == "key" and not a.get("modifiers"))):
             return True, ""                       # clicks, shortcuts and closing can reach the person's other tabs: always asked
         ask = [{"role": "system", "content": PLACE_FACTS},
                {"role": "user", "content": json.dumps({
                    "REQUEST": self.goal, "WINDOW": title, "APP": str(cur.get("app_name") or cur.get("app") or ""),
                    "ACTION": action, "DETAILS": {k: str(v) for k, v in a.items()},
-                   "CONTROL": self.labels.get(str(a.get("element", "")).strip("[] "), "") if action in {"click", "type"} else "",
+                   "CONTROL": self.labels.get(str(a.get("element", "")).strip("[] "), "") if action in {"click", "type", "set"} else "",
                    "IN_THE_WINDOW_NOW": self.tree, "DONE_SO_FAR": self.actions}, ensure_ascii=False)}]
         facts: dict[str, Any] = {}
         try:
@@ -614,7 +640,7 @@ class DesktopLoop:
             pass
         now = facts.get("content_now")
         # Facts beat opinions: a field that holds text is not empty, and only what this job wrote here is its own work.
-        empty = now == "new_and_empty" and not (action == "type" and self.values.get(str(a.get("element", "")).strip("[] ")))
+        empty = now == "new_and_empty" and not (action in {"type", "set"} and self.values.get(str(a.get("element", "")).strip("[] ")))
         ok = (facts.get("action_effect") == "opens_new_empty_place" and action in {"click", "key"}
               or facts.get("request_names_it") is True or empty or (now == "made_by_this_task" and wid in self.wrote))
         self.opening = ok and facts.get("action_effect") == "opens_new_empty_place"
@@ -634,7 +660,7 @@ class DesktopLoop:
         if wid not in (self.theirs or set()):
             return
         opened, self.opening = self.opening, False
-        if not opened and action != "type":
+        if not opened and action not in {"type", "set"}:
             return
         old = str(cur.get("title") or "")
         for _ in range(3):
@@ -735,6 +761,7 @@ class DesktopLoop:
         self.ending = True
         try:
             await self.tidy(goal, result)
+            self.windows = [w for w in (_sc(await self.call("list_windows", {})).get("windows") or []) if w.get("title")]
         except Exception:  # noqa: BLE001 - a window that stays open never costs the result
             logger.warning("the windows of this job could not be tidied up", exc_info=True)
 
@@ -878,14 +905,14 @@ class DesktopLoop:
             note += f"\nResult of {action}: {outcome}"
             worked = not re.match(r"(NOT |Nothing was typed|No |Row \[|\[\d+\] is|')", outcome) and "NOT CONFIRMED" not in outcome \
                 and "not visible yet" not in outcome and "failed" not in outcome[:80].lower()
-            worked = worked and not (action in {"type", "click", "key", "scroll"} and self.used and not _ok(self.used[-1]["result"]))
+            worked = worked and not (action in {"type", "set", "click", "key", "scroll"} and self.used and not _ok(self.used[-1]["result"]))
             if not worked:
                 self.failed[step_key] = (times + 1, outcome)
             if queue and not worked:
                 note += ("\nThese steps of your plan were NOT done after it: " + "; ".join(f"{x['action']} {json.dumps(x.get('args') or {}, ensure_ascii=False)}" for x in queue)
                          + ". Look at the screen and decide again.")
                 queue = []
-            self.pending_check = (action, sig_before) if action in {"click", "key", "scroll"} else None
+            self.pending_check = (action, sig_before) if action in {"click", "set", "key", "scroll"} else None
 
 
 def procedure_summary(goal: str, used: list[dict[str, Any]]) -> str:

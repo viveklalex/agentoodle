@@ -79,13 +79,14 @@ def done(used: list[dict[str, Any]]) -> list[str] | str:
 def titles(db: Session, tz: str | None = None, newest: int = 200, but: uuid.UUID | str | None = None) -> str:
     """What the memory holds, by title and day: that something is there, not what it says. Like the index of a book, always open; the rest is found by searching."""
     from agentoodle.llm.facts import local_now
-    from agentoodle.models import ChatSession
+    from agentoodle.models import ChatMessage, ChatSession
 
+    apart = select(ChatMessage.session_id).where(ChatMessage.remembered().is_(False))
     zone = local_now(tz).tzinfo
     kind = Task.trigger_json["type"].as_string()
     rows = [(t.created_at, "job", str((t.plan_json or {}).get("summary") or t.prompt), t.status) for t in db.scalars(
         select(Task).where(or_(kind.is_(None), kind.not_in(("overseer", "subjob")))).order_by(Task.created_at.desc()).limit(newest * 3))]
-    rows += [(s.updated_at, "chat", s.title, "") for s in db.scalars(select(ChatSession).where(ChatSession.archived.is_(False)).order_by(ChatSession.updated_at.desc()).limit(newest * 3)) if str(s.id) != str(but)]
+    rows += [(s.updated_at, "chat", s.title, "") for s in db.scalars(select(ChatSession).where(ChatSession.archived.is_(False), ChatSession.id.not_in(apart)).order_by(ChatSession.updated_at.desc()).limit(newest * 3)) if str(s.id) != str(but)]
     seen: dict[tuple[str, str], str] = {}
     for at, what, title, state in sorted(rows, key=lambda r: r[0].replace(tzinfo=r[0].tzinfo or timezone.utc), reverse=True):
         title = " ".join(title.split())[:160]
@@ -116,7 +117,7 @@ def where_from(node: MemoryNode, mine: set[str], runs: set[str]) -> str:
     if node.task_id is not None and str(node.task_id) in mine:
         return THIS_JOB
     day = f" of {node.created_at:%d %b %Y}" if node.created_at else ""
-    return f"{'an earlier run of this same request' if str(node.task_id) in runs else 'an earlier job'}{day}: what it found, chose or saved is NOT a result of this job"
+    return f"{'an earlier run of this same request' if str(node.task_id) in runs else 'an earlier job'}{day}: what it found, chose or saved is NOT a result of this job, and what failed or was blocked there may work now"
 
 
 def _told(node: MemoryNode, room: int | None, task_id: Any) -> str:

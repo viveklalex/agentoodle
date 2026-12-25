@@ -76,3 +76,42 @@ def test_a_failure_on_one_line_waits_for_the_other_and_two_are_a_failure(lines):
     with pytest.raises(httpx.ReadTimeout):
         asyncio.run(go())
     assert len(asked) == 1
+
+
+def _streams(pieces, body=None):
+    """What `request` makes of an answer that comes in these pieces, and how many of them it took."""
+    import json
+
+    taken = []
+
+    class Endless(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for piece in pieces:
+                taken.append(piece)
+                yield f"data: {json.dumps({'choices': [{'delta': piece}]})}\n\n".encode()
+            yield b"data: [DONE]\n\n"
+
+    async def go():
+        transport = httpx.MockTransport(lambda r: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Endless()))
+        target = SimpleNamespace(provider="far", model="big", ctx=32768, extra=None, url=lambda p: f"http://far/{p}", headers=lambda: {})
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await llamacpp.request(client, "", {"model": "big", "messages": [{"role": "user", "content": "q"}], **(body or {})}, target=target)
+    return asyncio.run(go())["message"], len(taken)
+
+
+def test_an_answer_that_is_one_object_is_whole_when_the_object_closes():
+    says_it = [{"reasoning_content": 'maybe {"a": 0} or'}, {"content": '{"a": "}\\"{", "b"'}, {"content": ': [{"c": 1}]}{"a": "inven'}, {"content": 'ted"}'}]
+    said, taken = _streams(says_it, {"format": "json"})
+    assert said["content"] == '{"a": "}\\"{", "b": [{"c": 1}]}' and taken == 3 and "maybe" in said["thinking"]
+    assert _streams(says_it)[1] == 4 and "invented" in _streams(says_it)[0]["content"]                      # no object asked for: all of it is the answer
+    long = [{"content": '{"a": "'}, *[{"content": "x" * 1000}] * 500, {"content": '"}'}]
+    assert len(_streams(long, {"format": "json"})[0]["content"]) == 500_009                                 # of any length
+
+
+def test_only_the_object_itself_ends_the_answer():
+    def ends(text):
+        follow = llamacpp.OneObject()
+        return next((follow.text for c in text if follow.add(c)), None)
+    assert ends('As in [1] and {this}: {"a": 1} and more') == 'As in [1] and {this}: {"a": 1}'
+    assert ends('<think>say {"a": 0}</think>{"a": 1}{"a": 2}') == '<think>say {"a": 0}</think>{"a": 1}'
+    assert ends('{"a": 1') is None and ends('[1, 2]') is None

@@ -1240,6 +1240,43 @@ instead of working (trip, paper, folder); not shown, it believed there was nothi
   6: 373 s, 24 files moved, none deleted. 8: 295 s, date line left blank. 10: 237 s, EMI 16,684.44, 60 rows, not blocked. 11: 175 s, picture arrived (first send failed on the connection, the agent sent again).
   5: run twice by hand, noted 3.15.3, then said nothing (149 s, 138 s); its schedule is switched off.
 - **Slow helper calls were the computer's memory**: 0.9 of 16 GB free, 48 GB asked for, listing one folder took 2 minutes. No test suites beside running tasks.
+- **A request is the go-ahead** (`decider._SYSTEM`, `reviewer._SAYS`): asked to go on with a study the chat read the files and asked "Shall I begin?". The principle stands in its instructions, the one reader counts
+  work that is only offered as missing, and after the reader's note the chat can still hand the work over (before it could only rewrite its text). Trial, decisions only: 17 of 18 right, small talk and "do not start" stay answers.
+- **Benchmark grader** (`benchmarks/run_1000.py`, `judge_in_container.py`): the main model grades with the whole reply, the real files of the folder and the web pages the reply names. Before, right answers got 0 as "invented",
+  because it saw neither, and it was given planted facts of other folders. First ten of the 70: eight 4s, one 3 (0166), one 1 (0151, the "Shall I begin?"); 0047 counts as failed too, though it got a 4.
+- **What the owner wants is read in one go** (`agents/owner_model._read`): a benchmark question ("verify each stage before proceeding") had become a lasting wish of the owner, and the chat asked before each step. Four small
+  questions about words torn out of their message are gone; the model reads the whole message once, thinking, and says what it adds for quite different work later. Trial of 14 messages, twice: 25 of 28 right, before 16.
+  A chat sent with `retain_memory: false` teaches nothing about the owner (`not_remembered` on the message), and the benchmark sends all its questions so. The runner also no longer takes the newest task on the platform
+  for its own: a self-study of the Overseer had been graded as part of an answer.
+- **What the chat looked up goes with the work** (`Decision.found` -> `submit(found=…)` -> `planning/brief.looked_up`): the job was told one bare sentence, so the planner set one agent to find everything again, one to check
+  it, one to research and one to write; the last replaced a finished report of 12 kB with 4 kB and left the research out (0151). The planner, every agent and the reviewer now read what was found, whole; a job that comes back
+  keeps none of it. It stands in the job's record as calls "before the job", so `taint` treats web pages and mails among it as read by the job (`look_into_account` is a source from outside now).
+  The planner is told: who finds something out also writes it down.
+- **A chat that is not to be remembered is nowhere in the memory** (`ChatMessage.remembered()`): not as a conversation, a title, an episode or a topic. A question asked again had been answered with the first answer,
+  "I searched everything" included (0047). The chat is told that what the memory tells was done on its day, not now.
+- **The screen agent can replace a value** (25 December). It could only add text to what a field held, so one wrongly doubled cell ("TiruppurTiruppur") cost it 20 steps and the job (AGENT-0202). `desktop_loop.ACTIONS` has
+  `set` (the driver's `set_value`): the field, cell, slider or choice then holds exactly that. After typing the agent also reads the driver's own words about it. It chooses between `type` and `set` itself.
+- **Benchmark runner:** a file that another program holds open is named as unreadable and never ends the run (Excel's lock file had stopped it and 39 questions were skipped); workbooks are shown to the grader cell by cell; the
+  grader sees the files the agents made outside the task's folder. the
+  grader is told when the task began and when each file was saved. AGENT-0122 had ignored the review log, which the chat had read and not handed over; with the hand-over it resumes at document 26 (grade 4).
+- **Who gets nowhere on the screen goes on with other tools** (25 December). Excel's window could not be read (the driver's call fails inside Windows as soon as a workbook is open) and NVIDIA refused every picture ("content safety
+  screening is temporarily unavailable"), so the agent was blind, and its fixed list of screen actions left it no other way. Now `engine._run_agent` lets the same agent go on in the ordinary talk with all it did and saw
+  (`OTHER_WAY`); it picks or asks for the tools itself. There every call is supervised as always. What clicks and types stays out of that part (only the loop keeps the person's own windows apart); it may look, and close a
+  program that at that moment shows nothing but windows of this job (`desktop_loop.holds_only`). What the Overseer or the owner refused still ends the job. The driver's one-second limit for reading a window is gone.
+- **A changed file can take the place of the original** (25 December). The file tool never wrote over anything when copying, so a workbook edited in a copy could not be brought back. `copy` with `overwrite=true` now does it
+  (`fsguard.replace_by_copy`): the old file is set aside first (`~/.agentoodle-undo`) and comes back if the copy fails; folders are never set aside; moving onto a file still asks the owner. Same rule as for writing text over a file.
+- **Guard and agent know what a program cannot reach** (25 December). `run_python` runs in the container without the person's disk. The guard judged such a script as an irreversible overwrite of `C:\...` and blocked the job; it is
+  now told that fact (`fsguard.out_of_reach`), and the agent gets it with the way that does work. What counts as risky is unchanged.
+- **Asking for a tool by its exact name works** (25 December). `request_tool` said "need in words or the exact name", but its form demanded `need`, so correct requests were refused. Nothing is mandatory now, an exact name given as
+  `need` counts as the name, and an empty request is told what to give. The text of the file tool no longer says that every change waits for the person (untrue since free use), and the note about the person's disk names
+  the file tool exactly and says that shell commands that change something need the person's yes.
+- **One JSON object asked for: the answer is whole when that object closes** (25 December, `llamacpp.OneObject`). The hosted 120B sometimes does not stop after its answer: it wrote object after object, inventing the rest of the job
+  (up to "row added, workbook saved"), and the first step of a job waited 22 minutes and 9.6 MB because text kept coming. Not a limit: the object may be of any length, thinking is untouched, and answers that are not
+  asked for as JSON are read to their end. An endless answer in plain words is still not recognised.
+- **An answer from before more work was done is out of date** (25 December, `reviewer.better`). With as many problems open, the older version was kept: "nothing was entered" was given although the row stood in a checked copy by then.
+  Only versions written after the last tool use are compared now. What memory says about an earlier job also tells that what failed or was blocked there may work now (an old "blocked by the overseer" was reported as
+  today's), and an agent whose screen work is over is no longer told that it "already has" the keyboard when it asks for it.
+- **Decision of the owner, 2026-12-26: a trial of a one-loop core.** Measured since 23 Dec: 641 of 1,130 failed tool calls were refused by the platform itself, 88 places call a model, a job used 1.1 agents on average. So a new core is built beside the old engine (`src/agentoodle/core/`): one loop for chat, jobs, schedules and helpers; general tools always in hand; one gate that refuses only for safety or permission; one memory of files agents write themselves; the agent checks its own result. Both run the same tasks; the platform changes over only if the new one is better, and the old layers go then. This takes the place of the plan to merge the orchestrator into the Overseer.
 - Descriptions of tools reach the agents whole (`tools/ten.py`; they were cut at 1,900 and 700 characters).
 
 ### 14.20 Open

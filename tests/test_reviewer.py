@@ -43,8 +43,13 @@ def test_what_agents_hand_each_other_is_not_read():
 
 
 def test_a_correction_that_is_no_better_does_not_replace_the_answer():
-    v = [("all six are made", {"problems": ["a", "b"]}), ("nothing was made", {"problems": ["c", "d"]})]
-    assert reviewer.better(v) == 0 and reviewer.better([v[0], ("x", {"problems": ["c"]})]) == 1
+    v = [("all six are made", {"problems": ["a", "b"]}, 3), ("nothing was made", {"problems": ["c", "d"]}, 3)]
+    assert reviewer.better(v) == 0 and reviewer.better([v[0], ("x", {"problems": ["c"]}, 3)]) == 1
+
+
+def test_an_answer_from_before_more_work_was_done_is_out_of_date():
+    v = [("nothing was entered", {"problems": ["a"]}, 3), ("the row stands in a copy", {"problems": ["b", "c"]}, 7)]
+    assert reviewer.better(v) == 1 and reviewer.better([*v, ("worse words", {"problems": ["b", "c", "d"]}, 7)]) == 1
 
 
 def test_it_knows_what_the_platform_knows_about_the_job():

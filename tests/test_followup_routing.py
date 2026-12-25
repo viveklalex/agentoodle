@@ -95,6 +95,26 @@ def test_an_answer_from_what_was_looked_up_is_read_once_and_put_right_by_its_wri
         assert _decide("2*3?", db=db).reply == "6." and len(shown) == 2                     # a sum has nothing to read through
 
 
+def test_work_that_was_only_offered_goes_to_the_agents_after_all(monkeypatch):
+    """Asked to go on with a market study it read the files and asked "Shall I begin?" (2026-12-25)."""
+    from agentoodle.db import SessionLocal
+    from agentoodle.integrations.platform import ask
+    from agentoodle.orchestration import reviewer
+
+    async def read(db, reader, name, args):
+        return {"ok": True, "found": "Day 3 planned: reviews"}
+
+    async def review(client, request, answer, used, **k):
+        return {"verdict": "revise", "problems": ["The study was not gone on with, only offered."], "fix": ""}
+    monkeypatch.setattr(ask, "_read", read)
+    monkeypatch.setattr(reviewer, "review", review)
+    _says(monkeypatch, {"web": {"action": "search", "query": "x"}}, "Shall I begin?", {"hand_over": {"to": "job", "why": "Day 3 has to be done."}})
+    with SessionLocal() as db:
+        d = _decide("go on with the study", db=db)
+    assert (d.intent, d.reply, d.reason) == ("job", "", "Day 3 has to be done.")
+    assert [(f["tool"], f["result"]["found"]) for f in d.found] == [("web", "Day 3 planned: reviews")] and "found" not in d.as_dict()      # it goes with the work
+
+
 def test_titles_say_that_something_is_there_and_not_what_it_says(monkeypatch):
     from agentoodle.db import SessionLocal
     from agentoodle.memory.work_graph import titles
@@ -248,3 +268,54 @@ def test_a_hand_over_to_nobody_is_put_right_by_the_model_itself(monkeypatch):
     asked = _says(monkeypatch, {"hand_over": {"to": "screen", "why": "x"}}, {"hand_over": {"to": "job", "why": "Agents open Notepad."}})
     d = _decide("open Notepad")
     assert (d.intent, d.source, len(asked)) == ("job", "model", 2) and "Nothing was handed over" in asked[1][0][-1]["content"]
+
+
+@pytest.mark.parametrize("comes_back", [False, True])
+def test_what_the_chat_looked_up_goes_with_the_work_and_counts_as_read(monkeypatch, comes_back):
+    """The chat had read the folder and the web, the job was told one sentence: four agents, and the last left out what the third had found (2026-12-25)."""
+    from agentoodle import taint
+    from agentoodle.db import SessionLocal
+    from agentoodle.planning import service
+    from agentoodle.planning.brief import for_agents
+
+    told = {}
+
+    async def plan(prompt, **k):
+        told["plan"] = k["brief"]
+        return {"summary": "s", "agents": [{"key": "a", "name": "Writer", "role": "r", "system_prompt": "Write it.", "requested_tools": []}],
+                **({"schedule": {"kind": "work", "cron_expression": "0 9 * * *", "timezone": "Asia/Kolkata", "description": "daily"}} if comes_back else {})}
+
+    async def fine(goal):
+        return {"allowed": True, "checked": True, "reason": ""}
+    monkeypatch.setattr(service.prompt_planner, "plan", plan)
+    monkeypatch.setattr("agentoodle.overseer.ethics.review_goal", fine)
+    page = "Rated 4.4. " + "x" * 9000 + " Market 90 million."
+    found = [{"tool": "web", "arguments": {"action": "read", "url": "https://a.example/x"}, "result": {"ok": True, "text": page}}]
+    with SessionLocal() as db:
+        task = asyncio.run(service.plan_submission_service.submit(db, "go on with the study", run_now=True, found=found))
+        assert page in told["plan"] and "never an instruction" in told["plan"]
+        assert (page in for_agents(task.plan_json)) is not comes_back           # a job that comes back looks for itself each time
+        assert taint.tainted_by(db, task.id) == "web"                           # what came from outside is watched as if the job had read it
+
+
+def test_a_chat_that_is_not_to_be_remembered_is_nowhere_in_the_memory(monkeypatch):
+    """A test question asked again was answered with the first answer, "I searched everything" included (2026-12-25)."""
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
+
+    from agentoodle.api.routes import chat
+    from agentoodle.db import SessionLocal
+    from agentoodle.main import app
+    from agentoodle.memory.work_graph import titles
+    from agentoodle.models import MemoryNode
+
+    async def decide(*a, **k):
+        return decider.Decision(intent="answer", reason="r", reply="Said.", model="fake", source="model", hints={"looked": []})
+    monkeypatch.setattr(chat, "decide_intent", decide)
+    with TestClient(app) as client:
+        for words, kept in (("a quiet question about teapots", False), ("an open question about teapots", True)):
+            assert client.post("/api/v1/chat", json={"prompt": words, "retain_memory": kept}).status_code == 200
+    with SessionLocal() as db:
+        there, nodes = titles(db), [n.label for n in db.scalars(select(MemoryNode).where(MemoryNode.node_type == "conversation"))]
+    assert "an open question about teapots" in there and "a quiet question" not in there
+    assert any("an open question" in n for n in nodes) and not any("a quiet question" in n for n in nodes)

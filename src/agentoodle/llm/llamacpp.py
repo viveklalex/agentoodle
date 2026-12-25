@@ -173,6 +173,40 @@ def _schema_in_prompt(body: dict[str, Any]) -> dict[str, Any]:
 SIGN: ContextVar[Any] = ContextVar("a_sign_of_the_model", default=None)      # called with everything that comes from a hosted model, thought as well
 
 
+class OneObject:
+    """Follows an answer that has to be one JSON object, piece by piece, and knows when that object is closed. The answer is whole then. A model that did not stop there
+    wrote object after object, inventing the rest of the job, and a step waited 22 minutes for the end (2026-12-25). Nothing is limited: the object may be of any length."""
+
+    def __init__(self) -> None:
+        self.text, self.begin, self.depth, self.quoted, self.escaped = "", 0, 0, False, False
+
+    def add(self, piece: str) -> bool:
+        """Take the next piece; True when the object is closed. `text` then ends with it."""
+        for n, c in enumerate(piece):
+            if self.quoted:
+                self.quoted, self.escaped = self.escaped or c != '"', c == "\\" and not self.escaped
+            elif c == '"':
+                self.quoted = self.depth > 0
+            elif c in "{[":
+                self.begin = self.begin if self.depth else len(self.text) + n
+                self.depth += 1
+            elif c in "}]" and self.depth:
+                self.depth -= 1
+                if not self.depth and self._is_it(self.text + piece[:n + 1]):
+                    self.text += piece[:n + 1]
+                    return True
+        self.text += piece
+        return False
+
+    def _is_it(self, text: str) -> bool:
+        if text.count("<think>", 0, self.begin) > text.count("</think>", 0, self.begin):
+            return False                                    # an example in a thought is not the answer
+        try:
+            return isinstance(json.loads(text[self.begin:]), dict)
+        except ValueError:                                  # brackets in words, or something broken: the reader of the answer sees all of it
+            return False
+
+
 async def request(client: httpx.AsyncClient, base_url: str, payload: dict[str, Any], on_text=None, target=None) -> dict[str, Any]:
     """One chat call. Raises httpx errors (ConnectError, HTTPStatusError, TimeoutException) like the Ollama path,
     so the caller's retry rules apply unchanged. HTTP 429 means the gateway queue (or a provider's rate limit) is full."""
@@ -188,15 +222,16 @@ async def request(client: httpx.AsyncClient, base_url: str, payload: dict[str, A
             response = await client.post(url, json=_schema_in_prompt(body), headers=hdrs)
         response.raise_for_status()
         return from_openai(response.json(), payload.get("model"))
+    one = "response_format" in body
     try:
-        return await _streamed(client, url, body, hdrs, payload.get("model"), tell)
+        return await _streamed(client, url, body, hdrs, payload.get("model"), tell, one)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code not in (400, 422) or "response_format" not in body or target is None:
             raise
-        return await _streamed(client, url, _schema_in_prompt(body), hdrs, payload.get("model"), tell)
+        return await _streamed(client, url, _schema_in_prompt(body), hdrs, payload.get("model"), tell, one)
 
 
-async def _streamed(client: httpx.AsyncClient, url: str, body: dict[str, Any], hdrs: dict[str, str], model: str | None, tell=None) -> dict[str, Any]:
+async def _streamed(client: httpx.AsyncClient, url: str, body: dict[str, Any], hdrs: dict[str, str], model: str | None, tell=None, one: bool = False) -> dict[str, Any]:
     from agentoodle.hitl.controller import HITL_PAUSE
 
     clock, sign = HITL_PAUSE.get(), SIGN.get()
@@ -204,6 +239,7 @@ async def _streamed(client: httpx.AsyncClient, url: str, body: dict[str, Any], h
     thought: list[str] = []
     calls: dict[int, dict[str, Any]] = {}
     finish, usage, ended = None, {}, False
+    whole = OneObject() if one else None                                            # one JSON object was asked for
     async with client.stream("POST", url, json=body, headers=hdrs) as response:
         if response.status_code >= 400:
             await response.aread()
@@ -246,6 +282,11 @@ async def _streamed(client: httpx.AsyncClient, url: str, body: dict[str, Any], h
                             tell(_THINK.sub("", "".join(content)).lstrip())
                     except Exception:  # noqa: BLE001 — a progress view must never break the answer
                         pass
+                    if whole is not None and whole.add(piece):
+                        content, ended, finish = [whole.text], True, "stop"
+                        break
+            if ended:
+                break
     if not ended and finish is None:                                                # half an answer is none
         raise httpx.RemoteProtocolError("the answer ended in the middle")
     return from_openai({"choices": [{"message": {"content": "".join(content), "tool_calls": [calls[n] for n in sorted(calls)] or None, "reasoning_content": "".join(thought)},

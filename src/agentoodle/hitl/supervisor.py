@@ -79,15 +79,17 @@ def _rules() -> str:
 async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None) -> tuple[bool | None, str]:
     """(fine, reason); None when nobody could judge it. Where the first look has a doubt, the supervisor thinks it through before it decides, and knows what the
     job itself has made so far: all 12 steps blocked in a week were harmless looks at the job's own files (2026-12-24). What counts as risky stays the same."""
+    from agentoodle import fsguard
     from agentoodle.cognition import undo
 
+    far = fsguard.out_of_reach(tool, arguments)
     try:
         there = undo.before_code(tool, dict(arguments or {}))
     except Exception:  # noqa: BLE001 - without the facts it judges as it always did
         logger.exception("no copies before a program")
         there = None
     for think in (False, True):
-        fine, why = await review(goal, tool, arguments, profile, made, think, there)
+        fine, why = await review(goal, tool, arguments, profile, made, think, there, fsguard.HAS_NO_DISK.format(where=far) if far else "")
         if why == UNAVAILABLE:
             return None, why
         if fine:
@@ -140,7 +142,7 @@ def _facts(kept: list[str], not_kept: list[str]) -> str:
 
 
 async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None, think: bool = False,
-                 there: tuple[list[str], list[str]] | None = None) -> tuple[bool, str]:
+                 there: tuple[list[str], list[str]] | None = None, far: str = "") -> tuple[bool, str]:
     """(allowed, reason). Any failure means not allowed (the owner decides)."""
     try:
         from agentoodle.llm.ollama import OllamaClient
@@ -151,6 +153,7 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
                 f"{json.dumps(arguments or {}, default=str, ensure_ascii=False)}"
                 + ("\n\nFILES THIS JOB ITSELF HAS SAVED (the platform's record; the names were chosen by the agents):\n" + "\n".join(f"- {' '.join(str(p).split())[:160]}" for p in made[-30:]) if made else "")
                 + (_facts(*there) if there is not None else "")
+                + (f"\n\nTHE PERSON'S DISK (the platform knows this): {far}" if far else "")
                 + (f"\n\nOWNER'S RULES:\n{rules}" if rules else "") + (f"\n\nABOUT THE OWNER: {profile}" if profile else ""))
         reply = await OllamaClient().chat([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
                                           model=role_model("decision"), temperature=0.0, response_format=_SCHEMA, think=think)

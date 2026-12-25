@@ -124,7 +124,7 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
     for attachment in attachments:
         attachment.session_id = session.id
     db.add(ChatMessage(session_id=session.id, role="user", content=prompt,
-                       payload=jsonable_encoder({"attachments": [_attachment_out(a) for a in attachments]}) if attachments else {}))
+                       payload=jsonable_encoder({**({"attachments": [_attachment_out(a) for a in attachments]} if attachments else {}), **({} if payload.retain_memory else {"not_remembered": True})})))
     db.commit()
     session_id = session.id
     from agentoodle import chatcaps
@@ -164,7 +164,7 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
             request = await chatcaps.reply(db, said, history, session_id, configured_decision_model(db))
             result = await chatcaps.run(db, request) if request else None
         learning = None
-        if result is None and not payload.app_id and not attachments and not payload.context:
+        if result is None and payload.retain_memory and not payload.app_id and not attachments and not payload.context:
             # What the person says about themselves is understood by the model at the same time; the answer says what was really saved.
             from agentoodle.agents.fundamentals import learn_profile
 
@@ -260,7 +260,8 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
             payload.session_id = session_id
             decision_info = {k: v for k, v in decision.as_dict().items() if k in ("intent", "model", "reason")} if decision else None
             progress.phase("Planning the job (choosing agents and tools)")
-            result = await _run_request(payload, db, board_override=board, automation_override=schedule, decision=decision_info, history=history)
+            result = await _run_request(payload, db, board_override=board, automation_override=schedule, decision=decision_info, history=history,
+                                        found=decision.found if decision else None)
         if decision:
             result["decision"] = {k: v for k, v in decision.as_dict().items() if k != "reply"}
     except HTTPException as exc:
@@ -273,7 +274,7 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
     result = jsonable_encoder(result)
     session = db.get(ChatSession, session_id)
     db.add(ChatMessage(session_id=session_id, role="assistant", content=str(result.get("message") or ""), payload=result))
-    if result.get("kind") != "error":
+    if result.get("kind") != "error" and payload.retain_memory:
         try:  # the conversation is part of shared memory, so later chats and every agent can recall it
             from agentoodle.memory.manager import memory_manager
             from agentoodle.memory.work_graph import done
@@ -406,7 +407,8 @@ def delete_session(session_id: UUID, db: Session = Depends(get_db)):
 
 
 async def _run_request(payload: ChatRequest, db: Session, board_override: bool | None = None,
-                       automation_override: bool | None = None, decision: dict | None = None, history: list[dict[str, str]] | None = None) -> dict:
+                       automation_override: bool | None = None, decision: dict | None = None, history: list[dict[str, str]] | None = None,
+                       found: list[dict] | None = None) -> dict:
     """Jobs (agent workflows) and AI Boards: the original single entry point."""
     prompt = payload.prompt.strip()
     if not prompt:
@@ -475,7 +477,7 @@ async def _run_request(payload: ChatRequest, db: Session, board_override: bool |
                 # A new board is filled right away, then refreshed on its schedule.
                 task = await plan_submission_service.submit(
                     db, prompt, timezone_name=payload.timezone, run_now=True, retain_memory=payload.retain_memory,
-                    resource_context=resource_context, tool_scopes=tool_scopes, trigger=_chat_trigger(payload, app_id=str(app.id), decision=decision), talk=history,
+                    resource_context=resource_context, tool_scopes=tool_scopes, trigger=_chat_trigger(payload, app_id=str(app.id), decision=decision), talk=history, found=found,
                 )
                 app.created_by_task_id = task.id
                 db.add(AppLineage(app_id=app.id, task_id=task.id, relation_type="derived_from", details={"via": "chat_workflow"}))
@@ -516,7 +518,7 @@ async def _run_request(payload: ChatRequest, db: Session, board_override: bool |
                        ("workspace_records_list", "workspace_record_upsert", "workspace_record_delete")}
         task = await plan_submission_service.submit(
             db, prompt, timezone_name=payload.timezone, run_now=None, retain_memory=payload.retain_memory,
-            resource_context=resource_context, tool_scopes=tool_scopes, trigger=_chat_trigger(payload, decision=decision), talk=history,
+            resource_context=resource_context, tool_scopes=tool_scopes, trigger=_chat_trigger(payload, decision=decision), talk=history, found=found,
         )
         approvals = list(db.scalars(select(ApprovalRequest).where(ApprovalRequest.task_id == task.id)))
         db.commit()

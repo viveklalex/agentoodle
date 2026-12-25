@@ -414,7 +414,7 @@ def sync(db: Session, limit: int = 200) -> dict[str, int]:
     c = _cursor(db, "sync.chats")
     since = _since(c, days=7)
     last = since
-    for m in db.scalars(select(ChatMessage).where(ChatMessage.created_at > since, ChatMessage.role == "user")
+    for m in db.scalars(select(ChatMessage).where(ChatMessage.created_at > since, ChatMessage.role == "user", ChatMessage.remembered())
                         .order_by(ChatMessage.created_at).limit(limit)):
         record(db, "chat", "chat.message", (m.content or "")[:2000], {"session_id": str(m.session_id)}, entities=[owner],
                chash=content_hash("chat", str(m.id)), ts=_aware(m.created_at))

@@ -649,11 +649,12 @@ def build_server():
           pdf the text; a long file comes in parts: read again with `offset` = next_offset for the rest, or give `contains` to get only the passages about something. - search: files under `path` whose name matches `pattern` (glob such as *.pdf) and/or whose text
           contains `contains`; with next_offset in the answer it is not finished: the same search with `offset` goes on. - view: look at image `path` (png, jpg, webp…); you receive the picture itself.
         - write: create file `path` with `content` (overwrite=true to replace). - append: add `content` to file `path`.
-        - mkdir: create folder `path`. - copy / move: `path` to `destination` (move also renames; nothing is written over, a missing folder is made).
+        - mkdir: create folder `path`. - copy / move: `path` to `destination` (move also renames; a missing folder is made; nothing is written over, but copy with
+          overwrite=true puts one file in the place of another, and the old one is kept).
           Many files go in one call: `pairs`, a list of {"path", "destination"}.
         - delete: file or folder `path` (recursive=true for a non-empty folder). - open: open `path` in its default app.
         Paths: absolute (C:\\Users\\me\\Downloads, /home/me, ~/Documents) or relative to the home folder
-        ("Downloads/report.pdf"); outputs/ is the folder where what agents make for the person is kept, the same one code sees as outputs/. Reading never needs approval; changing or opening files waits for the person."""
+        ("Downloads/report.pdf"); outputs/ is the folder where what agents make for the person is kept, the same one code sees as outputs/. Just call it: where the person has to be asked, the platform does that by itself."""
         result = await asyncio.to_thread(files_action, action, path=path, destination=destination, content=content, pattern=pattern,
                               contains=contains, depth=depth, max_chars=max_chars, max_results=max_results,
                               overwrite=overwrite, recursive=recursive, include_hidden=include_hidden, offset=offset, pairs=pairs)

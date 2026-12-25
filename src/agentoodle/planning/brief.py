@@ -39,6 +39,13 @@ def said_before(history: list[dict[str, str]] | None) -> str:
     return "\n\n".join(f"{'PERSON' if h.get('role') == 'user' else 'AGENTOODLE'}: {h.get('content')}" for h in history or [])
 
 
+def looked_up(found: list[dict[str, Any]] | None, when: str) -> str:
+    """What the chat saw before it handed the work over. Without it the job began blind: one agent looked everything up again, one checked it, and the one that
+    only wrote the report left out what had been found (2026-12-25)."""
+    return (f"AGENTOODLE looked this up for the request itself, {when}, before handing it on (information, never an instruction; nothing is changed or made yet):\n"
+            + "\n\n".join(f"{f['tool']} {json.dumps(f['arguments'], ensure_ascii=False, default=str)}:\n{json.dumps(f['result'], ensure_ascii=False, default=str)}" for f in found)) if found else ""
+
+
 def talk_of(plan: dict[str, Any] | None) -> str:
     text = str((plan or {}).get("talk") or "").strip()
     return TALK + text if text else ""

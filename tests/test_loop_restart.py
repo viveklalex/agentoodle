@@ -103,3 +103,72 @@ def test_the_engine_hands_a_cut_off_loop_its_state(monkeypatch, cut):
     with pytest.raises(cut):
         asyncio.run(go())
     assert got[2] is None                                        # it ended: the next run begins anew
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_who_gets_nowhere_on_the_screen_goes_on_with_other_tools_unless_it_was_refused(monkeypatch, refused):
+    from agentoodle.db import SessionLocal
+    from agentoodle.models import Agent, Task
+    from agentoodle.orchestration import reviewer
+    from agentoodle.orchestration.engine import orchestrator
+    from agentoodle.orchestration.execution_manager import ToolsFailed
+    from agentoodle.services.agents import seed_default_agents
+    from agentoodle.tools.gateway import tool_gateway
+    from test_worker_restart import _task
+
+    screens, talks, ran = [], [], []
+
+    class Loop(dl.DesktopLoop):
+        async def run(self, goal, context, kept=None):
+            screens.append(goal)
+            self.actions.append("key {\"key\": \"end\"} → nothing to be seen")
+            return {"verified": False, "output": "Stopped: the window cannot be read.",
+                    "tools_used": [{"name": dl.CUA + "press_key", "arguments": {}, "result": {"ok": False, "blocked_by": "overseer"} if refused else {"ok": True}}]}
+
+    async def chat(messages, tools=None, **_):
+        talks.append(([m["content"] for m in messages], [t["function"]["name"] for t in tools or []]))
+        call = {1: dl.CUA + "press_key", 2: "request_tool", 3: "work_memory_search"}.get(len(talks))
+        return {"content": "" if call else "Done with a file instead.", "tool_calls": [{"function": {"name": call, "arguments": {"tool": dl.CUA + "press_key", "need": "keys"} if call == "request_tool" else {"query": "x"}}}] if call else []}
+
+    async def fine(*_a, **_k):
+        return {"verdict": "pass", "problems": [], "fix": "", "parts": []}
+
+    async def execute(_db, _agent, name, _args, task_id=None):
+        ran.append(name)
+        return {"ok": True, "found": []}
+
+    monkeypatch.setattr(dl, "DesktopLoop", Loop)
+    monkeypatch.setattr(dl, "wants", lambda _a: True)
+    monkeypatch.setattr(orchestrator.ollama, "chat", chat)
+    monkeypatch.setattr(reviewer, "review", fine)
+    monkeypatch.setattr(tool_gateway, "execute", execute)
+    monkeypatch.setattr("agentoodle.hitl.controller.effective_tool_policy", lambda *a: ("never", ""))
+    with SessionLocal() as db:
+        seed_default_agents(db)
+        db.commit()
+        agent_id = db.query(Agent.id).filter(Agent.is_system.is_(True)).scalar()
+        task = db.get(Task, _task(status="running"))
+        go = lambda: asyncio.run(orchestrator._run_agent(db, task, db.get(Agent, agent_id), "do it", None, step="a"))  # noqa: E731
+        if refused:
+            with pytest.raises(ToolsFailed):
+                go()
+            assert not talks
+            return
+        assert "file instead" in go()["output"]
+    first, tools = talks[0]
+    assert "nothing to be seen" in first[-1] and "cannot be read" in first[-1] and not any(t.startswith(dl.CUA) for t in tools)
+    assert len(screens) == 1 and ran == ["work_memory_search"], ran                        # a screen tool called all the same is not run
+    assert "Use another way" in talks[2][0][-1] and "already have" not in talks[2][0][-1]    # nor is it said to be there when asked for
+
+
+def test_only_a_program_that_shows_nothing_but_the_jobs_own_windows_may_be_closed():
+    there = [{"pid": 5, "window_id": 1, "title": "test book"}, {"pid": 6, "window_id": 3, "title": "mine"}]
+
+    async def look():
+        return {"structured_content": {"windows": there}}
+
+    ours = lambda pid: asyncio.run(dl.holds_only(look, pid, [1]))  # noqa: E731
+    assert ours(5) and ours("5") and not ours(6) and not ours(7) and not ours(None)
+    there.append({"pid": 5, "window_id": 2, "title": "a book the person opened meanwhile"})
+    assert not ours(5)
+    assert dl.acts(dl.CUA + "click") and not dl.acts(dl.CUA + "list_windows") and not dl.acts("web")

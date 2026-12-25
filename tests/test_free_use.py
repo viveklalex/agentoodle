@@ -181,3 +181,56 @@ def test_a_plain_move_is_looked_at_and_every_other_one_is_asked(job):
 def test_replacing_a_file_by_a_move_stays_with_the_owner():
     assert fsguard.owners_own(FILES, [fsguard.Effect("move", "C:/Users/x/a.txt"), fsguard.Effect("modify", "C:/Users/x/b.txt")])
     assert fsguard.owners_own(FILES, [fsguard.Effect("move", "C:/Users/x/a.txt")])          # no place given
+
+
+def test_a_changed_copy_takes_the_place_of_the_file_and_the_old_one_is_kept():
+    disk = {"C:/x/a.xlsx": "old", "outputs/a.xlsx": "new"}
+    broken, locked = [], []
+
+    async def call(_name, a):
+        src, dst = a.get("path"), a.get("destination")
+        if a["action"] == "list":
+            return {"ok": src == "C:/x"}
+        if src not in disk or src in locked:
+            return {"ok": False, "error": "No such file" if src not in disk else "used by another process"}
+        if dst in disk or dst == "C:/x":
+            return {"ok": False, "error": f"{dst} already exists."}
+        if a["action"] == "copy" and broken:
+            return {"ok": False, "error": "disk full"}
+        disk[dst] = disk[src] if a["action"] == "copy" else disk.pop(src)
+        return {"ok": True}
+
+    put = lambda dst="C:/x/a.xlsx": asyncio.run(fsguard.replace_by_copy({"action": "copy", "path": "outputs/a.xlsx", "destination": dst, "overwrite": True}, call))  # noqa: E731
+    said = put()
+    assert said["ok"] and disk["C:/x/a.xlsx"] == "new" and disk[said["old_file_kept_at"]] == "old"
+    disk["C:/x/a.xlsx"] = "old"
+    locked.append("C:/x/a.xlsx")
+    assert "has it open" in put()["error"] and disk["C:/x/a.xlsx"] == "old"
+    locked.clear()
+    assert not put("C:/x")["ok"] and disk["C:/x/a.xlsx"] == "old"                    # a folder is never set aside
+    first = call
+
+    async def call(name, a):                                       # it fails only once the old one is out of the way
+        if a["action"] == "move":
+            broken.append(1)
+        return await first(name, a)
+    assert put()["note"].startswith("The old file is back") and disk["C:/x/a.xlsx"] == "old"
+    assert [e.op for e in fsguard.effects(FILES, {"action": "copy", "path": "C:/x/b.txt", "destination": "C:/x/c.txt", "overwrite": True})] == ["modify"]
+
+
+def test_guard_and_agent_know_what_a_program_cannot_reach(monkeypatch):
+    from agentoodle.hitl import supervisor
+
+    told = []
+
+    async def chat(_self, messages, **_):
+        told.append(messages[-1]["content"])
+        return {"content": "{}"}
+    monkeypatch.setattr("agentoodle.llm.ollama.OllamaClient.chat", chat)
+    monkeypatch.setattr(fsguard.os, "name", "posix")
+    code = {"code": 'p = r"C:\\Users\\x\\Documents\\a.xlsx"\nwb.save(p)'}
+    assert fsguard.out_of_reach("mcp__python__run_python", code).startswith("C:\\Users") and not fsguard.out_of_reach("mcp__python__run_python", {"code": "print('a: 1')"})
+    assert not fsguard.out_of_reach("mcp__terminal__run_command", {"command": "dir C:\\Users"})
+    asyncio.run(supervisor.review("g", "mcp__python__run_python", code, far=fsguard.HAS_NO_DISK.format(where="C:\\Users")))
+    asyncio.run(supervisor.review("g", "mcp__python__run_python", {"code": "1"}))
+    assert "neither read nor change" in told[0] and "neither read nor change" not in told[1]

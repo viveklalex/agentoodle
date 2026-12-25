@@ -86,6 +86,14 @@ def test_request_tool_offers_the_closest_tools_and_grants_only_after_approval(mo
         found, granted = asyncio.run(tool_requests.handle(db, task, agent, {"need": "search the web"}, hitl_cfg=None,
                                                           check_cancel=lambda: None, asked=asked))
         assert found["matches"] and not granted
+        def ask(**said):
+            return asyncio.run(tool_requests.handle(db, task, agent, said, hitl_cfg=None, check_cancel=lambda: None, asked=[]))
+        with monkeypatch.context() as m:                      # the exact name counts wherever it stands (2026-12-25: refused three times in a row)
+            m.setattr(hitl, "risk_mode", lambda _db: "supervised")
+            assert ask(need="notify", reason="tell the owner")[1] and "ok" in ask()[0] and not ask()[0]["ok"]
+        from agentoodle.tools import ten
+        shown = [d for d in tool_gateway.available_for(agent) if d["function"]["name"] in {"request_tool", "agent_message"}]
+        assert len(shown) == 2 and ten.real("team", {"action": "request_tool", "tool": tool, "reason": "r"}, shown) == ("request_tool", {"tool": tool, "reason": "r"}, "")
         agent.allowed_tools = ["web"]                         # can fetch pages already: told how, nobody is asked, nothing is added
         told, granted = asyncio.run(tool_requests.handle(db, task, agent, {"tool": "web_fetch", "reason": "read a page"}, hitl_cfg=None,
                                                          check_cancel=lambda: None, asked=asked))

@@ -30,8 +30,8 @@ class PlanSubmissionService:
                      tool_scopes: dict[str, dict[str, Any]] | None = None,
                      trigger: dict[str, Any] | None = None, definition: dict[str, Any] | None = None,
                      schedule_override: dict[str, Any] | None = None, again: Task | None = None,
-                     talk: list[dict[str, str]] | None = None) -> Task:
-        """`again`: a job that waited for a connection is planned anew, as the same job."""
+                     talk: list[dict[str, str]] | None = None, found: list[dict[str, Any]] | None = None) -> Task:
+        """`again`: a job that waited for a connection is planned anew, as the same job. `found`: what the chat looked up for this request."""
         # Platform ethics boundary: reviewed before any agent exists (overseer/ethics.py). No plan can lower it.
         import os as _os
 
@@ -54,9 +54,13 @@ class PlanSubmissionService:
             async def may_look() -> bool:                    # the web is asked only for a request that passed the review, and while the web tool is on
                 return bool((await _asyncio.shield(review))["allowed"]) and any(t["name"] == "web" for t in prompt_planner._tool_catalog())
 
+            from agentoodle.llm.facts import clock_line
+
+            known = "\n\n".join(filter(None, [before, briefing.looked_up(found, clock_line(timezone_name or zone()))]))
             made = await prompt_planner.plan(prompt, timezone_name=timezone_name, run_now=run_now, resource_context=resource_context, may_look=may_look,
-                                             **({"brief": briefing.for_agents({"talk": before})} if before else {}))
-            return {**made, **({"talk": before} if before else {})}
+                                             **({"brief": briefing.for_agents({"talk": known})} if known else {}))
+            keeps = before if made.get("schedule") else known          # a job that comes back looks for itself each time
+            return {**made, **({"talk": keeps} if keeps else {})}
 
         # The ethics review and the planner do not depend on each other, so they run at the same time (one model
         # wait instead of two). Nothing is created until both finish, and a refusal always wins: the plan is dropped.
@@ -91,6 +95,13 @@ class PlanSubmissionService:
         db.flush()
         if again is None:
             activity_manager.record_prompt(db, prompt, task.id)
+            from agentoodle import taint
+            from agentoodle.orchestration.engine import _logged
+
+            for f in found or []:                              # in the record of the job, so that what came from outside counts as read by it
+                activity_manager.record(db, "tool.completed", f"Tool completed: {f['tool']} (before the job)", task_id=task.id,
+                                        details={"tool": f["tool"], "ok": True, "arguments": f["arguments"], "before_the_job": True, **_logged(f["result"], task.id)})
+                taint.remember(db, task.id, f["tool"], f["arguments"], f["result"])
         add_execution_event(db, "plan.created", "Workflow definition imported" if definition is not None else "The model made a workflow plan", task_id=task.id,
                             details={"summary": plan.get("summary"), **summary, "planner_model": plan.get("planner_model")})
 

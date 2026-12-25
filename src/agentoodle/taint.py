@@ -27,7 +27,7 @@ from agentoodle.llm.veil import holds_secret
 # Tools whose RESULTS come from outside the owner's control. Reading through a connected app (int__...) counts as well.
 UNTRUSTED_SOURCES = ("web", "web_*", "wikipedia*", "*web_search*", "*web_fetch*", "*fetch_url*", "*browser*", "*playwright*", "*navigate*",
                      "*http_get*", "*http_request*", "*read_email*", "*email_read*", "*gmail*", "*imap*", "*inbox*",
-                     "*read_message*", "*messages_list*", "*rss*", "*scrape*", "*download*")
+                     "*read_message*", "*messages_list*", "*rss*", "*scrape*", "*download*", "look_into_account")
 _URL = re.compile(r"https?://[^\s\"'<>\\)\]]+")
 _DEST = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://[^\s\"'<>]+|\+?\d[\d \-]{6,}\d|@[\w]{3,}|#[\w-]{3,}")
 _shown: dict[str, set[str]] = {}          # root job -> addresses its pages showed (the record keeps only the start of a result)

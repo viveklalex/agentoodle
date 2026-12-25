@@ -254,3 +254,31 @@ def test_a_picture_of_the_screen_is_a_file_the_agent_can_name():
     out = asyncio.run(asyncio.wait_for(loop.run("take a picture of my desktop", ""), 20))
     assert out["output"] == "The picture is screenshots/desk-1.png." and [c[0] for c in desk.calls].count("get_desktop_state") == 1
     assert any("a desktop with two windows" in t for t in told)
+
+
+def test_a_wrong_value_is_replaced_not_added_to():
+    desk = FakeDesktop()
+    desk.minimized, desk.text = False, "TiruppurTiruppur"
+    real = desk.execute
+
+    async def execute(db, agent, name, args, task_id=None):
+        if name.endswith("set_value"):
+            desk.calls.append(("set_value", args))
+            desk.text = args["value"]
+            return {"ok": True, "content": ["Value set."]}
+        return await real(db, agent, name, args, task_id)
+    desk.execute = execute
+
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        return {"content": json.dumps({"request_names_it": True})}
+
+    async def read(images):
+        return None
+
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    loop.current = {"pid": 7, "window_id": 9, "title": "Notes"}
+    asyncio.run(loop.observe())
+    assert "set" in loop.offered()
+    assert asyncio.run(loop.act("set", {"element": 1, "value": "Tiruppur"})) == "Value set."
+    assert ("set_value", {"element_token": "s1:1", "value": "Tiruppur"}) in desk.calls and desk.text == "Tiruppur"
+    assert "not in the current" in asyncio.run(loop.act("set", {"element": 99, "value": "x"}))
