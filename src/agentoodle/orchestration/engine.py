@@ -51,6 +51,11 @@ def _thinking_of(response: dict[str, Any], content: str) -> str:
 # Tools that could add a new way to do something; refused for the rest of a turn once the Overseer blocked an action.
 WORKAROUND_TOOLS = {"capability_install", "capability_search", "tool_create", "plugin_install", "skill_install", "request_tool"}
 
+# How long a thought is, is the model's own decision; it is only told what is worth one.
+AS_NEEDED = ("Think as much as a step needs: shortly when it is plain what comes next (opening, reading, saving, a call that follows from the last result), and as long as it takes when you "
+             "judge, choose, compare, solve or write something that matters. What you have settled once stays settled: build on it instead of going through all of it again.")
+
+
 class WorkflowError(RuntimeError):
     pass
 
@@ -323,7 +328,7 @@ class Orchestrator:
                     return await self._run_agent(agent_db, task_record, agent_record, "\n\n".join(context),
                                                  previous_texts[-1] if previous_texts else None,
                                                  model_override=model_override, strict_output=True,
-                                                 step=f"{node['key']}|{node.get('map_item', '')}|{node.get('replan_note', '')}",
+                                                 step=f"{node['key']}|{node.get('map_item', '')}", note=str(node.get("replan_note") or ""),
                                                  given={k: str(r.get("output") or "") for k, r in dep_outputs.items()})
                 except BaseException:
                     agent_db.rollback()
@@ -362,8 +367,10 @@ class Orchestrator:
         strict_output: bool = False,
         step: str = "",
         given: dict[str, str] | None = None,
+        note: str = "",
     ) -> dict[str, Any]:
-        """`step`: which piece of the job this is; an agent cut off by a restart goes on in it where it was. `given`: what earlier steps handed over."""
+        """`step`: which piece of the job this is; an agent cut off by a restart goes on in it where it was. `given`: what earlier steps handed over. `note`: why
+        it is run once more: it goes on in the same talk with everything it has, and does not begin again."""
         from agentoodle.observability import span
         from agentoodle.orchestration import working_state
 
@@ -372,11 +379,12 @@ class Orchestrator:
         with span("agent.run", **{"agentoodle.agent": agent.name, "agentoodle.role": agent.role,
                                   "agentoodle.task_id": str(task.id)}):
             try:
-                result = await released(self._run_agent_inner(db, task, agent, user_input, previous_output, model_override, strict_output, step, given), db)
+                result = await released(self._run_agent_inner(db, task, agent, user_input, previous_output, model_override, strict_output, step, given, note), db)
             except Exception:           # it failed: the next try begins anew. A cut-off (CancelledError) is no failure and keeps its place.
                 working_state.clear(task.id, step)
                 raise
-            working_state.clear(task.id, step)
+            if not strict_output:       # a step of a plan keeps its place until the manager is done with it: it may be sent back to it
+                working_state.clear(task.id, step)
             return result
 
     async def _run_agent_inner(
@@ -390,6 +398,7 @@ class Orchestrator:
         strict_output: bool = False,
         step_key: str = "",
         given: dict[str, str] | None = None,
+        note: str = "",
     ) -> dict[str, Any]:
         now_started = datetime.now(timezone.utc)
         instance = db.scalar(
@@ -453,6 +462,8 @@ class Orchestrator:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_input},
         ]
+        if getattr(self.ollama, "thinks", lambda _m: False)(model_override or agent.model_name or self.settings.ollama_model):
+            messages[0]["content"] += "\n\n" + AS_NEEDED
         tool_specs = tool_gateway.available_for(agent)
         from agentoodle.communication import mail
 
@@ -460,7 +471,7 @@ class Orchestrator:
         if not in_team:                      # nobody there to write to
             tool_specs = [t for t in tool_specs if (t.get("function") or {}).get("name") != "agent_message"]
         mail.STEP.set(str(step_key or ""))
-        web_collection.RUN.set(uuid4().hex)
+        web_collection.RUN.set(run_id := uuid4().hex)
         shelf.JOB.set(str(task.id))
         used_tools: list[dict[str, Any]] = []
         owner_blocked = ""                   # set when the Overseer refused an action in this turn
@@ -476,7 +487,6 @@ class Orchestrator:
         critic_limit = min(reviewer.ROUNDS, max(0, int(getattr(self.settings, 'critic_rounds', 2))))
         failures: dict[str, list[str]] = {}
         versions: list[tuple[str, dict[str, Any]]] = []      # every answer that was checked, with its verdict
-        last_ok_call: tuple[str, str] | None = None
         asked_tools: list[str] = []          # tools this agent asked for mid-run (request_tool)
         from agentoodle.orchestration import browser_loop, desktop_loop, draft, proof, working_state
         from agentoodle.orchestration.execution_manager import ToolsFailed
@@ -518,9 +528,13 @@ class Orchestrator:
                        + f"What you know (memory, including procedures that worked before):\n{memory_context}"
                        + skills_prompt(db, agent) + _owner_expectations(task))
             kept = working_state.load(task.id, step_key) if step_key else None
-            kept = kept if (kept or {}).get("loop") == loop.KIND else None
+            kept = kept if (kept or {}).get("loop") == loop.KIND and not note else None
             if step_key:
-                loop.keep = lambda state: working_state.save(task.id, step_key, state)
+                def keep(state: dict[str, Any]) -> None:
+                    working_state.save(task.id, step_key, state)
+                    if clock := hitl.HITL_PAUSE.get():
+                        clock.moved()
+                loop.keep = keep
             if kept:
                 _event("agent.resumed", f"{agent.name} goes on where it was: {len(kept['actions'])} step(s) kept", {})
             direct = await loop.run(goal, context, kept)
@@ -548,7 +562,15 @@ class Orchestrator:
             resumed = None
         if resumed:
             messages, used_tools, open_calls = resumed["messages"], resumed["used_tools"], resumed["open_calls"]
-            messages[0]["content"] += f"\n\nThe platform was restarted meanwhile. This talk goes on where it stopped; it is now {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC."
+            web_collection.RUN.set(run_id := resumed.get("run") or run_id)
+            if note and note != resumed.get("note"):
+                cut = [c.get("function") or {} for c in open_calls[:1] if _changes_things(str((c.get("function") or {}).get("name")), (c.get("function") or {}).get("arguments") or {})]
+                open_calls = []
+                messages.append({"role": "user", "content": f"{note}\n\nThis is the same talk: everything you found and made stands above and stays yours. Do not get or make it again; "
+                                 "do only what is still missing or wrong, then write your whole result." + (f" Your last call, {cut[0].get('name')}, was cut off: look whether it took effect before you do it again." if cut else "")})
+                resumed = {**resumed, "attempt": 0}
+            else:
+                messages[0]["content"] += f"\n\nThe platform was restarted meanwhile. This talk goes on where it stopped; it is now {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC."
             failures, asked_tools, owner_blocked, usage = (resumed[k] for k in ("failures", "asked_tools", "owner_blocked", "usage"))
             last_verdict, seen_calls = resumed["verdict"], {(a, b) for a, b in resumed["seen_calls"]}
             tool_specs = [t for t in tool_specs if len(failures.get((t.get("function") or {}).get("name"), [])) < 3]
@@ -559,7 +581,7 @@ class Orchestrator:
             if step_key:
                 working_state.save(task.id, step_key, {
                     "messages": messages, "used_tools": used_tools, "open_calls": calls, "attempt": attempt, "failures": failures, "asked_tools": asked_tools,
-                    "owner_blocked": owner_blocked, "usage": usage, "verdict": last_verdict, "seen_calls": [list(c) for c in seen_calls]})
+                    "owner_blocked": owner_blocked, "usage": usage, "verdict": last_verdict, "note": note, "run": run_id, "seen_calls": [list(c) for c in seen_calls]})
 
         for attempt in range(resumed["attempt"] if resumed else 0, 0 if direct else critic_limit + 1):
             idle = 0                    # steps in a row that brought nothing new
@@ -778,15 +800,11 @@ class Orchestrator:
                             tool_content = word + f"This is your task, word for word:\n{(task.prompt or '')[:2500]}"
                     messages.append({"role": "tool", "tool_name": str(called_as), "content": tool_content})
                     call_key = (str(tool_name), json.dumps(arguments, sort_keys=True, default=str))
-                    if tool_ok and call_key == last_ok_call:
-                        # The same call twice in a row with nothing done in between: its result is already in front of
-                        # the agent (a re-check AFTER an action is fine; this is only the back-to-back repeat).
-                        messages.append({"role": "user", "content": f"You just called {tool_name} with these arguments "
-                                         "and have its result above. Use it and take the next step instead of repeating it."})
-                    last_ok_call = call_key if tool_ok else None
                     if tool_ok and call_key not in seen_calls and not same:      # the same result under other arguments is no step ahead
                         seen_calls.add(call_key)
                         idle = -1
+                        if clock := hitl.HITL_PAUSE.get():
+                            clock.moved()
                     if tool_ok:
                         failures.pop(str(tool_name), None)      # it works: only failing again and again takes a tool away
                     else:

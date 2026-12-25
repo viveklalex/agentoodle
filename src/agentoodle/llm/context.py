@@ -66,7 +66,7 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
             m["content"] = c[:400] + f"\n… [{len(c) - 400} characters shortened to fit the context{_whole(m, c)}]"
     # 2) drop the oldest unpinned middle turns (keeping tool-call/tool-result pairs together is the server's job;
     #    we drop whole assistant+tool groups by never leaving a tool message whose call was removed)
-    dropped, digest = 0, []
+    dropped, digest, whole, gone = 0, [], list(messages), []
     i = 0
     room = budget - min(1500, budget // 6)            # leave space for the condensed digest
     while sum(_size(x) for x in out) > room and i < len(out):
@@ -83,14 +83,21 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
                 digest.append("called " + ", ".join(str((c.get("function") or {}).get("name")) for c in m["tool_calls"]))
             elif m.get("content"):
                 digest.append(f"{m.get('role')}: " + " ".join(str(m["content"]).split())[:140])
-        del out[i:j]
+        gone += whole[i:j]
+        del out[i:j], whole[i:j]
         pinned = {p - (j - i) if p > i else p for p in pinned}
     if dropped:
         at = (first_user + 1) if first_user is not None else 1
         gist = "\n".join(f"- {d}" for d in digest[-40:])
+        from agentoodle.orchestration import shelf
+
+        # Not only results: what was said and done early in a very long talk can be read again too.
+        ref = shelf.keep("\n\n".join(f"{m.get('role')}: {m.get('content') or ''}" + "".join(
+            f"\ncalled {json.dumps(c.get('function') or {}, ensure_ascii=False)}" for c in m.get("tool_calls") or []) for m in gone))
+        back = f"\n[{shelf.how(ref)}]" if ref else ""
         out.insert(min(at, len(out)), {"role": "user", "content": f"[Work so far, condensed ({dropped} earlier messages) so "
                                                                       "this job can keep going without limit. The original "
-                                                                      f"instruction above still applies.]\n{gist}"[:min(1500, budget // 6)]})
+                                                                      f"instruction above still applies.]\n{gist}"[:min(1500, budget // 6)] + back})
     # 3) recent turns too (a few huge tool results, e.g. a full app list): middle-cut the largest non-pinned ones
     for i in sorted((i for i in range(len(out)) if i not in pinned), key=lambda i: -_size(out[i])):
         over = sum(_size(x) for x in out) - budget
@@ -131,6 +138,13 @@ def shorten_middle(text: str, keep: int, more: str = "") -> str:
 
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]{3,}", (text or "").lower())}
+
+
+def reserve(max_tokens: int, answer: int, tools: list[dict[str, Any]] | None, think: bool = False) -> int:
+    """What is kept free beside the talk: the tools as large as they are (a third of the window used to be set aside for ten small ones, and the list an agent
+    had just collected was cut out of its sight, 2026-12-24), its answer, and a quarter of the window for its thoughts."""
+    beside = min(int(max_tokens * 0.35), int(len(json.dumps(tools or [], ensure_ascii=False)) / CHARS_PER_TOKEN)) if tools else 0
+    return beside + max(answer, max_tokens // 4 if think else 0)
 
 
 def fit_tools(tools: list[dict[str, Any]] | None, messages: list[dict[str, Any]], max_tokens: int,

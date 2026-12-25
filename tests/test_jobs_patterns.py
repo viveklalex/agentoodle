@@ -46,8 +46,9 @@ def test_refine_loop_reruns_until_judge_passes(monkeypatch):
         task = type("T", (), {"id": None})()
         semaphore = asyncio.Semaphore(1)
         def _agent_id(self, k): return None
+        def _forget_talk(self, *a): pass
         def set_state(self, *a, **k): pass
-        async def _run_with_deadline(self, node, trimmed, missing, model, t):
+        async def _run_with_deadline(self, node, trimmed, missing, model, t, whole=False):
             calls.append(node.get("replan_note"))
             return {"output": "v2 with sources"}
 
@@ -75,8 +76,9 @@ def test_what_an_earlier_round_found_is_not_lost_in_the_next(monkeypatch):
         task = type("T", (), {"id": None})()
         semaphore = asyncio.Semaphore(1)
         def _agent_id(self, k): return None
+        def _forget_talk(self, *a): pass
         def set_state(self, *a, **k): pass
-        async def _run_with_deadline(self, *a):
+        async def _run_with_deadline(self, *a, whole=False):
             return {"output": "again", handoff.KEPT: [entry(2, "Bengaluru"), entry(3, "Pune")]}
 
     pol = em.build_policies([{"key": "a", "name": "A", "refine": {"until": "right"}}])["a"]
@@ -175,7 +177,8 @@ def test_map_runs_one_subagent_per_item_with_bounded_concurrency(monkeypatch):
         task = type("T", (), {"id": None, "prompt": "review all"})()
         outputs = {"src": {"output": __import__("json").dumps([f"item-{i}" for i in range(2000)])}}
         def _agent_id(self, k): return None
-        async def _run_with_deadline(self, node, trimmed, missing, model, t):
+        def _forget_talk(self, *a): pass
+        async def _run_with_deadline(self, node, trimmed, missing, model, t, whole=False):
             live[0] += 1; peak[0] = max(peak[0], live[0])
             await asyncio.sleep(0.001)
             live[0] -= 1
@@ -207,7 +210,8 @@ def test_a_long_list_goes_on_where_it_was_cut_off(monkeypatch):
         task = type("T", (), {"id": task_id, "prompt": "review all"})()
         outputs = {"src": {"output": json.dumps(items), "one_by_one": {"items": items}}}
         def _agent_id(self, k): return None
-        async def _run_with_deadline(self, node, trimmed, missing, model, t):
+        def _forget_talk(self, *a): pass
+        async def _run_with_deadline(self, node, trimmed, missing, model, t, whole=False):
             if len(ran) == stop["after"]:
                 raise asyncio.CancelledError                                    # the platform goes down in the middle
             ran.append(node["map_item"])

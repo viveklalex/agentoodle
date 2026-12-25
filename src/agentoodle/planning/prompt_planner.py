@@ -547,6 +547,9 @@ class PromptPlanner:
         from agentoodle.llm.decider import configured_decision_model
         from agentoodle.planning import wiring
 
+        if any(a.refine for a in plan.agents) and not await wiring.rounds_wanted(self.ollama, prompt):
+            for a in plan.agents:
+                a.refine = None
         workers = wiring.workers(plan.agents)
         if len(workers) < 3:
             return {}
@@ -636,7 +639,7 @@ Rules:
   "map":{"over":"<what list>","from":"<upstream key>","max_items":500,"concurrency":8} on an agent = it runs once
   per item of that list, as many sub-agent runs as items (e.g. one per competitor, file, page, lead), and its
   output gathers all results. Use it instead of planning many identical agents; up to thousands of items.
-  Add "refine" when quality matters more than speed; it costs another model run per round.
+  "refine" only when USER_OBJECTIVE itself asks for review rounds or for repeating until something is reached.
 - Research requiring current web information should use the available Playwright/browser MCP tools. Saving a result should request document_write, or workspace_write for plain text and data.
 - For computer/desktop interaction (screenshots, opening apps or a named browser, clicking, typing, shortcuts, windows) use the CUA Driver tools (mcp__cua__*: get_desktop_state for a screenshot, list_windows, list_apps, launch_app, bring_to_front, get_window_state, click, type_text, press_key, hotkey, scroll). Only if no mcp__cua__ tools exist, use mcp__computer__* if present. A screenshot result includes a workspace file path; to deliver it to Telegram use int__<namespace>__send_file with that path.
 - For files and folders on the user's computer (a path such as C:/Users/me/Downloads/x or ~/Documents, or "my Downloads folder") use the single tool mcp__computer_files__files with an action: info, list, read, search (and write, append, mkdir, copy, move, delete, open only when asked to change something). Read every relevant file before answering. Never use web search for a local path.

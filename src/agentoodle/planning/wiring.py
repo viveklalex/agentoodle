@@ -60,6 +60,16 @@ async def separate(client: Any, model: str, request: str, agents: list[Any]) -> 
     return good
 
 
+async def rounds_wanted(client: Any, request: str) -> bool:
+    """Whether the person asks for work in rounds. The planner gave a step a reviewer nobody had asked for: a search that was done after 4 minutes was sent back
+    and began again until its time was over (2026-12-24)."""
+    from agentoodle.llm.judge import which
+
+    return (await which("A person gave a team of agents this REQUEST. Does it ask for work in rounds?", {
+        "rounds": "it says itself that a result shall be reviewed by somebody and improved, or be repeated or corrected until something is reached",
+        "plain": "it says what shall be done, found, made or how it shall be; nothing about reviewing and doing it again"}, [request[:1500]], client=client))[0] == "rounds"
+
+
 def _flat(text: Any) -> str:
     return " ".join(re.findall(r"\w+", str(text or "").lower()))
 

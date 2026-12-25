@@ -86,9 +86,10 @@ class NodePolicy:
     required_outputs: list[str]
     condition: dict[str, Any] | None
     max_attempts: int
-    timeout_seconds: int
+    timeout_seconds: int                          # without anything new; for the whole step when the plan sets it (timed)
     fallback_model: str | None
     critical: bool
+    timed: bool = False
     children: list[str] = field(default_factory=list)
     refine: dict[str, Any] | None = None          # patterns.refine_spec: judge + rerun until it passes
     route_to: list[str] = field(default_factory=list)   # router: branches chosen after this node
@@ -126,7 +127,7 @@ def build_policies(nodes: list[dict[str, Any]]) -> dict[str, NodePolicy]:
             required_outputs=[d for d in (node.get("required_outputs") or []) if d in deps],
             condition=condition,
             max_attempts=max(1, min(int(node.get("max_attempts") or settings.agent_max_attempts), 5)),
-            timeout_seconds=max(10, min(int(node.get("timeout_seconds") or settings.agent_timeout_seconds), 7200)),
+            timeout_seconds=max(10, min(int(node.get("timeout_seconds") or settings.agent_timeout_seconds), 7200)), timed=bool(node.get("timeout_seconds")),
             fallback_model=(node.get("fallback_model") or settings.fallback_model or None),
             critical=bool(node.get("critical")) if node.get("critical") is not None else key in roots,
             children=children,
@@ -482,8 +483,9 @@ class AgentExecutionManager:
                 ExecutionCheckpoint.task_id == self.task.id, ExecutionCheckpoint.cancel_requested.is_(True))))
 
     # ------------------------------------------------------------- one agent: retries, timeout, fallback
-    async def _run_with_deadline(self, node, trimmed, missing, model, timeout_seconds: float):
-        """Like wait_for, but time spent waiting for a human (HITL) does not count against the node timeout."""
+    async def _run_with_deadline(self, node, trimmed, missing, model, timeout_seconds: float, whole: bool = False):
+        """Like wait_for, but time spent waiting for a human (HITL) does not count against the node timeout, and unless `whole` (the plan set a time for this step)
+        it runs from the last thing the agent got that was new: an agent that gets on is never stopped."""
         from agentoodle.hitl.controller import HITL_PAUSE, PauseClock
 
         clock = PauseClock()
@@ -495,7 +497,10 @@ class AgentExecutionManager:
         started = time.monotonic()
         try:
             while True:
-                remaining = timeout_seconds + clock.elapsed() - (time.monotonic() - started)
+                now = time.monotonic()
+                remaining = timeout_seconds + clock.elapsed() - (now - started)
+                if clock.last is not None and not whole:
+                    remaining = timeout_seconds + clock.elapsed() - clock.waited - (now - clock.last)
                 if remaining <= 0 and not clock.paused:
                     job.cancel()
                     try:
@@ -562,7 +567,24 @@ class AgentExecutionManager:
         if still := await mcp_bridge.wait_for(node.get("requested_tools")):
             say("node.apps_missing", f"{node.get('name', key)} goes on without: {', '.join(still)} (not connected)", "warning")
 
+    def _forget_talk(self, key: str, item: str = "") -> None:
+        """A finished step is not gone back to: what its agent said and saw on the way can go."""
+        import logging
+
+        from agentoodle.orchestration import working_state
+        try:
+            working_state.clear(self.task.id, working_state.step_key(self._agent_id(key), f"{key}|{item}"))
+        except Exception as exc:  # noqa: BLE001 - it goes with the job at the latest
+            logging.getLogger(__name__).debug("talk of %s not cleared: %s", key, exc)
+
     async def _run_node(self, key: str) -> None:
+        try:
+            await self._run_node_inner(key)
+        finally:
+            if self.states.get(key) in TERMINAL and self.states.get(key) != "cancelled":
+                self._forget_talk(key)
+
+    async def _run_node_inner(self, key: str) -> None:
         policy = self.policies[key]
         node = self.by_key[key]
         dep_outputs = {d: self.outputs[d] for d in policy.waits_for if d in self.outputs}
@@ -602,7 +624,7 @@ class AgentExecutionManager:
                     result = await self._run_map(key, node, policy, trimmed, missing, model, again=attempt > 1)
                 else:
                     async with self.semaphore:
-                        result = await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds)
+                        result = await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds, policy.timed)
                 result = await normalize_output(result)
                 if not policy.map and not looked:
                     result = before = _also_found(result, before)
@@ -654,7 +676,7 @@ class AgentExecutionManager:
                 if isinstance(exc, WorkflowCancelled):
                     raise
                 last_class = classify(exc)
-                last_error = (f"no result within {policy.timeout_seconds}s" if last_class == "timeout" else str(exc)) or type(exc).__name__
+                last_error = (f"nothing new for {policy.timeout_seconds}s" if last_class == "timeout" else str(exc)) or type(exc).__name__
                 with SessionLocal() as db:
                     add_execution_event(db, "agent.failed" if attempt == len(attempts_plan) or last_class == "fatal" else "agent.attempt_failed",
                                         f"{node.get('name', key)} attempt {attempt} failed: {last_error[:300]}",
@@ -752,8 +774,9 @@ class AgentExecutionManager:
             async with gate:
                 try:
                     results[i] = await normalize_output(await self._run_with_deadline(sub, trimmed, missing, model,
-                                                                                policy.timeout_seconds))
+                                                                                policy.timeout_seconds, policy.timed))
                     working_state.item_done(self.task.id, names[i], compact_for_checkpoint(results[i]))
+                    self._forget_talk(key, item)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 — one item failing never fails the whole map
@@ -822,10 +845,10 @@ class AgentExecutionManager:
                     result = {**result, "unverified": [*(result.get("unverified") or []), f"review not passed: {feedback[:300]}"]}
                 return result
             node["replan_note"] = (f"Your previous result was reviewed and fell short. Reviewer feedback: {feedback}\n"
-                                   f"Previous result:\n{str(result.get('output') or '')[:4000]}\nImprove it.")
+                                   f"Previous result:\n{str(result.get('output') or '')}\nImprove it.")
             self.set_state(key, "running", attempt=round_no + 1, model=model, reason="improving after review")
             async with self.semaphore:
-                again = await normalize_output(await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds))
+                again = await normalize_output(await self._run_with_deadline(node, trimmed, missing, model, policy.timeout_seconds, policy.timed))
             result = _also_found(again, result)
         return result
 

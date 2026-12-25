@@ -229,3 +229,26 @@ def test_definition_import_normalises_execution_policy():
                                        "condition": {"node": "a", "op": "explodes"}}]}
     with pytest.raises(ValueError):
         definition_to_plan(bad, "UTC")
+
+
+def test_a_step_is_over_its_time_only_when_nothing_new_comes():
+    from agentoodle.hitl.controller import HITL_PAUSE
+
+    async def at_work(node, deps, missing, model, n):
+        for _ in range(6):
+            await asyncio.sleep(0.1)
+            HITL_PAUSE.get().moved()
+        return {"agent_name": "W", "output": "all of it"}
+
+    async def stuck(node, deps, missing, model, n):
+        HITL_PAUSE.get().moved()
+        await asyncio.sleep(5)
+
+    def tweak(manager):
+        for key in ("work", "stuck", "timed"):
+            manager.policies[key].timeout_seconds = 0.35
+
+    nodes = [N("lead", parent=None, depends_on=["work", "stuck", "timed"]), N("work"), N("stuck", max_attempts=1), N("timed", max_attempts=1, timeout_seconds=20)]
+    manager, _, _ = run_manager(nodes, Script({"work": at_work, "stuck": stuck, "timed": at_work}), tweak=tweak)
+    assert manager.states["work"] == "succeeded" and manager.states["stuck"] == "timed_out"
+    assert manager.states["timed"] == "timed_out"           # a time the plan sets itself is for the whole step

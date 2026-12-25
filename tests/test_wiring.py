@@ -184,3 +184,17 @@ def test_a_run_for_one_item_is_judged_by_that_item():
     part = _own_part("BACKGROUND\n\n\nYour specific responsibility: Write a letter for each firm.\n\nYour item (2 of 3; do this one only): Mill Ltd, https://m.test\n\nTHE ENTRIES THEMSELVES: other things")
     assert part.startswith("Write a letter for each firm.") and "2 of 3; do this one only): Mill Ltd" in part and "other runs" in part and "ENTRIES" not in part
     assert _own_part("Your specific responsibility: Read it\n\nmore") == "Read it"
+
+
+def test_a_review_in_rounds_only_when_the_person_asks_for_it(monkeypatch):
+    from types import SimpleNamespace as N
+
+    from agentoodle.planning.prompt_planner import PromptPlanner
+
+    async def wanted(client, request):
+        return "until" in request
+    monkeypatch.setattr(wiring, "rounds_wanted", wanted)
+    for prompt, kept in (("find jobs", False), ("rewrite it until the tests pass", True)):
+        agent = N(key="a", refine={"until": "all links work", "reviewer": "b", "max_rounds": 2}, parent_key=None, depends_on=[])
+        asyncio.run(PromptPlanner()._wire(N(agents=[agent]), prompt, {}))
+        assert bool(agent.refine) is kept

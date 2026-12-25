@@ -155,3 +155,49 @@ def test_what_changes_something_is_not_done_twice(monkeypatch):
 def test_a_call_that_still_waited_for_the_person_is_simply_made(monkeypatch):
     made, saw, _ = _cut_off_during(monkeypatch, "mcp__mail__send_email", {"to": "a@x"}, asking=True)
     assert made.count("mcp__mail__send_email") == 2 and "outcome_unknown" not in saw
+
+
+def test_a_step_that_is_done_again_goes_on_in_the_same_talk(monkeypatch):
+    """A search that was finished was sent back, began from nothing and searched four times more (2026-12-24)."""
+    import json
+
+    from agentoodle.models import Agent
+    from agentoodle.orchestration import reviewer, working_state
+    from agentoodle.services.agents import seed_default_agents
+    from agentoodle.tools.gateway import tool_gateway
+
+    made, seen = [], []
+
+    async def chat(messages, model=None, tools=None, **_):
+        seen.append(json.dumps(messages))
+        found = any(m["role"] == "tool" for m in messages)
+        return {"content": "the list"} if found else {"content": "", "tool_calls": [{"function": {"name": "history_search", "arguments": {"query": "x"}}}]}
+
+    async def execute(db, agent, name, args, task_id=None):
+        made.append(name)
+        return {"ok": True, "found": "58 things"}
+
+    async def fine(*_a, **_k):
+        return {"verdict": "pass", "problems": [], "fix": "", "parts": []}
+
+    monkeypatch.setattr(orchestrator.ollama, "chat", chat)
+    monkeypatch.setattr(tool_gateway, "execute", execute)
+    monkeypatch.setattr(reviewer, "review", fine)
+    monkeypatch.setattr("agentoodle.hitl.controller.effective_tool_policy", lambda *a: ("never", ""))
+    monkeypatch.setattr("agentoodle.taint.needs_owner", lambda *a: "")
+    with SessionLocal() as db:
+        seed_default_agents(db)
+        db.commit()
+        agent_id = db.scalar(select(Agent.id).where(Agent.is_system.is_(True)))
+    task_id = _task(status="running")
+
+    async def go(**k):
+        with SessionLocal() as db:
+            return await orchestrator._run_agent(db, db.get(Task, task_id), db.get(Agent, agent_id), "collect", None, strict_output=True, step="a|", **k)
+
+    asyncio.run(go())
+    asyncio.run(go(note="Two of them have no link."))
+    assert made == ["history_search"] and "58 things" in seen[-1] and "Two of them have no link." in seen[-1] and "restarted" not in seen[-1]
+    working_state.clear(task_id, working_state.step_key(agent_id, "a|"))
+    asyncio.run(go())
+    assert made == ["history_search"] * 2                       # the manager was done with it: a later run begins anew

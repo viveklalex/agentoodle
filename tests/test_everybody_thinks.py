@@ -47,3 +47,21 @@ async def test_a_model_that_cannot_think_is_asked_as_before(calls, monkeypatch):
     await OllamaClient().chat(ASK)
     await OllamaClient().chat(ASK, response_format="json", think=True)
     assert [c["think"] for c in calls] == [None, True]
+
+
+def test_a_thought_is_never_cut_short(monkeypatch):
+    from types import SimpleNamespace as N
+
+    from agentoodle.llm import llamacpp
+
+    target = N(provider="nvidia", ctx=65536, extra={}, model="m")
+    ask = lambda think: llamacpp.to_openai({"model": "m", "messages": [{"role": "user", "content": "x" * 3200}], "think": think, "options": {"num_predict": 300}}, target)  # noqa: E731
+    assert 60000 < ask(True)["max_tokens"] < 64600 and ask(False)["max_tokens"] == 300         # all the room there is
+
+
+def test_the_window_is_used():
+    from agentoodle.llm.context import reserve
+
+    small = [{"type": "function", "function": {"name": "a", "description": "x" * 640}}]
+    assert reserve(65536, 2048, small) < 2400 and reserve(65536, 2048, None, True) == 16384      # small tools take little room; a thought has its own
+    assert reserve(8192, 2048, small * 100) == 2048 + int(8192 * 0.35)

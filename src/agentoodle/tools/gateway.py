@@ -383,8 +383,7 @@ class ToolGateway:
                     "wanted": {"type": "string", "description": "what single things, on what subject, where: the words of your task, nothing left out or made narrower ('in India or remote' stays 'or')"},
                     "queries": {"type": "array", "items": {"type": "string"}, "description": "3 to 6 different web searches that lead there: other names, places, key words"},
                     "urls": {"type": "array", "items": {"type": "string"}, "description": "optional pages to start from as well, when the person named some"},
-                    "within_hours": {"type": "number", "description": "only things dated within the last N hours, e.g. 24"},
-                    "limit": {"type": "integer"}}, "required": ["wanted", "queries"]}}},
+                    "within_hours": {"type": "number", "description": "only things dated within the last N hours, e.g. 24"}}, "required": ["wanted", "queries"]}}},
             "workspace_query": {"type": "function", "function": {
                 "name": "workspace_query",
                 "description": "Calculate with SQL (DuckDB, SELECT only) over table files: CSV, TSV, Excel, JSON, Parquet, uploads included. Sums, averages, shares, groups, joins between files, dates, rankings. "
@@ -1236,7 +1235,7 @@ class ToolGateway:
         from agentoodle.web.collect import collect
 
         some = lambda v: [v] if isinstance(v, str) else list(v or [])  # noqa: E731
-        return await collect(str(args.get("wanted") or ""), some(args.get("queries")), some(args.get("urls")), args.get("within_hours"), int(args.get("limit") or 0),
+        return await collect(str(args.get("wanted") or ""), some(args.get("queries")), some(args.get("urls")), args.get("within_hours"),
                              asked_for=str(args.get("asked_for") or ""), job=str(args.get("job") or ""))
 
     async def _knowledge_query(self, args: dict[str, Any]) -> dict[str, Any]:

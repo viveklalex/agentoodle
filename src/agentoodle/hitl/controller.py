@@ -49,11 +49,17 @@ class HumanRejected(PermissionError):
 
 # ----------------------------------------------------------------------------- pause clock
 class PauseClock:
-    """Seconds a node spent waiting for a person; the Execution Manager adds them to the node's deadline."""
+    """Seconds a node spent waiting for a person; the Execution Manager adds them to the node's deadline. It also knows when the agent last got something new:
+    a step is over its time when nothing new came for that long, not when it is long (2026-12-24: an agent at work was stopped after 15 minutes)."""
 
     def __init__(self) -> None:
         self.total = 0.0
         self.since: float | None = None
+        self.last: float | None = None
+        self.waited = 0.0
+
+    def moved(self) -> None:
+        self.last, self.waited = time.monotonic(), self.elapsed()
 
     def start(self) -> None:
         self.since = time.monotonic()

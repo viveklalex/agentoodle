@@ -50,11 +50,12 @@ def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
     messages: list[dict[str, Any]] = []
     waiting: list[str] = []         # ids of tool calls whose results have not come yet
     from agentoodle.config import get_settings
-    from agentoodle.llm.context import fit
+    from agentoodle.llm.context import fit, reserve
     ctx = int((target.ctx if target else 0) or (32768 if target and target.provider != "llamacpp" else 0)
               or getattr(get_settings(), "llamacpp_ctx_tokens", 0) or 8192)
     history = list(payload.get("messages") or [])
-    for m in fit(history if payload.get("tools") else _told(history), ctx, reserve_tokens=int(options.get("num_predict") or 1024) + (int(ctx * 0.35) if payload.get("tools") else 0)):
+    for m in fit(history if payload.get("tools") else _told(history), ctx, reserve_tokens=reserve(ctx, int(options.get("num_predict") or 1024), payload.get("tools"),
+                    bool(payload.get("think")) and target is not None and target.provider != "llamacpp")):
         if m.get("role") != "tool":     # the conversation moved on: calls that never got a result must still be closed
             messages += [{"role": "tool", "tool_call_id": w, "content": "(no result: this call was not run)"} for w in waiting]
             waiting = []
@@ -90,14 +91,17 @@ def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
         "stream": bool(payload.get("stream")),
     }
     remote = target is not None and target.provider != "llamacpp"
-    if remote and payload.get("think") and body["max_tokens"]:
-        body["max_tokens"] += 4096           # reasoning counts against the budget: leave the answer its own room
     for key in ("seed",) if remote else ("repeat_penalty", "seed"):      # repeat_penalty exists only in llama.cpp
         if key in options:
             body[key] = options[key]
     if payload.get("tools"):
         from agentoodle.llm.context import fit_tools
         body["tools"] = fit_tools(payload["tools"], messages, ctx)
+    if remote and payload.get("think"):      # thought is never cut short (owner's rule, 2026-12-24): it has all the room this talk leaves in the model's window
+        from agentoodle.llm.context import CHARS_PER_TOKEN
+        said = len(json.dumps([{**m, "content": [p for p in m["content"] if p.get("type") == "text"]} if isinstance(m.get("content"), list) else m for m in messages] + (body.get("tools") or []),
+                              ensure_ascii=False)) / CHARS_PER_TOKEN + 3000 * sum(isinstance(m.get("content"), list) for m in messages)
+        body["max_tokens"] = max(int(body["max_tokens"] or 0) + 4096, int(ctx - said))
     fmt = payload.get("format")
     if fmt == "json":
         body["response_format"] = {"type": "json_object"}
