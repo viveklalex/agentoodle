@@ -74,7 +74,7 @@ def test_what_a_page_said_does_not_get_in():
 
 
 def test_results_and_empty_texts_are_not_skills():
-    assert not save(instructions="short")[1]["ok"] and not save(when_to_use="")[1]["ok"] and not save(instructions="x " * 5000)[1]["ok"]
+    assert not save(instructions="short")[1]["ok"] and not save(when_to_use="")[1]["ok"]
 
 
 def test_a_written_skill_is_found_by_meaning(monkeypatch):

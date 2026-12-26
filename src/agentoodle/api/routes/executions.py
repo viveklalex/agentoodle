@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from agentoodle.api.routes.lineage import _job_summary, _tool_server
+from agentoodle.api.routes.lineage import _job_summary, _tool_server, helpers_of
 from agentoodle.api.routes.ops import _as_number
 from agentoodle.db import get_db
 from agentoodle.models import Agent, AgentSchedule, ApprovalRequest, AuditLog, ChatSession, ExecutionCheckpoint, ExecutionEvent, Task
@@ -68,7 +68,7 @@ def list_executions(limit: int = 60, status: str | None = None, trigger: str | N
         stmt = stmt.where(Task.prompt.ilike(f"%{q.strip()}%"))
     tasks = list(db.scalars(stmt))
     ids = [t.id for t in tasks]
-    agents = _agents_for(db, tasks)
+    agents, helpers = _agents_for(db, tasks), helpers_of(db, tasks)
     stats: dict[str, dict[str, Any]] = defaultdict(lambda: {"tools": set(), "tool_calls": 0, "tool_failures": 0, "tokens": 0, "llm_calls": 0})
     if ids:
         for task_id, event_type, details in db.execute(select(ExecutionEvent.task_id, ExecutionEvent.event_type, ExecutionEvent.details).where(
@@ -95,7 +95,7 @@ def list_executions(limit: int = 60, status: str | None = None, trigger: str | N
         team = agents.get(str(task.id), [])
         leader = _leader(task, team)
         s = stats[str(task.id)]
-        summary = _job_summary(task, {}) if task.plan_json else {"title": task.prompt[:120], "schedule": None}
+        summary = _job_summary(task, helpers) if task.plan_json else {"title": task.prompt[:120], "schedule": None}
         rows.append({
             "id": str(task.id), "title": summary["title"], "prompt": task.prompt, "status": task.status,
             "trigger": info, "leader": {"id": str(leader.id), "name": leader.name} if leader else None,
@@ -159,7 +159,7 @@ def execution_detail(task_id: UUID, db: Session = Depends(get_db)):
     traces = sorted({s["trace_id"] for s in steps if s.get("trace_id")})
     return {
         "id": str(task.id), "prompt": task.prompt, "status": task.status, "error": task.error, "trigger": trig,
-        "title": (_job_summary(task, {}) if task.plan_json else {"title": task.prompt[:120]})["title"],
+        "title": (_job_summary(task) if task.plan_json else {"title": task.prompt[:120]})["title"],
         "leader": {"id": str(leader.id), "name": leader.name} if leader else None,
         "agents": [{"id": str(a.id), "name": a.name, "role": a.role, "status": a.status, "lifecycle": a.lifecycle_type,
                     "parent": names.get(a.parent_agent_id) if a.parent_agent_id else "Main Orchestrator"} for a in team],

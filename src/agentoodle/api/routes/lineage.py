@@ -107,23 +107,34 @@ def _tool_server(tool_name: str) -> str:
     return "built-in"
 
 
-def plan_of(task: Task) -> dict:
-    """Who worked on a job: the agent it was given to and the helpers it called. A job of earlier days has the plan it was drawn with."""
+def helpers_of(db: Session, tasks: list[Task]) -> dict[UUID, list[dict]]:
+    """What was written down when each helper of these jobs began, asked for all of them together."""
+    out: dict[UUID, list[dict]] = {t.id: [] for t in tasks if t.execution_mode == MODE and t.agent_ids}
+    ids = list(out)
+    for i in range(0, len(ids), 1000):
+        for job, d in db.execute(select(ExecutionEvent.task_id, ExecutionEvent.details).where(ExecutionEvent.task_id.in_(ids[i:i + 1000]), ExecutionEvent.event_type == "agent.started")
+                                 .order_by(ExecutionEvent.created_at)):
+            out[job].append(d or {})
+    return out
+
+
+def plan_of(task: Task, helpers: dict[UUID, list[dict]] | None = None) -> dict:
+    """Who worked on a job: the agent it was given to and the helpers it called. A job of earlier days has the plan it was drawn with.
+    `helpers`: from helpers_of, where many jobs are shown."""
     plan = task.plan_json or {}
     if task.execution_mode == MODE:
         from sqlalchemy.orm import object_session
 
         lead = [str(a) for a in task.agent_ids or []][:1]
-        rows = object_session(task).execute(select(ExecutionEvent.details, ExecutionEvent.agent_id).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == "agent.started")
-                                            .order_by(ExecutionEvent.created_at)) if lead else []
-        named = {str(d["by"]): d for d, _ in rows if (d or {}).get("role") == "helper" and d.get("by")}
+        rows = (helpers if helpers is not None else helpers_of(object_session(task), [task])).get(task.id, [])
+        named = {str(d["by"]): d for d in rows if d.get("role") == "helper" and d.get("by")}
         return {"summary": plan.get("summary"), "agents": [*({"key": a, "agent_id": a} for a in lead), *(
             {"key": n, "agent_id": HELPER + n, "name": n, "role": "helper", "parent_key": lead[0], "lifecycle_type": "helper", "description": d.get("task") or ""} for n, d in named.items())]}
     return plan if plan.get("agents") else {**plan, "agents": [{"key": str(a), "agent_id": str(a)} for a in task.agent_ids or []]}
 
 
-def _job_summary(task: Task, agents_by_id: dict[str, Agent]) -> dict:
-    plan = plan_of(task)
+def _job_summary(task: Task, helpers: dict[UUID, list[dict]] | None = None) -> dict:
+    plan = plan_of(task, helpers)
     nodes = plan.get("agents") or []
     leader_key = (plan.get("job") or {}).get("leader_key") or next((n.get("key") for n in nodes if not n.get("parent_key")), None)
     leader = next((n for n in nodes if n.get("key") == leader_key), None)
@@ -158,10 +169,11 @@ def list_jobs(limit: int = 40, db: Session = Depends(get_db)):
     tasks = list(db.scalars(select(Task)
                             .order_by(Task.created_at.desc()).limit(min(max(limit, 1), 200))))
     orchestrator = db.scalar(select(Agent).where(Agent.is_system.is_(True)))
+    helpers = helpers_of(db, tasks)
     return {
         "orchestrator": {"id": str(orchestrator.id) if orchestrator else None,
                          "name": orchestrator.name if orchestrator else "Main Orchestrator"},
-        "jobs": [_job_summary(task, {}) for task in tasks],
+        "jobs": [_job_summary(task, helpers) for task in tasks],
     }
 
 
@@ -180,8 +192,7 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
     agent_ids = [str(n.get("agent_id") or id_map.get(n.get("key"), "")) for n in plan_nodes]
     agents = {str(a.id): a for a in db.scalars(select(Agent).where(Agent.id.in_([UUID(x) for x in agent_ids if x and not x.startswith(HELPER)])))}
     plan_nodes = [n if n.get("name") or a not in agents else {**n, "name": agents[a].name, "role": agents[a].role} for n, a in zip(plan_nodes, agent_ids)]
-    events = list(db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task.id)
-                             .order_by(ExecutionEvent.created_at.asc()).limit(3000)))
+    events = list(db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task.id).order_by(ExecutionEvent.created_at.asc())))
     approvals = list(db.scalars(select(ApprovalRequest).where(ApprovalRequest.task_id == task.id)))
     grants = list(db.scalars(select(AgentPermission).where(
         AgentPermission.agent_id.in_([UUID(x) for x in agents]), AgentPermission.status == "active")))
@@ -362,17 +373,29 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
         "mcp_servers": sorted({srv for n in agent_nodes for srv in n.get("mcp_servers", [])}),
         "shared_work_nodes": shared_work,
     }
-    return {"job": _job_summary(task, agents), "nodes": nodes, "edges": edges, "events": console, "totals": totals,
+    return {"job": _job_summary(task), "nodes": nodes, "edges": edges, "events": console, "totals": totals,
             # The job's answer, first page. Nothing is ever dropped: a longer answer is fetched page by
             # page from /jobs/{id}/result (the chat card's "Load more").
             "result_preview": _final_output(task)[:RESULT_PAGE] if isinstance(task.result, dict) else None,
             "result_total": len(_final_output(task)),
+            "draft": _draft(task, events),
             "shown": (task.result or {}).get("shown") or [] if isinstance(task.result, dict) else [],
             "error": task.error,
             "execution": (task.result or {}).get("execution") if isinstance(task.result, dict) else None}
 
 
 RESULT_PAGE = 100_000
+
+
+def _draft(task: Task, events: list[ExecutionEvent]) -> str | None:
+    """The answer while somebody else still reads it over. None when there is none, when a fault was found in it, and when the job is over."""
+    last = next((e for e in reversed(events) if e.event_type in {"answer.drafted", "answer.read_over"}), None)
+    if task.status != "running" or last is None or last.event_type != "answer.drafted":
+        return None
+    from agentoodle.orchestration import shelf
+
+    d = last.details or {}
+    return shelf.whole(task.id, d.get("text_ref")) or d.get("text")
 
 
 @router.get("/jobs/{task_id}/result")

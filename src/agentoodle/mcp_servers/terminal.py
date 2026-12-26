@@ -32,6 +32,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from agentoodle import speed
+
 SYSTEM = platform.system()
 OUTPUT_LIMIT = 20_000_000          # only against a program that prints without end: the platform keeps the whole and shows what the model can read
 MAX_BACKGROUND = 8
@@ -263,6 +265,7 @@ def main() -> None:
     parser.add_argument("--workspace", default=os.environ.get("WORKSPACE_DIR", "./workspace"))
     parser.add_argument("--max-seconds", type=int, default=600)
     args = parser.parse_args()
+    speed.normal()
     build_server(Path(args.workspace), args.max_seconds).run()
 
 

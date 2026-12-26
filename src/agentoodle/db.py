@@ -111,6 +111,7 @@ def init_db() -> None:
     from agentoodle.overseer import models as _overseer_models  # noqa: F401  (Overseer tables)
     from agentoodle.cognition import models as _cognition_models  # noqa: F401  (cognitive core tables)
     from agentoodle.jobs import service as _jobs  # noqa: F401  (agent groups)
+    from agentoodle.llm import usage as _usage  # noqa: F401  (how much the models were asked)
     from agentoodle import fsguard as _fsguard  # noqa: F401  (filesystem permission grants and decisions)
 
     if engine.dialect.name == "postgresql":
@@ -122,6 +123,7 @@ def init_db() -> None:
                 Base.metadata.create_all(bind=connection)
                 connection.commit()
                 _ensure_compat_columns()
+                _ensure_indexes()
             finally:
                 connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _SCHEMA_LOCK_KEY})
                 connection.commit()
@@ -131,6 +133,29 @@ def init_db() -> None:
 
 
 _SCHEMA_LOCK_KEY = 7_406_211_001
+
+
+# Asked for all day long, and answered by reading the whole table (measured 2026-12-26).
+_INDEXES = {
+    "ix_tasks_schedule_created": "tasks (schedule_id, created_at DESC)",
+    "ix_tasks_created": "tasks (created_at DESC)",
+    "ix_cog_episodes_entities": "cog_episodes USING gin ((entities::jsonb))",             # what happened to a thing: cognition/memory.py episodes_of
+    "ix_cog_facts_current": "cog_facts (predicate, subject_id) WHERE valid_to IS NULL",
+}
+
+
+def _ensure_indexes() -> None:
+    """Indexes that came after the tables. Built beside the running work, so nobody waits for them; a half-built one is made again."""
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        there = dict(connection.execute(text("SELECT c.relname, i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid")).all())
+        if there.get("ix_execution_events_created") and "ix_execution_events_created_at" in there:          # the same index twice, kept up to date twice
+            connection.execute(text("DROP INDEX CONCURRENTLY IF EXISTS ix_execution_events_created_at"))
+        for name, on in _INDEXES.items():
+            if there.get(name):
+                continue
+            if name in there:
+                connection.execute(text(f"DROP INDEX CONCURRENTLY IF EXISTS {name}"))
+            connection.execute(text(f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {on}"))
 
 
 def _ensure_compat_columns() -> None:

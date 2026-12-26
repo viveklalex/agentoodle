@@ -159,5 +159,5 @@ def task_snapshot(db: Session) -> list[dict[str, Any]]:
         errors = [m or "" for m in db.scalars(select(ExecutionEvent.message).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type == "task.retrying")
                                               .order_by(ExecutionEvent.created_at.desc()).limit(2))] if t.attempts >= 2 else []
         out.append({"id": str(t.id), "status": t.status, "prompt": (t.prompt or "")[:300], "attempts": t.attempts, "last_errors": errors,
-                    "agent_ids": t.agent_ids or [], "last_event": (last or t.updated_at or t.created_at).isoformat()})
+                    "agent_ids": t.agent_ids or [], "last_event": (last or t.updated_at or t.created_at).isoformat(), "merged_into": (t.trigger_json or {}).get("merged_into")})
     return out

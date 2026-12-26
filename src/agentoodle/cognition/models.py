@@ -39,7 +39,7 @@ class Episode(Base):
     severity: Mapped[int] = mapped_column(Integer, default=1)          # 0..5 as reported by the sensor
     salience: Mapped[float | None] = mapped_column(Float, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="new")    # new -> attended | filed -> consolidated
-    embedding: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(JSON, nullable=True, deferred=True)     # a thousand numbers: read only by who compares them
 
 
 class Entity(Base):
@@ -54,7 +54,7 @@ class Entity(Base):
     aliases: Mapped[list[str]] = mapped_column(JSON, default=list)
     merged_into: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     activation: Mapped[float] = mapped_column(Float, default=0.0)     # recency/frequency of use (decays)
-    embedding: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(JSON, nullable=True, deferred=True)
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 

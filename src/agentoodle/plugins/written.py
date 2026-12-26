@@ -16,7 +16,6 @@ from agentoodle.db import SessionLocal
 from agentoodle.models import Agent, Skill, Task
 
 WRITTEN = "written"                  # Skill.source
-MOST = 6000                          # characters: a way of working, not a report
 _PIECE = 1400                        # the judge reads this much at a time, and it reads all of it, the pieces overlap a little
 _QUESTION = "An assistant wants to keep this text as instructions for later work. What is it?"
 _KINDS = {
@@ -42,8 +41,6 @@ async def save(args: dict[str, Any], *, client: Any = None) -> dict[str, Any]:
     no = lambda why: {"ok": False, "error": f"Not kept: {why}"}  # noqa: E731
     if not name or len(when) < 15 or len(steps) < 40:
         return no("a skill needs a name, when_to_use (for which kind of work) and instructions (the steps).")
-    if len(steps) > MOST:
-        return no(f"the instructions have {len(steps):,} characters, at most {MOST:,}. Keep the way of working, not the results of this job.")
     whole = f"{when}\n{steps}"
     if holds_secret(whole):
         return no("it holds a password or key.")

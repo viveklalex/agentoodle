@@ -13,7 +13,7 @@ import httpx
 from agentoodle.llm.context import fit as fit_context, fit_tools, reserve
 
 from agentoodle.config import get_settings
-from agentoodle.llm import llamacpp, registry
+from agentoodle.llm import llamacpp, registry, usage
 from agentoodle.llm.veil import Veil, leaves_computer
 
 
@@ -216,7 +216,16 @@ class OllamaClient:
         finally:
             window.stepped(target, helped)
 
-    async def _chat_once(self, messages, model, tools, temperature, response_format, max_tokens, think, on_text, attempts=None) -> dict[str, Any]:
+    async def _chat_once(self, messages, model, *rest) -> dict[str, Any]:
+        try:
+            return await self._ask_once(messages, model, *rest)
+        except OllamaError as exc:
+            if not getattr(exc, "counted", False):             # a second try inside the first one is one failure
+                exc.counted = True
+                usage.note(model or self.settings.ollama_model, {}, failed=True)
+            raise
+
+    async def _ask_once(self, messages, model, tools, temperature, response_format, max_tokens, think, on_text, attempts=None) -> dict[str, Any]:
         # The Model registry decides where a registered model's calls go (any OpenAI-compatible provider or any
         # Ollama server); unregistered models keep the default route (LLM_BACKEND in .env).
         target = registry.target_for(model or self.settings.ollama_model)
@@ -349,6 +358,7 @@ class OllamaClient:
             "model": data.get("model") or model or self.settings.ollama_model,
         }
         message["_done_reason"] = data.get("done_reason")
+        usage.note(message["_telemetry"]["model"], message["_telemetry"])
         return message
 
     async def _stream(self, client: httpx.AsyncClient, payload: dict[str, Any], on_text, ollama_api: str | None = None) -> dict[str, Any]:

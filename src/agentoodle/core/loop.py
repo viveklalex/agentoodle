@@ -132,6 +132,7 @@ class Loop:
         self.job, self.key, self.name, self.messages, self.helper = job, key, name, messages, helper
         self.hand: tools.Hand | None = None
         self.notes, self.notes_at = "", 0
+        self.guided: set[str] = set()                      # tools it has been told about
         self.named_missing = False                         # told once that its answer names files that are not there
         self.unseen: list[str] = []                        # changed since it last looked
         self.reminded, self.idle = False, 0
@@ -164,12 +165,28 @@ class Loop:
             activity_manager.record(db, kind, message, task_id=self.job.task_id, agent_id=self.job.agent_id, level=level, details={**details, "by": self.name})
             db.commit()
 
+    def _learned(self) -> str:
+        """What the team wrote down for itself after earlier work of this kind. Since the change to one loop it was written after every
+        job and nobody was given it any more (found 2026-12-26)."""
+        from agentoodle.overseer import playbook
+
+        try:
+            with SessionLocal() as db:
+                text = self.hand.called(playbook.offer(db, str(self.job.task_id), str(self.asked[-1].get("content") or "")))
+        except Exception:  # noqa: BLE001 - the work goes on without it
+            logger.exception("what was learned could not be given along")
+            return ""
+        return f"\n\n{text}" if text else ""
+
     # ------------------------------------------------------------------ the loop
     async def run(self) -> str:
         shelf.JOB.set(str(self.job.task_id))
         with SessionLocal() as db:
             self.hand = tools.Hand(tool_gateway.available_for(db.get(Agent, self.job.agent_id)), self.helper)
+        beginning = self.messages
         cut_off = self._resume()
+        if self.messages is beginning:                            # not after a restart: there it stands already
+            self.messages[0] = {**self.messages[0], "content": self.messages[0]["content"] + await off_loop(self._learned)}
         if cut_off:
             await self._may_begin()
             await self._do(cut_off, after_restart=True)
@@ -229,6 +246,8 @@ class Loop:
         stopped(self.job.task_id)
         told = "\n\n".join(f"{m['role'].upper()}: {m.get('content') or ''}" for m in self.asked)
         did = "\n".join(line for m in self.messages[1 + len(self.asked):] for line in ([f"CALLED {json.dumps(c.get('function') or {}, ensure_ascii=False)}" for c in m["tool_calls"]] if m.get("tool_calls") else [f"CAME BACK: {m.get('content') or ''}"] if m["role"] == "tool" else []))
+        self._event("answer.drafted", f"{self.name} has an answer; somebody else reads it before it goes out",
+                    {"text": text} if len(text) <= 1200 else {"text": text[:1200], "text_ref": shelf.keep(text, str(self.job.task_id))})      # who waits can read along
         try:
             reply = await self.job.client.chat(messages=[{"role": "system", "content": f"{READER}\n\n{await off_loop(_whom, self.job)}"},
                                                          {"role": "user", "content": f"WHAT WAS ASKED:\n{told}\n\nWHAT WAS DONE:\n{did}\n\nTHE ANSWER:\n{text}"}], model=self.job.model, think=True)
@@ -236,6 +255,7 @@ class Loop:
             logger.exception("nobody could read the answer over")
             return ""
         self._count(reply)
+        self._event("llm.response", "The second reader answered", {k: (reply.get("_telemetry") or {}).get(k, 0) for k in ("prompt_tokens", "completion_tokens", "total_tokens", "latency_ms", "model")})
         said = (reply.get("content") or "").rpartition("FAULTS:")
         found = said[2].strip() if said[1] and said[2].strip(" .*\n").lower() != "none" else ""
         self._event("answer.read_over", "The answer was read over" + (": something does not hold together" if found else ": it holds together"), {"found": found})
@@ -380,7 +400,7 @@ class Loop:
             bare.update(saved_images=list(theirs.values()), **({"path": theirs[bare["path"]]} if bare.get("path") in theirs else {}))
         room = result_chars(self.job.model)
         text = json.dumps(bare, ensure_ascii=False, default=str)
-        self.messages.append({"role": "tool", "tool_name": called, "content": shelf.shown(text, room * 5 // 4)})
+        self.messages.append({"role": "tool", "tool_name": called, "content": shelf.shown(text, room * 5 // 4) + await off_loop(self._about, called, name)})
         if images:
             await self._picture(name, images)
         if result.get("ok") is not False:
@@ -390,6 +410,22 @@ class Loop:
         new = mark not in self.seen
         self.seen.add(mark)
         return new
+
+    def _about(self, called: str, name: str) -> str:
+        """What the team knows about a tool from its own work, with the first thing it brings back to this agent."""
+        from agentoodle.overseer import playbook
+
+        behind = tools.BEHIND.get(name, [name])
+        if behind[0] in self.guided:
+            return ""
+        self.guided.add(behind[0])
+        try:
+            with SessionLocal() as db:
+                text = playbook.about_tools(db, behind)
+        except Exception:  # noqa: BLE001 - the result is what counts
+            logger.exception("what is known about a tool could not be given along")
+            return ""
+        return f"\n\n[From the platform, not from the result: what your team learned in earlier jobs about the tool {called}]\n{self.hand.called(text)}" if text else ""
 
     def _note_change(self, called: str, name: str, args: dict[str, Any], result: dict[str, Any]) -> None:
         group = "code" if name == "code" else tools._group({"function": {"name": name}})
@@ -438,7 +474,7 @@ class Loop:
 
     async def _schedule(self, args: dict[str, Any]) -> dict[str, Any]:
         if args.get("action") == "create":
-            await _allowed(str(args.get("task") or ""))
+            await _allowed(str(args.get("task") or ""), self.job.task_id)
         with SessionLocal() as db:
             task = db.get(Task, self.job.task_id)
             if args.get("action") != "list" and (task.trigger_json or {}).get("read_only"):
@@ -462,7 +498,7 @@ class Loop:
 
     async def _agents(self, args: dict[str, Any]) -> dict[str, Any]:
         if args.get("action") != "list":
-            await _allowed(str(args.get("instructions") or ""))
+            await _allowed(str(args.get("instructions") or ""), self.job.task_id)
         with SessionLocal() as db:
             task, me = db.get(Task, self.job.task_id), db.get(Agent, self.job.agent_id)
             if args.get("action") != "list" and (task.trigger_json or {}).get("read_only"):
@@ -559,14 +595,14 @@ def _system(job: Job, helper: bool = False, itself: str = "") -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-async def _allowed(goal: str) -> None:
+async def _allowed(goal: str, task_id: UUID | None = None) -> None:
     import os
 
-    from agentoodle.overseer.ethics import EthicsRefusal, review_goal
+    from agentoodle.overseer.ethics import EthicsRefusal, review
 
     if os.environ.get("ETHICS_REVIEW", "on").lower() == "off":
         return
-    verdict = await review_goal(goal)
+    verdict = await review(goal, task_id=task_id)
     if not verdict["allowed"]:
         raise EthicsRefusal(verdict)
 
@@ -597,7 +633,7 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     lifecycle_manager.create_instances(db, [agent], task_id)
     db.commit()
     job = Job(task_id, agent.id, model, task.prompt or "", bool(task.retain_memory), client=client or OllamaClient(), line=AdaptiveGate(get_settings().max_parallel_agents or None))
-    job.allowed = asyncio.create_task(_allowed(job.goal))
+    job.allowed = asyncio.create_task(_allowed(job.goal, task_id))
     trigger = task.trigger_json or {}
     asked = job.goal + begin.as_told(task.plan_json) + (f"\n\nThe person gave this to these agents of theirs: {', '.join(a.name for a in given)}. Let each of them do its part as your helper." if len(given) > 1 else "")
     before = talk.before(db, trigger["session_id"], trigger.get("message_id")) if trigger.get("session_id") else []
@@ -622,6 +658,7 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     db.refresh(task)
     result = {"task_id": str(task_id), "execution_mode": MODE, "final_output": answer, "usage": job.usage, **({"shown": job.shown} if job.shown else {}),
               "outputs": [{"agent_id": str(agent.id), "agent_name": name, "role": agent.role, "output": answer, "tools_used": job.used}]}
+    merged = re.match(r"stopped by the Overseer \(merged into ([0-9a-f-]{36})", error or "")
     task.status, task.error, task.finished_at = ending, error, datetime.now(timezone.utc)
     task.locked_by, task.locked_at = (None, None) if error else (task.locked_by, task.locked_at)
     task.result = result if not error else task.result
@@ -635,5 +672,9 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
             logger.exception("a result was not remembered")
     record_audit(db, f"task.{ending}", "task", str(task_id), {"agent_count": 1, "outcome": "success" if answer else "stopped"})
     add_execution_event(db, f"task.{ending}", "Done" if answer else str(error), task_id=task_id, details={"agent_count": 1, "outcome": "success" if answer else "stopped", **job.usage})
+    if merged:                                             # the same work goes on in another job; its answer comes here too
+        from agentoodle.jobs.service import wait_for
+
+        wait_for(db, task, UUID(merged[1]))
     db.commit()
     return result if answer else {"task_id": str(task_id), "cancelled": True, "reason": error}

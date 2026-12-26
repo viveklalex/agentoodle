@@ -48,3 +48,12 @@ def test_a_search_that_found_nothing_yet_goes_on_and_does_not_begin_again(tmp_pa
         said = local_files.tool_search_files(str(tmp_path), "todo.db", offset=said["next_offset"])
     monkeypatch.setattr(local_files.time, "monotonic", real)
     assert looked == sorted(set(looked)) and [m["name"].replace("\\", "/") for m in said["matches"]] == ["d29/deep/todo.db"]
+
+
+def test_one_damaged_document_does_not_end_the_search_of_a_folder(tmp_path):
+    (tmp_path / "broken.pdf").write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Length 9999 >>\nstream\nabc")
+    (tmp_path / "notes.txt").write_text("the invoice is here", encoding="utf-8")
+    found = local_files.tool_search_files(str(tmp_path), contains="invoice")
+    assert found["ok"] and [m["name"] for m in found["matches"]] == ["notes.txt"] and found["finished"]
+    assert found["could_not_be_read"] == [str(tmp_path / "broken.pdf")]
+    assert local_files.tool_read_file(str(tmp_path / "broken.pdf"))["ok"] is False

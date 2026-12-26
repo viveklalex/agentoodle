@@ -117,7 +117,7 @@ function renderMetrics(data) {
   $('queuedTasksSub').textContent = `queued: ${m.queued_tasks ?? 0}`;
   $('successRate').textContent = m.success_rate == null ? '—' : `${m.success_rate}%`;
   $('avgLatency').textContent = m.avg_latency_seconds == null ? '—' : `${m.avg_latency_seconds}s`;
-  $('tokenUsage').textContent = compactNumber(m.tokens_24h);
+  $('tokenUsage').textContent = compactNumber(Math.max(m.tokens_24h || 0, m.model_use_24h?.tokens || 0));
   $('scheduleMetric').textContent = m.enabled_schedules ?? 0;
   $('memoryMetric').textContent = m.memory_nodes ?? 0;
   $('instanceMetric').textContent = Object.values(m.agent_instance_counts || {}).reduce((a, b) => a + b, 0);
@@ -386,7 +386,7 @@ async function refreshApprovals() {
   try {
     const [allRequests, grants] = await Promise.all([
       api('/api/v1/approvals?status=pending&limit=100'),
-      api('/api/v1/approvals/grants?limit=200')
+      $('approvalRequests') ? api('/api/v1/approvals/grants?limit=200') : []
     ]);
     const requests = allRequests.filter(item => !item.is_hitl);
     if ($('homeApprovalText')) $('homeApprovalText').textContent = requests.length ? `${requests.length} request${requests.length === 1 ? '' : 's'} need your approval` : 'No requests waiting';
@@ -1019,12 +1019,14 @@ $('updateBoardBtn').addEventListener('click', () => updateActiveBoard());
 refreshAiBoardCatalog(true).catch(console.warn);
 refreshGlobalLineage(true).catch(console.warn);
 refreshMemoryInventory(true).catch(console.warn);
-setInterval(() => refreshAiBoardCatalog(false), 8000);
+const inView = () => !document.hidden;                        // nobody looks at a hidden page: it asks for nothing, and catches up when it is shown
+setInterval(() => inView() && refreshAiBoardCatalog(false), 8000);
+document.addEventListener('visibilitychange', () => inView() && refresh(false));
 
 
 refresh(true);
-setInterval(() => refresh(false), 2000);
-setInterval(() => pollOllama(true), 15000);
+setInterval(() => inView() && refresh(false), 2000);
+setInterval(() => inView() && pollOllama(true), 15000);
 
 if (HERE) {
   $('planTimezone').value ||= HERE;

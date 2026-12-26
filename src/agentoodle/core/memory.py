@@ -73,7 +73,7 @@ SPEC = {"type": "function", "function": {
     "description": "What is known from before, and what later work needs. The files owner.md and memory.md stand in front of you already. Choose an action:\n"
                    "- search: look for `query` in these files, in all earlier work and results, in what was learned about the person's world, and in old chats.\n"
                    "- open: the whole of `name` (a file, or the id of an earlier result that search gave you).\n"
-                   "- jobs: the counted record of all jobs of the last `hours` (24 when not given): what went wrong, how often and why; with `name` the number of a job, that job.\n"
+                   "- jobs: the record of all jobs of the last `hours` (24 when not given): what was done and when, newest first, and what went wrong, how often and why; with `name` the number of a job, that job. What was done last or on a day stands here; search finds by meaning, not by time.\n"
                    "- add: put `text` at the end of file `name` (made when it is not there).\n"
                    "- write: `text` is the whole new content of file `name`: to put right, shorten or bring order into it. Open it first, so that nothing is lost.\n"
                    "- forget: remove file `name`.\n"

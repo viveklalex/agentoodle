@@ -66,10 +66,42 @@ def enabled_connectors(db: Session) -> list[str]:
     return [own for own, slug in OWN_TO_CASS.items() if slug in on]
 
 
-def _cass_info() -> dict[str, Any]:
-    """CASS's supported connectors and per-agent counts (cached 10 minutes; via the host helper in a container)."""
-    if _cache.get("at", 0) > time.time() - 600:
-        return _cache["info"]
+INFO_KEY = "coding_agent_histories.cass"
+FRESH = 600.0                                 # seconds a look at CASS counts as current
+
+
+def _cass_info(db: Session) -> dict[str, Any]:
+    """What CASS supports and how much it holds, as last seen, at once. Counting takes CASS half a minute and more on a large history, so an older
+    look is renewed in the background and the page has the new one the next time; `as_of` says from when it is."""
+    from agentoodle.models import PlatformSetting
+
+    row = db.get(PlatformSetting, INFO_KEY)
+    known = dict(row.value or {}) if row else {}
+    if known.get("at", 0) > time.time() - FRESH:
+        return known["info"]
+    if db.get_bind().dialect.name != "postgresql":                  # one connection for all: looked at here and now
+        return _look_at_cass(db)
+    import threading
+
+    from sqlalchemy.orm import Session as _Session
+
+    bind = db.get_bind()
+
+    def renew() -> None:
+        try:
+            with _Session(bind) as own:
+                _look_at_cass(own)
+                own.commit()
+        finally:
+            _cache["looking"] = False
+
+    if not _cache.get("looking"):
+        _cache["looking"] = True
+        threading.Thread(target=renew, daemon=True, name="cass-info").start()
+    return known.get("info") or {"available": False, "checking": True, "connectors": [], "counts": {}}
+
+
+def _look_at_cass(db: Session) -> dict[str, Any]:
     info: dict[str, Any] = {"available": False, "connectors": [], "counts": {}}
     try:
         from agentoodle.cognition import cass, histories
@@ -90,7 +122,15 @@ def _cass_info() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         info["error"] = str(exc)[:200]
     if info["available"]:                 # a failure (helper still starting…) is retried on the next look
-        _cache.update(at=time.time(), info=info)
+        from agentoodle.models import PlatformSetting
+
+        info["as_of"] = datetime.now(timezone.utc).isoformat()
+        row = db.get(PlatformSetting, INFO_KEY)
+        if row is None:
+            db.add(PlatformSetting(key=INFO_KEY, value={"at": time.time(), "info": info}))
+        else:
+            row.value = {"at": time.time(), "info": info}
+        db.flush()
     return info
 
 
@@ -99,7 +139,7 @@ def listing(db: Session) -> dict[str, Any]:
     from agentoodle.cognition.models import Cursor
 
     cfg = config(db)
-    info = _cass_info()
+    info = _cass_info(db)
     rem = histories.remote()
     try:
         own = {d["agent"]: d for d in (rem.discover() if rem else histories.discover())}
@@ -168,25 +208,30 @@ def index_cass(db: Session, every_minutes: float = 0) -> dict[str, Any]:
 
 
 _index_state: dict[str, Any] = {"running": False}
+REST = 9.0                                    # after an index run the computer has nine times as long free of it
 
 
 def start_index_thread() -> dict[str, Any]:
+    """One run at a time, and never more than a tenth of the time: how long a run takes depends on how much history there is, so it is measured, not set."""
     import threading
 
     from agentoodle.cognition import cass
 
     if _index_state["running"]:
         return {"started": False, "running": True}
+    if (wait := _index_state.get("rest_until", 0) - time.monotonic()) > 0:
+        return {"started": False, "resting": round(wait)}
+    _index_state["running"] = True
 
     def run() -> None:
-        _index_state["running"] = True
+        began = time.monotonic()
         try:
             _index_state["result"] = cass.index(timeout=3600)
         except Exception as exc:  # noqa: BLE001
             _index_state["result"] = {"error": str(exc)[:300]}
         finally:
-            _index_state["running"] = False
-            _cache.clear()
+            took = time.monotonic() - began
+            _index_state.update(running=False, took=round(took, 1), rest_until=time.monotonic() + REST * took)
 
     threading.Thread(target=run, daemon=True, name="cass-index").start()
     return {"started": True}
@@ -205,8 +250,9 @@ def _live_step() -> dict[str, Any]:
             save(db, last_sync=datetime.now(timezone.utc).isoformat())
             db.commit()
             out["embedded"] = histories.embed_pending(db)
+        # What Agentoodle reads itself is searchable within a minute; the index of CASS covers the same agents again and the ones it alone can read.
         if cfg["live"] and cfg["cass"] and enabled_slugs(db):
-            out["cass_index"] = index_cass(db, every_minutes=float(os.environ.get("COGNITION_CASS_INDEX_MINUTES", "10")))
+            out["cass_index"] = index_cass(db, every_minutes=float(os.environ.get("COGNITION_CASS_INDEX_MINUTES", "60")))
         db.commit()
         return out
 

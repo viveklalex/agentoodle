@@ -23,6 +23,7 @@ def test_without_a_number_the_record_of_the_last_day_is_counted():
     cause = got["causes_most_frequent_first"][0]
     assert (cause["cause"], cause["jobs"], cause["examples"]) == ("Stopped: the model kept replying without a usable answer", 1, [got["failed_jobs"][0]["job_id"]])
     assert [p["about"] for p in got["partly_done_jobs"]] == ["Read the file"]
+    assert [d["about"] for d in got["done_newest_first"]] == ["Say hello"] and got["done_newest_first"][0]["when"]
     tool = got["tools_that_failed_most_affected_jobs_first"][0]
     assert (tool["tool"], tool["times"], tool["in_jobs"], tool["error"]) == ("web_search", 3, 1, "No search engine returned results") and not got["already_solved_nothing_to_do"]
 

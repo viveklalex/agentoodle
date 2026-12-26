@@ -52,13 +52,13 @@ def test_a_job_that_counts_as_done_teaches_too_and_the_next_one_reads_it(db, mon
     out = asyncio.run(playbook.learn(db, _job(db), "job search"))
     assert "57 have no time" in seen[0] and "64 found" in seen[0] and "7 jobs" in seen[0]                # thought, tool result and answer were read
     assert out["grade"] == 40 and out["new_notes"] == 3
-    assert len(seen) == 3 and "find jobs" not in seen[2] and "Say what you leave out" in seen[2]           # the guide is written without the request in sight
+    assert len(seen) == 4 and "find jobs" not in seen[2] + seen[3] and "Say what you leave out" in seen[2]           # the guide is written without the request in sight
     nxt = Task(prompt="find jobs again", status="running")
     db.add(nxt)
     db.commit()
-    with_tool = playbook.offer(db, str(nxt.id), nxt.prompt, ["web_collect"])
-    assert "Hand on all of them." in with_tool and "Say what you leave out" in with_tool and "already of the last day" in with_tool
-    assert "already of the last day" not in playbook.offer(db, str(nxt.id), nxt.prompt, ["file_read"])   # a note on a tool goes to who holds it
+    said = playbook.offer(db, str(nxt.id), nxt.prompt)
+    assert "Hand on all of them." in said and "Say what you leave out" in said and "of the last day" not in said          # what is known about a tool comes with its first result
+    assert playbook.about_tools(db, ["web_collect"]) == "Hand on all of them." and playbook.about_tools(db, ["file_read"]) == ""
     book = playbook.of_kind(db, "job search")
     _, offered = playbook.run_of(db, nxt)
     assert offered["version"] == book["guide"]["version"] == 1 and set(offered["notes"]) >= {n["id"] for n in book["notes"]}
@@ -161,3 +161,29 @@ def test_each_job_is_learned_from_once_even_when_the_model_breaks_off(db, monkey
     out = asyncio.run(learning.learn(db))
     assert seen == ["job 0", "job 1", "job 2"] and out["learned"] == 3 and out["new_notes"] == 4
     assert asyncio.run(learning.learn(db)) == {"learned": 0}
+
+
+def test_a_tool_gets_a_guide_from_its_notes_and_the_agents_read_that_instead_of_all_of_them(db, monkeypatch):
+    _says(monkeypatch, 80, {"used": [], "seen": [{"note": "Its hits are already of the last day.", "tool": "web_collect"}], "guide": "One look is enough."})
+    asyncio.run(playbook.learn(db, _job(db), "k"))
+    book = playbook._node(db, tool="web_collect").content
+    assert book["guide"]["text"] == "One look is enough." and book["told_of"] == 1
+    assert playbook.about_tools(db, ["web_collect"]) == "One look is enough."
+
+
+def test_the_one_loop_gives_along_what_was_learned(db, monkeypatch):
+    """After the change to one loop it was still written after every job, and nobody read it."""
+    from types import SimpleNamespace
+
+    from agentoodle.core.loop import Loop
+    from agentoodle.core.tools import Hand
+
+    t = _job(db)
+    _says(monkeypatch, 60, {"used": [], "seen": [{"note": "Say what you leave out.", "tool": ""}], "guide": ""})
+    asyncio.run(playbook.learn(db, t, "k"))
+    loop = Loop(SimpleNamespace(task_id=t.id), "x", "a", [{"role": "system", "content": "s"}, {"role": "user", "content": "find jobs"}])
+    loop.hand = Hand([])
+    assert "Say what you leave out." in loop._learned()
+    monkeypatch.setattr(playbook, "about_tools", lambda db, names: "world_recall and history_search know it." if "world_recall" in names else "")
+    first = loop._about("memory", "memory")
+    assert "memory and memory know it." in first and loop._about("memory", "memory") == "" and loop._about("web", "web") == ""         # once, with the names the agent has for its tools

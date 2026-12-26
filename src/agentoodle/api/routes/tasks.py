@@ -3,7 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
 from agentoodle.db import get_db
 from agentoodle.hitl.controller import withdraw_questions
@@ -51,7 +51,7 @@ def create_task(payload: TaskCreate, db: Session = Depends(get_db)):
 
 @router.get("", response_model=list[TaskRead])
 def list_tasks(limit: int = 50, db: Session = Depends(get_db)):
-    return list(db.scalars(select(Task).order_by(Task.created_at.desc()).limit(min(max(limit, 1), 200))))
+    return list(db.scalars(select(Task).order_by(Task.created_at.desc()).limit(min(max(limit, 1), 200)).options(undefer(Task.result))))
 
 
 @router.get("/{task_id}", response_model=TaskRead)

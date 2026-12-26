@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 from sqlalchemy.orm.attributes import flag_modified
 
 from agentoodle.db import get_db
@@ -113,23 +113,24 @@ def _followup_sid(db: Session, task: Task) -> str | None:
     sid = (task.result or {}).get("followup_session_id")
     if sid or not task.schedule_id:
         return sid
-    for other in db.scalars(select(Task).where(Task.schedule_id == task.schedule_id).order_by(Task.created_at.desc()).limit(500)):
-        if (other.result or {}).get("followup_session_id"):
-            return other.result["followup_session_id"]
-    return None
+    said = Task.result["followup_session_id"].as_string()
+    return db.scalar(select(said).where(Task.schedule_id == task.schedule_id, func.coalesce(said, "") != "").order_by(Task.created_at.desc()).limit(1))
 
 
 @router.get("")
 def list_deliveries(limit: int = 60, q: str = "", db: Session = Depends(get_db)):
-    rows = list(db.scalars(select(Task).where(Task.status.in_(FINISHED)).order_by(Task.finished_at.desc().nullslast(),
-                                                                                   Task.created_at.desc()).limit(600)))
+    rows = list(db.scalars(select(Task).where(Task.status.in_(FINISHED)).order_by(Task.finished_at.desc().nullslast(), Task.created_at.desc())))
+    stopped = [t.id for t in rows if t.status in {"cancelled", "stopped"}]
+    delivered = set(db.scalars(select(Task.id).where(Task.id.in_(stopped), func.coalesce(Task.result["final_output"].as_string(), "") != ""))) if stopped else set()
     groups: dict[str, list[Task]] = {}
     for task in rows:
-        if task.status in {"cancelled", "stopped"} and not (task.result or {}).get("final_output"):
+        if task.status in {"cancelled", "stopped"} and task.id not in delivered:
             continue  # stopped before delivering anything
         key = f"s:{task.schedule_id}" if task.schedule_id else f"t:{task.id}"
         groups.setdefault(key, []).append(task)
-    items = [_brief(tasks[0], len(tasks)) for tasks in groups.values()]
+    shown = list(groups.values())[: None if q.strip() else max(1, min(limit, 200))]
+    held = list(db.scalars(select(Task).where(Task.id.in_([tasks[0].id for tasks in shown])).options(undefer(Task.result)).execution_options(populate_existing=True))) if shown else []  # noqa: F841 - their results, read together
+    items = [_brief(tasks[0], len(tasks)) for tasks in shown]
     if q.strip():
         needle = q.strip().casefold()
         items = [i for i in items if needle in (i["title"] + " " + i["preview"]).casefold()]
@@ -232,7 +233,7 @@ def get_delivery(task_id: UUID, db: Session = Depends(get_db)):
         history = [{"id": str(t.id), "status": t.status, "finished_at": t.finished_at,
                     "preview": str((t.result or {}).get("final_output") or t.error or "")[:160]}
                    for t in db.scalars(select(Task).where(Task.schedule_id == task.schedule_id, Task.status.in_(FINISHED))
-                                       .order_by(Task.finished_at.desc().nullslast()).limit(30))]
+                                       .order_by(Task.finished_at.desc().nullslast()).limit(30).options(undefer(Task.result)))]
     art = _artifacts(task)
     boards = [{"id": str(a.id), "name": a.name} for a in db.scalars(select(GeneratedApp).where(
         GeneratedApp.id.in_([UUID(b) for b in art["boards"]]), GeneratedApp.status != "deleted"))] if art["boards"] else []

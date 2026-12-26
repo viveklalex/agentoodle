@@ -522,7 +522,7 @@ async def _since(conn: IntegrationConnection, plan: dict[str, Any], plain: list[
     sure = {i for i, t in mark(plain).items() if t and t > start + timedelta(days=1)}
     if not sure:
         return None                                     # nothing lately to prove it with
-    listed = "\n".join(f"- {k}: {' '.join(str(takes[k].get('description') or '').split())[:2500]}" for k in able)
+    listed = "\n".join(f"- {k}: {' '.join(str(takes[k].get('description') or '').split())}" for k in able)
     said = await _asked(_SINCE.format(day=f"{start:%Y-%m-%d}"), f"TOOL: {plan['tool'].split('__')[-1]}: {_short(plan['tool'])}\nPARAMETERS:\n{listed}", {
         "type": "object", "required": ["param", "value"], "properties": {"param": {"type": "string", "enum": [*able, ""]}, "value": {"type": "string"}}}, client=client, max_tokens=120)
     param, value = said.get("param"), str(said.get("value") or "")

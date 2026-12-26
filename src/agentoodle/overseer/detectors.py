@@ -62,7 +62,7 @@ def run_all(db: Session, events: list[OverseerEvent]) -> list[Finding]:
                                f"Job {t['id'][:8]} failed twice with the same error ({errors[0][:160]}) and is on attempt {t['attempts']}: {t['prompt'][:120]}",
                                "task", t["id"], data=t))
     # 3. duplicate work
-    active = [t for t in tasks if t["status"] in {"running", "queued"}]
+    active = [t for t in tasks if t["status"] in {"running", "queued"} and not t.get("merged_into")]
     for i, a in enumerate(active):
         for b in active[i + 1:]:
             sim = jaccard(a["prompt"], b["prompt"])

@@ -371,17 +371,33 @@ def describe(root: str, path: str, size: int, digest: str) -> dict[str, Any]:
     return rec
 
 
+def left_out(repo: str) -> set[str]:
+    """What the owner of a repository told git to leave alone: things made by programs, not work of the person. Of 3,793 "new files" noticed in one day 3,551 lay in the
+    platform's own store (2026-12-26). Empty when there is no repository or no git."""
+    try:
+        said = subprocess.run(["git", "-C", repo, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {os.path.normcase(os.path.join(repo, p.rstrip("/"))) for p in said.stdout.split("\0") if p and p != "./"} if said.returncode == 0 else set()
+
+
 def plan(root: str, known: dict[str, list[Any]], max_index: int = 300, budget_seconds: float = 20.0) -> dict[str, Any]:
     """One incremental pass over a folder. `known` maps path -> [size, mtime, hash, deleted] from the last pass.
     Returns changed files (described), files whose time changed but content did not, and deleted files."""
     started = time.monotonic()
     rootp = Path(root)
     seen: set[str] = set()
-    out: dict[str, Any] = {"changes": [], "touched": [], "deleted": [], "seen": 0, "skipped": 0, "more": 0}
+    out: dict[str, Any] = {"changes": [], "touched": [], "deleted": [], "left": [], "seen": 0, "skipped": 0, "more": 0}
+    ignored = left_out(str(rootp))
     for dirpath, dirnames, filenames in os.walk(rootp):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not (d.startswith(".") and d not in {".github"})]
+        if ".git" in (*dirnames, *filenames) and dirpath != str(rootp):
+            ignored |= left_out(dirpath)
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not (d.startswith(".") and d not in {".github"}) and os.path.normcase(os.path.join(dirpath, d)) not in ignored]
         for fn in filenames:
             path = str(Path(dirpath) / fn)
+            if os.path.normcase(path) in ignored:
+                continue
             seen.add(path)
             out["seen"] += 1
             if SECRET_NAMES.search(path):
@@ -412,6 +428,9 @@ def plan(root: str, known: dict[str, list[Any]], max_index: int = 300, budget_se
         for path, k in known.items():
             if path not in seen and not k[3]:
                 p = Path(path)
+                if p.exists():                       # still there, only not looked at any more
+                    out["left"].append(path)
+                    continue
                 out["deleted"].append({"path": path, "name": p.name, "parent": str(p.parent),
                                        "project": str(_project_of(p, rootp))})
     return out

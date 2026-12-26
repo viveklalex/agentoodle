@@ -48,7 +48,8 @@ def enabled() -> bool:
 
 def sync_overseer(db: Session, limit: int = 500) -> int:
     """The Overseer's sensors (world news, computer, agents) feed the same log; attention decides what matters.
-    Events the owner marked sensitive stay out of the graph."""
+    Events the owner marked sensitive stay out of the graph. A job comes in as one thing, with how it ended (mem.sync); its single steps stay in its own log, where they can be
+    looked up. As memories of their own they were 14,000 a day and took half of the attention (2026-12-26)."""
     from agentoodle.overseer.models import OverseerEvent
 
     c = db.get(Cursor, "sync.overseer") or Cursor(name="sync.overseer", position="0", data={})
@@ -57,7 +58,7 @@ def sync_overseer(db: Session, limit: int = 500) -> int:
     n = 0
     for e in db.scalars(select(OverseerEvent).where(OverseerEvent.seq > last).order_by(OverseerEvent.seq).limit(limit)):
         last = max(last, e.seq)
-        if e.privacy == "sensitive" or e.source in {"core", "cognition"}:
+        if e.privacy == "sensitive" or e.source in {"core", "cognition"} or (e.source == "agent" and e.subject_type == "task"):
             continue
         ents: list[Any] = []
         if e.subject_type and e.subject_id:
@@ -65,7 +66,7 @@ def sync_overseer(db: Session, limit: int = 500) -> int:
         topic = (e.data or {}).get("topic") if isinstance(e.data, dict) else None
         if topic:
             ents.append(("topic", str(topic)[:200]))
-        mem.record(db, e.source[:40], e.kind[:80], (e.message or e.kind)[:2000],
+        mem.record(db, e.source[:40], e.kind[:80], e.message or e.kind,
                    {k: v for k, v in (e.data or {}).items() if k in {"url", "topic", "title", "score", "path", "value"}},
                    entities=ents, severity=int(e.severity or 0), ts=e.ts,
                    chash=mem.content_hash("ov", e.dedupe_key or str(e.id)))
@@ -138,8 +139,8 @@ class Kernel:
             return {}
         payload = []
         for i, ep in enumerate(items):
-            payload.append({"index": i, "kind": ep.kind, "when": ep.ts.isoformat(), "what": ep.summary[:600],
-                            "known": mem.recall_text(db, ep.summary[:400], limit=5, chars=700)})
+            payload.append({"index": i, "kind": ep.kind, "when": ep.ts.isoformat(), "what": ep.summary,
+                            "known": mem.recall_text(db, ep.summary, limit=5)})
         r = await self._chat("decision", [{"role": "system", "content": THINK},
                                           {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
         try:
@@ -154,9 +155,9 @@ class Kernel:
                 continue
             s = it.get("suggest")
             if isinstance(s, dict) and s.get("title"):
-                mem.record(db, "core", "insight", f"{s.get('body') or ''}"[:1500],
+                mem.record(db, "core", "insight", str(s.get("body") or ""),
                            {"title": str(s["title"])[:300], "value": float(s.get("value") or 0.5),
-                            "assessment": str(it.get("assessment") or "")[:600], "about": str(ep.id),
+                            "assessment": str(it.get("assessment") or ""), "about": str(ep.id),
                             "suggestion_kind": "insight." + ep.kind.split(".")[0]},
                            entities=[*(ep.entities or [])[:3]], severity=2)
                 made["insights"] += 1

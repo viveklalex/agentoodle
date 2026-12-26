@@ -31,6 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from agentoodle import speed
+
 PART = 1_000_000              # characters of a file at once, when nobody asks for less
 TEXT_SUFFIXES = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".xml", ".log", ".ini", ".cfg", ".toml",
                  ".py", ".js", ".ts", ".java", ".sql", ".sh", ".ps1", ".bat", ".css", ".tex", ".rtf", ".eml", ".env.example"}
@@ -337,8 +339,8 @@ def read_part(file: Path, max_chars: int | None = None, offset: int = 0, contain
                     return {"ok": True, "path": str(file), "kind": "text", "size": info["size"], "modified": info["modified"], **part,
                             "note": f"A very large file, read in parts: {more}give contains=... to get only the lines about something. A table is better asked with SQL."}
         text, how = read_text(file)
-    except (OSError, zipfile.BadZipFile, KeyError, ValueError) as exc:
-        return {"ok": False, "error": f"Could not read {file}: {exc}"}
+    except Exception as exc:  # noqa: BLE001 - every format has errors of its own for a damaged file
+        return {"ok": False, "error": f"Could not read {file} (it may be damaged or incomplete): {exc}"}
     if text is None:
         return {"ok": True, "path": str(file), "kind": how, "size": info["size"], "text": None,
                 "note": OPEN_WITH_CODE}
@@ -407,7 +409,7 @@ def tool_search_files(path: str = "", pattern: str = "*", contains: str = "", ma
         _searches.pop(key, None)
         while len(_searches) >= 20:
             _searches.pop(next(iter(_searches)))
-        _searches[key] = {"files": _walk(folder), "hits": [], "folders": 0, "done": False}
+        _searches[key] = {"files": _walk(folder), "hits": [], "unread": [], "folders": 0, "done": False}
     look = _searches[key]
     upto, until = offset + max(1, int(max_results or 100)), time.monotonic() + LOOK
     while not look["done"] and len(look["hits"]) <= upto and time.monotonic() < until:
@@ -420,13 +422,15 @@ def tool_search_files(path: str = "", pattern: str = "*", contains: str = "", ma
             if needle:
                 try:
                     text, _ = read_text(Path(file))
-                except (OSError, zipfile.BadZipFile, KeyError, ValueError):
+                except Exception:  # noqa: BLE001 - one damaged PDF had ended the search of a whole folder (2026-12-26)
+                    look["unread"].append(str(file))
                     continue
                 if not text or needle not in text.lower():
                     continue
             look["hits"].append(_entry(Path(file), folder))
     page = look["hits"][offset:upto]
-    out = {"ok": True, "path": str(folder), "matches": page, "folders_searched": look["folders"], "finished": look["done"] and len(look["hits"]) <= upto}
+    out = {"ok": True, "path": str(folder), "matches": page, "folders_searched": look["folders"], "finished": look["done"] and len(look["hits"]) <= upto,
+           **({"could_not_be_read": look["unread"]} if look["unread"] else {})}
     if not out["finished"]:
         out["next_offset"] = offset + len(page) or -1
         out["note"] = ("There are more matches" if len(look["hits"]) > upto else "Not everything has been searched yet") + (
@@ -674,6 +678,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Agentoodle Local Files MCP server (allowed folders only)")
     parser.add_argument("--config", default=str(CONFIG))
     args = parser.parse_args()
+    speed.normal()
     CONFIG = Path(args.config)
     build_server().run()
 

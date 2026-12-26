@@ -76,6 +76,9 @@ def scan(db: Session, root: str, max_index: int = 300, budget_seconds: float = 2
             fs.mtime, fs.size = t["mtime"], t["size"]
     for rec in res.get("changes") or []:
         _apply(db, root, rec, rows.get(rec["path"]))
+    for path in res.get("left") or []:
+        if path in rows:
+            db.delete(rows[path])
     for d in res.get("deleted") or []:
         fs = rows.get(d["path"])
         if fs is None:

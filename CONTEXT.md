@@ -2,15 +2,15 @@
 
 Last updated: 2026-12-26 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
 
-> **Newest status is §15 at the bottom (2026-12-26): one core runs everything. Update this file with every change.**
+> **Newest status is §15 at the bottom (2026-12-26): one core runs everything; 15.3 is what was made faster and truer that afternoon. Update this file with every change.**
 > §§4-14 are history. Where they speak of a decider, planner, briefing, critic, reviewer, reporter, replanner, `engine.py`, `draft.py` or `agents/factory.py`: these were deleted on 2026-12-26.
 
 ## 1. What Agentoodle is
 
 A **local-only universal AI agent platform**. One chat (the "Main Orchestrator") that either answers directly or plans and
 runs a **job**: a graph of agents with tools (files on the computer, web, browser, desktop control, Python, reminders,
-notifications, AI Boards = generated mini-apps). Everything runs on the person's machine with Ollama models. No hosted
-LLM APIs, no tenants (single user).
+notifications, AI Boards = generated mini-apps). The platform and its data are on the person's machine; the language model is
+the one chosen in the Model registry (today a hosted one of NVIDIA, see rule 5), embeddings are local. No tenants (single user).
 
 **Goal right now:** score **91–100 ("production-ready candidate")** on the AI Agent Capability Benchmark
 (`benchmarks/`), tested through the real chat UI/API.
@@ -52,6 +52,10 @@ LLM APIs, no tenants (single user).
 | Scheduler | `scheduler.py`, `scheduling/*` | cron + `@once`; `execution_mode="notify"` reminders fire via `scheduling/reminders.fire()` with no LLM |
 | Notifications | `api/routes/notifications.py`, `static/notifications.js` | bell + browser pop-ups |
 | Memory | `core/memory.py`, `memory/*` | text files the agents write and tidy themselves (`owner.md`, `memory.md` always in sight), with one search over them, the graph, chats and jobs; earlier versions are kept |
+| A job rings | `bell.py` | a new job wakes the worker at once (PostgreSQL LISTEN/NOTIFY); asking every few seconds stays as a safety net |
+| Speed | `speed.py`, `memory/warm.py`, `benchmarks/platform_speed.py` | normal priority on Windows; memory read ahead at the start; measuring the platform without the model |
+| Use of the model | `llm/usage.py`, table `model_use` | calls outside jobs, so that the numbers on the dashboard are whole |
+| Long messages | `messages.py` | a text longer than a service takes goes out in several messages |
 | Capability catalog | `capabilities/registry.py`, `skills.py`, `installer.py` | 127 entries, Levels 1–4; `BASE_PY` preinstalled in the image (must match Dockerfile `ARG BASE_PY`) |
 
 **Models:** chosen in the Model registry (one per role). Main: NVIDIA Nemotron; when the chosen one is refused, a stand-in is used. Embeddings run locally.
@@ -1383,3 +1387,68 @@ instead of working (trip, paper, folder); not shown, it believed there was nothi
   reports: it had called two helpers that had really worked "invented".
 - Every run is checked for leaks. The two answer keys had been lying open in the person's Documents: the run of AGENT-0362 (not passed) read one, as did a stopped run of FULL-0491 that was never scored. No passed question saw one. The keys
   are packed now (`.md.gz`, read by `run_1000.key_text`), and a question whose run opened a key does not count.
+
+### 15.3 The platform itself made faster, truer and more aware (26 December, afternoon)
+Everything here is about what the platform adds to the language model. Measured before and after on the running system; `benchmarks/platform_speed.py` measures it again at any time (`--save`, `--against`), it only reads.
+
+| | before | after (13:00, nothing else running) |
+|---|---|---|
+| dashboard `/lineage/dashboard` | 12.2 s | 1.4 s |
+| history of the agents | 38 s | 0.1 s |
+| 113 pages of the API | two did not answer within 6 s | middle 0.013 s, mean 0.041 s, the slowest 1.4 s |
+| one text to a vector | up to 52 s (background speed) | 0.11 s |
+| search alone and warm: earlier work / the person's world / old chats | 21 s cold for the person's world; old chats ran into the limit | 0.53 / 0.42 / 0.71 s |
+| the same three inside real jobs | 4 to 5 s, at worst 21 / 12 / 14 s | 2.3 to 4.7 s (two live questions only) |
+| a one-line Python program | 14 to 70 s | 0.48 s (the safety check before it, 7 to 10 s, stays) |
+| a job claimed after the question was sent | about 1 s | 0.02 to 0.04 s (five live questions) |
+| worker ready after a restart | about 30 s | 4 to 5 s |
+| memory of the containers | overseer 616 MB, database 1.09 GB, worker 433 MB, api 265 MB | 282 MB, 644 MB, 321 MB, 302 MB (soon after a restart, so only a hint) |
+
+The two lines "last 20" of `platform_speed.py` also count jobs from before the change until 20 newer ones have run.
+
+
+**Why it was slow, and what was done**
+- **A program scanned the whole shared folder before and after every run** (`mcp_servers/python_sandbox.py`): one question to Windows per file, 1,254 files, 14 s each way. `touched()` now looks once afterwards, folders side by side, for
+  what is newer than the disk's own clock at the start.
+- **Background speed.** Windows starts the desktop helper as background work (below-normal processor, low disk and memory priority) and all its children inherit that: the embedding server needed up to 52 s for one line, history search ran
+  into its limit and gave nothing. `speed.py` sets a process back to normal; used by the helper, its tool servers and `scripts/embed-server.ps1`.
+- **Pages asked the database for each row** (576 questions for the dashboard, now about 20) and loaded whole results where a list was wanted. `Task.result` is loaded only where it is shown (`undefer`); a new list that needs it must ask.
+- **A job rings** (`bell.py`, PostgreSQL LISTEN/NOTIFY) instead of being found by asking every two seconds; the old rhythm stays as a safety net. Workers open their tool servers at the same time, not one after another.
+- **Memory**: vectors are read ahead when the worker starts (`memory/warm.py`), seeds and neighbours are asked in batches, history search covers all turns. At first only 1,575 of 5,701 were read ahead (asked without an agent, only the
+  common ones come) and the first question still waited 8 s; my measurement did not show it, because it measured a warm process three times. Now everything is read, the vectors of what a job wrote down are made when it ends, and
+  `platform_speed.py` also shows what searches really took inside jobs. The search in old chats asks CASS on the computer as well, which takes 2 to 3 s of it.
+- **Database**: `shared_buffers` 512 MB, `effective_cache_size` 3 GB, `work_mem` 16 MB, `random_page_cost` 1.1, `jit` off, `pg_stat_statements` and `track_io_timing` on (all by ALTER SYSTEM: they live in the database volume, a new
+  volume needs them again). New indexes are made by `db._ensure_indexes`. The gain of the settings alone was small.
+- The ethics check of the same request is not asked twice (`overseer/ethics.py`), only when it had been allowed.
+
+**What the agents know from earlier work was not reaching them**
+- After the change to one core, the learned guides were still written and nobody read them. They are given again (`core/loop.py` `_learned`, `overseer/playbook.py`).
+- Handing over every raw note made the first question of a job 45,000 tokens, and the notes named tools agents do not have. Now: the guide of this kind of work at the beginning; what is known about a tool comes once, with the first thing
+  that tool brings back (`_about`); tool names are translated into those the agent has (`Hand.called`). The 33 missing guides of tools were written.
+- `learning.hints_for` / `for_task` (procedures) have no caller any more: the guides do the same. Left in the code, not used.
+
+**The first answer is shown while it is being read over.** The second reader finds real faults (9 of 26 jobs) and stays, but takes 10 to 100 s. The chat shows the draft with a line that it may still change.
+
+**Awareness**
+- Of 3,793 "new files" noticed in a day 3,551 lay in the platform's own store. What the owner of a repository told git to ignore is no news (`cognition/fsscan.py` `left_out`); files left out are not reported as deleted. **Works only after the
+  desktop helper has been restarted once.**
+- Single steps of jobs are no memories any more (`kernel.sync_overseer`): 14,000 a day, and they took half of the attention. The job itself comes in as one thing; the steps stay in its log. The self-check still sees when such a step stops
+  happening (`vitals.quiet` reads the Overseer's log for them).
+- One damaged PDF had ended the search of a whole folder (`local_files.tool_search_files`); it is named under `could_not_be_read`.
+
+**Numbers on the pages** were compared with questions of my own to the database: jobs, tool calls, success rate, times and tokens match. Two gaps closed: calls of the model outside jobs were counted nowhere (`llm/usage.py`, table
+`model_use`), and "successful" said only that a job ended: how good the graded results were stands beside it.
+
+**The same question asked in two chats** was merged by the Overseer: one job was cancelled, and whoever had asked there was told "stopped" and got no answer. Now that job waits in line without being begun (`jobs/service.py` `wait_for`,
+`settle_merged`) and gets the answer of the other one; when that comes to nothing, it runs itself.
+
+**What was done lately**: the record of jobs (`memory`, action `jobs`; `jobs/service.py` `overview`) listed only what had gone wrong. Asked what it did last, an agent searched by meaning and named work of the day before. The record now
+also lists what was done, with day and time, newest first; what the platform did for itself is only counted.
+
+**Cuts removed**: what people get (Discord, WhatsApp and the text under a Telegram file were cut at one message's length without a word; now several messages, `messages.py`), typed text on the screen, requests given to the board builder,
+the owner's feedback and facts, findings and insights, read pictures, turns of old chats and learned skills (kept whole). The check for foreign addresses now reads a text to its end.
+Still there on purpose: sizes of database fields, titles, log lines, the first 2,000 characters for a vector (the word search covers the whole text), tool results inside other programs' chat histories (4,000; CASS has them whole).
+
+**Checked**: 860 tests pass (843 before). Live, on 26 December: a job interrupted by two restarts went on and finished; the same long question in two chats was worked on once and both got the same answer in the same second; "which jobs did
+you do last" matches the database. If the first job is already reading over its answer when the Overseer merges two, both simply finish. The 70 questions and the eleven everyday tasks have NOT been run again on this version yet: 65 of 70
+was measured before it.

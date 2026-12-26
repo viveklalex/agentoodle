@@ -375,6 +375,7 @@
          <small>${answer.length.toLocaleString()} of ${total.toLocaleString()} characters shown</small></div>` : '';
     const result = job.status === 'completed' && answer
       ? `<div class="job-result"><div class="msg-text">${markdown(answer)}</div>${loadMore}</div>` : '';
+    const draft = graph.draft ? `<div class="job-result"><small>First version. A second reader is checking it, so it may still change.</small><div class="msg-text">${markdown(graph.draft)}</div></div>` : '';
     const drawings = (graph.shown || []).map(card => window.AgentoodleViz?.analysisCard(card) || '').join('');
     const files = (entry.files || []).length ? `<div class="file-cards">${entry.files.map(fileCardHtml).join('')}</div>` : '';
     const error = graph.error ? `<div class="chat-error">${esc(graph.error)}</div>` : '';
@@ -382,7 +383,7 @@
     const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
     const over = FINAL.has(job.status);
     const now = !over && !pending.length ? `<div class="typing"><i></i><i></i><i></i><span>${esc(agents.map(node => node.activity).filter(Boolean).pop() || 'Thinking…')}</span></div>` : '';
-    return `${now}${approvalRows}${error}${result}${drawings}${files}
+    return `${now}${approvalRows}${error}${draft}${result}${drawings}${files}
       <details class="job-more" ${state.openJobs.has(id) ? 'open' : ''} data-job-more="${esc(id)}"><summary>How it was done</summary>
       <div class="chat-card-head"><span class="chat-card-icon">◈</span><div><strong>Job: ${esc(job.title || 'Workflow')}</strong>
         <small>${agents.length} agents${job.leader ? ` · led by ${esc(job.leader)}` : ''}${scheduleNode ? ` · ⏱ ${esc(scheduleNode.cron)} ${scheduleNode.enabled ? '' : '(paused)'}` : ''}</small></div>${statusChip(job.status)}</div>

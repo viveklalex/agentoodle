@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from agentoodle import bell  # noqa: F401 - every program that puts a job in line rings for it
 from agentoodle.db import Base
 from agentoodle.timeutil import now as _utcnow
 
@@ -67,7 +68,9 @@ class Task(Base, TimestampMixin):
     agent_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     retain_memory: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(24), default="queued", index=True)
-    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # The whole of what a job made, often hundreds of thousands of characters: read when somebody asks for it, not with every list of jobs.
+    # A list that shows results says so: select(Task).options(undefer(Task.result)).
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True, deferred=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, default=3)
@@ -197,7 +200,7 @@ class ExecutionEvent(Base):
     level: Mapped[str] = mapped_column(String(16), default="info")
     message: Mapped[str] = mapped_column(String(1000))
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
 
 
 class ApprovalRequest(Base):

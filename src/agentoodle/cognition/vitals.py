@@ -40,7 +40,11 @@ def quiet(db: Session, days: int = 45) -> list[dict[str, Any]]:
     since = utcnow() - timedelta(days=days)
     beats = _beats(db, since)
     times: dict[str, list[datetime]] = defaultdict(list)
-    for kind, ts, source, severity in db.execute(select(Episode.kind, Episode.ts, Episode.source, Episode.severity).where(Episode.ts > since, Episode.kind != "heartbeat")):
+    from agentoodle.overseer.models import OverseerEvent as Event
+
+    # The steps of jobs stand in the Overseer's log only (kernel.sync_overseer), and that they stop is as telling as before.
+    for kind, ts, source, severity in [*db.execute(select(Episode.kind, Episode.ts, Episode.source, Episode.severity).where(Episode.ts > since, Episode.kind != "heartbeat", Episode.source != "agent")),
+                                       *db.execute(select(Event.kind, Event.ts, Event.source, Event.severity).where(Event.ts > since, Event.source == "agent"))]:
         if source not in BY_PEOPLE and (severity or 0) < 3:   # serious ones are alarms: silence is what one hopes for
             times[kind].append(_aware(ts))
     out = []
@@ -76,6 +80,8 @@ def _tell(db: Session, key: str, title: str, body: str, value: float = 0.6) -> N
 
 
 def check(db: Session) -> dict[str, Any]:
+    from agentoodle.overseer.models import OverseerEvent as Event
+
     c = _state(db)
     seen: dict[str, Any] = dict((c.data or {}).get("quiet") or {})
     report: dict[str, Any] = {"repaired": [], "back": [], "still": []}
@@ -104,7 +110,7 @@ def check(db: Session) -> dict[str, Any]:
             if kind not in now_quiet:
                 seen.pop(kind)
             continue
-        back = db.scalar(select(Episode.ts).where(or_(Episode.kind == kind, Episode.kind.startswith(kind + ".")), Episode.ts > datetime.fromisoformat(s["at"])).limit(1))
+        back = next((t for log in (Episode, Event) if (t := db.scalar(select(log.ts).where(or_(log.kind == kind, log.kind.startswith(kind + ".")), log.ts > datetime.fromisoformat(s["at"])).limit(1)))), None)
         if back is not None:
             seen.pop(kind)
             report["back"].append(kind)

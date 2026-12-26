@@ -42,8 +42,11 @@ $Logs = Join-Path $Root 'data\logs'; New-Item -ItemType Directory -Force $Logs |
 # One text must fit one physical batch, so -ub equals the context of a slot. Pooling comes from the model file.
 $SrvArgs = @('-m', "`"$Model`"", '--embedding', '-ngl', $GpuLayers, '-np', $Slots, '-c', ($Slots * $CtxPerSlot), '-b', $CtxPerSlot,
              '-ub', $CtxPerSlot, '--host', '127.0.0.1', '--port', $Port)
-Start-Process -FilePath $Server -ArgumentList $SrvArgs -WindowStyle Hidden `
+$Started = Start-Process -PassThru -FilePath $Server -ArgumentList $SrvArgs -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $Logs 'embed-server.out.log') -RedirectStandardError (Join-Path $Logs 'embed-server.err.log')
+# Started by the task scheduler (or by a program that was), it inherits the speed of background work: one lookup took up to 52 seconds instead of 0.08.
+$Python = Join-Path $Root '.venv-desktop-host\Scripts\python.exe'
+if (Test-Path $Python) { & $Python (Join-Path $Root 'src\agentoodle\speed.py') $Started.Id | Out-Null } else { $Started.PriorityClass = 'Normal' }
 for ($i = 0; $i -lt 60; $i++) {
     try { if ((Invoke-RestMethod "http://127.0.0.1:$Port/health" -TimeoutSec 2).status -eq 'ok') { Write-Host "Embedding server ready on :$Port." -ForegroundColor Green; return } } catch {}
     Start-Sleep 1

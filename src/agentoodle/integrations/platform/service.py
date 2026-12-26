@@ -20,6 +20,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from agentoodle.integrations.platform.telegram import TelegramClient, TelegramError, author_of, chat_name, message_of
+from agentoodle.messages import parts
 from agentoodle.models import ActivityEvent, Agent, IntegrationConnection, IntegrationCredential, IntegrationItem, IntegrationSyncState, MemoryEdge, MemoryNamespace, MemoryNode, MemoryPermission
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
@@ -498,16 +499,6 @@ def chats(db: Session, conn: IntegrationConnection) -> list[dict[str, Any]]:
     return [{"chat_id": r[0], "name": r[1], "messages": r[2], "last_at": r[3].isoformat() if r[3] else None} for r in rows]
 
 
-def _messages(text: str, most: int = 4096) -> list[str]:
-    """Telegram takes 4096 characters in one message: a longer text goes out whole in several, each ending at the end of a line where there is one."""
-    parts = []
-    while len(text) > most:
-        end = text.rfind("\n", 1, most) + 1 or most
-        parts.append(text[:end])
-        text = text[end:]
-    return [*parts, text] if text.strip() or not parts else parts
-
-
 async def send(db: Session, conn: IntegrationConnection, chat_id: str, text: str, *, actor_type: str = "user",
                actor: str | None = None, agent_id: UUID | None = None, task_id: UUID | None = None) -> dict[str, Any]:
     if not str(text).strip():
@@ -518,7 +509,7 @@ async def send(db: Session, conn: IntegrationConnection, chat_id: str, text: str
     if not chat_id:
         return {"ok": False, "error": "No chat id given and nobody has messaged the bot yet: send /start to the bot first, or pass chat_id from list_chats"}
     try:
-        for part in _messages(str(text)):
+        for part in parts(str(text), 4096):
             result = await _api(db, conn, "sendMessage", {"chat_id": chat_id, "text": part}, actor_type=actor_type, actor=actor, agent_id=agent_id, task_id=task_id)
     except TelegramError as exc:
         db.commit()
@@ -576,11 +567,14 @@ async def send_file(db: Session, conn: IntegrationConnection, path: str, chat_id
         return {"ok": False, "error": "No chat id given and nobody has messaged the bot yet: send /start to the bot first, or pass chat_id from list_chats"}
     photo = target.suffix.lower() in IMAGE_SUFFIXES and size <= 10 * 1024 * 1024
     method, field = ("sendPhoto", "photo") if photo else ("sendDocument", "document")
-    params = {"chat_id": chat_id, **({"caption": str(caption)[:1024]} if caption else {})}
+    under, *rest = parts(str(caption or ""), 1024)             # what does not fit under a file follows as a message
+    params = {"chat_id": chat_id, **({"caption": under} if caption else {})}
     mime = "image/png" if target.suffix.lower() == ".png" else ("image/jpeg" if target.suffix.lower() in {".jpg", ".jpeg"} else "application/octet-stream")
     try:
         result = await _api(db, conn, method, params, files={field: (target.name, target.read_bytes(), mime)},
                             actor_type=actor_type, actor=actor, agent_id=agent_id, task_id=task_id)
+        for part in parts("".join(rest), 4096) if rest else []:
+            await _api(db, conn, "sendMessage", {"chat_id": chat_id, "text": part}, actor_type=actor_type, actor=actor, agent_id=agent_id, task_id=task_id)
     except TelegramError as exc:
         db.commit()
         return {"ok": False, "error": str(exc)}
@@ -589,7 +583,7 @@ async def send_file(db: Session, conn: IntegrationConnection, path: str, chat_id
     db.add(IntegrationItem(connection_id=conn.id, namespace=conn.namespace,
                            external_id=f"{chat.get('id')}:{result.get('message_id')}", item_type="file",
                            container_id=str(chat.get("id")), container_name=chat_name(chat), author=f"@{conn.account.get('username')}",
-                           text=(caption or "")[:4096] or f"[{field}] {target.name}", direction="out", occurred_at=now(),
+                           text=str(caption or "") or f"[{field}] {target.name}", direction="out", occurred_at=now(),
                            raw={"message_id": result.get("message_id"), "sent_by": actor, "file": rel, "bytes": size}, extracted_at=now()))
     log_activity(db, conn, "send", f"chat {chat_id}", actor_type=actor_type, actor=actor, agent_id=agent_id, task_id=task_id,
                  details={"chat_id": chat_id, "message_id": result.get("message_id"), "file": rel, "bytes": size, "as": field},

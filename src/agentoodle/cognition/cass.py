@@ -38,7 +38,7 @@ from agentoodle.cognition.scrub import scrub as _scrub  # noqa: E402
 
 ALLOWED = {"search", "health", "status", "stats", "view", "index", "capabilities", "timeline"}
 ROBOT_FLAG = {"search": ["--robot-format", "json"], "health": ["--json"], "status": ["--json"],
-              "stats": ["--json"], "view": ["--json"], "index": ["--json", "--no-progress-events"],
+              "stats": ["--json"], "view": ["--json"], "index": ["--background", "--json", "--no-progress-events"],
               "capabilities": ["--json"], "timeline": ["--json"]}
 
 
@@ -78,7 +78,7 @@ def _run(sub: str, args: list[str], timeout: float = 30.0) -> Any:
         data = json.loads(out) if out else {}
     except json.JSONDecodeError:
         lines = [json.loads(ln) for ln in out.splitlines() if ln.strip().startswith("{")]
-        data = {"hits": lines} if lines else {"raw": out[:2000]}
+        data = {"hits": lines} if lines else {"raw": out}
     if p.returncode != 0:
         err = data.get("error") if isinstance(data, dict) else None
         kind = (err or {}).get("kind") if isinstance(err, dict) else None
@@ -191,6 +191,27 @@ def remember(db: Session, query: str, hits: list[dict[str, Any]]) -> int:
     return n
 
 
+def _aside(work, db: Session):
+    """`work(session)` begun in a thread with a session of its own; the answer is fetched by calling what comes back. One shared connection
+    (SQLite in tests) cannot be used by two at once: there the work is done when it is asked for."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sqlalchemy.orm import Session as _Session
+
+    bind = db.get_bind()
+    if bind.dialect.name != "postgresql":
+        return lambda: work(db)
+
+    def run():
+        with _Session(bind) as own:
+            return work(own)
+
+    pool = ThreadPoolExecutor(1, thread_name_prefix="own-history")
+    waiting = pool.submit(run)
+    pool.shutdown(wait=False)
+    return waiting.result
+
+
 def history_search(db: Session, query: str, limit: int = 10, agent: str | None = None, workspace: str | None = None,
                    days: int | None = None) -> dict[str, Any]:
     """One search over all coding-agent history: CASS when installed (30+ agents, its index), always merged with what
@@ -209,6 +230,8 @@ def history_search(db: Session, query: str, limit: int = 10, agent: str | None =
         from agentoodle.cognition.histories import remote
 
         rem = remote()
+    # Asked at the same time as the own memory: neither waits for the other.
+    own = _aside(lambda own_db: histories.search(own_db, query, limit=limit, agent=agent), db)
     if not cfg["cass"] or not on:
         out["cass"] = {"ok": False, "error": "off: switch CASS and at least one agent on in MCP & tools"}
     elif available() or rem is not None:
@@ -226,7 +249,7 @@ def history_search(db: Session, query: str, limit: int = 10, agent: str | None =
                            if busy else str(exc)[:300]}
     if out["cass"] is None:
         out["cass"] = {"ok": False, "error": "not installed"}
-    local = histories.search(db, query, limit=limit, agent=agent)
+    local = own()
     seen = {(r.get("agent"), str(r.get("text"))[:80]) for r in out["results"]}
     out["results"] += [r for r in local if (r.get("agent"), str(r.get("text"))[:80]) not in seen]
     out["results"] = out["results"][: limit * 2]

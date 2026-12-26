@@ -59,7 +59,7 @@ def candidates(db: Session, workspace: list[tuple[Episode, dict[str, float]]]) -
                                  0.6, "job:" + mem.content_hash(re.sub(r"[\W\d]+", " ", ep.summary.lower()))[:60], episode_ids=[str(ep.id)]))
         elif ep.kind == "insight":
             out.append(Candidate(str(d.get("suggestion_kind") or "insight"), str(d.get("title") or "Insight")[:300],
-                                 ep.summary[:1500], float(d.get("value") or 0.5), f"insight:{ep.content_hash or ep.id}",
+                                 ep.summary, float(d.get("value") or 0.5), f"insight:{ep.content_hash or ep.id}",
                                  goal_id=d.get("goal_id"), episode_ids=[str(ep.id)]))
     out += discoveries(db)
     now = utcnow()

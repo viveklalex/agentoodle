@@ -129,6 +129,7 @@
     const inst = c.install || {};
     const cassStatus = c.available
       ? `installed · ${Number(c.conversations || 0).toLocaleString()} conversations, ${Number(c.messages || 0).toLocaleString()} messages indexed`
+      : c.checking ? 'looking…'
       : (inst.status && inst.status !== 'idle' ? `install: ${inst.status}${inst.error ? ' — ' + inst.error : ''}` : 'not installed yet');
     const withData = h.agents.filter(a => a.local_sources || a.cass_conversations);
     const rest = h.agents.filter(a => !(a.local_sources || a.cass_conversations));

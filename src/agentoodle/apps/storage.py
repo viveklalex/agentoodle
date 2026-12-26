@@ -91,7 +91,7 @@ class StoragePlanner:
                         "inventory and monitoring. Do not choose an external database. Return JSON only: "
                         "{backend, reason, persistent}."
                     )},
-                    {"role": "user", "content": prompt[:12000]},
+                    {"role": "user", "content": prompt},
                 ], temperature=0.0, response_format="json",
             )
             content = str(response.get("content") or "").strip()

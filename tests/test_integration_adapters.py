@@ -113,7 +113,7 @@ def test_discord_adapter(fake, monkeypatch):
     assert _call(server, "list_servers", {}) == [{"id": "g1", "name": "Data Team"}]
     assert CALLS[-1]["auth"] == "Bot bot-secret"
     assert _call(server, "read_messages", {"channel_id": "c1"})[0]["content"] == "pipeline is green"
-    assert _call(server, "send_message", {"channel_id": "c1", "content": "x" * 2500})["content"] == "x" * 2000
+    assert _call(server, "send_message", {"channel_id": "c1", "content": "x" * 2500})["content"] == "x" * 500          # what is over one message goes out in the next
     monkeypatch.delenv("DISCORD_BOT_TOKEN")
     assert _call(server, "list_servers", {})["ok"] is False
 

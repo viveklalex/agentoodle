@@ -154,7 +154,7 @@ async def _open(thing: str, prompt: str, data: Data) -> dict[str, str] | None:
     if not pair:
         return None
     a, b = pair
-    got = await _ask(_WHICH, {"REQUEST": prompt[:600], "WORDS": thing, "FIRST": f"{a}: {data.columns[a].get('holds')}", "SECOND": f"{b}: {data.columns[b].get('holds')}"},
+    got = await _ask(_WHICH, {"REQUEST": prompt, "WORDS": thing, "FIRST": f"{a}: {data.columns[a].get('holds')}", "SECOND": f"{b}: {data.columns[b].get('holds')}"},
                      _object(names={"type": "string", "enum": ["first", "second", "not_said"]}), 60)
     return {"words": thing, "a": a, "b": b} if got.get("names") == "not_said" else None
 
@@ -162,7 +162,7 @@ async def _open(thing: str, prompt: str, data: Data) -> dict[str, str] | None:
 async def doubts(prompt: str, data: Data) -> tuple[dict[str, str] | None, dict[str, str] | None]:
     """The first thing the data has nothing for, and the first word with two meanings. One call for a clear request, one more per suspicion."""
     text = {"type": "string"}
-    got = await _ask(_THINGS, {"DATA": data.lines, "REQUEST": prompt[:2000]}, _object(things={"type": "array", "maxItems": 10, "items": _object(
+    got = await _ask(_THINGS, {"DATA": data.lines, "REQUEST": prompt}, _object(things={"type": "array", "maxItems": 10, "items": _object(
         words=text, needs=text, entry={"type": "string", "enum": [NOTHING, *(ROWS + t for t in data.tables), *data.choices]})}), 900)
     things: dict[str, str] = {}
     for t in got.get("things") or []:

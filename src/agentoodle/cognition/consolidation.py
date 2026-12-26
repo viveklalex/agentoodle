@@ -160,11 +160,11 @@ async def look_at_images(db: Session, limit: int = 3) -> int:
             text = None
         if text is None:
             break                       # no vision model installed: try again later
-        fs.summary = (fs.summary + " [seen] " + text)[:2000]
+        fs.summary = fs.summary + " [seen] " + text
         f_ent = mem.entity(db, "file", fs.path, fs.path.replace("\\", "/").rsplit("/", 1)[-1])
-        ep = mem.record(db, "workspace", "image.read", f"Image {fs.path}: {text[:600]}", {"path": fs.path}, entities=[f_ent],
+        ep = mem.record(db, "workspace", "image.read", f"Image {fs.path}: {text}", {"path": fs.path}, entities=[f_ent],
                         chash=mem.content_hash("img", fs.path, fs.content_hash))
-        mem.assert_fact(db, f_ent, "shows", value=text[:600], source="vision", episode=ep)
+        mem.assert_fact(db, f_ent, "shows", value=text, source="vision", episode=ep)
         done += 1
     return done
 

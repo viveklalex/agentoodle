@@ -97,7 +97,7 @@ def spawn(db: Session, specialty: str, objective: str, *, trigger_key: str, scop
             return None
     known = SPECIALISTS.get(specialty, {})
     inv = Investigation(specialty=specialty, title=(title or known.get("title") or f"{specialty.replace('_', ' ').title()} Agent")[:300],
-                        objective=objective[:4000], responsibilities=list(responsibilities or known.get("responsibilities") or
+                        objective=objective, responsibilities=list(responsibilities or known.get("responsibilities") or
                                                                          ["investigate the objective", "report findings with evidence"]),
                         scope={**(scope or {}), "priority": max(1, min(5, priority))},
                         capability="change" if capability == "change" else "read", recurring=recurring,
@@ -203,7 +203,7 @@ def dispatch(db: Session) -> int:
             inv.status = "awaiting_approval"
         else:
             inv.status, inv.finished_at = "denied", utcnow()
-            inv.outcome = "; ".join(map(str, res.get("reasons") or []))[:2000] or "not allowed"
+            inv.outcome = "; ".join(map(str, res.get("reasons") or [])) or "not allowed"
         inv.progress = list(inv.progress or []) + [{"at": utcnow().isoformat(), "event": f"proposed: {res.get('verdict')}"}]
         n += 1
     db.flush()
@@ -334,10 +334,10 @@ def _finish(db: Session, inv: Investigation, report: dict[str, Any], ok: bool, t
     proj = ("project", (inv.scope or {}).get("project")) if (inv.scope or {}).get("project") else None
     for f in findings:
         sev = max(1, min(5, int(f.get("severity") or 2)))
-        item = {"title": str(f["title"])[:300], "severity": sev, "evidence": str(f.get("evidence") or "")[:600],
-                "recommendation": str(f.get("recommendation") or "")[:800], "investigation": str(inv.id)}
+        item = {"title": str(f["title"])[:300], "severity": sev, "evidence": str(f.get("evidence") or ""),
+                "recommendation": str(f.get("recommendation") or ""), "investigation": str(inv.id)}
         mem.record(db, f"investigation:{inv.specialty}", "investigation.finding",
-                   f"{inv.title} found: {item['title']}. {item['recommendation']}"[:3000],
+                   f"{inv.title} found: {item['title']}. {item['recommendation']}",
                    {**item, "problems": [item["title"]] if sev >= 3 else [], "title": item["title"],
                     "suggestion_kind": f"finding.{inv.specialty}", "value": sev / 5},
                    entities=[proj] if proj else [], severity=min(5, sev),
@@ -346,7 +346,7 @@ def _finish(db: Session, inv: Investigation, report: dict[str, Any], ok: bool, t
             mem.assert_fact(db, proj, "finding", value=item, source=f"investigation:{inv.id}", functional=False,
                             confidence=0.6 + sev / 20)
     inv.findings = list(inv.findings or []) + findings
-    inv.outcome = str(report.get("summary") or "")[:4000]
+    inv.outcome = str(report.get("summary") or "")
     autonomy.record(db, f"investigation.{inv.specialty}", ok)
     j = reasoning.judge(db, f"investigation.{inv.specialty}", f"{inv.title} will produce useful findings", 0.6,
                         ref=f"investigation:{inv.id}:{task_ref}")
@@ -472,11 +472,12 @@ def detect(db: Session, workspace: list[tuple[Episode, dict[str, float]]]) -> in
     made = 0
     watched = [mem.norm_key("project", r) for r in roots(db)]
     # 1. a repository the core now understands structurally but has never investigated
-    for proj in db.scalars(select(Entity).where(Entity.kind == "project", Entity.merged_into.is_(None)).limit(500)):
-        if not any(proj.key == w or proj.key.startswith(w + "/") for w in watched):
+    asked = set(db.scalars(select(Investigation.trigger_key).where(Investigation.specialty == "repository", Investigation.created_at > utcnow() - timedelta(days=7))))
+    understood = select(Fact.subject_id).where(Fact.predicate == "summary_l0")
+    for proj in db.scalars(select(Entity).where(Entity.kind == "project", Entity.merged_into.is_(None), Entity.id.in_(understood))):
+        if f"repo:{proj.key}"[:200] in asked or not any(proj.key == w or proj.key.startswith(w + "/") for w in watched):
             continue
-        has_l0 = db.scalar(select(Fact.id).where(Fact.subject_id == proj.id, Fact.predicate == "summary_l0").limit(1))
-        if has_l0 and spawn(db, "repository", f"Understand the repository {proj.name}: purpose, architecture, state and risks.",
+        if spawn(db, "repository", f"Understand the repository {proj.name}: purpose, architecture, state and risks.",
                             trigger_key=f"repo:{proj.key}", scope={"project": proj.key}, priority=3):
             made += 1
     since = utcnow() - timedelta(days=7)
@@ -506,14 +507,14 @@ def detect(db: Session, workspace: list[tuple[Episode, dict[str, float]]]) -> in
                 made += 1
     # 4. unfamiliar technology: dependencies the graph knows nothing about yet, one investigation per project for all of them
     fresh: dict[Any, list[str]] = {}
-    for f in db.scalars(select(Fact).where(Fact.predicate == mem.DEPENDS_ON, Fact.valid_to.is_(None),
-                                           Fact.source.like("manifest:%"), Fact.recorded_at > since).limit(300)):
-        pkg = db.get(Entity, f.object_id)
-        if pkg is None:
-            continue
-        users = db.scalar(select(func.count()).select_from(Fact).where(Fact.object_id == pkg.id, Fact.predicate == mem.DEPENDS_ON)) or 0
-        known = db.scalar(select(func.count()).select_from(Fact).where(Fact.subject_id == pkg.id, Fact.source.notlike("manifest:%"))) or 0
-        if users == 1 and known == 0 and _new_dependency(db, f):
+    added = list(db.scalars(select(Fact).where(Fact.predicate == mem.DEPENDS_ON, Fact.valid_to.is_(None), Fact.source.like("manifest:%"), Fact.recorded_at > since)))
+    of_them = select(Fact.object_id).where(Fact.predicate == mem.DEPENDS_ON, Fact.valid_to.is_(None), Fact.source.like("manifest:%"), Fact.recorded_at > since)
+    shared = set(db.scalars(select(Fact.object_id).where(Fact.object_id.in_(of_them), Fact.predicate == mem.DEPENDS_ON).group_by(Fact.object_id).having(func.count() > 1))) if added else set()
+    known = set(db.scalars(select(Fact.subject_id).where(Fact.subject_id.in_(of_them), Fact.source.notlike("manifest:%")))) if added else set()
+    packages_of = mem.near(db, [f.object_id for f in added])
+    for f in added:
+        pkg = packages_of.get(f.object_id)
+        if pkg is not None and pkg.id not in shared and pkg.id not in known and _new_dependency(db, f):
             fresh.setdefault(f.subject_id, []).append(f"{pkg.name} ({(pkg.attrs or {}).get('ecosystem')})")
     for project_id, packages in fresh.items():
         proj = db.get(Entity, project_id)
@@ -529,14 +530,12 @@ def detect(db: Session, workspace: list[tuple[Episode, dict[str, float]]]) -> in
                                    + " | ".join(e.summary[:150] for e in failed[:6]),
                  trigger_key=f"monitor:jobs:{utcnow():%Y-%W}", priority=4):
             made += 1
-    for err in db.scalars(select(Entity).where(Entity.kind == "error").limit(1000)):
-        seen = db.scalar(select(func.count()).select_from(Fact).where(Fact.subject_id == err.id, Fact.predicate == mem.DISCUSSED_IN,
-                                                                      Fact.valid_to.is_(None))) or 0
-        solved = db.scalar(select(Fact.id).where(Fact.subject_id == err.id, Fact.predicate == mem.RESOLVED_BY).limit(1))
-        if seen >= 3 and not solved:
-            if spawn(db, "monitoring", f"The error '{err.name}' keeps coming back across coding sessions without a fix. "
-                                       "Find its root cause and a durable fix.", trigger_key=f"error:{err.key}", priority=3):
-                made += 1
+    often = (select(Fact.subject_id).where(Fact.predicate == mem.DISCUSSED_IN, Fact.valid_to.is_(None)).group_by(Fact.subject_id).having(func.count() >= 3))
+    solved = select(Fact.subject_id).where(Fact.predicate == mem.RESOLVED_BY)
+    for err in db.scalars(select(Entity).where(Entity.kind == "error", Entity.id.in_(often), Entity.id.not_in(solved))):
+        if spawn(db, "monitoring", f"The error '{err.name}' keeps coming back across coding sessions without a fix. "
+                                   "Find its root cause and a durable fix.", trigger_key=f"error:{err.key}", priority=3):
+            made += 1
     # 6. the same kind of investigation keeps being needed -> a recurring workflow instead
     month = utcnow() - timedelta(days=30)
     for specialty, n in db.execute(select(Investigation.specialty, func.count()).where(

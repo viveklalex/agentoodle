@@ -20,7 +20,7 @@ async def _title(prompt: str) -> str:
     from agentoodle.llm.judge import ask
 
     said = await ask("Give the board that REQUEST asks for a name: 2 to 5 words, its subject, in the words of REQUEST, without the word board or dashboard.",
-                     f"REQUEST: {prompt[:1500]}", {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}, max_tokens=60) or {}
+                     f"REQUEST: {prompt}", {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}, max_tokens=60) or {}
     return " ".join(str(said.get("name") or "").split())[:80]
 
 
@@ -45,7 +45,7 @@ async def _existing_source(prompt: str, db: Session) -> DataSource | None:
               + ("\nA connected database only when the person names it, or when the board is about the very things it already holds; "
                  "keeping or tracking something new is entered_from_now_on." if own else ""))
     try:
-        reply = await OllamaClient().chat([{"role": "system", "content": system}, {"role": "user", "content": prompt[:2000]}],
+        reply = await OllamaClient().chat([{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                                           temperature=0.0, response_format=schema, max_tokens=80)
         place = str(json.loads(reply.get("content") or "{}").get("place") or "")
     except Exception:  # noqa: BLE001 - unanswered: a table of its own, as before

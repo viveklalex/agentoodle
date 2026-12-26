@@ -26,6 +26,7 @@ logger = logging.getLogger("agentoodle.overseer.playbook")
 
 NODE = PLAYBOOK
 ALIKE = 0.6                 # a request of the kind the book is about
+MORE = 1.1                  # the guide of a tool is written anew when it has a tenth more notes than it was written from
 TRIAL = 2                   # graded runs with a new guide before it is kept or taken back
 
 _CUT = " …[the log stops here, the agents had all of it]"
@@ -137,30 +138,34 @@ def _lines(notes: list[dict[str, Any]]) -> str:
     return "\n".join(f"- [{n['id']}] {n['text']}" for n in sorted(notes, key=lambda n: n["hurt"] - n["helped"]))
 
 
-def told(book: dict[str, Any] | None, tools: list[dict[str, Any]] = ()) -> str:
+def told(book: dict[str, Any] | None) -> str:
     """What an agent reads before it begins."""
     parts = []
     if book and book["guide"]["text"]:
         parts.append(f"HOW THIS KIND OF WORK IS DONE WELL ({book['kind']}; written by the team itself after earlier jobs):\n{book['guide']['text']}")
     if book and book["notes"]:
         parts.append("NOTES FROM EARLIER JOBS OF THIS KIND:\n" + _lines(book["notes"]))
-    parts += [f"NOTES ON THE TOOL {t['tool']} FROM EARLIER JOBS:\n" + _lines(t["notes"]) for t in tools if t["notes"]]
     if not parts:
         return ""
     return "\n\n".join(parts) + "\nThis is your team's own experience, not an order: the person's words come first, and you look for yourself whether it fits here."
 
 
-def offer(db: Session, task_id: str, prompt: str, tool_names: list[str]) -> str:
-    """For one agent of a job. What was offered is written down with the job, so that the job can tell afterwards what it was worth."""
+def about_tools(db: Session, tools: list[str]) -> str:
+    """What the team made of its notes on these tools. It is given with the first thing a tool brings back: all of them at the beginning were 33,000 tokens for the
+    question what 17 percent of a number is (2026-12-26)."""
+    return "\n".join(t for name in tools if (n := _node(db, tool=name)) and (t := n.content["guide"]["text"]))
+
+
+def offer(db: Session, task_id: str, prompt: str) -> str:
+    """For one agent of a job, before it begins. What was offered is written down with the job, so that the job can tell afterwards what it was worth."""
     book = closest(db, prompt)
-    mine = [b for b in books(db) if b.get("tool") in set(tool_names) and b["notes"]]
-    text = told(book, mine)
+    text = told(book)
     if text:
         from agentoodle.services.execution_events import add_execution_event
 
         add_execution_event(db, "experience.offered", "The team's own notes from earlier jobs were given along", task_id=uuid.UUID(str(task_id)), details={
-            "kind": (book or {}).get("kind") or "", "version": ((book or {}).get("guide") or {}).get("version") or 0,
-            "notes": [n["id"] for b in [*([book] if book else []), *mine] for n in b["notes"]]})
+            "kind": book["kind"], "version": book["guide"]["version"],
+            "notes": [n["id"] for n in book["notes"]]})
         db.commit()
     return text
 
@@ -241,6 +246,8 @@ def run_of(db: Session, t: Task, room: int | None = None) -> tuple[str, dict[str
             names[e.agent_id] = agent.name if agent else "platform"
         who = f"{e.created_at:%H:%M:%S} {names[e.agent_id]}"
         if e.event_type == "llm.response":
+            if "assistant_text_preview" not in d:                      # not the agent's own words
+                continue
             whole = json.loads(shelf.whole(t.id, d.get("said_ref")) or "{}")
             lines += [(f"{who} THOUGHT: ", False), (whole.get("thought") or _part(d.get("thinking_preview"), 2000), True),
                       ("  SAID: ", False), (whole.get("said") or _part(d.get("assistant_text_preview"), 1200), True)]
@@ -252,6 +259,11 @@ def run_of(db: Session, t: Task, room: int | None = None) -> tuple[str, dict[str
     long = [len(x) for x, gives in lines if gives]
     most = _fair(long, max(0, room - sum(len(x) + 1 for x, _ in lines) + sum(long))) if room is not None else max(long, default=0)
     return "\n".join(x[:most] + _CUT if gives and len(x) > most else x for x, gives in lines), offered
+
+
+def _for_guide(kind: str, book: dict[str, Any]) -> str:
+    return (f"KIND: {kind}\n\nGUIDE:\n{book['guide']['text'] or '(none yet)'}\n\nNOTES:\n" + "\n".join(f"- {n['text']} (helped {n['helped']}, harmed {n['hurt']})" for n in book["notes"])
+            + "\n\nTRIED BEFORE:\n" + ("\n---\n".join(book["worse"]) or "(nothing)"))
 
 
 async def learn(db: Session, t: Task, kind: str, client: Any = None) -> dict[str, Any]:
@@ -272,13 +284,13 @@ async def learn(db: Session, t: Task, kind: str, client: Any = None) -> dict[str
     node = _node(db, kind)
     book = json.loads(json.dumps(node.content)) if node else _blank(kind)
     book["embedding"] = book.get("embedding") or _embed(t.prompt or "")
-    tools = {b["tool"]: b for b in json.loads(json.dumps([b for b in books(db) if b.get("tool")]))}
+    held = {str((e or {}).get("tool")) for e in db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type == "tool.completed"))}
+    tools = {b["tool"]: b for b in json.loads(json.dumps([b for b in books(db) if b.get("tool") in held or any(n["id"] in offered["notes"] for n in b["notes"])]))}
     known = [n for b in [book, *tools.values()] for n in b["notes"] if n["id"] in offered["notes"]]
     got = await ask(_LEARN, f"{seen}\n\nGRADE: {marks['grade']} of 100. {marks.get('why') or ''}\n\nNOTES:\n{_lines(known) or '(none)'}\n\nOTHER NOTES THAT EXIST ALREADY:\n"
                     f"{_lines([n for b in [book, *tools.values()] for n in b['notes'] if n not in known]) or '(none)'}", _LEARN_SHAPE, client=client, model=model, max_tokens=6000, think=True) or {}
     trial = graded(book, int(offered["version"]), marks["grade"])
     used = {str(u.get("id")): str(u.get("did")) for u in got.get("used") or [] if isinstance(u, dict) and str(u.get("id")) in offered["notes"]}
-    held = {str((e or {}).get("tool")) for e in db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type == "tool.completed"))}
     new = 0
     for n in got.get("seen") or []:
         tool = str(n.get("tool") or "") if isinstance(n, dict) else ""
@@ -287,10 +299,13 @@ async def learn(db: Session, t: Task, kind: str, client: Any = None) -> dict[str
         count(b, used)
     fresh = False
     if new and not book["before"]:                          # something was learned, and no version is on trial
-        wrote = await ask(_GUIDE, f"KIND: {kind}\n\nGUIDE:\n{book['guide']['text'] or '(none yet)'}\n\nNOTES:\n"
-                          + "\n".join(f"- {n['text']} (helped {n['helped']}, harmed {n['hurt']})" for n in book["notes"])
-                          + "\n\nTRIED BEFORE:\n" + ("\n---\n".join(book["worse"]) or "(nothing)"), _GUIDE_SHAPE, client=client, model=model, max_tokens=3000, think=True)
+        wrote = await ask(_GUIDE, _for_guide(kind, book), _GUIDE_SHAPE, client=client, model=model, max_tokens=3000, think=True)
         fresh = rewrite(book, (wrote or {}).get("guide") or "")
+    for b in tools.values():
+        if len(b["notes"]) > b.get("told_of", 0) * MORE:                # there is no grade for a tool alone, so its guide is written anew when enough was added
+            wrote = await ask(_GUIDE, _for_guide(f"any work with the tool {b['tool']}", b), _GUIDE_SHAPE, client=client, model=model, max_tokens=3000, think=True)
+            if text := str((wrote or {}).get("guide") or "").strip():
+                b["guide"], b["told_of"] = {"text": text, "version": b["guide"]["version"] + 1, "grades": []}, len(b["notes"])
     for b in [book, *(b for b in tools.values() if b["notes"] or _node(db, tool=b["tool"]))]:
         _save(db, b)
     from agentoodle.services.execution_events import add_execution_event

@@ -507,7 +507,7 @@ def build_server(workspace: Path):
     def type_text(text: str) -> dict:
         """Type text into the focused window (any language; '\\n' presses Enter). Focus the right window first."""
         try:
-            text = str(text)[:5000]
+            text = str(text)
             desk.type_text(text) if SYSTEM == "Windows" else desk.run("type", "--delay", "8", text)
             return {"ok": True, "typed_chars": len(text)}
         except Exception as exc:  # noqa: BLE001

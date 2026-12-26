@@ -66,7 +66,7 @@
         return `<div class="db-stats">${[
         ['Agents ready', m.active_agents, `${m.agents_working_now ?? 0} working now · ${m.total_agents ?? 0} in all`, '#i-bot', ''],
         ['Jobs (24h)', cur, `${m.active_tasks ?? 0} not finished yet${m.waiting_for_you ? ` · ${m.waiting_for_you} waiting for you` : ''}`, '#i-play', up(trend)],
-        ['Success rate (7 days)', rate(m.success_rate), `${done} of ${done + failed} jobs that ran to their end`, '#i-spark', ''],
+        ['Success rate (7 days)', rate(m.success_rate), `${done} of ${done + failed} jobs ran to their end${m.result_grades_7d ? ` · results graded ${m.result_grades_7d.average}/100 (${m.result_grades_7d.jobs} read again)` : ''}`, '#i-spark', ''],
         ['Typical job time (7 days)', took(m.typical_job_seconds), `half are faster · one model answer ${took(m.avg_latency_seconds)}`, '#i-pulse', '']]
         .filter((_, i) => !(c.metrics || []).length || c.metrics.includes(i))
         .map(([l, v, sub, ic, tr]) => `<div class="db-stat"><span class="db-ic"><svg><use href="${ic}"/></svg></span><div><b>${esc(v ?? '—')} ${tr}</b><small>${l}</small>${detail ? `<em>${esc(sub)}</em>` : ''}</div></div>`).join('')}</div>`;

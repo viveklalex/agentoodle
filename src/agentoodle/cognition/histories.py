@@ -719,8 +719,8 @@ def ingest(db: Session, conv: Conversation, start: int = 0, skip: int = 0, hold_
         if n < skip:
             continue
         idx = start + n
-        req = mem.scrub((u.text if u else "")[:2500])
-        ans = mem.scrub((a.text if a else "")[:2500])
+        req = mem.scrub(u.text if u else "")
+        ans = mem.scrub(a.text if a else "")
         tools = a.tools if a else []
         modified, read = [], []
         for call in tools:
@@ -736,7 +736,7 @@ def ingest(db: Session, conv: Conversation, start: int = 0, skip: int = 0, hold_
         summary = (f"[{label}] {title}\nRequest: {req}" if req else f"[{label}] {title}") + (f"\nAnswer: {ans}" if ans else "")
         if tools:
             summary += "\nTools: " + ", ".join(dict.fromkeys(c.name for c in tools))[:300]
-        ep = mem.record(db, f"history:{conv.agent}", "conversation.turn", summary[:4000],
+        ep = mem.record(db, f"history:{conv.agent}", "conversation.turn", summary,
                         {"agent": conv.agent, "conversation": conv.id, "index": idx, "workspace": conv.workspace,
                          "modified": modified[:20], "read": read[:20], "errors": errors[:5], "tools": len(tools),
                          "problems": errors[:3]},
@@ -769,7 +769,7 @@ def ingest(db: Session, conv: Conversation, start: int = 0, skip: int = 0, hold_
         text = mem.scrub(d.get("text") or "")
         dec = mem.entity(db, "decision", hashlib.sha1(text.encode()).hexdigest()[:24], mem.scrub(d.get("title") or "decision")[:200],
                          {"kind": d.get("kind")}, touch=True)
-        ep = mem.record(db, f"history:{conv.agent}", "decision.recorded", f"Decision ({label}, {d.get('kind')}): {text[:3000]}",
+        ep = mem.record(db, f"history:{conv.agent}", "decision.recorded", f"Decision ({label}, {d.get('kind')}): {text}",
                         {"agent": conv.agent, "conversation": conv.id}, entities=[dec, c_ent] + ([project] if project else []),
                         severity=2, chash=mem.content_hash("decision", conv.agent, conv.id, text[:500]))
         mem.assert_fact(db, dec, mem.DISCUSSED_IN, c_ent, source=f"history:{conv.agent}", episode=ep, functional=False)
@@ -927,7 +927,7 @@ def search(db: Session, query: str, limit: int = 10, agent: str | None = None) -
     from agentoodle.cognition.models import Episode
     from agentoodle.llm import embeddings
 
-    stmt = select(Episode.id, Episode.summary).where(Episode.kind.in_(["conversation.turn", "decision.recorded"])).order_by(Episode.ts.desc()).limit(5000)
+    stmt = select(Episode.id, Episode.summary).where(Episode.kind.in_(["conversation.turn", "decision.recorded"])).order_by(Episode.ts.desc())
     if agent:
         stmt = stmt.where(Episode.data["agent"].as_string() == agent)
     rows = list(db.execute(stmt))

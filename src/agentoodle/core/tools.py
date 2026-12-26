@@ -30,6 +30,7 @@ DATA = {"knowledge_query", "knowledge_catalog", "workspace_query", "database_que
 # Done by the loop itself, or only of use to the old engine.
 OWN = {"job_status", "work_memory_search", "work_memory_record", "world_recall", "history_search", "time_now",
        PYTHON, JAVASCRIPT, "mcp__python__analyze_table", "mcp__python__installed_packages"}
+BEHIND = {"code": [PYTHON], "memory": ["work_memory_search", "world_recall", "history_search", "work_memory_record"]}       # what the loop's own tools are made of
 SAID = {
     "data": "Tables and records of the platform: data sources that were connected or uploaded, and records agents keep",
     "skills": "Ways of working and programs that were kept from earlier work: find one, use it, keep a new one that will be of use again; add a program or package that is missing (the person is asked)",
@@ -135,6 +136,11 @@ class Hand:
     def can(self) -> dict[str, list[str]]:
         """Each tool in this hand with the small ones behind it, for an agent that is to have some of them too."""
         return {**({"code": [n for n in (PYTHON, JAVASCRIPT) if n in self._names]} if PYTHON in self._names else {}), **{g: [ten._fn(s)["name"] for s in specs] for g, specs in self.groups.items()}}
+
+    def called(self, text: str) -> str:
+        """A text about tools with the names this hand has for them. Notes named the small tools behind them, and agents called tools they do not have (2026-12-26)."""
+        names = {small: big for big, smalls in [*BEHIND.items(), *self.can().items()] for small in smalls}
+        return re.sub(r"\b(?:" + "|".join(sorted(map(re.escape, names), key=len, reverse=True)) + r")\b", lambda m: names[m[0]], text) if text else ""
 
     def shown(self, job: Any) -> list[dict[str, Any]]:
         return [*self._shown, *([self.kept_results] if self.kept_results and shelf.any_kept(job) else [])]
@@ -278,7 +284,7 @@ async def run_code(args: dict[str, Any], call, workspace: Path) -> dict[str, Any
             if path not in whole:
                 continue
             local = beside(path)
-            said = await call(FILES, {"action": "copy", "path": path, "destination": local})
+            said = there if str(there.get("error") or "").startswith("No such ") else await call(FILES, {"action": "copy", "path": path, "destination": local})
             if said.get("blocked_by"):
                 return {"ok": False, "not_run": True, "blocked_by": said["blocked_by"], "final": True, "error": f"{path} could not be brought here: {said.get('error')}"}
             if not said.get("ok"):

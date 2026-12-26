@@ -186,7 +186,7 @@ async def ingest(db: Session, text: str, *, source: str = "owner", actor: str = 
     a = {} if source == "behaviour" else (await _llm(ANALYSE, text) or {})
     facts = [f for f in (a.get("facts") or []) if isinstance(f, dict) and str(f.get("statement") or "").strip()]
     if not facts:   # model unavailable / nothing parsed: keep the owner's words as one explicit fact
-        facts = [{"statement": text.strip()[:1000], "memory_type": "explicit", "entities": [], "sensitive": bool(SENSITIVE_HINT.search(text))}]
+        facts = [{"statement": text.strip(), "memory_type": "explicit", "entities": [], "sensitive": bool(SENSITIVE_HINT.search(text))}]
     if source != "owner":   # observed, not stated: never becomes 'truth' without the owner's confirmation
         for f in facts:
             if f.get("memory_type") != "temporary":
@@ -272,7 +272,7 @@ def _discover_entity(db: Session, name: str, kind: str) -> tuple[MemoryEntity, b
 async def _place_fact(db: Session, f: dict[str, Any], ent_ids: dict[str, uuid.UUID], source: str, actor: str,
                       trace: dict[str, Any], ctx: dict[str, Any] | None = None) -> uuid.UUID | None:
     ctx = ctx or {"input_vec": None, "chosen": {}, "new_ids": set(), "text": ""}
-    statement = str(f["statement"]).strip()[:1000]
+    statement = str(f["statement"]).strip()
     mtype = f.get("memory_type") if f.get("memory_type") in {"explicit", "observation", "inference", "temporary"} else "explicit"
     vec = embed(statement)
     ents = {ent_ids[n.lower()] for n in (str(x).strip() for x in f.get("entities") or []) if n.lower() in ent_ids}

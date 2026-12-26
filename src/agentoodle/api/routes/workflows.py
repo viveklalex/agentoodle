@@ -77,11 +77,11 @@ def create_workflow(payload: WorkflowIn, db: Session = Depends(get_db)):
 def get_workflow(wid: UUID, db: Session = Depends(get_db)):
     wf = _get(db, wid)
     out = templates.summary(db, wf)
-    runs = db.scalars(select(Task).where(Task.trigger_json.is_not(None)).order_by(Task.created_at.desc()).limit(400))
+    runs = db.execute(select(Task, Task.result["execution"]["outcome"].as_string()).where(Task.trigger_json["workflow_id"].as_string() == str(wf.id)).order_by(Task.created_at.desc()).limit(30))
     out["runs"] = [{"id": str(t.id), "status": t.status, "created_at": t.created_at, "finished_at": t.finished_at,
                     "trigger": (t.trigger_json or {}).get("type"),
-                    "outcome": ((t.result or {}).get("execution") or {}).get("outcome") if isinstance(t.result, dict) else None}
-                   for t in runs if (t.trigger_json or {}).get("workflow_id") == str(wf.id)][:30]
+                    "outcome": outcome}
+                   for t, outcome in runs]
     return out
 
 

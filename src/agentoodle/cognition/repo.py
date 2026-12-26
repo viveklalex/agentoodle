@@ -29,7 +29,37 @@ ENTRY_NAMES = {"main.py", "__main__.py", "app.py", "manage.py", "server.py", "cl
 LARGE_LINES, LARGE_DEFS = 1500, 60
 
 
-def _current(db: Session, subj: Entity, predicate: str) -> list[Fact]:
+BUILT_FROM = (mem.CONTAINS, mem.DEPENDS_ON, "summary", "problems", "lines")      # what a summary reads; none of it is written while summaries are made
+_HELD = "repo.held"
+
+
+class _Held:
+    """The structure of one project, read level by level and kept while its summaries are made. Fetched piece by piece it took tens of thousands of
+    queries for every round in which a file had changed (42,577 for entities alone, 2026-12-26)."""
+
+    def __init__(self, db: Session, root: Entity) -> None:
+        self.facts: dict[Any, dict[str, list[Any]]] = {}
+        self.things: dict[Any, Entity] = {root.id: root}
+        level = [root.id]
+        while level:
+            for i in range(0, len(level), 1000):
+                part = level[i:i + 1000]
+                for s in part:
+                    self.facts[s] = {}
+                for f in db.execute(select(Fact.subject_id, Fact.predicate, Fact.object_id, Fact.value).where(
+                        Fact.subject_id.in_(part), Fact.predicate.in_(BUILT_FROM), Fact.valid_to.is_(None)).order_by(Fact.recorded_at)):
+                    self.facts[f.subject_id].setdefault(f.predicate, []).append(f)
+            new = {f.object_id for s in level for p in (mem.CONTAINS, mem.DEPENDS_ON) for f in self.facts[s].get(p, []) if f.object_id} - set(self.things)
+            self.things.update(mem.near(db, new))
+            # Only what is inside goes on: a file that is used from elsewhere has a project of its own.
+            level = [i for i in {f.object_id for s in level for f in self.facts[s].get(mem.CONTAINS, []) if f.object_id}
+                     if i in self.things and i not in self.facts and self.things[i].kind in {"file", "directory"}]
+
+
+def _current(db: Session, subj: Entity, predicate: str) -> list[Any]:
+    held = db.info.get(_HELD)
+    if held is not None and predicate in BUILT_FROM and subj.id in held.facts:
+        return held.facts[subj.id].get(predicate, [])
     return list(db.scalars(select(Fact).where(Fact.subject_id == subj.id, Fact.predicate == predicate,
                                               Fact.valid_to.is_(None))))
 
@@ -41,9 +71,10 @@ def _value(db: Session, subj: Entity, predicate: str, default: Any = None) -> An
 
 def _objects(db: Session, subj: Entity, predicate: str) -> list[Entity]:
     out = []
+    held = db.info.get(_HELD)
     for f in _current(db, subj, predicate):
         if f.object_id:
-            e = db.get(Entity, f.object_id)
+            e = (held.things.get(f.object_id) if held is not None else None) or db.get(Entity, f.object_id)
             if e is not None and not e.merged_into:
                 out.append(e)
     return out
@@ -201,6 +232,19 @@ def signals(db: Session, project: Entity) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------------------------------------- refresh
 def refresh(db: Session, max_dirs: int = 60) -> dict[str, int]:
     """Recompute structural summaries for changed folders, their parents and their projects."""
+    try:
+        return _refresh(db, max_dirs)
+    finally:
+        db.info.pop(_HELD, None)
+
+
+def _hold(db: Session, proj: Entity) -> None:
+    held = db.info.get(_HELD)
+    if held is None or proj.id not in held.facts:
+        db.info[_HELD] = _Held(db, proj)
+
+
+def _refresh(db: Session, max_dirs: int) -> dict[str, int]:
     row = db.get(Cursor, "repo.dirty")
     if row is None:
         return {"dirs": 0, "projects": 0}
@@ -208,13 +252,14 @@ def refresh(db: Session, max_dirs: int = 60) -> dict[str, int]:
     dirs = list(data.get("dirs") or [])
     take, rest = dirs[:max_dirs], dirs[max_dirs:]
     projects = set(data.get("projects") or [])
-    done_dirs = 0
+    done_dirs, made = 0, set()
     for dpath in take:
         p = Path(dpath)
         proj = project_of(db, p)
         if proj is None:
             continue
         projects.add(proj.key)
+        _hold(db, proj)
         # the folder and every parent up to the project
         for cur in [p, *p.parents]:
             if mem.norm_key("directory", str(cur)) == proj.key:
@@ -222,6 +267,9 @@ def refresh(db: Session, max_dirs: int = 60) -> dict[str, int]:
             d = _lookup(db, "directory", str(cur))
             if d is None:
                 continue
+            if d.id in made:                                  # a parent of several changed folders is written once
+                continue
+            made.add(d.id)
             for f in [e for e in _objects(db, d, mem.CONTAINS) if e.kind == "file"]:
                 mem.assert_fact(db, f, "summary_l2", value=l2(db, f), source="repo.structure")
             text, meta = l1(db, d)
@@ -236,6 +284,7 @@ def refresh(db: Session, max_dirs: int = 60) -> dict[str, int]:
         proj = _lookup(db, "project", key)
         if proj is None:
             continue
+        _hold(db, proj)
         mem.assert_fact(db, proj, "summary_l0", value=l0(db, proj), source="repo.structure")
         for sig in signals(db, proj):
             what = (f"Modules depend on each other in a cycle: {Path(sig['between'][0]).name} <-> {Path(sig['between'][1]).name}"

@@ -14,6 +14,7 @@ from agentoodle.config import get_settings
 from agentoodle.db import get_db
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.jobs.service import ACTIVE
+from agentoodle.llm import usage as model_use
 from agentoodle.models import (
     Agent,
     AgentInstance,
@@ -135,6 +136,7 @@ def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session = Depe
     tokens_24h = int(sum(_as_number(tokens) for tokens, _ in answers_24h))
     latency_samples = [_as_number(latency) for _, latency in answers_24h if latency is not None]
     avg_model_latency = round(sum(latency_samples) / len(latency_samples) / 1000, 2) if latency_samples else None
+    grades = [g for g in db.scalars(select(ExecutionEvent.details["grade"].as_float()).where(ExecutionEvent.event_type == "experience.learned", ExecutionEvent.created_at >= now - timedelta(days=7))) if g is not None]
     task_status_counts = {status: count for status, count in db.execute(select(Task.status, func.count()).group_by(Task.status)).all()}
     memory_breakdown = {kind: count for kind, count in db.execute(select(MemoryNode.memory_type, func.count()).group_by(MemoryNode.memory_type)).all()}
     # An agent works only while its job does: one left "running" by a job that ended long ago is not counted as working.
@@ -283,6 +285,10 @@ def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session = Depe
             **_job_numbers(db, now, tz),
             "avg_latency_seconds": avg_model_latency,
             "tokens_24h": tokens_24h,
+            # Every question to a model, whoever asked it; tokens_24h is what the agents used while they worked.
+            "model_use_24h": model_use.lately(db),
+            # "Completed" says that a job ran to its end, not that its result is right. This is how the platform graded the results, reading each run again.
+            "result_grades_7d": {"jobs": len(grades), "average": round(sum(grades) / len(grades)), "below_60": sum(g < 60 for g in grades)} if grades else None,
             "memory_nodes": all_memory_nodes,
             "enabled_schedules": db.scalar(select(func.count()).select_from(AgentSchedule).where(AgentSchedule.enabled.is_(True))) or 0,
             "task_status_counts": task_status_counts,

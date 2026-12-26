@@ -490,11 +490,13 @@ class MCPBridge:
         await self.close()
         self.external_tools.clear()
         self._apply_toggle_defaults()
-        for server_name, config in self.servers.items():
-            if server_name in self.disabled_servers:
-                continue
+        wanted = [(name, config) for name, config in self.servers.items() if name not in self.disabled_servers]
+        # All at once: each connection lives in a task of its own, and one slow server kept everybody waiting for twenty seconds at every start.
+        opened = await asyncio.gather(*(self._open(name, config) for name, config in wanted), return_exceptions=True)
+        for (server_name, config), result in zip(wanted, opened):
             try:
-                result = await self._open(server_name, config)
+                if isinstance(result, BaseException):
+                    raise result
                 for tool in _offered(result.tools, config):
                     public_name = f"mcp__{server_name}__{tool.name}"
                     schema = tool.inputSchema or {"type": "object", "properties": {}}

@@ -22,8 +22,9 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import JSON, DateTime, String, Text, Uuid, select
+from sqlalchemy import JSON, DateTime, String, Text, Uuid, func, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from agentoodle.core import MODE
@@ -31,6 +32,7 @@ from agentoodle.db import Base
 from agentoodle.models import Agent, AgentSchedule, Task
 from agentoodle.services.execution_events import add_execution_event
 from agentoodle.timeutil import now as _now
+from agentoodle.whereabouts import zone
 
 CONTINUOUS, AFTER, MANUAL = "@continuous", "@after", "@manual"
 EVENT_DRIVEN = {CONTINUOUS, AFTER, MANUAL}
@@ -175,6 +177,34 @@ def poll_event_driven(db: Session) -> int:
     return started
 
 
+# ------------------------------------------------------------------------------------------------ the same work asked for twice
+def wait_for(db: Session, t: Task, keep: uuid.UUID) -> None:
+    """This job is the same work as another one: it stands in line without being begun, and gets that one's answer. It used to be cancelled, and whoever had asked the second
+    time was told "stopped" and never got an answer (2026-12-26). If nothing comes of it within a day, it runs by itself."""
+    t.trigger_json = {**(t.trigger_json or {}), "merged_into": str(keep)}
+    t.status, t.error, t.available_at = "queued", None, _now() + timedelta(days=1)
+    t.locked_by = t.locked_at = t.finished_at = None
+
+
+def settle_merged(db: Session) -> int:
+    """Jobs that wait for the same work in another one: they get its answer when it is there, and run themselves when it came to nothing. Called by the worker whenever it looks for work."""
+    settled = 0
+    for t in db.scalars(select(Task).where(Task.status == "queued", Task.available_at > _now(), Task.trigger_json["merged_into"].as_string().is_not(None))
+                        .limit(50).with_for_update(skip_locked=True)):
+        keep = db.get(Task, uuid.UUID(t.trigger_json["merged_into"]))
+        if keep is not None and keep.status not in {"completed", "failed", "cancelled", "blocked"}:
+            continue
+        said = (keep.result or {}).get("final_output") if keep is not None and keep.status == "completed" and isinstance(keep.result, dict) else None
+        if said:
+            t.status, t.result, t.finished_at = "completed", {**keep.result, "task_id": str(t.id), "answered_by": str(keep.id)}, _now()
+            add_execution_event(db, "task.completed", f"Answered by job {str(keep.id)[:8]}, which did the same work", task_id=t.id, details={"answered_by": str(keep.id)})
+        else:
+            t.trigger_json = {k: v for k, v in t.trigger_json.items() if k != "merged_into"}
+            t.available_at = _now()
+        settled += 1
+    return settled
+
+
 # ------------------------------------------------------------------------------------------------ sub-jobs
 def stopped_above(db: Session, trigger: dict[str, Any] | None) -> bool:
     """Was a job this one works for stopped? Then its answer has nobody left to go to. Asked before every step of every agent: never load a job
@@ -240,15 +270,15 @@ def overview(db: Session, hours: int = 24) -> dict[str, Any]:
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
     line = lambda text, n: scrub(" ".join(str(text or "").split()))[:n]  # noqa: E731
     counts: dict[str, int] = {}
-    failed, partial, refused = [], [], []
+    failed, partial, refused, done, by_itself = [], [], [], [], 0
+    here = ZoneInfo(zone())
     causes: dict[str, list[str]] = {}
     now, ended, seen = datetime.now(timezone.utc), [], {}
     aware = lambda t: t if t.tzinfo else t.replace(tzinfo=timezone.utc)  # noqa: E731
     ago = lambda t: round((now - t).total_seconds() / 3600, 1)  # noqa: E731
-    for t in db.scalars(select(Task).where(Task.created_at > since).order_by(Task.created_at.desc()).limit(2000)):
+    for t, output in db.execute(select(Task, func.coalesce(Task.result["final_output"].as_string(), "")).where(Task.created_at > since).order_by(Task.created_at.desc())):
         counts[t.status] = counts.get(t.status, 0) + 1
         entry = {"job_id": str(t.id)[:8], "about": line(t.prompt, 110)}
-        output = str((t.result or {}).get("final_output") or "")
         if t.status in {"failed", "blocked", "completed"}:
             ended.append(aware(t.created_at))
         if t.status in {"failed", "blocked"}:
@@ -261,6 +291,12 @@ def overview(db: Session, hours: int = 24) -> dict[str, Any]:
             seen.setdefault(cause, aware(t.created_at))
         elif t.status == "completed" and (output.startswith("⚠") or not output.strip()):
             partial.append({**entry, "why": line(output, 200) or "it finished without an answer"})
+        elif t.status == "completed":
+            kind = (t.trigger_json or {}).get("type")
+            if kind == "overseer":                                     # looks into the platform itself; nobody asked for them
+                by_itself += 1
+            else:
+                done.append({**entry, "when": aware(t.finished_at or t.created_at).astimezone(here).strftime("%a %d %b %Y %H:%M"), **({"on_schedule": True} if kind == "schedule" else {})})
     faults: dict[tuple[str, str], dict[str, Any]] = {}
     held: dict[tuple[str, str], dict[str, Any]] = {}
     for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type == "tool.failed", ExecutionEvent.created_at > since)
@@ -291,6 +327,7 @@ def overview(db: Session, hours: int = 24) -> dict[str, Any]:
             tools_now.append({"tool": tool, "times": v["times"], "in_jobs": len(v["jobs"]), "examples": v["jobs"][:3], "error": v["error"] or cause,
                               "last": f"{ago(v['last'])} hours ago; {later} calls of this tool went well since"})
     return {"ok": True, "hours": hours, "jobs_by_status": counts,
+            "done_newest_first": done, "done_by_the_platform_for_itself": by_itself,      # an agent asked what was done last had only the failures here, and named work of the day before (2026-12-26)
             "causes_most_frequent_first": causes_now[:10],
             "tools_that_failed_most_affected_jobs_first": tools_now[:10],
             "already_solved_nothing_to_do": gone[:8],          # only a line each: with numbers and examples a small model proposed to mend them again

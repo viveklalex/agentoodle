@@ -21,6 +21,8 @@ from urllib.parse import quote
 
 import httpx
 
+from agentoodle.messages import parts
+
 ONLY_READS = {"readOnlyHint": True}          # said to whoever connects, so that what is new can be looked at without asking
 TIMEOUT = 30
 
@@ -31,6 +33,16 @@ def _env(name: str, default: str = "") -> str:
 
 def _dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _all_of_it(text: str, most: int, send: Any) -> Any:
+    """Send a long text whole, in several messages. It used to be cut off at what one message takes, and nobody was told."""
+    said = None
+    for part in parts(text, most):
+        said = send(part)
+        if isinstance(said, dict) and said.get("ok") is False:
+            break
+    return said
 
 
 def _result(resp: httpx.Response) -> Any:
@@ -233,7 +245,7 @@ def build_discord():
     @server.tool()
     def send_message(channel_id: str, content: str) -> str:
         """Send a message to a Discord channel."""
-        return _dump(call("POST", f"/channels/{quote(channel_id)}/messages", json={"content": content[:2000]}))
+        return _dump(_all_of_it(content, 2000, lambda part: call("POST", f"/channels/{quote(channel_id)}/messages", json={"content": part})))
 
     return server
 
@@ -260,8 +272,7 @@ def build_whatsapp():
     def send_text(to: str, body: str) -> str:
         """Send a WhatsApp text message to a phone number in international format (e.g. 15551234567).
         Free-form text only works within 24h of the user's last message; otherwise use send_template."""
-        return _dump(call("POST", "/messages", json={"messaging_product": "whatsapp", "to": to, "type": "text",
-                                                      "text": {"body": body[:4096]}}))
+        return _dump(_all_of_it(body, 4096, lambda part: call("POST", "/messages", json={"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"body": part}})))
 
     @server.tool()
     def send_template(to: str, template: str, language: str = "en_US") -> str:

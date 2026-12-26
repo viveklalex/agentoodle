@@ -196,7 +196,7 @@ def _flatten(record: dict[str, Any], prefix: str = "") -> dict[str, Any]:
         if isinstance(value, dict):
             flat.update(_flatten(value, f"{name}_"))
         elif isinstance(value, list):
-            flat[name] = json.dumps(value, default=str)[:2000]
+            flat[name] = json.dumps(value, default=str)
         else:
             flat[name] = value
     return flat

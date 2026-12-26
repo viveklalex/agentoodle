@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
 from agentoodle.db import get_db
 from agentoodle.models import ApprovalRequest, Task
@@ -80,7 +80,7 @@ async def import_workflow(payload: dict, request: Request, db: Session = Depends
 
 @router.get("")
 def list_plans(limit: int = 50, db: Session = Depends(get_db)):
-    tasks = list(db.scalars(select(Task).where(Task.plan_json.is_not(None)).order_by(Task.created_at.desc()).limit(min(max(limit, 1), 200))))
+    tasks = list(db.scalars(select(Task).where(Task.plan_json.is_not(None)).order_by(Task.created_at.desc()).limit(min(max(limit, 1), 200)).options(undefer(Task.result))))
     return [_serialize_plan(task, db) for task in tasks]
 
 

@@ -35,6 +35,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
+from agentoodle import speed
 from agentoodle.cua_setup import DOCS, INSTALL_SOURCES, SYSTEM, InstallJob, desktop_session, locate_driver
 
 DATA = Path(os.environ.get("DESKTOP_HOST_DATA") or Path.home() / ".agentoodle-desktop-host")
@@ -487,7 +488,7 @@ def autostart(action: str) -> str:
         f"$t1 = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME;"
         f"$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5);"
         f"$s = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable "
-        f"-MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1);"
+        f"-MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -Priority 5;"
         f"$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited;"
         f"$task = New-ScheduledTask -Action $a -Trigger @($t1,$t2) -Settings $s -Principal $p "
         f"-Description 'Agentoodle desktop host helper: lets the Agentoodle containers use this desktop (CUA, files, browser, terminal).';"
@@ -525,6 +526,7 @@ def main() -> None:
     if args.autostart:
         print(autostart(args.autostart))
         return
+    speed.normal()
     DATA.mkdir(parents=True, exist_ok=True)
     if sys.stdout is None or sys.stderr is None:
         # Started without a window (pythonw, by the Windows logon task): write output to a log file instead.

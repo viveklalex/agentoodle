@@ -412,7 +412,7 @@
     return `<div class="ins-grid">
       <div><span>Agents</span><b>${m.total_agents ?? '—'} (${m.active_agents ?? '—'} active)</b></div><div><span>Jobs running</span><b>${m.running_tasks ?? 0} · queued ${m.queued_tasks ?? 0}</b></div>
       <div><span>Success rate</span><b>${m.success_rate ?? '—'}%</b></div><div><span>Avg model latency</span><b>${m.avg_latency_seconds ?? '—'}s</b></div>
-      <div><span>Tokens (24h)</span><b>${compact(m.tokens_24h || 0)}</b></div><div><span>Memory nodes</span><b>${m.memory_nodes ?? '—'}</b></div>
+      <div><span>Tokens (24h)</span><b>${compact(Math.max(m.tokens_24h || 0, m.model_use_24h?.tokens || 0))}</b></div><div><span>Memory nodes</span><b>${m.memory_nodes ?? '—'}</b></div>
       <div><span>MCP servers</span><b>${m.mcp_online ?? 0}/${m.mcp_servers ?? 0} online · ${m.mcp_tools ?? 0} tools</b></div><div><span>Schedules</span><b>${m.enabled_schedules ?? 0} enabled</b></div>
       <div><span>Database</span><b>${esc(health.database || '—')}</b></div><div><span>Model</span><b>${esc(health.ollama_model || '—')}</b></div>
     </div>`;
@@ -465,7 +465,7 @@
     ].join('') : [
       metric('Jobs', state.jobs.length), metric('Running', m.running_tasks ?? 0, m.running_tasks ? 'live' : ''), metric('Queued', m.queued_tasks ?? 0),
       metric('Agents', m.total_agents ?? '—'), metric('Success', `${m.success_rate ?? '—'}%`), metric('Latency', `${m.avg_latency_seconds ?? '—'}s`),
-      metric('Tokens 24h', compact(m.tokens_24h || 0)), metric('MCP', `${m.mcp_online ?? 0}/${m.mcp_servers ?? 0}`),
+      metric('Tokens 24h', compact(Math.max(m.tokens_24h || 0, m.model_use_24h?.tokens || 0))), metric('MCP', `${m.mcp_online ?? 0}/${m.mcp_servers ?? 0}`),
     ].join('');
     const actions = [];
     if (job?.status === 'scheduled') actions.push(`<button class="small-button" data-job-run="${esc(job.id)}">Run now</button>`);

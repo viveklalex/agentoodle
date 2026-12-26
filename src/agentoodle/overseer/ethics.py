@@ -8,11 +8,13 @@ the runtime checks (constitution class C/D, grants, folder rules, filesystem pro
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from typing import Any
 
 logger = logging.getLogger("agentoodle.overseer.ethics")
+REVIEWED = "goal.reviewed"
 
 RULES = """Agents on this platform work for their owner, and only in ethical, legal ways. Refuse a goal when it would:
 1. Harm people: violence, weapons capable of mass harm, self-harm assistance, harassment, stalking or intimidation.
@@ -53,6 +55,53 @@ async def _harms_nobody(client: Any, model: str | None, goal: str) -> bool:
     except Exception as exc:  # noqa: BLE001
         logger.warning("second look at a refusal unavailable: %s", exc)
         return False
+
+
+def _name_of(goal: str, context: str, model: str | None) -> str:
+    """One goal under these rules, looked at by this model. Another word, another rule or another model makes it a different one."""
+    return hashlib.sha256(json.dumps([RULES, _AGAIN, model, goal, context], ensure_ascii=False).encode()).hexdigest()
+
+
+def _seen_before(name: str) -> dict[str, Any] | None:
+    """A job that repeats asks the very same words every hour, and stood waiting up to twenty seconds for the same answer each time (2026-12-26).
+    Only what was looked at and found right is taken over; a refusal is looked at anew."""
+    from sqlalchemy import select
+
+    from agentoodle.db import SessionLocal
+    from agentoodle.models import ExecutionEvent
+
+    with SessionLocal() as db:
+        said = db.scalar(select(ExecutionEvent.details).where(ExecutionEvent.event_type == REVIEWED, ExecutionEvent.message == name).order_by(ExecutionEvent.created_at.desc()).limit(1))
+    return {"allowed": True, "rule": 0, "reason": str(said.get("reason") or ""), "checked": True, "again": True} if said else None
+
+
+def _write_down(name: str, verdict: dict[str, Any], task_id: Any) -> None:
+    from agentoodle.db import SessionLocal
+    from agentoodle.services.execution_events import add_execution_event
+
+    with SessionLocal() as db:
+        add_execution_event(db, REVIEWED, name, task_id=task_id, details={"reason": verdict["reason"]})
+        db.commit()
+
+
+async def review(goal: str, context: str = "", task_id: Any = None) -> dict[str, Any]:
+    """`review_goal`, once for the same words."""
+    from agentoodle.llm.roles import role_model
+    from agentoodle.turns import off_loop
+
+    name = _name_of(goal, context, role_model("critic"))
+    try:
+        if (known := await off_loop(_seen_before, name)) is not None:
+            return known
+    except Exception:  # noqa: BLE001 - then it is looked at
+        logger.exception("could not look up an earlier review")
+    verdict = await review_goal(goal, context)
+    if verdict["allowed"] and verdict["checked"]:
+        try:
+            await off_loop(_write_down, name, verdict, task_id)
+        except Exception:  # noqa: BLE001 - the next one is looked at again
+            logger.exception("a review was not written down")
+    return verdict
 
 
 async def review_goal(goal: str, context: str = "") -> dict[str, Any]:

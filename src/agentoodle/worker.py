@@ -11,9 +11,12 @@ from uuid import UUID
 
 from sqlalchemy import and_, delete, func, not_, or_, select
 
+from agentoodle.bell import Bell
+from agentoodle.memory import warm
 from agentoodle.config import get_settings
 from agentoodle.core.loop import execute
 from agentoodle.db import SessionLocal, init_db
+from agentoodle.jobs.service import settle_merged
 from agentoodle.models import ExecutionCheckpoint, ExecutionEvent, MemoryNode, Task
 from agentoodle.hitl.controller import withdraw_questions
 from agentoodle.services.execution_events import add_execution_event
@@ -46,10 +49,14 @@ class TaskWorker:
         self.stopping = False
         self.running: set[asyncio.Task] = set()
         self.holding: set[UUID] = set()       # the jobs this worker is at
+        self.bell: Bell | None = None
 
     def stop(self) -> None:
         """The platform is being stopped or updated: take no new job and hand the running ones back (see _hand_back)."""
         self.stopping = True
+        if self.bell is not None:
+            self.bell.stop()
+            self.bell.ring()
         for job in self.running:
             job.cancel()
 
@@ -73,10 +80,12 @@ class TaskWorker:
         return len(left)
 
     def claim_one(self) -> UUID | None:
-        now = datetime.now(timezone.utc)
         from agentoodle.overseer.killswitch import is_engaged as _overseer_killed
         if _overseer_killed():
             return None  # Overseer kill switch: claim nothing until the owner clears it
+        with SessionLocal.begin() as db:
+            settle_merged(db)
+        now = datetime.now(timezone.utc)
         with SessionLocal.begin() as db:
             stale_before = now - timedelta(seconds=self.settings.task_lock_timeout_seconds)
             # A cancel that was asked for while its worker died (or before it ever ran) is finished here: no worker
@@ -272,6 +281,7 @@ class TaskWorker:
             from agentoodle.orchestration import desktop_lease
 
             self.holding.discard(task_id)
+            warm.begin(after_a_job=True)
             desktop_lease.release(task_id)
             heartbeat.cancel()
             try:
@@ -303,6 +313,9 @@ class TaskWorker:
         for sig in (signal.SIGTERM, signal.SIGINT):
             with contextlib.suppress(NotImplementedError):          # Windows has no such handlers; there a lease that runs out does it
                 loop.add_signal_handler(sig, self.stop)
+        self.bell = Bell()
+        self.bell.listen()
+        warm.begin()
         try:
             while not self.stopping:
                 self.running = {t for t in self.running if not t.done()}
@@ -310,7 +323,8 @@ class TaskWorker:
                 if len(self.running) - self._waiting() < places():
                     claimed = self.claim_one()
                     if claimed:
-                        self.running.add(asyncio.create_task(self.run_claimed(claimed)))
+                        self.running.add(job := asyncio.create_task(self.run_claimed(claimed)))
+                        job.add_done_callback(lambda _: self.bell.ring())             # its place is free
                         found = True
                 if (getattr(self, "_sync_task", None) is None or self._sync_task.done()) and loop.time() - last_plugin_sync > 15:
                     # Plugin sync reconnects MCP servers and can take minutes; it runs beside job claiming so a
@@ -330,7 +344,7 @@ class TaskWorker:
                         self._window_task = asyncio.create_task(self._window_safe())
                     last_cleanup = loop.time()
                 if not found:
-                    await asyncio.sleep(self.settings.worker_poll_seconds)
+                    await self.bell.wait(self.settings.worker_poll_seconds)
             if self.running:
                 await asyncio.wait(self.running, timeout=7)          # Docker waits ten seconds
         finally:

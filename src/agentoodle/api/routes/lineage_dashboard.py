@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
-from agentoodle.api.routes.lineage import plan_of
+from agentoodle.api.routes.lineage import helpers_of, plan_of
 from agentoodle.jobs import live as live_work
 from agentoodle.models import Agent, ApprovalRequest, ExecutionEvent as E, Task
 from agentoodle.security import require_api_key
@@ -153,8 +153,8 @@ def _place(a: str, drawn: list[dict], states: dict[str, str]) -> dict:
     return {"jobs": [w["id"] for w, _ in mine], "job": mine[0][0]["run"], "job_title": mine[0][0]["title"], "state": min(said, key=lambda s: RANK.index(s) if s in RANK else 99)}
 
 
-def _plan_agents(t: Task) -> list[dict]:
-    plan = plan_of(t)
+def _plan_agents(t: Task, helpers: dict | None = None) -> list[dict]:
+    plan = plan_of(t, helpers)
     ids = plan.get("agent_id_map") or {}
     return [{**n, "agent_id": str(n.get("agent_id") or ids.get(n.get("key"), "") or "")} for n in plan.get("agents") or [] if isinstance(n, dict)]
 
@@ -234,14 +234,26 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
     everyone = list(db.scalars(select(Agent)))
     main = next((a for a in everyone if a.is_system), None)
     names = {str(a.id): a.name for a in everyone if a is not main}
-    latest = list(db.scalars(planned.order_by(Task.created_at.desc()).limit(200)))
-    period = list(db.scalars(planned.where(Task.created_at >= since) if since else planned))
+    # Every job that is needed below, read once: the newest ones, those of the period and those of the period before it.
+    newest = select(Task.id).order_by(Task.created_at.desc()).limit(200)
+    all_jobs = list(db.scalars(planned.where((Task.created_at >= since - timedelta(hours=hours)) | Task.status.not_in(OVER) | Task.id.in_(newest)) if since else planned))
+    all_jobs.sort(key=lambda t: _aware(t.created_at), reverse=True)
+    latest = all_jobs[:200]
+    period = [t for t in all_jobs if since is None or _aware(t.created_at) >= since]
+    agents_in: dict = {}
+    helpers = helpers_of(db, [*period, *latest, *([chosen] if chosen else [])])
+
+    def plan_agents(t: Task) -> list[dict]:
+        if t.id not in agents_in:
+            agents_in[t.id] = _plan_agents(t, helpers if t.id in helpers else None)
+        return agents_in[t.id]
+
     both = _events(db, since - timedelta(hours=hours) if since else None, None)
     rows = [r for r in both if since is None or _aware(r.created_at) >= since]
     before = None
     if since:
         earlier = [r for r in both if _aware(r.created_at) < since]
-        old_tasks = list(db.scalars(planned.where(Task.created_at >= since - timedelta(hours=hours), Task.created_at < since)))
+        old_tasks = [t for t in all_jobs if since - timedelta(hours=hours) <= _aware(t.created_at) < since]
         before = _figures(earlier, old_tasks, names) if earlier or old_tasks else None
     shown = _events(db, None, job) if job else rows
 
@@ -254,7 +266,7 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
     member: dict[str, Task] = {}
     plan_edges: dict[tuple[str, str], dict] = {}
     for t in tasks_of:
-        nodes = _plan_agents(t)
+        nodes = plan_agents(t)
         ids = {n.get("key"): n["agent_id"] for n in nodes}
         for n in nodes:
             if n["agent_id"] in names:
@@ -282,7 +294,7 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
             first_seen[role] = a.created_at
     slots = {role: i for i, role in enumerate(sorted(first_seen, key=first_seen.get))}
     role_of = {str(a.id): (a.role or "agent").strip().lower() for a in everyone}
-    work = live_work.work(db, lambda t: [(n["agent_id"], names[n["agent_id"]], role_of[n["agent_id"]]) for n in _plan_agents(t) if n["agent_id"] in names], since, _title)
+    work = live_work.work(db, lambda t: [(n["agent_id"], names[n["agent_id"]], role_of[n["agent_id"]]) for n in plan_agents(t) if n["agent_id"] in names], since, _title, known=all_jobs)
     drawn, extra = [], {}
     if not chosen:                                             # drawn by job: what is active, or everything the period had
         drawn = [w for w in work if w["agents"] and (show == "all" or w["active"])][:MOST_JOBS]
@@ -346,7 +358,7 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
     done = defaultdict(int)
     for r in db.execute(select(E.task_id, func.count()).where(E.task_id.in_([t.id for t in latest]), E.event_type.in_(TOOL_DONE)).group_by(E.task_id)):
         done[r[0]] = done[str(r[0])] = r[1]
-    jobs = [{"id": str(t.id), "title": _title(t), "status": t.status, "agents": len(_plan_agents(t)), "tasks": done[t.id], "created_at": _iso(t.created_at),
+    jobs = [{"id": str(t.id), "title": _title(t), "status": t.status, "agents": len(plan_agents(t)), "tasks": done[t.id], "created_at": _iso(t.created_at),
              "started_at": _iso(t.started_at), "finished_at": _iso(t.finished_at), "scheduled": bool(t.schedule_id), "schedule_id": str(t.schedule_id) if t.schedule_id else None}
             for t in latest]
     jobs.sort(key=lambda j: j["status"] not in LIVE)           # running ones first; newest first within both
@@ -354,7 +366,7 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
     talks = [{"from": label[p["from"]], "to": label[p["to"]], "from_id": p["from"], "to_id": p["to"], "messages": p["count"], "kinds": dict(p["kinds"]),
               "from_group": group.get(p["from"], CENTER), "to_group": group.get(p["to"], CENTER),
               "latency": round(m, 2) if (m := _mean(slow[p["to"]])) is not None else None} for p in sorted(pairs.values(), key=lambda p: -p["count"])]
-    flow_task = chosen or next((t for t in latest if t.status in LIVE and _plan_agents(t)), None) or next((t for t in latest if len(_plan_agents(t)) > 1), None)
+    flow_task = chosen or next((t for t in latest if t.status in LIVE and plan_agents(t)), None) or next((t for t in latest if len(plan_agents(t)) > 1), None)
     flow = _flow(flow_task, shown if chosen else _events(db, None, flow_task.id), names) if flow_task else None
     if chosen:
         start, end = _aware(chosen.started_at or chosen.created_at), _aware(chosen.finished_at) or now

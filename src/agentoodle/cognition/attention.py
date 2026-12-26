@@ -29,18 +29,23 @@ def interest(db: Session, kind: str) -> float:
     return (1.0 + a) / (2.0 + a + b)
 
 
-def novelty(db: Session, ep: Episode) -> float:
-    since = utcnow() - timedelta(days=7)
-    first = (ep.entities or [None])[0]
-    q = select(func.count()).select_from(Episode).where(Episode.kind == ep.kind, Episode.ts > since, Episode.id != ep.id)
-    similar = 0
-    if first:
-        for e in db.scalars(select(Episode.entities).where(Episode.kind == ep.kind, Episode.ts > since, Episode.id != ep.id).limit(500)):
-            if first in (e or []):
-                similar += 1
-    else:
-        similar = db.scalar(q) or 0
-    return 1.0 / (1.0 + similar)
+Seen = dict[tuple[str, str | None], int]
+
+
+def seen_lately(db: Session, kinds: set[str]) -> Seen:
+    """How often each kind of thing happened to each subject in the last week: (kind, the first it is about) -> times, (kind, None) -> all of the kind. One question for a whole
+    batch; asked for every event by itself it read up to 500 others each time."""
+    about = Episode.entities[0].as_string()
+    out: Seen = {}
+    for kind, first, n in db.execute(select(Episode.kind, about, func.count()).where(Episode.kind.in_(kinds), Episode.ts > utcnow() - timedelta(days=7)).group_by(Episode.kind, about)):
+        out[(kind, None)] = out.get((kind, None), 0) + n
+        if first:
+            out[(kind, first)] = n
+    return out
+
+
+def novelty(ep: Episode, seen: Seen) -> float:
+    return 1.0 / max(1.0, seen.get((ep.kind, (ep.entities or [None])[0]), 1))          # the event itself is counted too
 
 
 def uncertainty(ep: Episode) -> float:
@@ -52,11 +57,11 @@ def uncertainty(ep: Episode) -> float:
     return 0.0
 
 
-def score(db: Session, ep: Episode, goal_field: dict[str, float]) -> dict[str, float]:
+def score(db: Session, ep: Episode, goal_field: dict[str, float], seen: Seen | None = None) -> dict[str, float]:
     parts = {
         "relevance": max((goal_field.get(e, 0.0) for e in ep.entities or []), default=0.0),
         "urgency": max(0, min(5, ep.severity)) / 5.0,
-        "novelty": novelty(db, ep),
+        "novelty": novelty(ep, seen_lately(db, {ep.kind}) if seen is None else seen),
         "interest": interest(db, ep.kind),
         "uncertainty": uncertainty(ep),
     }
@@ -69,8 +74,9 @@ def select_workspace(db: Session, goal_field: dict[str, float], size: int = 8, t
     """Score new episodes; the best `size` above `threshold` are attended, everything else is filed."""
     new = list(db.scalars(select(Episode).where(Episode.status == "new").order_by(Episode.ts.desc()).limit(batch)))
     scored = []
+    seen = seen_lately(db, {ep.kind for ep in new}) if new else {}
     for ep in new:
-        parts = score(db, ep, goal_field)
+        parts = score(db, ep, goal_field, seen)
         ep.salience = parts["salience"]
         scored.append((ep, parts))
     scored.sort(key=lambda x: -x[1]["salience"])

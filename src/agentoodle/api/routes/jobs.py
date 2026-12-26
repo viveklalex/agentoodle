@@ -104,8 +104,7 @@ def set_enabled(job_id: UUID, enabled: bool, db: Session = Depends(get_db)):
 def job_tree(task_id: UUID, db: Session = Depends(get_db)):
     """A run with its sub-jobs (and theirs), for the nested view."""
     def node(t: Task, depth: int) -> dict:
-        kids = [c for c in db.scalars(select(Task).where(Task.created_at >= t.created_at).limit(500))
-                if (c.trigger_json or {}).get("parent_task_id") == str(t.id)] if depth < 4 else []
+        kids = db.scalars(select(Task).where(Task.trigger_json["parent_task_id"].as_string() == str(t.id)).order_by(Task.created_at)) if depth < 4 else []
         return {"id": str(t.id), "prompt": t.prompt[:200], "status": t.status, "children": [node(c, depth + 1) for c in kids]}
     t = db.get(Task, task_id)
     if t is None:

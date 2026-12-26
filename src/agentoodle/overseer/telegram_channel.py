@@ -304,7 +304,7 @@ async def handle_update(db: Session, conn, update: dict[str, Any], client) -> bo
     if text.startswith("/feedback"):
         body = text[len("/feedback"):].strip()
         if body:
-            mem.record(db, "owner:telegram", "owner.feedback", mem.scrub(body)[:2000], {"via": "telegram"}, severity=2)
+            mem.record(db, "owner:telegram", "owner.feedback", mem.scrub(body), {"via": "telegram"}, severity=2)
             from agentoodle.overseer.models import OverseerMessage
 
             db.add(OverseerMessage(thread="feedback", role="owner", text=body, read=False, refs={"via": "telegram"}))

@@ -17,8 +17,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import String, cast, func, literal, or_, select
+from sqlalchemy.orm import Session, undefer
 
 from agentoodle.cognition.models import Cursor, Entity, Episode, Fact, utcnow
 
@@ -94,7 +94,7 @@ def record(db: Session, source: str, kind: str, summary: str, data: dict[str, An
         if same is not None:
             return same
     ents = [e for e in (resolve(db, r) for r in entities) if e is not None]
-    ep = Episode(source=source[:40], kind=kind[:60], summary=summary[:4000], data=dict(data or {}),
+    ep = Episode(source=source[:40], kind=kind[:60], summary=summary, data=dict(data or {}),
                  entities=list(dict.fromkeys(str(e.id) for e in ents)), severity=max(0, min(5, int(severity))),
                  content_hash=chash, ts=ts or utcnow())
     db.add(ep)
@@ -207,6 +207,12 @@ def facts_about(db: Session, ent: Any, as_of: datetime | None = None, predicate:
     return [f for f in rows if _aware(f.valid_from) <= at and (f.valid_to is None or _aware(f.valid_to) > at)]
 
 
+def near(db: Session, ids: Iterable[uuid.UUID | None]) -> dict[uuid.UUID, Entity]:
+    """These entities, read together. As long as the answer is held, `db.get` finds each of them without asking the database again."""
+    want = list({i for i in ids if i is not None})
+    return {e.id: e for i in range(0, len(want), 1000) for e in db.scalars(select(Entity).where(Entity.id.in_(want[i:i + 1000])))}
+
+
 def describe(db: Session, f: Fact) -> str:
     s = db.get(Entity, f.subject_id)
     o = db.get(Entity, f.object_id) if f.object_id else None
@@ -222,7 +228,9 @@ def _seed_by_name(db: Session, text: str, limit: int = 40) -> dict[uuid.UUID, fl
         return {}
     seeds: dict[uuid.UUID, float] = {}
     low = text.lower()
-    for eid, name in db.execute(select(Entity.id, Entity.name).where(Entity.merged_into.is_(None)).order_by(Entity.last_seen.desc()).limit(4000)):
+    low_name = func.lower(Entity.name)                      # the database looks through all of them; what LIKE takes too widely ("_") is sorted out below
+    named = or_(literal(low, String).like(literal("%", String) + low_name + literal("%", String)), *[low_name.like(f"%/{w}") for w in words])
+    for eid, name in db.execute(select(Entity.id, Entity.name).where(Entity.merged_into.is_(None), Entity.name != "", named).order_by(Entity.last_seen.desc())):
         name = (name or "").lower()
         if name and (name in low or name.rsplit("/", 1)[-1] in words):
             seeds[eid] = 1.0
@@ -239,10 +247,21 @@ def _seed_by_meaning(db: Session, text: str, limit: int = 20) -> dict[uuid.UUID,
     q = embeddings.embed_many([text[:2000]])
     if not q:
         return {}
-    ids = list(db.scalars(select(Entity.id).where(Entity.embedding.is_not(None), Entity.merged_into.is_(None))
-                          .order_by(Entity.last_seen.desc()).limit(3000)))
+    ids = list(db.scalars(select(Entity.id).where(Entity.embedding.is_not(None), Entity.merged_into.is_(None))))
     alike = embeddings.likeness("entity", q[0], ids, lambda missing: embeddings.stored(db, Entity, missing))
     return {eid: s for eid, s in sorted(alike.items(), key=lambda x: -x[1])[:limit] if s >= 0.45}
+
+
+def episodes_of(db: Session, ids: Iterable[str]):
+    """(entities, summary, ts) of every episode that names one of these entities, newest first. PostgreSQL has an index for it (db.py)."""
+    ids = [str(i) for i in ids]
+    rows = select(Episode.entities, Episode.summary, Episode.ts).order_by(Episode.ts.desc())
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TEXT
+
+        rows = rows.where(cast(Episode.entities, JSONB).has_any(cast(ids, ARRAY(TEXT))))
+    wanted = set(ids)
+    return ((named, summary, ts) for named, summary, ts in db.execute(rows) if wanted & set(named or []))
 
 
 def spread(db: Session, seeds: dict[uuid.UUID, float], hops: int = 2, decay: float = 0.5, cap: int = 60) -> dict[uuid.UUID, float]:
@@ -274,19 +293,24 @@ def recall(db: Session, text: str, limit: int = 12) -> list[dict[str, Any]]:
     seeds = {**_seed_by_name(db, text), **_seed_by_meaning(db, text)}
     if not seeds:
         return []
+    from agentoodle.cognition.histories import focus
+
+    words = [w for w in re.findall(r"\w{3,}", text.lower())]
     ranked = list(spread(db, seeds).items())[:limit]
     wanted = {str(eid) for eid, _ in ranked}
     episodes: dict[str, list[str]] = {}
-    for named, summary in db.execute(select(Episode.entities, Episode.summary).order_by(Episode.ts.desc()).limit(1500)):   # JSON lists: filtered here, portably
+    for named, summary, _ in episodes_of(db, wanted):
         for eid in set(named or []) & wanted:
             if len(episodes.setdefault(eid, [])) < 3:
-                episodes[eid].append(summary)
+                part = focus(summary, words)
+                episodes[eid].append(part if len(part) >= len(summary) else f"{part} … (the part that fits your question; open the id for the whole)")
     out = []
     for eid, score in ranked:
         e = db.get(Entity, eid)
         if e is None or e.merged_into:
             continue
         facts = facts_about(db, e)
+        _near = near(db, [i for f in facts[:8] for i in (f.subject_id, f.object_id)])                # noqa: F841 - held, so that describe() finds them
         out.append({"id": str(e.id), "kind": e.kind, "name": e.name, "score": round(score, 3),
                     "facts": [f"{describe(db, f)} [{f.source}]" for f in facts[:8]], **({"more_facts": f"{len(facts) - 8}; open the id for all"} if len(facts) > 8 else {}),
                     "episodes": episodes.get(str(e.id), [])})
@@ -301,9 +325,11 @@ def open_thing(db: Session, thing_id: str) -> dict[str, Any]:
         e = None
     if e is None:
         return {"ok": False, "error": "Nothing has this id. Ids stand in what a search returned."}
-    happened = [f"{ts:%Y-%m-%d %H:%M} {summary}" for named, summary, ts in db.execute(select(Episode.entities, Episode.summary, Episode.ts).order_by(Episode.ts.desc())) if str(e.id) in (named or [])]
+    happened = [f"{ts:%Y-%m-%d %H:%M} {summary}" for _, summary, ts in episodes_of(db, [e.id])]
     around = traverse(db, e, hops=1)
-    return {"ok": True, "id": str(e.id), "kind": e.kind, "name": e.name, "facts": [f"{describe(db, f)} [{f.source}]" for f in facts_about(db, e)], "happened": happened,
+    facts = facts_about(db, e)
+    _near = near(db, [i for f in facts for i in (f.subject_id, f.object_id)])                        # noqa: F841 - held, so that describe() finds them
+    return {"ok": True, "id": str(e.id), "kind": e.kind, "name": e.name, "facts": [f"{describe(db, f)} [{f.source}]" for f in facts], "happened": happened,
             "neighbours": [n for n in around["nodes"] if n["id"] != str(e.id)]}
 
 
@@ -350,12 +376,11 @@ def traverse(db: Session, start: Any, hops: int = 2, predicates: Iterable[str] |
             "edges": [e for e in edges if e["from"] in keep and e["to"] in keep]}
 
 
-def recall_text(db: Session, text: str, limit: int = 10, chars: int = 3000) -> str:
+def recall_text(db: Session, text: str, limit: int = 10) -> str:
     lines = []
     for item in recall(db, text, limit):
-        lines.append(f"- {item['kind']} {item['name']}: " + "; ".join(item["facts"][:5]))
-    s = "\n".join(lines)
-    return s[:chars]
+        lines.append(f"- {item['kind']} {item['name']}: " + "; ".join(item["facts"]))
+    return "\n".join(lines)
 
 
 def decay(db: Session, factor: float = 0.97) -> None:
@@ -392,7 +417,7 @@ def sync(db: Session, limit: int = 200) -> dict[str, int]:
     since = _since(c)
     last = since
     for t in db.scalars(select(Task).where(Task.finished_at.is_not(None), Task.finished_at > since)
-                        .order_by(Task.finished_at).limit(limit)):
+                        .order_by(Task.finished_at).limit(limit).options(undefer(Task.result))):
         from agentoodle.overseer.learning import task_succeeded
 
         ok = task_succeeded(t)
@@ -416,7 +441,7 @@ def sync(db: Session, limit: int = 200) -> dict[str, int]:
     last = since
     for m in db.scalars(select(ChatMessage).where(ChatMessage.created_at > since, ChatMessage.role == "user", ChatMessage.remembered())
                         .order_by(ChatMessage.created_at).limit(limit)):
-        record(db, "chat", "chat.message", (m.content or "")[:2000], {"session_id": str(m.session_id)}, entities=[owner],
+        record(db, "chat", "chat.message", m.content or "", {"session_id": str(m.session_id)}, entities=[owner],
                chash=content_hash("chat", str(m.id)), ts=_aware(m.created_at))
         last = max(last, _aware(m.created_at))
         counts["chats"] += 1
@@ -457,8 +482,6 @@ def sync(db: Session, limit: int = 200) -> dict[str, int]:
 
 
 def stats(db: Session) -> dict[str, Any]:
-    from sqlalchemy import func
-
     return {
         "episodes": db.scalar(select(func.count()).select_from(Episode)) or 0,
         "episodes_new": db.scalar(select(func.count()).select_from(Episode).where(Episode.status == "new")) or 0,

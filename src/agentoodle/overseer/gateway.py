@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.core import MODE
+from agentoodle.jobs.service import wait_for
 from agentoodle.models import Agent, ExecutionCheckpoint, Task
 from agentoodle.overseer import killswitch, trust
 from agentoodle.overseer.audit import audit
@@ -149,8 +150,10 @@ def _run(db: Session, p: OverseerProposal) -> dict[str, Any]:
         merged = []
         for ref in prm.get("duplicates") or []:
             d = _task(db, ref)
+            if d.id == keep.id or str((keep.trigger_json or {}).get("merged_into") or "") == str(d.id):      # two never wait for each other
+                continue
             if d.status in {"queued", "scheduled", "blocked"}:
-                d.status, d.error = "cancelled", f"merged into {keep.id} by overseer"
+                wait_for(db, d, keep.id)
             elif d.status == "running":
                 d.status, d.error = "cancel_requested", f"merged into {keep.id} by overseer"
             merged.append(str(d.id))

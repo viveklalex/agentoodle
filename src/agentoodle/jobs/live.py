@@ -128,16 +128,18 @@ def _line(db: Session) -> list[dict[str, Any]]:
              "agents": [_agent(f"waiting:{i.id}", i.title, i.specialty.replace("_", " "), "queued", f"number {n} in line: {i.objective[:160]}", i.created_at) for n, i in enumerate(rows, 1)]}]
 
 
-def work(db: Session, members, since: datetime | None = None, title=lambda t: (t.prompt or "")[:140]) -> list[dict[str, Any]]:
+def work(db: Session, members, since: datetime | None = None, title=lambda t: (t.prompt or "")[:140], known: list[Task] | None = None) -> list[dict[str, Any]]:
     """Every job there is something to say about: what is active or paused, and what ended since `since`.
-    members(task) -> [(agent id, name, role)] of one run."""
-    ends = [Task.status.not_in(list(OVER))]
-    tasks = list(db.scalars(select(Task).where(ends[0] if since is None else (ends[0] | (Task.created_at >= since))).order_by(Task.created_at.desc()).limit(1000)))
-    schedules = list(db.scalars(select(AgentSchedule).limit(500)))
+    members(task) -> [(agent id, name, role)] of one run. `known`: the jobs the caller has read already, at least all of these."""
+    if known is None:
+        going = Task.status.not_in(list(OVER))
+        tasks = list(db.scalars(select(Task).where(going if since is None else (going | (Task.created_at >= since)))))
+    else:
+        tasks = [t for t in known if t.status not in OVER or since is not None and _aware(t.created_at) >= since]
+    schedules = list(db.scalars(select(AgentSchedule)))
     have = {t.id for t in tasks}
-    for s in schedules:                                        # the last run says which agents a schedule uses
-        if (t := db.scalar(select(Task).where(Task.schedule_id == s.id).order_by(Task.created_at.desc()).limit(1))) is not None and t.id not in have:
-            tasks.append(t)
+    last = select(Task.schedule_id, func.max(Task.created_at).label("at")).where(Task.schedule_id.is_not(None)).group_by(Task.schedule_id).subquery()
+    tasks += [t for t in db.scalars(select(Task).join(last, (last.c.schedule_id == Task.schedule_id) & (last.c.at == Task.created_at))) if t.id not in have]      # the last run says which agents a schedule uses
     wanted = {str((t.trigger_json or {}).get("parent_task_id") or "") for t in tasks} - {str(t.id) for t in tasks} - {""}
     if wanted:
         import uuid

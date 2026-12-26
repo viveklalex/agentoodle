@@ -83,3 +83,18 @@ def test_the_copies_of_another_job_are_not_told_as_made_by_this_program(tmp_path
     found = asyncio.run(server.call_tool("run_python", {"code": code}))
     said = json.loads((found[0] if isinstance(found, tuple) else found)[0].text)
     assert [c.replace("\\", "/") for c in said["files_changed"]] == ["outputs/_work/aaa111/mine.txt"]
+
+
+def test_only_what_changed_since_then_is_named_and_another_jobs_copies_are_left_out(tmp_path):
+    import os
+
+    for name in ("a/old.txt", "a/b/changed.txt", "outputs/_work/mine/x.txt", "outputs/_work/theirs/y.txt"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("1", encoding="utf-8")
+    import time
+    time.sleep(0.05)
+    since = python_sandbox._clock(tmp_path)
+    for name in ("a/b/changed.txt", "a/new.txt", "outputs/_work/mine/x.txt", "outputs/_work/theirs/y.txt"):
+        (tmp_path / name).write_text("2", encoding="utf-8")
+    got = python_sandbox.touched(tmp_path, since, lambda folder: folder == "outputs/_work/theirs")
+    assert got == ["a/b/changed.txt", "a/new.txt", "outputs/_work/mine/x.txt"] and not [f for f in os.listdir(tmp_path) if f.startswith(".clock")]

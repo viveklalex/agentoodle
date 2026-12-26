@@ -204,7 +204,7 @@ def destinations(arguments: dict[str, Any] | None) -> set[str]:
         if key in {"to", "recipient", "recipients", "cc", "bcc", "chat_id", "channel", "url", "webhook", "endpoint",
                    "address", "phone", "number", "user", "email", "target", "host", "destination"}:
             out.add(v.strip().lower()[:200])
-        out.update(m.lower() for m in _DEST.findall(v[:5000]))
+        out.update(m.lower() for m in _DEST.findall(v))
     return {d for d in out if d}
 
 
