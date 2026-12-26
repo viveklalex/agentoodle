@@ -1669,3 +1669,20 @@ The owner asked for the last message in a chat program and waited many minutes w
 - **The model cannot be reached** (`llm/ollama.ModelOffline`, `worker._wait_for_the_model`): the job keeps its state and its tries, says so once in an hour and goes on by itself. Seven of the failed jobs of three days had only met such a moment.
 - **Old entries** of connected apps are judged once as well (`watch._catch_up`), so "waiting for you" is not a list of every old mail.
 - Of 89 jobs that had been resumed in four days 78 were completed, 9 cancelled, 2 failed (one without connection to the model, one on a worker that was gone four times, before that was put right).
+
+### 15.16 Every page looked at, and what still slowed the searches (2026-12-27, 00:40)
+
+- **UI looked through once**: 13 sections, the pages without a sidebar entry, 46 tabs, all AI Boards, light and dark: no script error, one failed request (503 of Watch → Computer → install: the optional host agent is not running).
+  Put right: the cards of the AI Boards changed places whenever one was opened (`api/routes/apps.py`: ordered by when they were made, not by the last reading of their data).
+- **Memory searches** (`llm/embeddings.likeness`): each question copied about 40 MB of vectors before comparing. Now all rows are compared and the wanted ones are picked. Six searches at once 2.1 s → 0.6 s,
+  one alone 0.17-0.39 s → 0.13-0.23 s. In a real job on a PC with memory free: 0.5-1.2 s (before: 2-4 s, but measured while the PC was out of memory, so not all of that is this change).
+- **A question asked every minute** (`cognition/histories.embed_pending`): which turns have no vector yet read 120,000 entries, 5 s, to find none. With the index `ix_cog_episodes_no_vector` (`db.py`): 0.03 ms.
+  The query names the kinds in the text, not as values, otherwise the database does not use a partial index.
+- **News** (`overseer/sensors/world._store`): what is known is asked once for a feed, not once for each entry.
+- **First look after a start**: `main._read_ahead` reads the recorded events and what is installed before somebody looks; what is installed (`capabilities.statuses`) is shown as last seen and looked at anew behind it.
+  Capabilities 4.7 s → 0.02 s, agent graph 4.3 s → 0.57 s.
+- **Measured at the end** (`benchmarks/platform_speed.py`, which no longer waits for the live stream that never ends): 120 pages, middle 14 ms, the slowest 0.26 s; database 2 ms; search in old chats 1.2 s → 0.2 s;
+  a job is taken up after about 20-70 ms. Overseer at rest 2 % of a core; the first minutes after a start more, while it catches up.
+- **The PC itself**: with 92 MB of 16 GB free every step takes seconds, whatever the code does. Look at free memory before measuring.
+- Tests: 1,028 passed, 12 of 12 parts.
+

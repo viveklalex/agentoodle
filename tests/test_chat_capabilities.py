@@ -225,3 +225,31 @@ def test_a_failed_database_connection_never_repeats_the_password(db, monkeypatch
     with pytest.raises(connectors.DataSourceError) as error:
         connectors.data_connector_manager.connect(db, name="Shop", kind="postgresql", connection_url="postgresql://me:s3cretpw@db.test:5432/shop")
     assert "s3cretpw" not in str(error.value) and "Could not connect" in str(error.value)
+
+
+def test_what_is_installed_is_shown_at_once_and_looked_at_anew_behind_it(monkeypatch):
+    import time
+
+    from agentoodle.api.routes import capabilities as page
+
+    looks = []
+
+    def detect(*a, **k):
+        looks.append(1)
+        time.sleep(0.2)
+        return {"x": {"status": "installed", "look": len(looks)}}
+    monkeypatch.setattr(page.installer, "detect", detect)
+    monkeypatch.setattr(page, "host_call", None, raising=False)
+    monkeypatch.setattr(page.get_settings(), "desktop_host_url", "", raising=False)
+    monkeypatch.setattr(page, "_cache", {"at": 0.0, "status": {}})
+    assert page.statuses()["x"]["look"] == 1                              # nothing is known yet: it is waited for
+    page._cache["at"] = time.time() - 100
+    began = time.monotonic()
+    assert page.statuses()["x"]["look"] == 1 and time.monotonic() - began < 0.1
+    for _ in range(40):
+        if len(looks) == 2 and not page._looking.locked():
+            break
+        time.sleep(0.05)
+    assert page.statuses()["x"]["look"] == 2 and len(looks) == 2
+    page._cache["at"] = 0.0                                              # something was installed
+    assert page.statuses()["x"]["look"] == 3

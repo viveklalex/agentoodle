@@ -89,7 +89,10 @@ def pages(base: str) -> dict[str, float]:
             t = time.perf_counter()
             try:
                 with urllib.request.urlopen(base + path, timeout=15) as r:
-                    r.read()
+                    if "event-stream" in (r.headers.get("Content-Type") or ""):      # it never ends: that it begins is what counts
+                        r.readline()
+                    else:
+                        r.read()
             except urllib.error.HTTPError:
                 pass                                     # needs the owner's sign-in: that answer takes its time as well
             except OSError:

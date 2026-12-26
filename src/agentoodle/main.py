@@ -28,6 +28,21 @@ from agentoodle.observability import configure_logging, configure_tracing
 configure_logging("api")
 
 
+def _read_ahead() -> None:
+    """What the first look at a page would have to read for seconds after a start (all recorded events, what is installed on the computer) is read before anybody looks."""
+    from agentoodle.db import engine
+    from agentoodle.services import event_rows
+
+    if engine.dialect.name != "postgresql":
+        return
+    with SessionLocal() as db:
+        for read in (lambda: event_rows.since(db, None), capabilities_routes.statuses):
+            try:
+                read()
+            except Exception as exc:  # noqa: BLE001 - then the first look reads it, as before
+                logging.getLogger("agentoodle.main").warning("not read ahead: %s", type(exc).__name__)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     from agentoodle.llm.ollama_resolve import resolve_ollama
@@ -62,6 +77,7 @@ async def lifespan(_: FastAPI):
     threading.Thread(target=auto_install_base, name="base-capabilities", daemon=True).start()
     from agentoodle.cognition.cass_install import ensure_background as ensure_cass
 
+    threading.Thread(target=_read_ahead, name="pages-ahead", daemon=True).start()
     ensure_cass()                         # CASS install + first index in the background (host only)
     await tool_gateway.refresh_external_tools()
 

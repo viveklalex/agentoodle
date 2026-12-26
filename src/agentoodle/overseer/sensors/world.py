@@ -124,13 +124,15 @@ def github_releases(repo: str) -> list[dict[str, Any]]:
 
 def _store(db: Session, source: str, items: list[dict[str, Any]], topic: WatchTopic | None, force_relevance: float | None = None) -> int:
     new = 0
+    urls = {it["url"][:1000] for it in items if it.get("url")}
+    known = {w.url: w for w in db.scalars(select(WorldItem).where(WorldItem.url.in_(urls)))} if urls else {}         # one question for all, not one for each
     for it in items:
         if not it.get("url"):
             continue
         # The URL counts too: release feeds carry the project name only in the link (…/ggml-org/llama.cpp/releases/…).
         score = force_relevance if force_relevance is not None else (
             relevance(f"{it['title']} {it['summary']} {it['url']}", topic) if topic else 0.0)
-        w = db.scalar(select(WorldItem).where(WorldItem.url == it["url"][:1000]))
+        w = known.get(it["url"][:1000])
         if w is not None:
             # Seen before (maybe before this topic existed): re-score; announce only if it newly crosses the threshold.
             if score <= (w.relevance or 0.0):
@@ -143,6 +145,7 @@ def _store(db: Session, source: str, items: list[dict[str, Any]], topic: WatchTo
             w = WorldItem(source=source, url=it["url"][:1000], title=it["title"], summary=it["summary"], published=str(it.get("published") or "")[:40],
                           topic_id=topic.id if topic else None, relevance=score, data=it.get("data") or {})
             db.add(w)
+            known[w.url] = w
         db.flush()
         if score >= THRESHOLD:
             emit(db, source=source, kind="news.relevant", actor=f"World Observer ({source})", severity=2, subject_type="topic",

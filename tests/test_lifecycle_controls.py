@@ -52,3 +52,21 @@ def test_workspace_source_stop_resume_and_delete_clean_managed_dataset():
         assert result["status"] == "deleted"
         assert db.get(DataSource, source.id).encrypted_connection is None
         assert db.get(WorkspaceDataset, dataset_id) is None
+
+
+def test_boards_keep_their_place_when_their_data_is_read_again():
+    from datetime import datetime, timedelta, timezone
+
+    from agentoodle.api.routes.apps import list_apps
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        made = [_create_board(db)[1] for _ in range(3)]
+        for age, app in enumerate(made):
+            app.created_at = now - timedelta(minutes=age)
+        db.flush()
+        mine = [str(a.id) for a in made]
+        assert [a["id"] for a in list_apps(db) if a["id"] in mine] == mine
+        made[2].last_refreshed_at = made[2].updated_at = now + timedelta(minutes=1)      # what opening a board does
+        db.flush()
+        assert [a["id"] for a in list_apps(db) if a["id"] in mine] == mine
+        db.rollback()

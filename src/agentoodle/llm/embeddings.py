@@ -174,7 +174,8 @@ def likeness(kind: str, query: list[float], keys: list[Hashable], load: Callable
     there = np.nonzero(places >= 0)[0]
     if not len(there):
         return {}
-    near = table[places[there]] @ (q / size)
+    # All rows are compared and those asked for are picked from the answer: to pick the rows first copied 40 MB for each question, and six questions at once took seconds (2026-12-27).
+    near = (table @ (q / size))[places[there]]
     if least > -1.0:
         there, near = there[near >= least], near[near >= least]
     return {keys[n]: s for n, s in zip(there.tolist(), near.tolist())}

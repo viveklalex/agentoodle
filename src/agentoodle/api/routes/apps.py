@@ -44,7 +44,7 @@ def _serialize(app: GeneratedApp) -> dict:
 
 @router.get("")
 def list_apps(db: Session = Depends(get_db)):
-    return [_serialize(app) for app in db.scalars(select(GeneratedApp).order_by(GeneratedApp.updated_at.desc()).limit(100))]
+    return [_serialize(app) for app in db.scalars(select(GeneratedApp).order_by(GeneratedApp.created_at.desc(), GeneratedApp.id).limit(100))]   # each reading of its data counts as a change: by that the cards jumped about
 
 
 def _with_answer(db: Session, payload: AppGenerate | AppUpdate) -> str:

@@ -5,7 +5,9 @@ on the user's computer: directly when Agentoodle runs natively, or through the d
 """
 from __future__ import annotations
 
+import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -47,8 +49,24 @@ def _on_host(entry: dict[str, Any]) -> bool:
 _cache: dict[str, Any] = {"at": 0.0, "status": {}}
 
 
+_looking = threading.Lock()
+
+
+def _look_again() -> None:
+    try:
+        statuses(True)
+    except Exception:  # noqa: BLE001 - what was seen last stays, the next one who asks starts another look
+        logging.getLogger("agentoodle.capabilities").warning("what is installed could not be looked at", exc_info=True)
+    finally:
+        _looking.release()
+
+
 def statuses(refresh: bool = False) -> dict[str, dict[str, Any]]:
-    if not refresh and time.time() - _cache["at"] < 30 and _cache["status"]:
+    """What is there on this computer. Whoever opens the page gets what was seen last at once; when that is older than half a minute it is looked at anew behind it
+    (the look takes 4.7 seconds, and the page stood empty for as long, 2026-12-26). After an install `at` is 0: then it is waited for."""
+    if not refresh and _cache["at"] and _cache["status"]:
+        if time.time() - _cache["at"] > 30 and _looking.acquire(blocking=False):
+            threading.Thread(target=_look_again, daemon=True, name="capabilities").start()
         return _cache["status"]
     from agentoodle.api.routes.desktop import host_call
 

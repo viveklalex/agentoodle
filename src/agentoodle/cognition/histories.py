@@ -987,7 +987,7 @@ def search(db: Session, query: str, limit: int = 10, agent: str | None = None) -
 
 def embed_pending(db: Session, batch: int = 48, rounds: int = 4) -> int:
     """Give synced turns an embedding (a few batches per call), so history search works by meaning, not only words."""
-    from sqlalchemy import select
+    from sqlalchemy import select, text
 
     from agentoodle.cognition.models import Episode
     from agentoodle.llm import embeddings
@@ -996,7 +996,8 @@ def embed_pending(db: Session, batch: int = 48, rounds: int = 4) -> int:
         return 0
     done = 0
     for _ in range(rounds):
-        rows = list(db.scalars(select(Episode).where(Episode.kind.in_(["conversation.turn", "decision.recorded"]),
+        # written out and not given as values: only so the database knows that its index of those without a vector (db.py) answers this
+        rows = list(db.scalars(select(Episode).where(text("cog_episodes.kind IN ('conversation.turn', 'decision.recorded')"),
                                                      Episode.embedding.is_(None)).order_by(Episode.ts.desc()).limit(batch)))
         if not rows:
             break
