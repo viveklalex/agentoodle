@@ -5,7 +5,7 @@ domain: memory
 title: Validating knowledge
 description: Find outdated or conflicting memories and fix or flag them.
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [outdated, still true, conflict, stale]
 ---
@@ -21,7 +21,7 @@ Find outdated or conflicting memories and fix or flag them.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. Check age and source; re-verify time-sensitive facts.

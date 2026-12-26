@@ -5,7 +5,7 @@ domain: memory
 title: Semantic memory (facts)
 description: Store and use durable facts about the person's work, tools and preferences.
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [remember that, fact, note this]
 adapted_from: agentic-awesome-skills/agent-memory-systems (ideas; no tenants in Agentoodle)
@@ -22,7 +22,7 @@ Store and use durable facts about the person's work, tools and preferences.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. Search before adding to avoid duplicates.

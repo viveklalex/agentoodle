@@ -9,14 +9,14 @@ from sqlalchemy.orm import Session
 from agentoodle.models import Agent, AgentPermission
 
 
-BASELINE_TOOLS = frozenset({"work_memory_search", "work_memory_record", "tool_create", "skill_search", "skill_run", "skill_save", "history_search", "world_recall", "job_status", "result_read"})
+BASELINE_TOOLS = frozenset({"work_memory_search", "work_memory_record", "tool_create", "skill_search", "skill_run", "skill_save", "history_search", "world_recall", "job_status", "result_read", "watch_records"})
 
 
 class PermissionManager:
     """Central, deny-by-default tool and memory authorization."""
 
     def can_execute_tool(self, db: Session, agent: Agent, tool_name: str, arguments: dict | None = None) -> bool:
-        # The permanent system orchestrator is the platform supervisor. Child agents never inherit this bypass.
+        # The one main agent. Child agents never inherit this bypass.
         if agent.is_system:
             return True
         if tool_name in BASELINE_TOOLS:
@@ -54,12 +54,6 @@ class PermissionManager:
         if node.scope == "shared":
             return include_shared
         return agent_id is not None and node.agent_id == agent_id
-
-    @staticmethod
-    def delegated_capabilities(requested: list[str], platform_approved: list[str]) -> list[str]:
-        # A child only receives the intersection of requested and user-approved capabilities.
-        approved = set(platform_approved)
-        return [tool for tool in requested if tool in approved]
 
 
 permission_manager = PermissionManager()

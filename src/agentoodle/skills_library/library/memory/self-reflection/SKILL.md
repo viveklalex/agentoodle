@@ -5,7 +5,7 @@ domain: memory
 title: Self-reflection
 description: Review your own actions: what worked, what failed, what to do differently.
 capabilities: []
-preferred_tools: [work_memory_record, work_memory_search, knowledge_query]
+preferred_tools: [work_memory_record, work_memory_search, workspace_query]
 fallback_tools: []
 triggers: [reflect, what went wrong, retrospective]
 ---
@@ -21,7 +21,7 @@ Review your own actions: what worked, what failed, what to do differently.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_record`, `work_memory_search`, `knowledge_query`
+- Preferred: `work_memory_record`, `work_memory_search`, `workspace_query`
 
 ## Steps
 1. Compare the result to the goal.

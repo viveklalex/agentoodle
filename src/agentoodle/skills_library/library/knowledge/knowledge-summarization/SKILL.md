@@ -5,7 +5,7 @@ domain: knowledge
 title: Summarising knowledge
 description: Summarise a body of knowledge at the right level.
 capabilities: []
-preferred_tools: [knowledge_query, knowledge_catalog, work_memory_search, work_memory_record]
+preferred_tools: [workspace_query, work_memory_search, work_memory_record]
 fallback_tools: []
 triggers: [summarize, overview, brief]
 ---
@@ -21,7 +21,7 @@ Summarise a body of knowledge at the right level.
 - A quick answer is enough — don't build structure nobody asked for.
 
 ## Tools and dependencies
-- Preferred: `knowledge_query`, `knowledge_catalog`, `work_memory_search`, `work_memory_record`
+- Preferred: `workspace_query`, `work_memory_search`, `work_memory_record`
 
 ## Steps
 1. Gather; group; summarise with citations; note gaps.

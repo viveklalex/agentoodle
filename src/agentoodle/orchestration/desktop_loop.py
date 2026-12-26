@@ -183,12 +183,6 @@ def acts(tool: str) -> bool:
     return tool.startswith(CUA) and tool[len(CUA):] not in {"list_windows", "list_apps", "get_window_state", "get_desktop_state", "kill_app"}
 
 
-async def holds_only(look: Callable[[], Awaitable[Any]], pid: Any, windows: list[int]) -> bool:
-    """Whether a program shows nothing but these windows of the job right now: the person may have opened something of their own in it meanwhile."""
-    there = [int(w.get("window_id") or 0) for w in (_sc(await look()).get("windows") or []) if str(w.get("pid")) == str(pid)]
-    return bool(there) and set(there) <= set(windows)
-
-
 def wants(agent) -> bool:
     """A desktop job: the planner gave this agent desktop input tools (generic; no keyword or app matching)."""
     requested = ({str(t) for t in ((getattr(agent, "metadata_json", None) or {}).get("requested_tools") or [])}

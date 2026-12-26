@@ -5,7 +5,7 @@ domain: memory
 title: Learning from feedback
 description: Turn corrections and repeated fixes into reusable procedures.
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [feedback, correction, learn, next time]
 adapted_from: agentic-awesome-skills/cc-skill-continuous-learning
@@ -22,7 +22,7 @@ Turn corrections and repeated fixes into reusable procedures.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. Capture the correction precisely.

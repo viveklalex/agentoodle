@@ -7,10 +7,8 @@ After every finished job the Overseer:
 3. for a job that succeeded, keeps the tool steps that worked, plus the tool calls that failed on the way, as a
    PROCEDURE (OverseerProcedure); the same shape of steps solving the same kind again adds a success to it.
 
-Before a job runs, `hints_for(task)` gives the agents what worked for similar requests (the steps of the best
-matching procedure) and what to avoid (tools that keep failing for that kind of task). Whatever was offered is judged by
-the job's result: procedures are trusted or retired, and a rewritten lesson is kept or taken back (gate_lesson). The hint is advice: agents still
-decide, and the critic still checks the answer. Built only from the platform's job records; it holds no owner-vault data.
+The run itself is read by the model, graded and learned from in overseer/playbook.py; before a job begins its agent gets the guide and the notes from there, and the steps that
+worked stand in the learned skills, where the agents find them. All of it is advice: agents still decide. Built only from the platform's job records; it holds no owner-vault data.
 """
 from __future__ import annotations
 
@@ -138,27 +136,6 @@ def standing(p: OverseerProcedure) -> str:
     return "candidate"
 
 
-def _judge_hints(db: Session, t: Task, ok: bool | None) -> int:
-    """Close the loop: every procedure offered to this job learns whether the job then worked (None: it says nothing)."""
-    judged = 0
-    for p in db.scalars(select(OverseerProcedure).where(OverseerProcedure.hinted.is_not(None))):
-        pending = list(p.hinted or [])
-        if str(t.id) not in pending:
-            continue
-        p.hinted = [x for x in pending if x != str(t.id)] or None
-        if ok is None:
-            continue
-        if ok:
-            p.helped = int(p.helped or 0) + 1
-        else:
-            p.hurt = int(p.hurt or 0) + 1
-        before, p.status = p.status, standing(p)
-        if before != p.status:
-            logger.info("procedure %s (%s): %s -> %s", p.id, p.kind, before, p.status)
-        judged += 1
-    return judged
-
-
 async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
     """Learn from jobs that finished since the last pass. Returns counts."""
     from agentoodle.overseer.models import OverseerCursor
@@ -183,12 +160,10 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
 
     for t in tasks:
         if taught_nothing(t):
-            _judge_hints(db, t, None)
             done(t)
             continue
         kind = kinds.get(str(t.id))
         if not kind:
-            _judge_hints(db, t, task_succeeded(t))
             done(t)
             continue
         try:                                                # good or bad: the whole run is read, and what it teaches is written down
@@ -198,7 +173,6 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
             db.rollback()
         steps, pitfalls, revisions = _steps(db, t.id)
         ok = task_succeeded(t)
-        _judge_hints(db, t, ok)
         secs = ((_aware(t.finished_at) - _aware(t.started_at)).total_seconds() if t.started_at and t.finished_at else 0.0)
         for aid in t.agent_ids or []:
             try:
@@ -273,54 +247,6 @@ def write_learned_skill(db: Session, kind: str, lesson: str | None = None) -> No
         return                                              # never overwrite a skill the owner wrote
     sk.description, sk.instructions = f"Self-learned skill for: {kind}"[:500], "\n\n".join(parts)
     db.flush()                                              # the next lesson of this round must find it, not write a second one
-
-
-def hints_for(db: Session, prompt: str, min_sim: float = 0.62, task_id: str | None = None) -> str:
-    """Experience for a new job: steps that worked for similar requests, tools to avoid. "" when nothing applies.
-    Retired procedures are never offered; proven (trusted) ones win over candidates of similar closeness. The job it
-    is offered to is remembered, so its outcome later counts for or against the procedure."""
-    v = _embed((prompt or "")[:1500])
-    if not v:
-        return ""
-    scored = []
-    for p in db.scalars(select(OverseerProcedure).where(OverseerProcedure.successes > OverseerProcedure.failures,
-                                                        OverseerProcedure.status != "retired")):
-        s = _cos(v, p.embedding)
-        if s >= min_sim:
-            scored.append((s + (0.05 if p.status == "trusted" else 0.0), p))
-    if not scored:
-        return ""
-    scored.sort(key=lambda x: (-x[0], -x[1].successes))
-    best = scored[0][1]
-    if task_id and task_id not in (best.hinted or []):
-        best.uses += 1
-        best.hinted = (list(best.hinted or []) + [task_id])[-50:]
-    trust = ("proven: it also worked when offered to later jobs" if best.status == "trusted"
-             else "not yet proven: treat as a suggestion")
-    lines = [f"EXPERIENCE FROM SIMILAR PAST JOBS (kind: {best.kind}; {trust}; advice, not orders; check results yourself):",
-             f"- Steps that worked ({best.successes} success(es), {best.failures} failure(s)): "
-             + " → ".join(f"{s['tool']}{('(' + s['action'] + ')') if s.get('action') else ''}" for s in best.steps[:10])]
-    bad = [r for r in db.scalars(select(OverseerOutcomeStat).where(OverseerOutcomeStat.kind == best.kind,
-                                                                   OverseerOutcomeStat.approach_type == "tool"))
-           if r.runs >= 2 and r.succeeded / r.runs < 0.5]
-    if bad:
-        lines.append("- Tools that usually FAILED for this kind of task: "
-                     + ", ".join(f"{r.approach} ({r.runs - r.succeeded}/{r.runs} failed)" for r in bad[:5]))
-    if best.pitfalls:
-        lines.append("- Earlier pitfalls: " + " | ".join(best.pitfalls[-3:]))
-    db.commit()
-    return "\n".join(lines)
-
-
-def for_task(task_id: str, prompt: str) -> str:
-    """Engine hook (own session; never raises)."""
-    try:
-        from agentoodle.db import SessionLocal
-        with SessionLocal() as db:
-            return hints_for(db, prompt, task_id=task_id)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("experience hint skipped: %s", exc)
-        return ""
 
 
 def report(db: Session) -> dict[str, Any]:

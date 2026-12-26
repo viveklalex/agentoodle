@@ -132,7 +132,7 @@ SKILLS = [
 
     {"name": "metadata-management", "title": "File metadata and indexing",
      "d": "Read and use file metadata (dates, EXIF, authors, tags) to index and organise.",
-     "tools": [f"{FS}get_file_info", f"{PY}run_python", "knowledge_catalog"],
+     "tools": [f"{FS}get_file_info", f"{PY}run_python", "workspace_query"],
      "trig": ["metadata", "exif", "date taken", "tags", "index files"],
      "use": ["Sorting/searching by metadata."], "not_": ["Sharing location EXIF data externally — it is personal."],
      "steps": ["Read metadata (get_file_info; Pillow for EXIF; docx core properties).", "Build an index CSV (path, type, dates, tags).", "Use it to answer or organise."],

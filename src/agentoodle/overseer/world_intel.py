@@ -109,7 +109,7 @@ async def derive_topics(db: Session, vdb: Session) -> dict[str, Any]:
             row.enabled = False
     db.commit()
     if wanted:
-        emit(db, source="overseer", kind="world.topics", stream="thinking", actor="Overseer",
+        emit(db, source="overseer", kind="world.topics", stream="thinking", actor="Agentoodle",
              message="Following the news on: " + "; ".join(w["topic"] for w in wanted))
     return {"topics": wanted}
 
@@ -274,11 +274,11 @@ async def _digest(db: Session, vdb: Session) -> dict[str, Any]:
     state_put(vdb, "world_digest", {"at": _now().isoformat(), "created": created, "updated": updated, "impacts": impacts,
                                     "items_read": len(items), "dropped": dropped[:20]})
     vdb.commit()
-    emit(db, source="overseer", kind="world.digest", stream="thinking", actor="Overseer",
+    emit(db, source="overseer", kind="world.digest", stream="thinking", actor="Agentoodle",
          message=(f"Read {len(items)} world items: {len(created)} new and {len(updated)} updated world facts"
                   + (f", {len(impacts)} may affect you." if impacts else ".")))
     for i in impacts:
-        emit(db, source="overseer", kind="world.impact", stream="thinking", actor="Overseer", severity=min(3, i["severity"]),
+        emit(db, source="overseer", kind="world.impact", stream="thinking", actor="Agentoodle", severity=min(3, i["severity"]),
              message=f"{'⚠️ ' if i['severity'] >= 3 else ''}{i['note']}", data={"subject": i["subject"], "area": i["owner_area"]})
     db.commit()
     return {"facts": created + updated, "created": created, "updated": updated, "impacts": impacts, "items_read": len(items),

@@ -5,7 +5,7 @@ domain: communication
 title: Meeting preparation and follow-up
 description: Prepare agendas and briefs before meetings, and notes/action items after.
 capabilities: []
-preferred_tools: [int__google_calendar, knowledge_query, work_memory_search, document_write, reminder]
+preferred_tools: [int__google_calendar, workspace_query, work_memory_search, document_write, reminder]
 fallback_tools: [notify]
 triggers: [meeting prep, agenda, minutes, action items, follow up]
 ---
@@ -21,7 +21,7 @@ Prepare agendas and briefs before meetings, and notes/action items after.
 - Recording meetings without everyone's consent.
 
 ## Tools and dependencies
-- Preferred: `int__google_calendar`, `knowledge_query`, `work_memory_search`, `document_write`, `reminder`
+- Preferred: `int__google_calendar`, `workspace_query`, `work_memory_search`, `document_write`, `reminder`
 - Fallback: `notify`
 
 ## Steps

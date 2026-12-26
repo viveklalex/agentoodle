@@ -235,7 +235,7 @@ class OverseerBriefing(Base):
 
 
 class OverseerMessage(Base):
-    """Overseer chat (owner ⇄ Overseer) and Overseer-initiated threads. Separate from Orchestrator chat sessions."""
+    """Messages of the platform to its owner and what the owner wrote back, by thread."""
 
     __tablename__ = "overseer_messages"
     __table_args__ = (Index("ix_overseer_messages_thread", "thread", "created_at"),)

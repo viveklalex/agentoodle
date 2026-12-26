@@ -20,7 +20,7 @@
   if (!st.views[st.current]) st.current = Object.keys(st.views)[0];
   const save = () => localStorage.setItem(KEY, JSON.stringify(st));
   const view = () => st.views[st.current];
-  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const esc = v => named(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const ago = t => { const s = Math.max(0, (Date.now() - new Date(t)) / 1000); return s < 60 ? `${s | 0}s ago` : s < 3600 ? `${s / 60 | 0}m ago` : s < 86400 ? `${s / 3600 | 0}h ago` : `${s / 86400 | 0}d ago`; };
   let editing = false, data = null, timer = null, menuFor = null;
 
@@ -73,7 +73,7 @@
       }
       case 'running': {
         const run = tasks.filter(active).slice(0, 4);
-        return `<ul class="db-run">${run.map(t => `<li><span class="db-ic sm"><svg><use href="#i-play"/></svg></span><div><b>${esc(t.prompt).slice(0, 60)}</b><small>${t.waiting_for_you ? '<a href="#/approvals">waiting for your answer</a>' : esc(t.status.replace(/_/g, ' '))} · started ${ago(t.started_at || t.created_at)}</small></div></li>`).join('') || '<li class="db-empty">Nothing running. <a href="#/home">Ask the orchestrator</a> to start a job.</li>'}</ul>
+        return `<ul class="db-run">${run.map(t => `<li><span class="db-ic sm"><svg><use href="#i-play"/></svg></span><div><b>${esc(t.prompt).slice(0, 60)}</b><small>${t.waiting_for_you ? '<a href="#/approvals">waiting for your answer</a>' : esc(t.status.replace(/_/g, ' '))} · started ${ago(t.started_at || t.created_at)}</small></div></li>`).join('') || '<li class="db-empty">Nothing running. <a href="#/home">Ask Agentoodle</a> to start a job.</li>'}</ul>
           <a class="db-link" href="#/jobs">View all →</a>`;
       }
       case 'quick': return `<div class="db-quick">${[['#/home', 'Ask or start a job', '#i-send'], ['#/agents', 'Create agent', '#i-bot'], ['#/workflows', 'Build workflow', '#i-flow'],
@@ -96,7 +96,7 @@
         return `<p class="db-sub">${esc(t.prompt).slice(0, 110)} <span class="db-pill ${esc(t.status)}">${esc(t.status)}</span>
           <button type="button" class="db-mini" data-pin="${esc(t.id)}">${st.pinnedJobs.includes(t.id) ? '★ Pinned' : '☆ Pin'}</button></p>
           <div class="db-flow"><div class="db-node">Your request</div><div class="db-edges">${(data.selected_task_agents || []).slice(0, 5).map(a =>
-            `<div class="db-node sm"><span>${esc(a.name)}</span><i class="db-state ${esc(a.state)}"></i></div>`).join('') || '<div class="db-node sm">Orchestrator</div>'}</div><div class="db-node out">Result</div></div>
+            `<div class="db-node sm"><span>${esc(a.name)}</span><i class="db-state ${esc(a.state)}"></i></div>`).join('') || '<div class="db-node sm">Agentoodle</div>'}</div><div class="db-node out">Result</div></div>
           <a class="db-link" href="#/jobs">Open jobs →</a>`;
       }
       case 'activity': return `<ul class="db-feed">${(data.events || []).slice(detail ? -7 : -4).reverse().map(e => `<li><i class="db-dot ${esc(e.level)}"></i><div><b>${esc((e.event_type || '').replace(/[._]/g, ' '))}</b>${detail ? `<span>${esc(e.message).slice(0, 90)}</span>` : ''}</div><time>${ago(e.created_at)}</time></li>`).join('') || '<li class="muted">Quiet right now.</li>'}</ul>
@@ -154,7 +154,7 @@
     root.innerHTML = `<div class="db-hero" data-scene="${th}">${window.AgentoodleAppearance?.scene(th, { w: 1400, h: 340, id: 'hero', orbX: .72, orbY: .5 }) || ''}
         <div class="db-hero-in"><div class="db-search"><svg><use href="#i-spark"/></svg><input id="dbSearch" placeholder="Search agents, jobs, pages, or ask anything…" autocomplete="off"><kbd>Ctrl K</kbd><ul id="dbSearchList" hidden></ul></div>
         <h2>${esc(greet)} <span class="wave">👋</span></h2><p>${m0.running_tasks ? `${m0.running_tasks} job${m0.running_tasks > 1 ? 's' : ''} running${m0.waiting_for_you ? `, ${m0.waiting_for_you} waiting for your answer` : ''} · ` : ''}Your agent workspace is ${m0.active_agents ? 'active' : 'ready'}${m0.success_rate == null ? '' : ` · ${rate(m0.success_rate)} of the last 7 days’ jobs succeeded`}.</p>
-        <div class="db-hero-actions"><a class="button primary" href="#/home">Ask the orchestrator</a>
+        <div class="db-hero-actions"><a class="button primary" href="#/home">Ask Agentoodle</a>
         <button type="button" class="button secondary" id="dbEdit">${editing ? 'Done' : 'Customize'}</button></div></div></div>
       <div class="db-views">${Object.keys(st.views).map(n => `<button type="button" data-view="${esc(n)}" class="${n === st.current ? 'active' : ''}">${esc(n)}</button>`).join('')}
         ${editing ? `<button type="button" data-newview>+ View</button>${Object.keys(st.views).length > 1 ? '<button type="button" data-delview>Delete this view</button>' : ''}
@@ -221,10 +221,10 @@
     }
   }
 
-  // command search (Ctrl+K): pages, agents and jobs; Enter on free text asks the orchestrator
+  // command search (Ctrl+K): pages, agents and jobs; Enter on free text asks Agentoodle
   const PAGES = [['Overview', 'dashboard'], ['Chat', 'home'], ['Agents', 'agents'], ['Memory', 'memory'], ['Lineage', 'lineage'], ['Jobs', 'jobs'],
     ['Deliveries', 'deliveries'], ['Run history', 'executions'], ['Job designer', 'workflows'], ['Reminders', 'schedules'], ['Knowledge', 'knowledge'],
-    ['AI Boards', 'boards'], ['MCP & tools', 'tools'], ['Integrations', 'integrations'], ['Overseer', 'overseer'], ['Live Intelligence', 'overseer-live'],
+    ['AI Boards', 'boards'], ['MCP & tools', 'tools'], ['Integrations', 'integrations'], ['Watch', 'overseer'], ['Live events', 'overseer-live'], ['Briefings', 'briefings'],
     ['Metrics', 'overview'], ['Models', 'models'], ['Profile', 'profile'], ['Access', 'approvals']];
   function searchWire(root) {
     const inp = root.querySelector('#dbSearch'), list = root.querySelector('#dbSearchList');
@@ -236,7 +236,7 @@
       items = [...PAGES.filter(([l]) => l.toLowerCase().includes(q)).map(([l, r]) => ({ l, sub: 'Page', go: '#/' + r })),
         ...(data.agents || []).filter(a => a.name.toLowerCase().includes(q)).slice(0, 5).map(a => ({ l: a.name, sub: 'Agent · ' + (a.role || ''), go: '#/agents' })),
         ...(data.tasks || []).filter(t => (t.prompt || '').toLowerCase().includes(q)).slice(0, 4).map(t => ({ l: t.prompt.slice(0, 70), sub: 'Job · ' + t.status, go: '#/executions' })),
-        { l: `Ask the orchestrator: “${inp.value.trim()}”`, sub: 'Chat', ask: inp.value.trim() }];
+        { l: `Ask Agentoodle: “${inp.value.trim()}”`, sub: 'Chat', ask: inp.value.trim() }];
       sel = Math.min(sel, items.length - 1);
       list.innerHTML = items.map((it, i) => `<li class="${i === sel ? 'on' : ''}" data-i="${i}"><b>${esc(it.l)}</b><small>${esc(it.sub)}</small></li>`).join('');
       list.hidden = false;

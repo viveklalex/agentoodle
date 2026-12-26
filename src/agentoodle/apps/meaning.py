@@ -22,7 +22,7 @@ LEAVE = "Leave it out"
 
 NOTHING, ROWS = "nothing in DATA", "rows of "
 
-_THINGS = """REQUEST wants a view of someone's data. DATA is the dictionary of all they have: each column, what it holds = other words for it. List each thing REQUEST wants to see: each figure, each grouping, each filter or date. A figure and what it is grouped by are two things: "sales per customer region" is "sales" and "customer region". Leave out how it is shown (board, chart, top ten) and the name of the database. JSON "things", for each
+_THINGS = """REQUEST wants a view of someone's data. DATA is the dictionary of all they have: each column, what it holds = other words for it. List each thing REQUEST wants to see: each figure, each grouping, each filter or date. A figure and what it is grouped by are two things: "sales per customer region" is "sales" and "customer region". Leave out how it is shown (board, chart) and how it is ordered (top ten, best, most, newest: "the best customers' cities" is "customers' cities") and the name of the database. JSON "things", for each
 "words": the exact words of REQUEST, max 3 words
 "needs": what one must know to show it, in a few words
 "entry": the column that says this, or that it is worked out from; "rows of ..." when things are only counted or listed; "nothing in DATA" when no column says it. A column that is merely related does not say it: a city does not say the country, an order date does not say the delivery date, an amount paid does not say the profit"""
@@ -102,7 +102,7 @@ class Data:
     """A source as the ontology describes it."""
 
     def __init__(self, tables: list[Any]) -> None:
-        self.lines = semantics.dictionary(tables)[:400]
+        self.lines = semantics.dictionary(tables)
         self.columns = {f"{t.sheet}.{c['name']}": c for t in tables for c in t.columns or []}
         self.tables = [t.sheet for t in tables]
         # What a person can ask for by name: a running number is no meaning.
@@ -208,5 +208,5 @@ async def check(db, prompt: str, sources: list[Any]) -> list[str]:
 def told(lines: list[str], prompt: str = "") -> str:
     """The dictionary and what the person left out, as the one who draws the board reads it."""
     left = re.findall("“([^”]+)”[^“]*?" + re.escape(LEAVE), prompt)
-    known = "\n\nWhat the data holds (= other words for it):\n" + "\n".join(lines[:200]) if lines else ""
+    known = "\n\nWhat the data holds (= other words for it):\n" + "\n".join(lines) if lines else ""
     return "".join(f"\n\nNo widget for “{w}”, and nothing else in its place." for w in left) + known

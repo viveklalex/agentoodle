@@ -2,12 +2,12 @@
 
 Last updated: 2026-12-26 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
 
-> **Newest status is §15 at the bottom (2026-12-26): one core runs everything; 15.3 is what was made faster and truer that afternoon. Update this file with every change.**
+> **Newest status is §15 at the bottom (2026-12-26): one core runs everything; 15.3 is what was made faster and truer that afternoon, 15.4 the one agent, the new pages and what the check through the pages found, 15.5 every tab and button pressed. Update this file with every change.**
 > §§4-14 are history. Where they speak of a decider, planner, briefing, critic, reviewer, reporter, replanner, `engine.py`, `draft.py` or `agents/factory.py`: these were deleted on 2026-12-26.
 
 ## 1. What Agentoodle is
 
-A **local-only universal AI agent platform**. One chat (the "Main Orchestrator") that either answers directly or plans and
+A **local-only universal AI agent platform**. One chat with one main agent ("Agentoodle") that either answers directly or
 runs a **job**: a graph of agents with tools (files on the computer, web, browser, desktop control, Python, reminders,
 notifications, AI Boards = generated mini-apps). The platform and its data are on the person's machine; the language model is
 the one chosen in the Model registry (today a hosted one of NVIDIA, see rule 5), embeddings are local. No tenants (single user).
@@ -1452,3 +1452,52 @@ Still there on purpose: sizes of database fields, titles, log lines, the first 2
 **Checked**: 860 tests pass (843 before). Live, on 26 December: a job interrupted by two restarts went on and finished; the same long question in two chats was worked on once and both got the same answer in the same second; "which jobs did
 you do last" matches the database. If the first job is already reading over its answer when the Overseer merges two, both simply finish. The 70 questions and the eleven everyday tasks have NOT been run again on this version yet: 65 of 70
 was measured before it.
+
+### 15.4 One main agent, the pages renewed, and what the check through the pages found (26 December, late afternoon)
+The owner asked to test through the real pages (chats with charts, analysis, research, AI Boards), to have one main agent only, and to renew every page.
+
+**One agent.** "Main Orchestrator" and "Overseer" are gone as names and as two people to talk to. The database keeps one system agent, "Agentoodle" (`services/agents.py`); agents that old plans had made for one job are retired, not deleted
+(`let_go_of_planned`; the Agents page shows them behind a button). Inside, `source="overseer"` and the like stay as keys, so that old records keep working; what a page shows goes through `named()` in `app.js`. The guard (`hitl/`, `overseer/guardian.py`)
+stays a separate part.
+
+**The pages.** All 21 were opened one by one. Gone: the choice of an agent in the chat, the Overseer's own chat, the result window, about 25 dead functions. Briefings open whole, with buttons to answer. What an agent does is told in plain words
+(`api/routes/lineage.py` `DOING`). A chart an agent makes is drawn in the chat (`show`), and a picture file it made is seen there too, not only its path.
+
+**Found by using it, and put right at the cause**
+- **Jobs mixed each other up.** The system prompt of every job ended with the whole prompts of all others that ran, and one solved three foreign puzzles. `fundamentals.open_work_text` now gives number and short title, under a heading that says it is not theirs.
+- **Data out of reach.** Asked to analyse the connected shop database, an agent looked for it among the files and analysed a CSV instead. `data` can ask connected databases and the platform's own records (`workspace_query`), and every agent is told which databases there are (`tables.at_hand`).
+- **Boards that showed something else than their title.** Job offers were shown from the platform's own `jobs`, the busiest agents by how many agents a job had, the same figure twice. Every query had worked and nobody had looked at the result.
+  `apps/generator.py` `_look_over`: before a board is shown, the new widgets are read once more together with the first rows that came back. What no source holds is left out and said (`not_there`); when nothing is left, no board is made.
+  Texts out of the person's own database are not sent for this, only "(a text)".
+- **A false block.** The safety check refused plain arithmetic, because running code "launches the Python interpreter". It now gets the true fact that being run is the action itself. No rule was changed; deleting, sending files away and printing secrets are still refused.
+- A number written as text by the model reached a tool as text (`ten.typed`).
+- **Money given back was counted as revenue.** A quarter of the shop's orders is refunded, all from one city; the first answer did not see it, the follow-up did. The main prompt now says to look at what kinds of rows there are before they are added up.
+- **News of long jobs** still counted the steps of the old engine ("0 of 1 step done"). `jobs/updates.py` now says how many steps were taken and what is being done, in plain words.
+- The side menu slid away with long pages and text showed through the header (`theme.css`, `premium.css`).
+
+**Checked through the pages**: charts of jobs per day and of the shop match the database; a follow-up in the same chat found the refunds and drew the charts again; a research question on three databases matches the makers' own pages; a board made from the chat
+shows the right queries. A small question by Telegram had its first answer after 27 s, but went out after 229 s: the second reader thought for 110 s and 81 s, and found a real fault ("Yes" where the answer was no). Median of the second reader: 71 s.
+
+**Thinking about its own work.** The second reader says how sure it is and what is wrong (`SURE`/`FAULTS`); a correction by the person settles an earlier answer (`overseer/playbook.py`); an idea about how to work better is tried before it is kept
+(`cognition/delegation.py` `test_an_idea`). `benchmarks/unfamiliar.py` makes problems nobody has seen, anew for each seed. It is a step in the architecture, not a general intelligence.
+
+### 15.5 Every tab and every button pressed (26 December, evening)
+The owner pressed "Yes" under "Is this still true?" and got an error; then the tab Understanding gave "Internal Server Error". The pages had been opened before, their sub-tabs had not been clicked through. Now they were: a second copy of the platform
+with its own empty stores and made-up data (nothing of the owner's), where also Delete, No and Approve could be pressed. More than 150 different buttons, lists and checkboxes on all pages.
+
+**Found and put right**
+- **"Yes" was stored as "No".** `static/overseer.js` listens to the whole page with several listeners; two answered the same button, and the second answer won. The audit shows it happened to one fact, once. A "No" can now be taken back: My Profile, "You said No to …"
+  (`/vault/rejected`, `vault/service.py` `rejected`).
+- **Watch took what belonged to other pages.** The list "which agent may use this app" was also sent to the policy of the guard, Approve in a chat also to Watch, consent and permissions also to the memory domains, which turned the tick back. The file now takes only what stands on its own
+  pages (`mine`) and buttons with their own mark. The real policy was checked: nothing wrong had been written into it.
+- **Understanding** failed as soon as there was one relation to count: a name used twice in `vault/coverage.py`. A search through all modules for the same mistake found no other.
+- **A slow tab wrote over the one opened after it**, and an action that finished after leaving its tab gave an error. Every drawing now has a box of its own (`renderTab`, `redraw`); after an action the page stays where one was reading.
+- **"Idle" beside a finished answer.** The one loop reports no end of its own; `api/routes/lineage.py` now shows how the job ended (completed, failed, cancelled), or that it is running.
+- **"[object Object]"** stood where a refused form should say why (`app.js` `refusal`). Empty fields are pointed at and no longer stored.
+- Intelligence said that all of it runs on this computer. The facts are stored here; the thinking is done by the model chosen in Models. Computer waited 15 s for the helper before it showed anything.
+- Fleet & trust listed the 6 working agents among 383 retired ones, and jobs by a code; the retired ones are now folded away and jobs stand there by their text.
+- **The heartbeat was hours old.** It was written after a whole round of thinking (40 to 65 minutes), the daily briefing waited behind it, and every restart began the round anew. `overseer/brain.py`: the sign of life comes every 15 minutes; briefing and `study` run beside it, and when
+  the memory was last re-organised and measured is kept in the vault (`_when_due`). Failures there were logged where nobody looks (`debug`), which had hidden the fault in Understanding; they are warnings now.
+- **Boards**: Shop Orders, Activity, Agent Health and Job Assistant Runs were corrected through their own change box and compared with the database.
+
+**Checked**: 873 tests pass. Buttons that act on the PC (install, connect, run, sync, download) were left out.

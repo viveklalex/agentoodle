@@ -44,6 +44,6 @@ def test_withdrawn_or_timed_out_is_not_a_person_deciding():
 def test_a_job_stopped_by_the_overseer_is_never_shown_as_the_person_stopping_it():
     from agentoodle.core.loop import stop_reason
 
-    assert stop_reason("merged into 3eb0e41c by overseer").startswith("stopped by the Overseer")
-    assert stop_reason("paused by overseer").startswith("stopped by the Overseer")
+    assert stop_reason("merged into 3eb0e41c by overseer").startswith("stopped by Agentoodle")
+    assert stop_reason("paused by overseer").startswith("stopped by Agentoodle")
     assert stop_reason(None) == "stopped by user"

@@ -89,7 +89,7 @@ def delete_agent(agent_id: UUID, cascade: bool = False, db: Session = Depends(ge
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
     if agent.is_system:
-        raise HTTPException(status_code=403, detail="The permanent system orchestrator cannot be deleted")
+        raise HTTPException(status_code=403, detail="The main agent cannot be deleted")
     # Delete descendants from leaves upward. The default is intentionally safe:
     # users must explicitly request cascade when an agent owns subagents.
     descendants: list[Agent] = []
@@ -236,7 +236,7 @@ def agent_trace(agent_id: UUID, limit: int = 300, db: Session = Depends(get_db))
                          "message": f"{audit.action} by {audit.actor_type}{(' ' + audit.actor_id) if audit.actor_id else ''}",
                          "task_id": None, "details": audit.details or {}})
     timeline.append({"at": agent.created_at, "kind": "lifecycle", "type": "agent.created", "level": "info",
-                     "message": f"Created by {'the platform installer' if agent.is_system else (parent.name if parent else 'the Main Orchestrator')}",
+                     "message": f"Created by {'the platform installer' if agent.is_system else (parent.name if parent else 'Agentoodle')}",
                      "task_id": str(created_task.id) if created_task else None, "details": {"lifecycle": agent.lifecycle_type}})
     timeline.sort(key=lambda item: (item["at"] is None, item["at"] or datetime.min.replace(tzinfo=timezone.utc)))
 
@@ -255,7 +255,7 @@ def agent_trace(agent_id: UUID, limit: int = 300, db: Session = Depends(get_db))
                   "lifecycle": agent.lifecycle_type, "status": agent.status, "model": agent.model_name,
                   "system_prompt": agent.system_prompt, "is_system": agent.is_system,
                   "created_at": agent.created_at, "updated_at": agent.updated_at, "memory_policy": agent.memory_policy},
-        "origin": {"created_by": "platform installer" if agent.is_system else (parent.name if parent else "Main Orchestrator"),
+        "origin": {"created_by": "platform installer" if agent.is_system else (parent.name if parent else "Agentoodle"),
                    "parent": {"id": str(parent.id), "name": parent.name} if parent else None,
                    "job": {"id": str(created_task.id), "prompt": created_task.prompt[:300], "status": created_task.status} if created_task else None},
         "children": [{"id": str(c.id), "name": c.name, "role": c.role, "status": c.status} for c in children],

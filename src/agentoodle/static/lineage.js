@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // Lineage — mission control for jobs.
-//   Orchestrator → Job (schedule) → Job Leader → Assistants → Sub-assistants
+//   Agentoodle → job (schedule) → its agent → helpers → their helpers
 //   → MCP servers / built-in tools / shared work memory
 // Rich agent cards over animated edges, a pinned inspector, live metrics and an
 // activity console (this page replaces the old Live monitor).
@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 (() => {
   const byId = id => document.getElementById(id);
-  const esc = value => escapeHtml(value);
+  const esc = v => escapeHtml(named(v));
   const FINAL = new Set(['completed', 'failed', 'cancelled']);
   const AGENT_TYPES = new Set(['leader', 'assistant', 'sub_assistant']);
   const SIZE = {
@@ -17,7 +17,7 @@
   };
   const GAP_X = 56;
   const GAP_Y = 34;
-  const KIND_LABEL = { leader: 'Job Leader', assistant: 'Assistant', sub_assistant: 'Sub-assistant', orchestrator: 'Orchestrator', job: 'Job', server: 'MCP server', memory: 'Shared memory' };
+  const KIND_LABEL = { leader: 'Agent', assistant: 'Helper', sub_assistant: 'Helper of a helper', orchestrator: 'Main agent', job: 'Job', server: 'MCP server', memory: 'Shared memory' };
 
   const state = {
     jobs: [], orchestrator: null, live: null, selected: 'all', graph: null, model: null, signature: '',
@@ -56,7 +56,7 @@
 
   function buildModel() {
     if (state.selected === 'all') {
-      const nodes = [{ id: 'orchestrator', type: 'orchestrator', label: state.orchestrator?.name || 'Main Orchestrator', status: 'active', parent: null }];
+      const nodes = [{ id: 'orchestrator', type: 'orchestrator', label: state.orchestrator?.name || 'Agentoodle', status: 'active', parent: null }];
       const edges = [];
       state.jobs.slice(0, 60).forEach(job => {
         nodes.push({ id: `job:${job.id}`, type: 'job', label: job.title, status: job.status, parent: 'orchestrator', job });
@@ -168,7 +168,7 @@
   function cardHtml(node) {
     if (node.type === 'orchestrator') {
       const m = state.live?.metrics || {};
-      return `<div class="ln-top"><span class="ln-kind">Orchestrator</span>${chip('active')}</div>
+      return `<div class="ln-top"><span class="ln-kind">Main agent</span>${chip('active')}</div>
         <strong class="ln-name">${esc(node.label)}</strong>
         <div class="ln-meta"><span title="Jobs">◈ ${state.jobs.length} jobs</span><span title="Agents">♙ ${m.total_agents ?? '—'} agents</span><span title="Running">▶ ${m.running_tasks ?? 0} running</span></div>`;
     }
@@ -201,7 +201,7 @@
       const why = ['waiting', 'awaiting_human', 'retrying', 'blocked', 'skipped', 'timed_out', 'cancelled', 'failed'].includes(node.status) && node.state_reason;
       return `<div class="lc-orb" title="${esc(why || node.activity || node.description || '')}">
           <span class="lc-ring"></span><span class="lc-ini">${esc(ini)}</span>
-          ${node.type === 'leader' ? '<span class="lc-crown" title="Job Leader">★</span>' : ''}
+          ${node.type === 'leader' ? '<span class="lc-crown" title="Leads this job">★</span>' : ''}
           ${tools.size ? `<span class="lc-badge" title="${tools.size} tools · ${calls} calls">⚙${tools.size}</span>` : ''}
           ${node.tools_pending?.length ? `<span class="lc-badge warn" title="Awaiting tool approval">🛡</span>` : ''}
         </div>
@@ -274,7 +274,7 @@
     state.model = model;
     if (!model) { canvas.innerHTML = '<p class="empty-note pad">Loading job…</p>'; return; }
     if (model.overview && !state.jobs.length) {
-      canvas.innerHTML = '<div class="lineage-empty"><strong>No jobs yet</strong><p>Ask the Main Orchestrator for something in Chat. Each request becomes a job with a leader, assistants, tools and MCP servers — they appear here live.</p></div>';
+      canvas.innerHTML = '<div class="lineage-empty"><strong>No jobs yet</strong><p>Ask for something in Chat. Each request becomes a job with a leader, assistants, tools and MCP servers — they appear here live.</p></div>';
       renderInspector();
       return;
     }
@@ -357,7 +357,7 @@
       if (state.selected === 'all') return `<p class="ins-eyebrow">Inspector</p><h3>All jobs</h3><p class="muted">Hover any card to inspect it; click to pin. Click a job to open its agent tree.</p>${platformSummary()}`;
       return `<p class="ins-eyebrow">Inspector</p><h3>${esc(state.graph?.job?.title || 'Job')}</h3><p class="muted">Hover an agent card to see everything about it; click to pin it here.</p>${jobSummary()}`;
     }
-    if (node.type === 'orchestrator') return `<p class="ins-eyebrow">Orchestrator</p><h3>${esc(node.label)}</h3><p>Permanent supervisor. It turns every request into a job, assigns a Job Leader and can inspect every agent, activity and memory.</p>${platformSummary()}`;
+    if (node.type === 'orchestrator') return `<p class="ins-eyebrow">Main agent</p><h3>${esc(node.label)}</h3><p>The one you talk to. It does the work itself and makes helpers where they save time.</p>${platformSummary()}`;
     if (node.type === 'job') return `<p class="ins-eyebrow">Job</p><h3>${esc(node.label)}</h3>${jobSummary(node.job)}`;
     if (node.type === 'server') {
       const tools = Array.from(node.tools.values());
@@ -455,7 +455,7 @@
     byId('lineageTitle').textContent = job ? job.title : 'All jobs';
     byId('lineageSub').innerHTML = job
       ? `${chip(job.status)} ${job.schedule ? `<span class="ln-pill">⏱ ${esc(scheduleText(job.schedule))}</span>` : ''} <span class="muted">${esc(job.prompt || '')}</span>`
-      : `<span class="muted">${state.jobs.length} jobs under the Main Orchestrator. Click a job card to open its agent tree.</span>`;
+      : `<span class="muted">${state.jobs.length} jobs. Click a job card to open its agent tree.</span>`;
     const metric = (label, value, cls = '') => `<div class="ln-metric ${cls}"><span>${label}</span><b>${value}</b></div>`;
     byId('lineageMetrics').innerHTML = job ? [
       metric('Agents', `${t.agents ?? 0}`), metric('Running', `${t.running ?? 0}`, t.running ? 'live' : ''),

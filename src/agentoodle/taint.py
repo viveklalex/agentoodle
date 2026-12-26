@@ -27,7 +27,7 @@ from agentoodle.llm.veil import holds_secret
 # Tools whose RESULTS come from outside the owner's control. Reading through a connected app (int__...) counts as well.
 UNTRUSTED_SOURCES = ("web", "web_*", "wikipedia*", "*web_search*", "*web_fetch*", "*fetch_url*", "*browser*", "*playwright*", "*navigate*",
                      "*http_get*", "*http_request*", "*read_email*", "*email_read*", "*gmail*", "*imap*", "*inbox*",
-                     "*read_message*", "*messages_list*", "*rss*", "*scrape*", "*download*", "look_into_account")
+                     "*read_message*", "*messages_list*", "*rss*", "*scrape*", "*download*", "look_into_account", "watch_records")
 _URL = re.compile(r"https?://[^\s\"'<>\\)\]]+")
 _DEST = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://[^\s\"'<>]+|\+?\d[\d \-]{6,}\d|@[\w]{3,}|#[\w-]{3,}")
 _shown: dict[str, set[str]] = {}          # root job -> addresses its pages showed (the record keeps only the start of a result)
@@ -35,7 +35,7 @@ _read: dict[str, set[str]] = {}           # root job -> addresses that stood who
 # These calls put a text down on this computer, or before another agent of the job; nothing is opened by them.
 KEEPS = ("document_write", "workspace_write", "*memory_record*")
 # These read what was there before the job. Not a program that ran: its output may be an address an agent put together with it.
-READS_OWN = ("workspace_read", "document_read", "*memory_search*", "knowledge_query", "knowledge_search", "mcp__computer_files__files")
+READS_OWN = ("workspace_read", "document_read", "*memory_search*", "workspace_query", "mcp__computer_files__files")
 KEPT_DAYS, KEPT_OF_ONE = 30, 60           # shown addresses stay known for other jobs; of one result the first ones, so a page full of links does not fill the disk
 _swept: list[Any] = []
 logger = logging.getLogger(__name__)

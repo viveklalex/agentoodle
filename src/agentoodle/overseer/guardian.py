@@ -152,7 +152,7 @@ def propose(db: Session, *, proposer: str, action: str, target: str = "", params
                          devils_advocate=devils_advocate, correlation_id=correlation_id or new_correlation())
     db.add(p)
     db.flush()
-    emit(db, source="overseer", kind="action.proposed", stream="action", actor=proposer.replace("overseer", "Overseer"),
+    emit(db, source="overseer", kind="action.proposed", stream="action", actor=proposer.replace("overseer", "Agentoodle"),
          message=f"Proposed {action}" + (f" on {target}" if target else "") + (f" — {reason}" if reason else ""),
          subject_type="proposal", subject_id=str(p.id), correlation_id=p.correlation_id, commit=False)
     v = evaluate_proposal(db, p)
@@ -282,7 +282,7 @@ def check_agent_tool(db: Session, agent: Any, tool_name: str, arguments: dict[st
     if aid:
         row = db.get(AgentTrust, aid)
         if row is not None and row.state == "suspended":
-            return False, "This agent is suspended by the Overseer."
+            return False, "This agent is suspended."
     action = tool_to_action(tool_name)
     if action is None:
         return True, ""
@@ -318,7 +318,7 @@ def check_agent_tool(db: Session, agent: Any, tool_name: str, arguments: dict[st
             propose(db, proposer=f"agent:{aid}", action=action, target=target,
                     params={"tool": tool_name, "arguments": arguments or {}},
                     reason=f"Agent {getattr(agent, 'name', aid)} wants to use {tool_name}")
-        return False, f"'{action}' needs the owner's approval for this exact action. It is waiting in the Overseer approvals."
+        return False, f"'{action}' needs the owner's approval for this exact action. It is waiting in Approvals."
     return True, ""
 
 

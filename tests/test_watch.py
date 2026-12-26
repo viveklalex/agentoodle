@@ -269,3 +269,46 @@ def test_an_old_entry_that_is_over_is_not_told_and_the_mood_is_its_own_message(m
     verdict[0] = "open"
     said = asyncio.run(watch._say(conn, "x", "", None, True))
     assert watch.mood(said) == ("Hooray!\nYou did it.", "🎉") and watch.mood("Only words.\nOK") == ("Only words.\nOK", "") and watch.mood("🎉") == ("🎉", "")
+
+
+def test_the_sign_of_life_does_not_wait_for_the_thinking(monkeypatch, tmp_path):
+    """It was written after a round of thought of 40 to 65 minutes, and a restart began that round anew (2026-12-26)."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from agentoodle.db import SessionLocal
+    from agentoodle.overseer import brain, briefing
+    from agentoodle.overseer.models import OverseerEvent
+    from agentoodle.overseer.vault import store
+    monkeypatch.setenv("OVERSEER_VAULT_KEK", "A" * 43)
+    engine = create_engine(f"sqlite:///{(tmp_path / 'v.db').as_posix()}")
+    store.VaultBase.metadata.create_all(engine)
+    monkeypatch.setattr(store, "vault_session", sessionmaker(bind=engine))
+    told = []
+
+    async def told_now(db, b):
+        told.append(1)
+    monkeypatch.setattr(briefing, "maybe_briefing", told_now)
+
+    async def go():
+        b = brain.Brain()
+        b.last_world = 9e18
+
+        async def for_ever(db):
+            await asyncio.sleep(3600)
+        b.study = for_ever
+        await b.tick()
+        await asyncio.sleep(0.3)
+        assert not b._beside["study"].done() and told == [1]
+        for t in b._beside.values():
+            t.cancel()
+        done = []
+
+        async def work(vdb):
+            done.append(1)
+            return "studied"
+        assert await b._when_due("x", 6, work) == "studied"
+        assert await brain.Brain()._when_due("x", 6, work) is None and done == [1]          # another start: not anew
+    asyncio.run(go())
+    with SessionLocal() as db:
+        assert db.query(OverseerEvent).filter(OverseerEvent.kind == "heartbeat").count() == 1

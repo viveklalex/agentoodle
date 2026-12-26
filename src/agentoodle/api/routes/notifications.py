@@ -49,7 +49,7 @@ def describe(r: ExecutionEvent, job: str = "") -> dict:
     ask = r.event_type == "notify" and d.get("source") == "overseer"
     return {"id": str(r.id), "kind": r.event_type, "title": title, "body": body[:400], "full": str(body), "task_id": str(r.task_id) if r.task_id else None,
             "open": _destination(r, d, ask),
-            "question": ask and (str(title).startswith(("Question", "Overseer needs")) or str(body).rstrip().endswith("?")),
+            "question": ask and (str(title).startswith(("Question", "Your decision", "Overseer needs")) or str(body).rstrip().endswith("?")),
             "urgent": r.level in {"warning", "error"} or r.event_type in {"approval.pending", "hitl.requested", "task.failed"},
             "at": r.created_at.isoformat() if r.created_at else None}
 

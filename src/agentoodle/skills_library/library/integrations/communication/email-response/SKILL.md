@@ -5,7 +5,7 @@ domain: communication
 title: Writing email replies
 description: Write contextual replies in the person's tone using the thread and memory.
 capabilities: []
-preferred_tools: [int__gmail, work_memory_search, knowledge_query]
+preferred_tools: [int__gmail, work_memory_search, workspace_query]
 fallback_tools: [notify]
 triggers: [reply, respond to email, draft response]
 ---
@@ -21,7 +21,7 @@ Write contextual replies in the person's tone using the thread and memory.
 - Legal/medical/financial commitments — flag for the person.
 
 ## Tools and dependencies
-- Preferred: `int__gmail`, `work_memory_search`, `knowledge_query`
+- Preferred: `int__gmail`, `work_memory_search`, `workspace_query`
 - Fallback: `notify`
 
 ## Steps

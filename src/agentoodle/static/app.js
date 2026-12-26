@@ -7,14 +7,10 @@ apiKeyInput.value = localStorage.getItem('agentoodle_api_key') || '';
 apiKeyInput.addEventListener('change', () => localStorage.setItem('agentoodle_api_key', apiKeyInput.value));
 
 let snapshot = null;
-let selectedTaskId = '';
-let selectedAgentId = '';
-let detailTab = 'overview';
 let ollamaStatus = null;
 let lastOllamaPoll = 0;
 let refreshBusy = false;
 let lastUpdated = null;
-let aiSources = [];
 let aiApps = [];
 let activeAiApp = null;
 let activeAiBoardTimer = null;
@@ -22,6 +18,10 @@ let aiCatalogBusy = false;
 let lastAiCatalogRefresh = 0;
 
 const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;      // where this device is
+// Why a request was refused, in words: a form that was not filled in comes back as a list of fields.
+const refusal = detail => Array.isArray(detail)
+  ? detail.map(d => { const field = (d.loc || []).filter(x => x !== 'body').join(' ').replace(/_/g, ' '); return `${field ? field[0].toUpperCase() + field.slice(1) + ': ' : ''}${/at least 1 character|required/i.test(d.msg) ? 'please fill this in' : d.msg}`; }).join(' · ')
+  : detail && typeof detail === 'object' ? detail.message || detail.error || JSON.stringify(detail) : detail;
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (apiKeyInput.value) headers['X-API-Key'] = apiKeyInput.value;
@@ -29,7 +29,7 @@ async function api(path, options = {}) {
   const text = await response.text();
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch { data = { detail: text }; }
-  if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+  if (!response.ok) throw new Error(refusal(data.detail) || `HTTP ${response.status}`);
   return data;
 }
 
@@ -40,10 +40,14 @@ async function apiForm(path, formData) {
   const text = await response.text();
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch { data = { detail: text }; }
-  if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+  if (!response.ok) throw new Error(refusal(data.detail) || `HTTP ${response.status}`);
   return data;
 }
 
+// What records of earlier days call by the names of the old engine.
+function named(text) {
+  return String(text ?? '').replace(/(?<!restart )\b(?:[Tt]he )?(?:Main Orchestrator|Orchestrator|Overseer)\b/g, 'Agentoodle').replace(/Agentoodle's overseer/g, 'Agentoodle');
+}
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -55,19 +59,9 @@ function compactNumber(value) {
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
 }
-function durationSeconds(start, end) {
-  if (!start || !end) return null;
-  return Math.max(0, (new Date(end) - new Date(start)) / 1000);
-}
 function stateClass(value) {
   const normalized = String(value || 'idle').toLowerCase().replace(/[^a-z]/g, '');
   return ['running', 'completed', 'failed', 'queued', 'pending', 'pendingapproval', 'awaitingapproval', 'scheduled', 'blocked', 'needsconfiguration', 'planning'].includes(normalized) ? normalized : 'idle';
-}
-function selectedAgent() {
-  return snapshot?.selected_task_agents?.find(agent => agent.id === selectedAgentId)
-    || snapshot?.selected_task_agents?.find(agent => agent.state === 'running')
-    || snapshot?.selected_task_agents?.[0]
-    || null;
 }
 
 async function pollOllama(force = false) {
@@ -110,7 +104,7 @@ function renderMetrics(data) {
   const m = data.metrics || {};
   $('totalAgents').textContent = m.total_agents ?? 0;
   $('activeAgents').textContent = m.active_agents ?? 0;
-  $('activeAgentsSub').textContent = `${m.total_agents ? Math.round((m.active_agents / m.total_agents) * 100) : 0}% of registered agents`;
+  $('activeAgentsSub').textContent = `${Math.max(0, m.total_agents - m.active_agents)} from finished jobs, kept as a record`;
   $('mcpServers').textContent = m.mcp_servers ?? 0;
   $('mcpToolsSub').textContent = `${m.mcp_tools ?? 0} discovered MCP tools`;
   $('runningTasks').textContent = m.running_tasks ?? 0;
@@ -125,131 +119,10 @@ function renderMetrics(data) {
   $('queueDepth').textContent = `${m.queued_tasks ?? 0} queued / ${m.running_tasks ?? 0} running`;
 }
 
-function renderExecutionSelect(tasks, selectedTask) {
-  const select = $('executionSelect');
-  const wanted = selectedTask?.id || selectedTaskId;
-  const options = tasks.map(task => {
-    const prompt = (task.prompt || 'Workflow').replace(/\s+/g, ' ').slice(0, 48);
-    return `<option value="${escapeHtml(task.id)}">${escapeHtml(task.status.toUpperCase())} · ${escapeHtml(prompt)}</option>`;
-  }).join('');
-  select.innerHTML = `<option value="">Latest execution</option>${options}`;
-  if (wanted && tasks.some(task => task.id === wanted)) {
-    select.value = wanted;
-    selectedTaskId = wanted;
-  } else {
-    select.value = '';
-    selectedTaskId = selectedTask?.id || '';
-  }
-}
 
-function renderFlow(data) {
-  const task = data.selected_task;
-  const agents = data.selected_task_agents || [];
-  const canvas = $('agentFlow');
-  const meta = $('flowMeta');
-  if (!task) {
-    meta.innerHTML = '<span>No execution selected · start a workflow to see live agent activity</span><span class="flow-mode">READY</span>';
-    canvas.innerHTML = '<div class="empty-flow"><div class="empty-orbit">✳</div><strong>Ready for a new workflow</strong><span>Agent activity, connected tools and task hand-offs will appear here.</span></div>';
-    return;
-  }
-  meta.innerHTML = `<span title="${escapeHtml(task.prompt)}">${escapeHtml(task.prompt.slice(0, 108))}${task.prompt.length > 108 ? '…' : ''}</span><span class="flow-mode">${escapeHtml(task.execution_mode.toUpperCase())} · ${escapeHtml(task.status.toUpperCase())}</span>`;
-  if (!agents.length) {
-    canvas.innerHTML = '<div class="empty-flow"><strong>Agents are being prepared…</strong><span>Waiting for the execution worker to create runtime instances.</span></div>';
-    return;
-  }
-  const nodes = [];
-  nodes.push(`<div class="flow-node user-node"><div class="node-icon">♙</div><strong>User request</strong><small>Objective</small><span class="node-state"><i></i>RECEIVED</span></div>`);
-  nodes.push(`<div class="flow-node orchestrator ${stateClass(task.status)}"><div class="node-icon">✳</div><strong>Orchestrator</strong><small>Planner / Control</small><span class="node-state"><i></i>${escapeHtml(task.status.toUpperCase())}</span></div>`);
-  agents.forEach((agent, index) => {
-    const tools = (agent.tools || []).slice(0, 2);
-    const selected = agent.id === selectedAgentId ? ' selected' : '';
-    const className = stateClass(agent.state);
-    nodes.push(`<button class="flow-node agent-${index % 5} ${className}${selected}" data-agent-id="${escapeHtml(agent.id)}" type="button"><div class="node-icon">${index === 0 ? '⌕' : index === 1 ? '▥' : index === 2 ? '♢' : '▤'}</div><strong>${escapeHtml(agent.name)}</strong><small>${escapeHtml(agent.lifecycle_type)}</small><span class="node-state"><i></i>${escapeHtml(agent.state.toUpperCase())}</span>${tools.length ? `<span class="flow-tools">${tools.map(tool => `<span>${escapeHtml(tool)}</span>`).join('')}</span>` : ''}</button>`);
-  });
-  const isDone = task.status === 'completed';
-  nodes.push(`<div class="flow-node final-node ${isDone ? 'completed' : 'idle'}"><div class="node-icon">↗</div><strong>Final response</strong><small>Result</small><span class="node-state"><i></i>${isDone ? 'READY' : 'WAITING'}</span></div>`);
-  canvas.innerHTML = `<div class="flow-track">${nodes.map((node, index) => `${index ? `<span class="flow-edge ${task.status === 'running' ? 'active' : ''}">→</span>` : ''}${node}`).join('')}</div>`;
-  canvas.querySelectorAll('[data-agent-id]').forEach(button => button.addEventListener('click', () => {
-    selectedAgentId = button.dataset.agentId;
-    renderFlow(snapshot);
-    renderAgentDetail(snapshot);
-  }));
-}
 
-function renderAgentDetail(data) {
-  const agent = selectedAgent();
-  document.querySelectorAll('[data-detail-tab]').forEach(button => button.classList.toggle('active', button.dataset.detailTab === detailTab));
-  if (!agent) {
-    $('detailName').textContent = 'Select an agent';
-    $('detailRole').textContent = 'Live agent details';
-    $('detailStatus').textContent = 'IDLE';
-    $('detailStatus').className = 'state-pill idle';
-    $('detailContent').innerHTML = '<div class="detail-empty">Choose an agent node in the flow to inspect its activity.</div>';
-    return;
-  }
-  $('detailName').textContent = agent.name;
-  $('detailRole').textContent = `${agent.role} · ${agent.lifecycle_type}`;
-  $('detailSymbol').textContent = agent.role?.toLowerCase().includes('research') ? '⌕' : '✳';
-  $('detailStatus').textContent = agent.state.toUpperCase();
-  $('detailStatus').className = `state-pill ${stateClass(agent.state)}`;
-  const usage = agent.usage || {};
-  const latency = usage.latency_ms ? `${(usage.latency_ms / 1000).toFixed(2)}s` : '—';
-  const tools = agent.tools || [];
-  if (detailTab === 'overview' || detailTab === 'metrics') {
-    $('detailContent').innerHTML = `
-      <div class="progress-wrap"><div class="progress-label"><span>Execution progress</span><b>${agent.progress == null ? 'working' : `${agent.progress}%`}</b></div><div class="progress-track"><i style="width:${Math.max(0, Math.min(100, Number(agent.progress || 0)))}%"></i></div></div>
-      <div class="detail-kv">
-        <div><span>MODEL</span><strong>${escapeHtml(agent.model || 'default model')}</strong></div>
-        <div><span>LATENCY</span><strong>${latency}</strong></div>
-        <div><span>INPUT TOKENS</span><strong>${compactNumber(usage.prompt_tokens)}</strong></div>
-        <div><span>OUTPUT TOKENS</span><strong>${compactNumber(usage.completion_tokens)}</strong></div>
-      </div>
-      <div class="detail-tool-list"><div class="progress-label"><span>CONNECTED TOOLS</span><b>${tools.length}</b></div>${tools.length ? tools.map(tool => `<div class="detail-tool"><span>↗ ${escapeHtml(tool)}</span><b>USED</b></div>`).join('') : '<div class="detail-tool"><span>No tool calls recorded yet</span><b>—</b></div>'}</div>
-      ${agent.output_preview ? `<div class="detail-note">${escapeHtml(agent.output_preview)}</div>` : ''}`;
-  } else if (detailTab === 'edges') {
-    const index = data.selected_task_agents.findIndex(item => item.id === agent.id);
-    const next = data.selected_task_agents[index + 1];
-    const previous = data.selected_task_agents[index - 1];
-    const edges = [`<div class="edge-item"><span>IN · Orchestrator → ${escapeHtml(agent.name)}</span><b>dispatch</b></div>`];
-    if (previous && data.selected_task.execution_mode === 'sequential') edges.push(`<div class="edge-item"><span>IN · ${escapeHtml(previous.name)} → ${escapeHtml(agent.name)}</span><b>handoff</b></div>`);
-    tools.forEach(tool => edges.push(`<div class="edge-item"><span>OUT · ${escapeHtml(agent.name)} → ${escapeHtml(tool)}</span><b>tool call</b></div>`));
-    if (next && data.selected_task.execution_mode === 'sequential') edges.push(`<div class="edge-item"><span>OUT · ${escapeHtml(agent.name)} → ${escapeHtml(next.name)}</span><b>handoff</b></div>`);
-    $('detailContent').innerHTML = `<div class="edge-list">${edges.join('')}</div>`;
-  } else if (detailTab === 'logs') {
-    const events = (data.events || []).filter(event => event.agent_id === agent.id);
-    $('detailContent').innerHTML = events.length ? `<div class="detail-tool-list">${events.slice(-12).reverse().map(event => `<div class="detail-tool"><span>${escapeHtml(event.message)}</span><b>${formatTime(event.created_at)}</b></div>`).join('')}</div>` : '<div class="detail-empty">No events recorded for this agent yet.</div>';
-  }
-}
 
-function renderTimeline(data) {
-  const events = data.events || [];
-  const task = data.selected_task;
-  $('timelineStatus').textContent = task ? task.status.toUpperCase() : 'NO RUN';
-  if (!events.length) {
-    $('executionTimeline').innerHTML = '<p class="empty-note">No execution events yet. Queue a workflow to create a live timeline.</p>';
-    return;
-  }
-  $('executionTimeline').innerHTML = events.slice(-35).reverse().map(event => {
-    const type = event.event_type || '';
-    const state = type.includes('failed') ? 'failed' : (type.includes('completed') || type.includes('started') || type.includes('claimed') ? 'done' : '');
-    const label = event.agent_id ? (data.agents.find(agent => agent.id === event.agent_id)?.name || 'Agent') : (type.startsWith('task') ? 'Orchestrator' : 'Platform');
-    return `<div class="timeline-item ${state}"><div class="timeline-rail"><i></i></div><div class="timeline-copy"><strong>${escapeHtml(event.message)}</strong><small>${formatTime(event.created_at)} · ${escapeHtml(label)}</small></div></div>`;
-  }).join('');
-}
 
-function renderLogs(data) {
-  const filter = $('logFilter').value;
-  let events = (data.events || []).slice().reverse();
-  if (filter !== 'all') events = events.filter(event => event.event_type.startsWith(`${filter}.`) || (filter === 'llm' && event.event_type === 'llm.response'));
-  if (!events.length) {
-    $('liveLogs').innerHTML = '<div class="empty-note">No matching events for this execution.</div>';
-    return;
-  }
-  $('liveLogs').innerHTML = events.slice(0, 50).map(event => {
-    const type = event.event_type.replaceAll('.', ' ').toUpperCase();
-    return `<div class="log-line"><span class="log-time">${formatTime(event.created_at)}</span><span class="log-type ${escapeHtml(event.level)}">[${escapeHtml(type)}]</span><span class="log-message">${escapeHtml(event.message)}</span></div>`;
-  }).join('');
-}
 
 function renderHealth(data) {
   const health = data.health || {};
@@ -268,15 +141,20 @@ function renderHealth(data) {
   $('mcpDot').className = mcpConfigured && mcpOnline !== mcpConfigured ? 'dot offline' : 'dot online';
 }
 
+let showEarlierAgents = false;
 function renderAgents(data) {
-  const agents = data.agents || [];
+  const all = data.agents || [], earlier = all.filter(agent => agent.status === 'retired');
+  const agents = (showEarlierAgents ? all : all.filter(agent => agent.status !== 'retired')).sort((a, b) => Number(b.is_system) - Number(a.is_system));
   const current = new Map((data.selected_task_agents || []).map(agent => [agent.id, agent]));
-  $('agentSectionCount').textContent = `${agents.length} agents`;
+  $('agentSectionCount').textContent = `${agents.length} agent${agents.length === 1 ? '' : 's'}`;
+  $('agentEarlier').hidden = !earlier.length;
+  $('agentEarlier').textContent = showEarlierAgents ? 'Hide agents of finished jobs' : `Show ${earlier.length} agents of finished jobs`;
+  $('agentEarlier').onclick = () => { showEarlierAgents = !showEarlierAgents; renderAgents(data); };
   $('agentRegistry').innerHTML = agents.length ? agents.map(agent => {
     const runtime = current.get(agent.id);
-    const state = runtime?.state || agent.status;
+    const state = agent.is_system && agent.status === 'created' ? 'ready' : runtime?.state || agent.status;
     const cls = stateClass(state);
-    const actions = agent.is_system ? '<span class="subtle-pill">SYSTEM</span>' :
+    const actions = agent.is_system ? '<span class="subtle-pill">You talk to this one</span>' : agent.status === 'retired' ? '<span class="subtle-pill">Kept as a record</span>' :
       `${agent.status === 'active' ? `<button class="small-button danger" data-agent-stop="${escapeHtml(agent.id)}">Stop</button>` : `<button class="small-button success" data-agent-resume="${escapeHtml(agent.id)}">Resume</button>`}
        <button class="small-button" data-agent-settings="${escapeHtml(agent.id)}" title="Human-in-the-Loop and Output Evaluation">⚙ Settings</button>
        <button class="small-button danger" data-agent-delete="${escapeHtml(agent.id)}">Delete</button>`;
@@ -303,61 +181,16 @@ async function deleteAgent(id) {
 }
 
 
-function renderTools(data) {
-  const servers = data.mcp_servers || [];
-  $('mcpServerCount').textContent = `${servers.length} configured`;
-  $('mcpRegistry').innerHTML = servers.length ? servers.map(server => `<div class="compact-row"><div><strong>${escapeHtml(server.name)}</strong><small>${escapeHtml(server.transport)} · ${server.tool_count} tools</small></div><span class="status-text ${server.status === 'error' ? 'error' : ''}">${escapeHtml(server.status.toUpperCase())}</span><div class="source-row-actions">${server.status === 'stopped' ? `<button class="small-button success" data-mcp-resume="${escapeHtml(server.name)}">Resume</button>` : `<button class="small-button danger" data-mcp-stop="${escapeHtml(server.name)}">Stop</button>`}<button class="small-button danger" data-mcp-delete="${escapeHtml(server.name)}">Delete</button></div></div>`).join('') : '<p class="empty-note">No external MCP servers configured. Add entries through MCP_SERVERS_JSON.</p>';
-  $('mcpRegistry').querySelectorAll('[data-mcp-stop]').forEach(button => button.addEventListener('click', () => mcpServerAction(button.dataset.mcpStop, 'stop')));
-  $('mcpRegistry').querySelectorAll('[data-mcp-resume]').forEach(button => button.addEventListener('click', () => mcpServerAction(button.dataset.mcpResume, 'resume')));
-  $('mcpRegistry').querySelectorAll('[data-mcp-delete]').forEach(button => button.addEventListener('click', () => deleteMcpServer(button.dataset.mcpDelete)));
-  const tools = data.tools || [];
-  $('toolCount').textContent = `${tools.length} tools`;
-  $('toolRegistry').innerHTML = tools.length ? tools.map(tool => `<div class="tool-chip"><strong>${escapeHtml(tool.name)}</strong><small>${escapeHtml(tool.provider)}${tool.server ? ' · ' + escapeHtml(tool.server) : ''}</small></div>`).join('') : '<p class="empty-note">No tools registered.</p>';
-}
 
-async function mcpServerAction(name, action) {
-  try { await api(`/api/v1/tools/servers/${encodeURIComponent(name)}/${action}`, { method: 'POST' }); await refresh(true); }
-  catch (error) { alert(error.message); }
-}
-async function deleteMcpServer(name) {
-  if (!confirm(`Remove MCP server ${name} from this running session? It will return after restart unless removed from MCP_SERVERS_JSON.`)) return;
-  try { await api(`/api/v1/tools/servers/${encodeURIComponent(name)}`, { method: 'DELETE' }); await refresh(true); }
-  catch (error) { alert(error.message); }
-}
 
-function renderExecutions(data) {
-  const tasks = data.tasks || [];
-  $('executionRows').innerHTML = tasks.length ? tasks.map(task => {
-    const secs = durationSeconds(task.started_at, task.finished_at);
-    const canStop = ['queued', 'running', 'cancel_requested', 'awaiting_approval', 'scheduled', 'blocked', 'needs_configuration'].includes(task.status);
-    const canDelete = !['running', 'cancel_requested'].includes(task.status);
-    return `<tr><td class="task-cell"><strong title="${escapeHtml(task.prompt)}">${escapeHtml(task.prompt.slice(0, 66))}${task.prompt.length > 66 ? '…' : ''}</strong><small>${escapeHtml(task.id)}</small></td><td>${escapeHtml(task.execution_mode)}</td><td><span class="status-tag ${stateClass(task.status)}">${escapeHtml(task.status)}</span></td><td>${secs == null ? '—' : `${secs.toFixed(1)}s`}</td><td>${compactNumber(task.usage?.total_tokens)}</td><td>${formatDate(task.created_at)}</td><td><button class="small-button" data-open-task="${escapeHtml(task.id)}">Inspect</button>${task.status === 'completed' ? ` <button class="small-button" data-show-result="${escapeHtml(task.id)}">Result</button>` : ''}${canStop ? ` <button class="small-button danger" data-stop-task="${escapeHtml(task.id)}">Stop</button>` : ''}${canDelete ? ` <button class="small-button danger" data-delete-task="${escapeHtml(task.id)}">Delete</button>` : ''}</td></tr>`;
-  }).join('') : '<tr><td colspan="7" class="empty-note">No executions yet. Create the first workflow.</td></tr>';
-  $('executionRows').querySelectorAll('[data-open-task]').forEach(button => button.addEventListener('click', () => {
-    window.AgentoodleLineage?.selectJob(button.dataset.openTask);
-    navigate('lineage');
-  }));
-  $('executionRows').querySelectorAll('[data-show-result]').forEach(button => button.addEventListener('click', () => showResult(button.dataset.showResult)));
-  $('executionRows').querySelectorAll('[data-stop-task]').forEach(button => button.addEventListener('click', () => stopTask(button.dataset.stopTask)));
-  $('executionRows').querySelectorAll('[data-delete-task]').forEach(button => button.addEventListener('click', () => deleteTask(button.dataset.deleteTask)));
-}
 
-async function stopTask(id) {
-  try { await api(`/api/v1/tasks/${id}/stop`, { method: 'POST' }); await refresh(true); }
-  catch (error) { alert(error.message); }
-}
-async function deleteTask(id) {
-  if (!confirm('Delete this execution record?')) return;
-  try { await api(`/api/v1/tasks/${id}`, { method: 'DELETE' }); if (selectedTaskId === id) selectedTaskId = ''; await refresh(true); }
-  catch (error) { alert(error.message); }
-}
 
 
 function renderBars(containerId, values) {
   const entries = Object.entries(values || {}).sort((a, b) => b[1] - a[1]);
   if (!entries.length) { $(containerId).innerHTML = '<p class="empty-note">No data recorded yet.</p>'; return; }
   const max = Math.max(1, ...entries.map(([, value]) => Number(value)));
-  $(containerId).innerHTML = entries.map(([label, value]) => `<div class="bar-row"><span>${escapeHtml(label)}</span><div class="bar-track"><i style="width:${Math.max(0, Number(value) / max * 100)}%"></i></div><b>${Number(value)}</b></div>`).join('');
+  $(containerId).innerHTML = entries.map(([label, value]) => `<div class="bar-row"><span>${escapeHtml(label.replaceAll('_', ' '))}</span><div class="bar-track"><i style="width:${Math.max(0, Number(value) / max * 100)}%"></i></div><b>${Number(value)}</b></div>`).join('');
 }
 
 function renderSnapshot(data) {
@@ -365,73 +198,14 @@ function renderSnapshot(data) {
   lastUpdated = new Date(data.updated_at || Date.now());
   $('updatedAt').textContent = lastUpdated.toLocaleTimeString();
   renderMetrics(data);
-  renderExecutionSelect(data.tasks || [], data.selected_task);
-  if (!selectedAgentId || !(data.selected_task_agents || []).some(agent => agent.id === selectedAgentId)) {
-    selectedAgentId = data.selected_task_agents?.find(agent => agent.state === 'running')?.id || data.selected_task_agents?.[0]?.id || '';
-  }
-  renderFlow(data);
-  renderAgentDetail(data);
-  renderTimeline(data);
-  renderLogs(data);
   renderHealth(data);
   renderAgents(data);
-  renderTools(data);
-  renderExecutions(data);
   renderBars('taskOutcomeBars', data.metrics?.task_status_counts || {});
-  renderBars('memoryBars', data.metrics?.memory_breakdown || {});
-  $('pollStatus').textContent = ($('liveToggle').checked !== false) ? 'Polling every 2 sec' : 'Live polling paused';
+  renderBars('memoryBars', Object.fromEntries(Object.entries(data.metrics?.memory_breakdown || {}).map(([k, n]) => [{ ltm: 'long-term', stm: 'short-term', wm: 'working', shared: 'shared work' }[k] || k, n])));
+  $('pollStatus').textContent = 'Live';
 }
 
-async function refreshApprovals() {
-  try {
-    const [allRequests, grants] = await Promise.all([
-      api('/api/v1/approvals?status=pending&limit=100'),
-      $('approvalRequests') ? api('/api/v1/approvals/grants?limit=200') : []
-    ]);
-    const requests = allRequests.filter(item => !item.is_hitl);
-    if ($('homeApprovalText')) $('homeApprovalText').textContent = requests.length ? `${requests.length} request${requests.length === 1 ? '' : 's'} need your approval` : 'No requests waiting';
-    if (!$('approvalRequests')) return;  // the old Permissions page is gone: everything is in Approvals
-    $('approvalCount').textContent = `${requests.length} pending`;
-    $('navApprovalBadge').textContent = String(requests.length);
-    $('navApprovalBadge').hidden = requests.length === 0;
-    $('homeApprovalText').textContent = requests.length ? `${requests.length} request${requests.length === 1 ? '' : 's'} need your approval` : 'No requests waiting';
-    $('approvalRequests').innerHTML = requests.length ? requests.map(item => `
-      <article class="approval-card">
-        <div class="approval-card-top"><span class="approval-kind">${escapeHtml(item.request_type.replaceAll('_',' '))}</span><span class="approval-pending">PENDING</span></div>
-        <strong>${escapeHtml(item.agent_name)}</strong><div class="approval-resource">${escapeHtml(item.resource_name)}</div>
-        <p>${escapeHtml(item.description || 'Tool access requested by the workflow planner.')}</p>
-        <small>${escapeHtml(item.task_prompt || 'Agent permission request')}</small>
-        ${item.request_type === 'tool_creation' ? `${(item.scope?.risk_notes || []).length ? `<div class="ct-risk">⚠ Code ${escapeHtml(item.scope.risk_notes.join(', '))}</div>` : '<div class="ct-safe">No risky operations detected — still read the code</div>'}<details class="ct-code" open><summary>Proposed code (runs in the isolated Python sandbox after approval)</summary><pre>${escapeHtml(item.scope?.code || '')}</pre><pre>${escapeHtml(JSON.stringify(item.scope?.parameters || {}, null, 2))}</pre></details>` : ''}
-        <div class="approval-actions"><button class="small-button approve-button" data-approve="${escapeHtml(item.id)}">Approve</button><button class="small-button reject-button" data-reject="${escapeHtml(item.id)}">Reject</button><button class="small-button danger" data-dismiss="${escapeHtml(item.id)}">Delete</button></div>
-      </article>`).join('') : '<div class="approval-empty"><span>✓</span><strong>All clear</strong><small>No pending tool permission requests.</small></div>';
-    $('permissionGrants').innerHTML = grants.length ? grants.map(item => `<div class="compact-row"><div><strong>${escapeHtml(item.agent_name)} · ${escapeHtml(item.resource_name)}</strong><small>${escapeHtml(item.resource_type)} / ${escapeHtml(item.permission)} · scope ${escapeHtml(JSON.stringify(item.scope || {}))}</small></div><button class="small-button danger" data-revoke-grant="${escapeHtml(item.id)}">Revoke</button></div>`).join('') : '<p class="empty-note">No active permission grants.</p>';
-    $('approvalRequests').querySelectorAll('[data-approve]').forEach(button => button.addEventListener('click', async () => {
-      button.disabled = true;
-      try { await api(`/api/v1/approvals/${button.dataset.approve}/approve`, { method: 'POST', body: JSON.stringify({ actor: 'dashboard-user' }) }); await refreshApprovals(); await refresh(true); }
-      catch (error) { alert(error.message); button.disabled = false; }
-    }));
-    $('approvalRequests').querySelectorAll('[data-reject]').forEach(button => button.addEventListener('click', async () => {
-      button.disabled = true;
-      try { await api(`/api/v1/approvals/${button.dataset.reject}/reject`, { method: 'POST', body: JSON.stringify({ actor: 'dashboard-user', reason: 'Rejected in Agentoodle dashboard' }) }); await refreshApprovals(); await refresh(true); }
-      catch (error) { alert(error.message); button.disabled = false; }
-    }));
-    $('approvalRequests').querySelectorAll('[data-dismiss]').forEach(button => button.addEventListener('click', async () => {
-      button.disabled = true;
-      try { await api(`/api/v1/approvals/${button.dataset.dismiss}`, { method: 'DELETE' }); await refreshApprovals(); await refresh(true); }
-      catch (error) { alert(error.message); button.disabled = false; }
-    }));
-    $('permissionGrants').querySelectorAll('[data-revoke-grant]').forEach(button => button.addEventListener('click', async () => {
-      if (!confirm('Revoke this permission immediately?')) return;
-      button.disabled = true;
-      try { await api(`/api/v1/approvals/grants/${button.dataset.revokeGrant}`, { method: 'DELETE' }); await refreshApprovals(); }
-      catch (error) { alert(error.message); button.disabled = false; }
-    }));
-  } catch (error) {
-    if (!$('approvalRequests')) return;
-    $('approvalRequests').innerHTML = `<p class="empty-note">Could not load approvals: ${escapeHtml(error.message)}</p>`;
-    $('permissionGrants').innerHTML = `<p class="empty-note">Could not load permission grants: ${escapeHtml(error.message)}</p>`;
-  }
-}
+async function refreshApprovals() { await window.AgentoodleApprovals?.refresh?.(); }
 
 function showError(error) {
   $('pollStatus').textContent = error.message || 'Dashboard update failed';
@@ -439,14 +213,12 @@ function showError(error) {
 }
 
 async function refresh(force = false) {
-  if (refreshBusy || (!($('liveToggle').checked !== false) && !force)) return;
+  if (refreshBusy) return;
   refreshBusy = true;
   try {
     await pollOllama();
-    const query = selectedTaskId ? `?task_id=${encodeURIComponent(selectedTaskId)}` : '';
-    const data = await api(`/api/v1/ops/live${query}`);
+    const data = await api('/api/v1/ops/live');
     renderSnapshot(data);
-    await refreshApprovals();
     refreshAiBoardCatalog(false).catch(error => console.warn('AI Board refresh failed', error));
   } catch (error) {
     showError(error);
@@ -455,31 +227,8 @@ async function refresh(force = false) {
   }
 }
 
-async function showResult(taskId) {
-  try {
-    const task = await api(`/api/v1/tasks/${taskId}`);
-    $('resultBody').textContent = task.result?.final_output || JSON.stringify(task.result || { error: task.error }, null, 2);
-    $('resultDialog').showModal();
-  } catch (error) { alert(error.message); }
-}
 
 $('closeTaskDialog').addEventListener('click', () => $('taskDialog').close());
-$('closeResultDialog').addEventListener('click', () => $('resultDialog').close());
-$('refreshBtn').addEventListener('click', () => refresh(true));
-$('executionSelect').addEventListener('change', () => {
-  selectedTaskId = $('executionSelect').value;
-  selectedAgentId = '';
-  refresh(true);
-});
-$('liveToggle').addEventListener('change', () => {
-  $('pollStatus').textContent = ($('liveToggle').checked !== false) ? 'Polling every 2 sec' : 'Live polling paused';
-  if (($('liveToggle').checked !== false)) refresh(true);
-});
-$('logFilter').addEventListener('change', () => { if (snapshot) renderLogs(snapshot); });
-document.querySelectorAll('[data-detail-tab]').forEach(button => button.addEventListener('click', () => {
-  detailTab = button.dataset.detailTab;
-  if (snapshot) renderAgentDetail(snapshot);
-}));
 
 $('defImport').addEventListener('click', async () => {
   const file = $('defFile').files[0];
@@ -503,7 +252,7 @@ document.getElementById('taskForm').addEventListener('submit', async event => {
   const button = event.submitter;
   const message = $('taskMessage');
   button.disabled = true;
-  message.textContent = 'Planning and creating agent hierarchy…';
+  message.textContent = 'Starting…';
   try {
     const runNowValue = $('runNow').value;
     const data = await api('/api/v1/plans', {
@@ -516,11 +265,8 @@ document.getElementById('taskForm').addEventListener('submit', async event => {
         retain_memory: $('retainMemory').checked,
       }),
     });
-    selectedTaskId = data.task_id;
-    selectedAgentId = '';
     const pending = (data.approval_requests || []).filter(item => item.status === 'pending').length;
-    const names = (data.agents || []).map(agent => agent.name).join(', ');
-    message.textContent = `${data.agents?.length || 0} agents created · ${pending} permission approvals · ${data.status}`;
+    message.textContent = '';
     $('prompt').value = '';
     $('taskDialog').close();
     await refresh(true);
@@ -546,7 +292,7 @@ const SECTIONS = {
   profile: [['profile', 'Profile'], ['memory', 'Memory']],
   jobs: [['jobs', 'Jobs'], ['deliveries', 'Deliveries'], ['executions', 'Run history'], ['workflows', 'Job designer'], ['schedules', 'Reminders']],
   tools: [['tools', 'MCP & tools'], ['integrations', 'Integrations']],
-  overseer: [['overseer', 'Overseer'], ['overseer-live', 'Live Intelligence'], ['overview', 'Metrics']],
+  overseer: [['overseer', 'Watch'], ['overseer-live', 'Live events'], ['overview', 'Metrics']],
 };
 const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).flatMap(([sec, items]) => items.map(([r]) => [r, sec])));
 function renderSubnav(route) {
@@ -615,40 +361,10 @@ function setMessage(id, message, kind = '') {
   node.className = `form-message ${kind}`.trim();
 }
 
-function renderSourceKindFields() {
-  const kind = $('sourceKind').value;
-  const sql = kind === 'mysql' || kind === 'postgresql';
-  $('sourceConnectionLabel').classList.toggle('hidden', !sql);
-  $('sourceRestLabel').classList.toggle('hidden', kind !== 'rest');
-  $('sourceRestPathLabel').classList.toggle('hidden', kind !== 'rest');
-  $('sourceRestHeadersLabel').classList.toggle('hidden', kind !== 'rest');
-  $('sourceFilesystemLabel').classList.toggle('hidden', kind !== 'filesystem');
-  $('connectSourceBtn').textContent = kind === 'rest' ? 'Connect REST API' : kind === 'filesystem' ? 'Track folder' : 'Connect database';
-}
 
-function renderAiSources() {
-  $('aiBoardCount').textContent = `${aiApps.length} boards`;
-  const chatSourceSelect = $('chatSourceSelect');
-  const selectedChatSources = new Set(Array.from(chatSourceSelect.selectedOptions || []).map(option => option.value));
-  chatSourceSelect.innerHTML = aiSources.filter(source => source.status === 'active').map(source =>
-    `<option value="${escapeHtml(source.id)}" ${selectedChatSources.has(source.id) ? 'selected' : ''}>${escapeHtml(source.name)} · ${escapeHtml(source.kind)}</option>`
-  ).join('') || '<option disabled>No connected sources yet</option>';
-  const targetApp = $('chatTargetApp');
-  const previousTarget = targetApp.value;
-  targetApp.innerHTML = `<option value="">Create something new</option>${aiApps.filter(app => app.status !== 'deleted').map(app => `<option value="${escapeHtml(app.id)}">${escapeHtml(app.name)}</option>`).join('')}`;
-  if (previousTarget) targetApp.value = previousTarget;
-  $('sourcePickList').innerHTML = aiSources.length ? aiSources.map(source => `
-    <label class="source-pick-item"><input class="source-pick" type="checkbox" value="${escapeHtml(source.id)}" ${source.status === 'active' ? 'checked' : 'disabled'}>
-      <span>${escapeHtml(source.name)} <small>· ${escapeHtml(source.kind)} · ${escapeHtml(source.status)}</small></span></label>`).join('') : '<p class="empty-note">Connect a database or upload a file first.</p>';
-  $('aiSourceList').innerHTML = aiSources.length ? aiSources.map(source => `
-    <div class="source-row"><div class="source-row-main"><strong>${escapeHtml(source.name)}</strong><small>${escapeHtml(source.kind)} · ${escapeHtml(source.status)} · ${(source.schema?.tables || []).length} tables</small></div>
-      <div class="source-row-actions">${source.status === 'active' ? `<button class="small-button danger" data-source-stop="${escapeHtml(source.id)}">Stop</button>` : `<button class="small-button success" data-source-resume="${escapeHtml(source.id)}">Resume</button>`}<button class="small-button danger" data-source-delete="${escapeHtml(source.id)}">Delete</button></div></div>`).join('') : '<p class="empty-note">No data sources connected yet.</p>';
-  $('aiSourceList').querySelectorAll('[data-source-stop]').forEach(button => button.addEventListener('click', () => sourceAction(button.dataset.sourceStop, 'stop')));
-  $('aiSourceList').querySelectorAll('[data-source-resume]').forEach(button => button.addEventListener('click', () => sourceAction(button.dataset.sourceResume, 'resume')));
-  $('aiSourceList').querySelectorAll('[data-source-delete]').forEach(button => button.addEventListener('click', () => deleteSource(button.dataset.sourceDelete)));
-}
 
 function renderAiApps() {
+  $('aiBoardCount').textContent = `${aiApps.length} board${aiApps.length === 1 ? '' : 's'}`;
   $('aiBoardList').innerHTML = aiApps.length ? aiApps.map(app => `
     <article class="board-card ${activeAiApp?.id === app.id ? 'selected' : ''}">
       <h3>${escapeHtml(app.name)}</h3><p>${escapeHtml(app.description || '')}</p>
@@ -656,7 +372,7 @@ function renderAiApps() {
       <div class="board-actions"><button class="small-button" data-open-board="${escapeHtml(app.id)}">Open</button>
         ${app.status === 'active' ? `<button class="small-button danger" data-stop-board="${escapeHtml(app.id)}">Stop</button>` : `<button class="small-button success" data-resume-board="${escapeHtml(app.id)}">Resume</button>`}
         <button class="small-button danger" data-delete-board="${escapeHtml(app.id)}">Delete</button></div>
-    </article>`).join('') : '<p class="empty-note">No AI Boards yet. Describe one here or ask for it in Chat.</p>';
+    </article>`).join('') : '<p class="empty-note">No AI Boards yet. Ask for one in Chat.</p>';
   $('aiBoardList').querySelectorAll('[data-open-board]').forEach(button => button.addEventListener('click', () => openAiBoard(button.dataset.openBoard)));
   $('aiBoardList').querySelectorAll('[data-stop-board]').forEach(button => button.addEventListener('click', () => boardAction(button.dataset.stopBoard, 'stop')));
   $('aiBoardList').querySelectorAll('[data-resume-board]').forEach(button => button.addEventListener('click', () => boardAction(button.dataset.resumeBoard, 'resume')));
@@ -667,12 +383,8 @@ async function refreshAiBoardCatalog(force = false) {
   if (aiCatalogBusy || (!force && Date.now() - lastAiCatalogRefresh < 7000)) return;
   aiCatalogBusy = true;
   try {
-    const [sources, apps, schedules, agents] = await Promise.all([
-      Promise.resolve([]), api('/api/v1/apps'), api('/api/v1/schedules'), api('/api/v1/agents')
-    ]);
-    aiSources = sources;
+    const [apps, schedules] = await Promise.all([api('/api/v1/apps'), api('/api/v1/schedules')]);
     aiApps = apps;
-    renderAiSources();
     window.AgentoodleChat?.syncBoards();
     renderAiApps();
     renderSchedules(schedules);
@@ -683,7 +395,7 @@ async function refreshAiBoardCatalog(force = false) {
       else closeAiBoard();
     }
   } catch (error) {
-    setMessage('sourceMessage', `Could not load AI Board resources: ${error.message}`, 'error');
+    console.warn('AI Boards could not be loaded', error);
   } finally {
     aiCatalogBusy = false;
   }
@@ -699,82 +411,9 @@ function renderSchedules(schedules) {
   $('scheduleList').querySelectorAll('[data-schedule-delete]').forEach(button => button.addEventListener('click', () => deleteSchedule(button.dataset.scheduleDelete)));
 }
 
-async function connectDataSource() {
-  const kind = $('sourceKind').value;
-  const name = $('sourceName').value.trim();
-  if (!name) { setMessage('sourceMessage', 'Enter a source name.', 'error'); return; }
-  const button = $('connectSourceBtn'); button.disabled = true;
-  setMessage('sourceMessage', 'Connecting and discovering schema…');
-  try {
-    let source;
-    if (kind === 'rest') {
-      let headers = {};
-      const rawHeaders = $('sourceRestHeaders').value.trim();
-      if (rawHeaders) headers = JSON.parse(rawHeaders);
-      source = await api('/api/v1/data-sources/rest', { method: 'POST', body: JSON.stringify({
-        name, base_url: $('sourceRestUrl').value.trim(), sample_path: $('sourceRestPath').value.trim() || '/', headers
-      }) });
-      $('sourceRestHeaders').value = '';
-    } else if (kind === 'filesystem') {
-      source = await api('/api/v1/data-sources/filesystem', { method: 'POST', body: JSON.stringify({
-        name, relative_path: $('sourceFilesystemPath').value.trim() || 'tracked_files'
-      }) });
-    } else {
-      source = await api('/api/v1/data-sources', { method: 'POST', body: JSON.stringify({
-        name, kind, connection_url: $('sourceConnection').value.trim()
-      }) });
-      $('sourceConnection').value = '';
-    }
-    setMessage('sourceMessage', `Connected ${source.name}; discovered ${(source.schema?.tables || []).length} table(s).`, 'good');
-    $('sourceName').value = '';
-    await refreshAiBoardCatalog(true);
-  } catch (error) { setMessage('sourceMessage', error.message, 'error'); }
-  finally { button.disabled = false; }
-}
 
-async function uploadDataSource() {
-  const file = $('sourceFile').files?.[0];
-  if (!file) { setMessage('sourceMessage', 'Choose a CSV, JSON or XLSX file first.', 'error'); return; }
-  const form = new FormData();
-  form.append('name', $('sourceName').value.trim() || file.name.replace(/\.[^.]+$/, ''));
-  form.append('file', file);
-  $('uploadSourceBtn').disabled = true;
-  setMessage('sourceMessage', `Importing ${file.name}…`);
-  try {
-    const source = await apiForm('/api/v1/data-sources/upload', form);
-    $('sourceFile').value = ''; $('sourceFile').dispatchEvent(new Event('change'));
-    $('sourceName').value = '';
-    setMessage('sourceMessage', `Imported ${source.name}; ${source.config?.row_count ?? 0} rows available.`, 'good');
-    await refreshAiBoardCatalog(true);
-  } catch (error) { setMessage('sourceMessage', error.message, 'error'); }
-  finally { $('uploadSourceBtn').disabled = false; }
-}
 
-async function sourceAction(id, action) {
-  try { await api(`/api/v1/data-sources/${id}/${action}`, { method: 'POST' }); await refreshAiBoardCatalog(true); }
-  catch (error) { alert(error.message); }
-}
-async function deleteSource(id) {
-  if (!confirm('Delete this data source and remove its saved connection credentials? Linked AI Boards will be stopped.')) return;
-  try { await api(`/api/v1/data-sources/${id}`, { method: 'DELETE' }); await refreshAiBoardCatalog(true); if (activeAiApp) await loadBoardSources(); }
-  catch (error) { alert(error.message); }
-}
 
-async function generateAiBoard() {
-  const prompt = $('appPrompt').value.trim();
-  const sourceIds = Array.from(document.querySelectorAll('.source-pick:checked')).map(input => input.value);
-  if (!prompt) { setMessage('appGenerateMessage', 'Describe the dashboard you want.', 'error'); return; }
-  const button = $('generateBoardBtn'); button.disabled = true;
-  setMessage('appGenerateMessage', sourceIds.length ? 'Designing the dashboard and validating its data queries…' : 'Designing a workspace schema and dashboard…');
-  try {
-    const app = await api('/api/v1/apps/generate', { method: 'POST', body: JSON.stringify({ prompt, source_ids: sourceIds }) });
-    $('appPrompt').value = '';
-    setMessage('appGenerateMessage', `${app.name} created with ${(app.spec?.widgets || []).length} widgets.`, 'good');
-    await refreshAiBoardCatalog(true);
-    await openAiBoard(app.id);
-  } catch (error) { setMessage('appGenerateMessage', error.message, 'error'); }
-  finally { button.disabled = false; }
-}
 
 async function boardAction(id, action) {
   try {
@@ -809,7 +448,7 @@ async function openAiBoard(id) {
     activeAiApp = await api(`/api/v1/apps/${id}`);
     $('activeBoardPanel').classList.remove('hidden');
     $('activeBoardTitle').textContent = activeAiApp.name;
-    $('activeBoardDescription').textContent = activeAiApp.description || '';
+    $('activeBoardDescription').textContent = [activeAiApp.description, activeAiApp.spec?.not_there && `Not on this board: ${activeAiApp.spec.not_there}`].filter(Boolean).join(' · ');
     $('activeBoardPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
     await loadBoardSources();
     if (activeAiApp.status === 'active') await refreshBoardData();
@@ -919,7 +558,7 @@ async function updateActiveBoard(answered = null) {
     activeAiApp = got;
     $('appChangePrompt').value = '';
     $('activeBoardTitle').textContent = activeAiApp.name;
-    $('activeBoardDescription').textContent = activeAiApp.description || '';
+    $('activeBoardDescription').textContent = [activeAiApp.description, activeAiApp.spec?.not_there && `Not on this board: ${activeAiApp.spec.not_there}`].filter(Boolean).join(' · ');
     await refreshAiBoardCatalog(true);
     await loadBoardSources();
     await refreshBoardData();
@@ -941,84 +580,16 @@ async function deleteSchedule(id) {
 // ---------------------------------------------------------------------------
 // One chat entry point: natural-language workflows + dynamic AI Boards
 // ---------------------------------------------------------------------------
-function selectedChatSourceIds() {
-  return Array.from($('chatSourceSelect').selectedOptions || []).filter(option => !option.disabled).map(option => option.value);
-}
-
-function renderChatResult(data) {
-  const task = data.task;
-  const app = data.app;
-  const taskHtml = task ? `<div class="chat-result-item"><div><strong>Job created</strong><small>${escapeHtml(task.status)} · ${task.approval_count || 0} permission approvals · ${task.agent_ids?.length || 0} specialist agents</small></div><button class="small-button" data-chat-execution="${escapeHtml(task.id)}">View execution</button></div>` : '';
-  const appHtml = app ? `<div class="chat-result-item"><div><strong>${data.kind === 'app_updated' ? 'AI Board updated:' : 'AI Board created:'} ${escapeHtml(app.name)}</strong><small>${(app.spec?.widgets || []).length} widgets · ${escapeHtml(app.status)} · refresh ${app.refresh_seconds}s</small></div><button class="small-button" data-chat-board="${escapeHtml(app.id)}">Open AI Board</button></div>` : '';
-  const sourceHtml = data.source ? `<div class="chat-result-note">Created data source: ${escapeHtml(data.source.name)} (${escapeHtml(data.source.kind)}).</div>` : '';
-  const planningHtml = data.planning_error ? `<div class="widget-error">Dashboard was created, but workflow planning needs attention: ${escapeHtml(data.planning_error)}</div>` : '';
-  $('chatResult').innerHTML = `<div class="chat-result-card"><div class="chat-result-head"><span>✳</span><div><strong>${escapeHtml(data.message || 'Agentoodle completed your request.')}</strong><small>${escapeHtml(data.kind || 'result')}</small></div></div>${taskHtml}${appHtml}${sourceHtml}${planningHtml}</div>`;
-  $('chatResult').querySelectorAll('[data-chat-board]').forEach(button => button.addEventListener('click', async () => {
-    navigate('boards');
-    await refreshAiBoardCatalog(true);
-    await openAiBoard(button.dataset.chatBoard);
-  }));
-  $('chatResult').querySelectorAll('[data-chat-execution]').forEach(button => button.addEventListener('click', async () => {
-    window.AgentoodleLineage?.selectJob(button.dataset.chatExecution);
-    navigate('lineage');
-  }));
-}
-
-async function sendChatRequest() {
-  const prompt = $('chatPrompt').value.trim();
-  if (!prompt) { setMessage('chatMessage', 'Describe what you want Agentoodle to build or do.', 'error'); return; }
-  const button = $('chatSendBtn'); button.disabled = true;
-  let sourceIds = selectedChatSourceIds();
-  setMessage('chatMessage', 'Main Orchestrator is understanding your request…');
-  try {
-    const file = $('chatFile').files?.[0];
-    if (file) {
-      const form = new FormData();
-      form.append('name', file.name.replace(/\.[^.]+$/, ''));
-      form.append('file', file);
-      setMessage('chatMessage', `Importing ${file.name}…`);
-      const source = await apiForm('/api/v1/data-sources/upload', form);
-      sourceIds = [...sourceIds, source.id];
-      $('chatFile').value = ''; $('chatFile').dispatchEvent(new Event('change'));
-      await refreshAiBoardCatalog(true);
-    }
-    const result = await api('/api/v1/chat', { method: 'POST', body: JSON.stringify({
-      prompt, source_ids: sourceIds, timezone: HERE, retain_memory: true, create_workspace_if_needed: true, app_id: $('chatTargetApp').value || null
-    }) });
-    renderChatResult(result);
-    $('chatPrompt').value = '';
-    $('chatTargetApp').value = '';
-    setMessage('chatMessage', 'Request processed.', 'good');
-    await refresh(true);
-    await refreshAiBoardCatalog(true);
-    refreshGlobalLineage(true).catch(console.warn);
-    refreshMemoryInventory(true).catch(console.warn);
-    if (result.task?.approval_count) setMessage('chatMessage', `Request processed. ${result.task.approval_count} approval(s) are waiting in Approvals.`, 'good');
-  } catch (error) {
-    setMessage('chatMessage', error.message, 'error');
-  } finally { button.disabled = false; }
-}
-
-async function refreshGlobalLineage(force = false) {
-  // The job lineage page lives in lineage.js.
-  return window.AgentoodleLineage?.refresh(force);
-}
-
-let lastGlobalLineageRefresh = 0;
-let lastMemoryRefresh = 0;
-async function refreshMemoryInventory(force = false) {
-  // The Memory explorer lives in memory.js.
-  return window.AgentoodleMemory?.refresh(force);
-}
 
 
-$('refreshLineageBtn').addEventListener('click', () => refreshGlobalLineage(true));
-$('generateBoardBtn').addEventListener('click', generateAiBoard);
+
+
+
+
+$('refreshLineageBtn').addEventListener('click', () => window.AgentoodleLineage?.refresh(true));
 $('refreshBoardBtn').addEventListener('click', () => refreshBoardData());
 $('updateBoardBtn').addEventListener('click', () => updateActiveBoard());
 refreshAiBoardCatalog(true).catch(console.warn);
-refreshGlobalLineage(true).catch(console.warn);
-refreshMemoryInventory(true).catch(console.warn);
 const inView = () => !document.hidden;                        // nobody looks at a hidden page: it asks for nothing, and catches up when it is shown
 setInterval(() => inView() && refreshAiBoardCatalog(false), 8000);
 document.addEventListener('visibilitychange', () => inView() && refresh(false));

@@ -29,9 +29,10 @@ def test_an_order_goes_to_the_main_assistant_and_the_next_one_into_the_same_chat
         return {"message": "Job started.", "session_id": "s-1"}
     monkeypatch.setattr(hands, "_post", post)
     assert asyncio.run(hands.carry_out("Make a list of cheap flights", thread)) == ("Job started.", "")
-    asyncio.run(hands.carry_out("make it shorter", thread))
+    asyncio.run(hands.carry_out("make it shorter", thread, "The list is ready."))
     assert [b["prompt"] for _, b in sent] == ["Make a list of cheap flights", "make it shorter"] and sent[0][0] == "/api/v1/chat"
     assert "session_id" not in sent[0][1] and sent[1][1]["session_id"] == "s-1"
+    assert "context" not in sent[0][1] and "The list is ready." in sent[1][1]["context"]
 
 
 def test_the_owner_hears_the_outcome_also_when_it_fails(thread, monkeypatch):
@@ -48,17 +49,16 @@ def test_the_owner_hears_the_outcome_also_when_it_fails(thread, monkeypatch):
         assert "no assistant" in db.scalar(select(OverseerMessage.text).where(OverseerMessage.thread == thread))
 
 
-@pytest.mark.parametrize("wants,passed", [("do", 1), ("approve", 0)])
-def test_only_an_order_is_passed_on_and_a_yes_approves_nothing(thread, monkeypatch, wants, passed):
+def test_what_is_written_here_goes_to_the_one_agent_with_what_stood_before(thread, monkeypatch):
+    """There is one agent: a message is not sorted into talk and orders any more, and the agent sees what it is about."""
     given = []
-    monkeypatch.setattr(hands, "start", lambda text, t: given.append((text, t)))
-
-    async def meant(text, before):
-        return {"wants": wants, "tells_about_owner": False}
-    monkeypatch.setattr(chat, "_wants", meant)
+    monkeypatch.setattr(hands, "start", lambda text, t, earlier="": given.append((text, t, earlier)))
     with SessionLocal() as db:
-        said = asyncio.run(chat.answer(db, "Write me a summary", thread=thread))
-    assert len(given) == passed and (("agents" in said["reply"]) if passed else ("Nothing has been approved" in said["reply"]))
+        db.add(OverseerMessage(thread=thread, role="overseer", text="The backup of the shop is three days old.", initiated=True))
+        db.commit()
+        said = asyncio.run(chat.answer(db, "Why?", thread=thread))
+    (text, where, earlier), = given
+    assert text == "Why?" and where == thread and "three days old" in earlier and said["waiting"] and not said["reply"]
 
 
 def test_the_records_name_what_is_there():

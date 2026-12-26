@@ -5,7 +5,7 @@ domain: memory
 title: Memory retrieval
 description: Find the most relevant memories for the current task.
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [recall, do you remember, what do we know]
 ---
@@ -21,7 +21,7 @@ Find the most relevant memories for the current task.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. Search with entities, synonyms and the goal.

@@ -80,7 +80,7 @@ def global_lineage(db: Session = Depends(get_db)):
 
 
 # ---------------------------------------------------------------------------
-# Job lineage: Orchestrator → Job → Job leader → assistants → sub-assistants → tools / MCP
+# Job lineage: Agentoodle → job → helpers → their helpers → tools / MCP
 # ---------------------------------------------------------------------------
 from uuid import UUID  # noqa: E402
 
@@ -172,7 +172,7 @@ def list_jobs(limit: int = 40, db: Session = Depends(get_db)):
     helpers = helpers_of(db, tasks)
     return {
         "orchestrator": {"id": str(orchestrator.id) if orchestrator else None,
-                         "name": orchestrator.name if orchestrator else "Main Orchestrator"},
+                         "name": orchestrator.name if orchestrator else "Agentoodle"},
         "jobs": [_job_summary(task, helpers) for task in tasks],
     }
 
@@ -223,7 +223,7 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
         details = event.details or {}
         if not event.event_type.startswith(("agent.lifecycle", "agent.instance", "memory.")):
             # Housekeeping events (instance teardown, memory writes) are not "what the agent is doing".
-            info["activity"], info["activity_at"] = event.message, event.created_at
+            info["activity"], info["activity_at"] = _doing(event), event.created_at
         info["events"].append({"type": event.event_type, "message": event.message, "at": event.created_at, "level": event.level})
         if event.event_type == "agent.started":
             info["state"] = "running"
@@ -280,7 +280,7 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
         return value
 
     nodes: list[dict] = [{
-        "id": "orchestrator", "type": "orchestrator", "label": orchestrator.name if orchestrator else "Main Orchestrator",
+        "id": "orchestrator", "type": "orchestrator", "label": orchestrator.name if orchestrator else "Agentoodle",
         "status": "active", "depth": 0, "parent": None,
         "detail": "Supervises every job and can inspect all agents, activity and memory.",
     }]
@@ -302,8 +302,8 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
         state = info.get("state", "idle")
         if pending_by_agent.get(agent_id):
             state = "awaiting_approval" if state == "idle" else state
-        if task.status in {"failed", "cancelled"} and state in {"idle", "running"}:
-            state = task.status
+        if state in {"idle", "running"}:                       # how it ended, or that it works: "idle" beside a finished answer said nothing
+            state = task.status if task.status not in _ACTIVE_TASK_STATES else "running" if task.status == "running" and info.get("activity") else state
         requested = list(plan_node.get("requested_tools") or [])
         granted = sorted(granted_by_agent.get(agent_id, set()))
         used = list((info.get("tools_used") or {}).values())
@@ -385,6 +385,30 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
 
 
 RESULT_PAGE = 100_000
+
+
+DOING = {"web": "Looking on the web", "files": "Working with files", "browser": "Using the browser", "screen": "Working on the screen", "terminal": "Running a command", "code": "Calculating",
+         "memory": "Looking into the memory", "message": "Preparing a message", "skills": "Looking at its skills", "data": "Reading data", "apps": "Using a connected app"}
+
+
+def _doing(event: ExecutionEvent) -> str:
+    """What the agent does now, in words for the person: a chat had shown "Tool completed: mcp__computer_files__files"."""
+    from agentoodle.core import tools
+    from agentoodle.tools import ten
+
+    d = event.details or {}
+    if event.event_type in {"llm.response", "tool.completed"}:
+        return "Thinking"
+    if event.event_type == "tool.failed":
+        return "That did not work; looking for another way"
+    if event.event_type == "answer.drafted":
+        return "Reading its answer over"
+    if event.event_type != "tool.started":
+        return event.message
+    name, args = str(d.get("tool") or ""), d.get("arguments") if isinstance(d.get("arguments"), dict) else {}
+    group = name if name in DOING else "data" if name in tools.DATA else ten.of(name)
+    about = next((" ".join(args[k].split()) for k in ("query", "url", "path", "database", "title") if isinstance(args.get(k), str) and args[k].strip()), "")
+    return DOING.get(group, f"Using {name.split('__')[-1].replace('_', ' ')}") + (f": {about[:90]}" if about else "")
 
 
 def _draft(task: Task, events: list[ExecutionEvent]) -> str | None:

@@ -25,7 +25,7 @@ def observe(text: str) -> None:
 
 def on_decision(action: str, reason: str, approved: bool, note: str = "") -> None:
     verb = "approved" if approved else "rejected"
-    observe(f"Observed behaviour: the owner {verb} the Overseer's proposal to {action.replace('_', ' ')} ({reason[:200]})."
+    observe(f"Observed behaviour: the owner {verb} Agentoodle's proposal to {action.replace('_', ' ')} ({reason[:200]})."
             + (f" Owner's note: {note[:200]}" if note else ""))
 
 

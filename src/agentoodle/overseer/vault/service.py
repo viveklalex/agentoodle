@@ -287,6 +287,11 @@ def review_queue(db: Session) -> list[dict[str, Any]]:
                                                 .order_by(OwnerMemory.first_observed.desc()).limit(50))]
 
 
+def rejected(db: Session) -> list[dict[str, Any]]:
+    """What the owner said No to: kept and not used, so a No can be taken back."""
+    return [as_dict(db, m) for m in db.scalars(select(OwnerMemory).where(OwnerMemory.status == "revoked").order_by(OwnerMemory.updated_at.desc()))]
+
+
 def access_log(db: Session, limit: int = 200) -> list[dict[str, Any]]:
     return [{"ts": a.ts.isoformat(), "who": a.who, "action": a.action, "category": a.category, "memory_ids": a.memory_ids, "detail": a.detail}
             for a in db.scalars(select(VaultAccess).order_by(VaultAccess.id.desc()).limit(limit))]

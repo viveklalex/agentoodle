@@ -31,10 +31,10 @@ ADAPTERS = ("openai", "ollama")
 KINDS = ("chat", "reasoning", "tools", "vision", "embedding", "image")
 ROLES = {
     "main": "Agents and chat answers (does the work with tools)",
-    "plan": "Reasoning: planning a job and re-planning a failed step",
+    "plan": "Longer thinking of the platform about itself: ideas, findings, what to look into",
     "coding": "Building and changing AI Boards and app storage",
     "decision": "Fast routing and yes/no judgements",
-    "critic": "Checking answers against the evidence",
+    "critic": "Reading over what was learned, and results of repeating jobs",
     "vision": "Reading screenshots and images",
     "embedding": "Meaning search over memory and skills",
     "image": "Making and editing pictures (an OpenAI-compatible images endpoint)",

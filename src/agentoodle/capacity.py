@@ -104,11 +104,6 @@ def parallel() -> int:
     return snapshot()["parallel"]
 
 
-def can_start_more() -> bool:
-    s = snapshot()
-    return s["free_mb"] > RESERVE_MB and s["cpu_percent"] < 97
-
-
 class AdaptiveGate:
     """Like a semaphore whose size follows the machine. Who waits stands in line and is called when a place is free: waking everybody each time grew
     with the square of the list (45,000 wake-ups for 150 entries)."""

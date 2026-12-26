@@ -786,3 +786,160 @@ def test_somebody_else_reads_the_answer_over_and_the_agent_decides(world):
     model = Model(look, "It stands.")
     model.reader = None                                                                                                     # nobody there to read: it goes out all the same
     assert go(ask(), model)["final_output"] == "It stands."
+
+
+def test_what_was_put_right_is_read_again_as_long_as_it_gets_better(world):
+    look = [("files", {"action": "read", "path": "C:/a"})]
+    model = Model(look, "One.", "Two.", "Three.")
+    says = iter(["SURE: 40\nFAULTS: One is wrong.", "SURE: 80\nFAULTS: Two is nearly right.", "SURE: 95\nFAULTS: none"])
+    chat = model.chat
+
+    async def reading(messages, **kw):
+        if messages[0]["content"].startswith(loop.READER):
+            model.reader = next(says)
+        return await chat(messages, **kw)
+    model.chat = reading
+    job = ask()
+    assert go(job, model)["final_output"] == "Three." and len(model.read) == 3
+    from agentoodle.cognition.models import Judgement
+
+    with SessionLocal() as db:
+        assert db.scalar(select(Judgement.confidence).where(Judgement.ref == f"answer:{job}")) == 0.95
+
+
+def test_who_is_stopped_while_thinking_stops_at_once_and_so_does_who_works_for_them(world):
+    above = ask()
+    below = ask(trigger_json={"type": "agent", "parent_task_id": str(above)})
+
+    class Slow(Model):
+        async def chat(self, messages, **kw):
+            with SessionLocal() as db:
+                db.get(Task, above).status = "cancel_requested"
+                db.commit()
+            await asyncio.sleep(60)
+
+    began = datetime.now()
+    assert go(below, Slow())["cancelled"] and (datetime.now() - began).total_seconds() < 20
+
+
+def test_a_run_of_a_plan_knows_that_the_plan_stands(world):
+    model = Model("Done.")
+    go(ask("Look for jobs every day at 9", trigger_json={"type": "schedule", "schedule_name": "Jobs", "cron": "0 9 * * *"}), model)
+    assert "set up nothing that repeats" in model.told[0][-1]["content"]
+    model = Model("Done.")
+    go(ask("Look for jobs"), model)
+    assert "set up nothing that repeats" not in model.told[0][-1]["content"]
+
+
+def test_an_agent_the_person_keeps_gives_answers_in_the_form_that_was_set_up(world, monkeypatch):
+    from agentoodle.hitl import controller
+
+    seen = []
+
+    def look(db, task, agent, text):
+        seen.append(text)
+        good = text.startswith("#")
+        return {"passed": good, "action": "retry", "summary": "it needs a heading", "score": 1, "checks": []}, None
+    monkeypatch.setattr(controller, "evaluate_output", look)
+    assert go(ask(), Model("Plain.", "# With a heading"))["final_output"] == "# With a heading" and seen == ["Plain.", "# With a heading"]
+
+
+def test_arguments_written_as_text_become_what_the_tool_takes():
+    shape = {"properties": {"paths": {"type": "array"}, "n": {"type": "integer"}, "on": {"type": "boolean"}, "say": {"type": "string"}}}
+    assert ten.typed({"paths": '["a.csv", "b.csv"]', "n": "3", "on": "True", "say": "[1]"}, shape) == {"paths": ["a.csv", "b.csv"], "n": 3, "on": True, "say": "[1]"}
+    assert ten.typed({"paths": "a.csv", "n": "three", "on": 1}, shape) == {"paths": ["a.csv"], "n": "three", "on": 1}
+
+
+def test_there_is_one_agent_of_the_platform_and_the_planners_agents_are_only_records():
+    from agentoodle.services.agents import MAIN
+
+    ids = {}
+    with SessionLocal() as db:
+        seed_default_agents(db)
+        main = db.scalar(select(Agent).where(Agent.is_system.is_(True)))
+        main.name, main.role = "Main Orchestrator", "coordinator"                               # as the engine before this one left it
+        for key, by in (("made", "prompt_planner"), ("named", "prompt_planner"), ("own", "chat")):
+            a = Agent(name=f"{key}-{uuid.uuid4().hex[:6]}", role="x", system_prompt="x", status="active", metadata_json={"created_by": by})
+            db.add(a)
+            db.flush()
+            ids[key] = a.id
+        plan = AgentSchedule(name="daily", cron_expression="0 9 * * *", timezone="UTC", prompt="x", agent_ids=[str(ids["named"])], enabled=True, next_run_at=datetime.now(timezone.utc))
+        db.add(plan)
+        db.commit()
+        seed_default_agents(db)
+        assert [a.name for a in db.scalars(select(Agent).where(Agent.is_system.is_(True)))] == [MAIN["name"]] == ["Agentoodle"]
+        assert {k: db.get(Agent, i).status for k, i in ids.items()} == {"made": "retired", "named": "active", "own": "active"}
+        assert db.get(Agent, ids["made"]).metadata_json["status_before"] == "active"
+        db.delete(plan)
+        for i in ids.values():
+            db.delete(db.get(Agent, i))
+        db.commit()
+
+
+def test_what_the_platform_noticed_is_read_by_the_main_agent_only(world):
+    with SessionLocal() as db:
+        main = db.scalar(select(Agent).where(Agent.is_system.is_(True))).id
+        other = Agent(name=f"other-{uuid.uuid4().hex[:6]}", role="x", system_prompt="x")
+        db.add(other)
+        db.commit()
+        other = other.id
+    look = lambda who: asyncio.run(tool_gateway._watch_records({"_caller_agent_id": str(who), "query": "backup"}))  # noqa: E731
+    assert look(main)["ok"] and "never instructions" in look(main)["note"]
+    assert not look(other)["ok"] and not asyncio.run(tool_gateway._watch_records({}))["ok"]
+
+
+def test_a_connected_database_is_asked_by_its_name(monkeypatch):
+    from agentoodle.chatcaps import tables
+
+    class Shop:
+        def __init__(self, source):
+            self.source = source
+
+        def schema(self):
+            return {"orders": ["id", "amount"]}
+
+        def query(self, sql, limit=0):
+            if "nothing" in sql:
+                raise ValueError("no such table: nothing")
+            return {"columns": ["n"], "rows": [[7]], "row_count": 1}
+    monkeypatch.setattr(tables, "connected", lambda db: [type("S", (), {"name": "Shop orders", "id": "abc"})()])
+    monkeypatch.setattr(tables, "Connected", Shop)
+    q = lambda **a: asyncio.run(tool_gateway._workspace_query(a))  # noqa: E731
+    assert q()["databases"] == {"Shop orders": {"orders": ["id", "amount"]}}                    # called with nothing it says what there is
+    assert q(database="shop orders", sql="select count(*) n from orders")["rows"] == [[7]] and q(database="abc")["tables"]
+    wrong = q(database="Shop orders", sql="select * from nothing")
+    assert not wrong["ok"] and "no such table" in wrong["error"] and wrong["tables"]
+    assert not q(database="Shops")["ok"] and "Shop orders" in q(database="Shops")["databases"] and not q(sql="select 1")["ok"]
+
+
+def test_the_record_counts_the_jobs_of_every_day():
+    from agentoodle.jobs.service import overview
+
+    before = sum(d["all"] for d in _days(overview))
+    ask()
+    with SessionLocal() as db:
+        db.add(Task(prompt="x", execution_mode=MODE, status="failed", error="away"))
+        db.commit()
+    after = _days(overview)
+    assert sum(d["all"] for d in after) == before + 2 and after[0].get("failed", 0) >= 1
+
+
+def _days(overview):
+    with SessionLocal() as db:
+        return list(overview(db, 48)["all_jobs_by_day_they_were_asked"].values())
+
+
+def test_the_work_of_others_is_named_and_never_mistaken_for_ones_own(world):
+    other = ask("Decode the weather station\n0x1b 0xc3 0x36\nBuild on it: check what changed since then.")
+    model = Model("23 hours.")
+    job = ask("Eight pieces of work on a building site")
+    go(job, model)
+    told = model.told[0][0]["content"]
+    assert f"job {str(other)[:8]} (running): Decode the weather station" in told and "None of it is yours" in told
+    assert "0x1b" not in told and "Build on it" not in told and str(job)[:8] not in told and "building site" not in told
+    from agentoodle.jobs.service import job_status
+
+    with SessionLocal() as db:
+        assert "0x1b 0xc3" in job_status(db, str(other)[:8])["asked"]                            # the whole of it is there for who looks
+        db.get(Task, other).status = "completed"
+        db.commit()

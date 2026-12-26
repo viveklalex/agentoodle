@@ -97,11 +97,11 @@ def _rounds(db: Session) -> list[dict[str, Any]]:
                    f"{found.get(t.id, 0)} items in the last day, from {', '.join(t.sources or [])}", last) for t in topics]})
     marks.pop("failed_since", None)
     names = {"meanings": "Keep the data dictionary", "failures": "Look at failed jobs", "perceive": "Look around", "vitals": "Check itself", "explore": "Explore new things", "consolidate": "Sort memories"}
-    out.append({"id": "watch:self", "kind": "watcher", "title": "The Overseer's own rounds", "last_run": _iso(at(beat)), "agents": [
+    out.append({"id": "watch:self", "kind": "watcher", "title": "Watching over everything", "last_run": _iso(at(beat)), "agents": [
         _agent(f"round:{k}", names.get(k, k.replace("_", " ").capitalize()), "overseer", "watching" if alive else "idle", "one of its regular rounds", at(v)) for k, v in sorted(marks.items())]})
     for w in out:
         ok = any(a["state"] == "watching" for a in w["agents"])
-        w.update(state="watching" if ok else "failed", state_text="Watching, all the time" if ok else "Not watching: the Overseer has not made a round lately", next_run=None, run=None, task_ids=[])
+        w.update(state="watching" if ok else "failed", state_text="Watching, all the time" if ok else "Not watching: there was no round lately", next_run=None, run=None, task_ids=[])
     return out
 
 
@@ -178,7 +178,7 @@ def work(db: Session, members, since: datetime | None = None, title=lambda t: (t
             if w["kind"] == "job" and i.task_id == w["run"]:
                 w["title"] = f"{i.title}: {i.objective}"[:140]
             people.setdefault(f"specialist:{i.id}", _agent(f"specialist:{i.id}", i.title, i.specialty.replace("_", " "), "", i.objective[:200]))
-        w["agents"] = list(people.values()) or [_agent(f"self:{w['id']}", "The main agent itself", "orchestrator", "", "It does this job on its own, without other agents.")]
+        w["agents"] = list(people.values()) or [_agent(f"self:{w['id']}", "Agentoodle", "main agent", "", "It does this job on its own, without other agents.")]
     try:
         out += _rounds(db) + _line(db)
     except Exception:  # noqa: BLE001 - jobs are shown also where the Overseer's tables are not set up

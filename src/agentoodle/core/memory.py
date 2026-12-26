@@ -74,11 +74,12 @@ SPEC = {"type": "function", "function": {
                    "- search: look for `query` in these files, in all earlier work and results, in what was learned about the person's world, and in old chats.\n"
                    "- open: the whole of `name` (a file, or the id of an earlier result that search gave you).\n"
                    "- jobs: the record of all jobs of the last `hours` (24 when not given): what was done and when, newest first, and what went wrong, how often and why; with `name` the number of a job, that job. What was done last or on a day stands here; search finds by meaning, not by time.\n"
+                   "- noticed: what the watching part of the platform wrote down: its decisions and why, what waits for approval, trust, forecasts, the newest entries of the connected apps; `query` says what you want to know.\n"
                    "- add: put `text` at the end of file `name` (made when it is not there).\n"
                    "- write: `text` is the whole new content of file `name`: to put right, shorten or bring order into it. Open it first, so that nothing is lost.\n"
                    "- forget: remove file `name`.\n"
                    "Worth keeping: what the person likes, decided or corrected; facts that stay true; a way of working that did or did not succeed. Not worth it: what is only true today.",
-    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "open", "jobs", "add", "write", "forget"]}, "query": {"type": "string"},
+    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "open", "jobs", "noticed", "add", "write", "forget"]}, "query": {"type": "string"},
                                                     "name": {"type": "string"}, "text": {"type": "string"}, "hours": {"type": "integer"}}, "required": ["action"]}}}
 WRITES = {"add", "write", "forget"}
 
@@ -95,8 +96,10 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
         return {"ok": True, "files": _passages(query), **{k: ({"ok": False, "error": str(r)} if isinstance(r, BaseException) else r) for (k, _), r in zip(asked, said)}}
     if action == "jobs":
         return await older("job_status", {**({"job_id": args["name"]} if args.get("name") else {}), **({"hours": args["hours"]} if args.get("hours") else {})})
+    if action == "noticed":
+        return await older("watch_records", {"query": str(args.get("query") or args.get("text") or args.get("name") or "")})
     if action not in {"open", *WRITES}:
-        return {"ok": False, "error": "action is one of: search, open, jobs, add, write, forget."}
+        return {"ok": False, "error": "action is one of: search, open, jobs, noticed, add, write, forget."}
     name = str(args.get("name") or "").strip()
     if action == "open" and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f-]{27}", name):
         found = await older("work_memory_search", {"id": name})

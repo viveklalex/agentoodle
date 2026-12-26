@@ -10,7 +10,7 @@ def test_live_dashboard_returns_real_agent_task_and_event_state():
     with SessionLocal() as db:
         seed_default_agents(db)
         selected = list(db.scalars(select(Agent).order_by(Agent.created_at.asc())))
-        assert len(selected) == 1 and selected[0].name == "Main Orchestrator"
+        assert len(selected) == 1 and selected[0].name == "Agentoodle"
         agent = selected[0]
         task = Task(prompt="Inspect current graph-memory approaches", execution_mode="sequential",
                     agent_ids=[str(agent.id)], status="running", started_at=datetime.now(timezone.utc))
@@ -18,7 +18,7 @@ def test_live_dashboard_returns_real_agent_task_and_event_state():
         db.add(AgentInstance(agent_id=agent.id, task_id=task.id, lifecycle_type=agent.lifecycle_type,
                              state="running", started_at=datetime.now(timezone.utc), context_json={}))
         db.add(ExecutionEvent(task_id=task.id, agent_id=agent.id, event_type="agent.started", level="info",
-                              message="Main Orchestrator started", details={"model": "qwen2.5:3b"}))
+                              message="Agentoodle started", details={"model": "qwen2.5:3b"}))
         db.commit()
         payload = live_dashboard(task_id=None, db=db)
         assert payload["metrics"]["total_agents"] == 1

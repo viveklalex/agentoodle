@@ -1,6 +1,6 @@
 // Bell + desktop pop-ups: notify() calls from agents (reminders, alerts), approvals waiting, finished or failed jobs.
 (() => {
-  const esc = v => escapeHtml(v);
+  const esc = v => escapeHtml(named(v));
   const KEY = 'agentoodle.notifications.since';
   let since = localStorage.getItem(KEY) || new Date(Date.now() - 5 * 60000).toISOString();
   const seen = new Set();
@@ -23,8 +23,7 @@
   }
   function openTarget(t) {
     panel.hidden = true;
-    // Every notification opens its own Overseer chat session: what was observed, what is asked, and a link to the details.
-    if (window.ovFromNotification) window.ovFromNotification(t);
+    window.openNotification?.(t);
   }
   panel.addEventListener('click', ev => {
     const a = ev.target.closest('[data-notif-open]') || ev.target.closest('li')?.querySelector('[data-notif-open]');
@@ -37,7 +36,7 @@
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     try {
       shown?.close();
-      const note = shown = new Notification(n.title, { body: n.body, tag: 'agentoodle', renotify: true });
+      const note = shown = new Notification(named(n.title), { body: named(n.body), tag: 'agentoodle', renotify: true });
       const vanish = () => { note.close(); if (shown === note) shown = null; };
       note.onclick = () => { window.focus(); openTarget(n.id); vanish(); };
       note.onshow = () => setTimeout(vanish, POPUP_MS);

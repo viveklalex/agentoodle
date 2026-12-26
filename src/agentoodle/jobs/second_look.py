@@ -1,4 +1,4 @@
-"""A job that failed for good does not just stay failed: the orchestrator looks at it once more, and somebody owns what happens next.
+"""A job that failed for good does not just stay failed: the platform looks at it once more, and somebody owns what happens next.
 
 Inside a job a failed step is already planned again (orchestration/replanner.py). This is for what is left when that did not help, or
 never happened because the platform itself broke down: the model server was away, a request was malformed, the Overseer held the job back.

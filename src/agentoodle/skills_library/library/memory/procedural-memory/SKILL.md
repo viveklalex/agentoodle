@@ -5,7 +5,7 @@ domain: memory
 title: Procedural memory (how to)
 description: Remember how tasks were done successfully so they can be repeated.
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [how did we, same as before, procedure, steps to]
 ---
@@ -21,7 +21,7 @@ Remember how tasks were done successfully so they can be repeated.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. Search for a recorded procedure.

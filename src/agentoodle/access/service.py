@@ -7,7 +7,7 @@ Rules:
     unexpired). The child's grant records parent_grant_id.
   * Revoking a grant revokes every grant delegated from it, down the whole chain, at once. Revoking an agent's
     access revokes all its grants (and so its children's).
-  * The system orchestrator holds every tool implicitly; grants it delegates are roots (parent_grant_id None).
+  * The main agent holds every tool implicitly; grants it delegates are roots (parent_grant_id None).
   * Folder rules (allow/deny per folder, optionally per agent) live in fsguard.FsGrant and are enforced at the tool
     gateway for every call.
 Every check that can block a call names itself (blocked_by): overseer, grant, folder_rule, fs_protection, opa.
@@ -72,7 +72,7 @@ def delegate(db: Session, parent: Agent, child: Agent, resource_type: str, name:
              task_id: uuid.UUID | None = None, scope: dict | None = None, by: str | None = None) -> AgentPermission:
     """Give the child one grant the parent holds. Raises DelegationRefused if the parent does not hold it."""
     if parent.is_system:
-        parent_grant = None                      # the orchestrator holds everything implicitly; this is a root grant
+        parent_grant = None                      # the main agent holds everything implicitly; this is a root grant
     else:
         parent_grant = holds(db, parent, resource_type, name, permission)
         if parent_grant is None:
@@ -124,7 +124,7 @@ def stop_agent(db: Session, agent_id: uuid.UUID, by: str = "owner", reason: str 
     """Pause the agent and its descendants and revoke their access. Running tool loops see status=paused at the gateway."""
     agent = db.get(Agent, agent_id)
     if agent is None or agent.is_system:
-        raise DelegationRefused("the system orchestrator cannot be stopped this way")
+        raise DelegationRefused("the main agent cannot be stopped this way")
     stopped = []
     stack = [agent]
     while stack:
@@ -204,7 +204,7 @@ def checks_status(db: Session) -> list[dict[str, Any]]:
     out.append({"check": "folder_rule", "what": "Owner's allow/deny rules per folder (deny always wins)"})
     out.append({"check": "fs_protection", "what": "Changes to files, commands, desktop control and installs ask the owner",
                 "mode": __import__("agentoodle.fsguard", fromlist=["mode"]).mode()})
-    opa = {"check": "opa", "what": "Policy engine for Overseer actions (fails closed when down)"}
+    opa = {"check": "opa", "what": "Policy engine for actions of its own (fails closed when down)"}
     try:
         import os
 
@@ -214,10 +214,10 @@ def checks_status(db: Session) -> list[dict[str, Any]]:
         if url:
             opa["reachable"] = httpx.get(url.rstrip("/") + "/health", timeout=2).status_code == 200
             if not opa["reachable"]:
-                opa["note"] = "OPA is down: Overseer actions are denied until it is back (an outage, not a missing permission)"
+                opa["note"] = "OPA is down: actions of its own are denied until it is back (an outage, not a missing permission)"
     except Exception:  # noqa: BLE001
         opa["reachable"] = False
-        opa["note"] = "OPA is down: Overseer actions are denied until it is back (an outage, not a missing permission)"
+        opa["note"] = "OPA is down: actions of its own are denied until it is back (an outage, not a missing permission)"
     out.append(opa)
     return out
 

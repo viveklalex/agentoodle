@@ -135,3 +135,17 @@ def test_a_watcher_is_only_called_watching_while_it_makes_its_rounds():
         kernel.data = {"perceive": time.time() - 86400}
         db.commit()
         assert rounds()["watch:self"] == "failed"
+
+
+def test_beside_an_answer_the_agent_shows_how_the_job_ended():
+    """The one loop reports no end of its own: the row said "idle" under a finished answer (2026-12-26)."""
+    with TestClient(app) as client, SessionLocal() as db:
+        main = db.query(Agent).filter(Agent.is_system.is_(True)).first()
+        for status, shown in (("completed", "completed"), ("failed", "failed"), ("cancelled", "cancelled"), ("running", "running")):
+            job = Task(prompt="p", status=status, agent_ids=[str(main.id)], plan_json={"agents": [{"key": "main", "name": "Agentoodle"}], "agent_id_map": {"main": str(main.id)}})
+            db.add(job)
+            db.flush()
+            db.add(ExecutionEvent(event_type="llm.response", message="m", task_id=job.id, agent_id=main.id, details={}))
+            db.commit()
+            nodes = client.get(f"/api/v1/lineage/jobs/{job.id}").json()["nodes"]
+            assert [n["status"] for n in nodes if n.get("agent_id") == str(main.id)] == [shown]

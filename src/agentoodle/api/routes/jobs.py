@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.api.routes.executions import TRIGGER_LABELS
 from agentoodle.db import get_db
 from agentoodle.jobs import service as jobs
 from agentoodle.models import Agent, AgentSchedule, Task
@@ -60,7 +61,7 @@ def list_jobs(db: Session = Depends(get_db)):
             "trigger": d.trigger_json or {}, "after_names": [names.get(j, j) for j in (d.trigger_json or {}).get("jobs", [])],
             "runs": _runs(db, d.id, 5)} for d in defs],
         "recent_runs": [{"id": str(t.id), "prompt": t.prompt[:200], "status": t.status,
-                         "trigger": (t.trigger_json or {}).get("type"),
+                         "trigger": TRIGGER_LABELS.get((t.trigger_json or {}).get("type"), (t.trigger_json or {}).get("type")),
                          "parent_task_id": (t.trigger_json or {}).get("parent_task_id"),
                          "schedule_id": str(t.schedule_id) if t.schedule_id else None,
                          "created_at": t.created_at.isoformat() if t.created_at else None}

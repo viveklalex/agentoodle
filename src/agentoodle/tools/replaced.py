@@ -20,6 +20,8 @@ REPLACED: dict[str, tuple[str, dict[str, Any], dict[str, str]]] = {
     **{_FS + n: ("workspace_read", {}, {"head": "", "tail": ""}) for n in ("read_file", "read_text_file", "read_multiple_files")},
     **{_FS + n: ("workspace_list", {}, {"path": "subdirectory"}) for n in ("list_directory", "list_directory_with_sizes", "directory_tree", "list_allowed_directories")},
     _FS + "write_file": ("workspace_write", {}, {}),
+    "knowledge_catalog": ("workspace_query", {}, {}),
+    "knowledge_query": ("workspace_query", {}, {"question": ""}),      # it put a question into SQL or passages by itself, and said "answered" to what it had not understood (2026-12-26)
 }
 # Their work is done by these too, but one call does not translate into the other: only the name is replaced, in what is planned and written from now on.
 SAME_WORK = {**{_FS + n: "workspace_write" for n in ("edit_file", "create_directory")},

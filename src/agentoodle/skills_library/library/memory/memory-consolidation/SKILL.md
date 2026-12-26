@@ -5,7 +5,7 @@ domain: memory
 title: Memory consolidation
 description: Merge duplicates and summarise many small memories into clear ones.
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [consolidate, clean memory, merge notes]
 ---
@@ -21,7 +21,7 @@ Merge duplicates and summarise many small memories into clear ones.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. Search a topic; group overlapping entries.

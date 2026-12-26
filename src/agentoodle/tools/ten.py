@@ -27,8 +27,8 @@ TEN: dict[str, str] = {
 # By where a tool comes from; one of the platform's own is listed by name. Whatever is connected later is an app, what an agent wrote itself is code.
 _SERVERS = {"computer_files": "files", "python": "code", "playwright": "browser", "cua": "screen", "terminal": "terminal"}
 _OWN = {"web": "web", "workspace_list": "files", "workspace_read": "files", "workspace_write": "files", "document_write": "files",
-        "workspace_query": "code", "knowledge_query": "code", "knowledge_catalog": "code", "database_query": "code", "time_now": "code",
-        "work_memory_search": "memory", "work_memory_record": "memory", "world_recall": "memory", "history_search": "memory", "result_read": "memory", "job_status": "memory",
+        "workspace_query": "code", "database_query": "code", "time_now": "code",
+        "work_memory_search": "memory", "work_memory_record": "memory", "world_recall": "memory", "history_search": "memory", "result_read": "memory", "job_status": "memory", "watch_records": "memory",
         "notify": "message", "reminder": "message",
         "skill_search": "team", "skill_run": "team", "skill_save": "team", "tool_create": "team",
         "capability_search": "team", "capability_install": "team"}
@@ -65,16 +65,6 @@ def told(catalog: list[dict[str, Any]]) -> str:
     have = {of(t["name"]) for t in catalog}
     there = connected(catalog)
     return "\n".join(f"- {k}: {v}" for k, v in TEN.items() if k in have) + (f"\nCONNECTED NOW, ready to use:\n{there}" if there else "")
-
-
-def for_agent() -> str:
-    """The same for one agent at work: what it holds stands in its tool list, the rest it can ask for."""
-    try:
-        there = connected()
-    except Exception:  # noqa: BLE001 - known or not, the agent has its own tools
-        return ""
-    return ("\n\nCONNECTED TO THIS PLATFORM NOW (what you hold of it is in your tool list; if your task needs another call of it, ask for that with request_tool, "
-            f"and never say that something listed here is missing):\n{there}") if there else ""
 
 
 def _fn(spec: dict[str, Any]) -> dict[str, Any]:
@@ -166,6 +156,26 @@ def _one(name: str, specs: list[dict[str, Any]]) -> dict[str, Any]:
                     props.setdefault(k, v)
     return {"type": "function", "function": {"name": name, "description": f"{TEN[name]}. Choose an action:\n" + "\n".join(lines),
                                              "parameters": {"type": "object", "properties": props, "required": ["action"]}}}
+
+
+def typed(arguments: dict[str, Any], shape: dict[str, Any]) -> dict[str, Any]:
+    """The arguments as the kinds the tool takes. Models write a list, a number or a yes as text; a list of one file was looked for as a file named ["sales.csv"] (2026-12-26)."""
+    kinds = {k: v.get("type") for k, v in (shape.get("properties") or {}).items() if isinstance(v, dict)}
+    out = {}
+    for key, value in arguments.items():
+        kind = kinds.get(key)
+        if isinstance(value, str) and kind in {"array", "object", "integer", "number", "boolean"}:
+            try:
+                read = json.loads(value.strip().lower() if kind == "boolean" else value)
+            except ValueError:
+                read = None
+            fits = {"array": list, "object": dict, "integer": int, "number": (int, float), "boolean": bool}[kind]
+            if isinstance(read, fits) and (kind == "boolean" or not isinstance(read, bool)):
+                value = read
+            elif kind == "array" and value.strip():
+                value = [value]
+        out[key] = value
+    return out
 
 
 def real(name: Any, arguments: Any, specs: list[dict[str, Any]] | None) -> tuple[str, Any, str]:

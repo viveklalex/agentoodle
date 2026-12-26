@@ -220,7 +220,7 @@ class HostAgent:
             from PIL import Image, ImageDraw
             img = Image.new("RGB", (64, 64), "white")
             ImageDraw.Draw(img).ellipse([8, 8, 56, 56], fill="red")
-            icon = pystray.Icon("overseer", img, "Agentoodle Overseer", pystray.Menu(
+            icon = pystray.Icon("overseer", img, "Agentoodle", pystray.Menu(
                 pystray.MenuItem("KILL SWITCH — stop all agents", lambda: self.kill("tray")),
                 pystray.MenuItem("Open Control Center", lambda: os.startfile(f"{self.api}/#/overseer") if hasattr(os, "startfile") else None)))
             threading.Thread(target=icon.run, daemon=True).start()

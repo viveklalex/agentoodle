@@ -61,14 +61,5 @@ def test_the_state_survives_json_and_stays_small():
     assert len(text) < 40000 and all(getattr(again, k) == getattr(loop, k) for k in loop.KEEP) and len(again.used) == 50
 
 
-def test_only_a_program_that_shows_nothing_but_the_jobs_own_windows_may_be_closed():
-    there = [{"pid": 5, "window_id": 1, "title": "test book"}, {"pid": 6, "window_id": 3, "title": "mine"}]
-
-    async def look():
-        return {"structured_content": {"windows": there}}
-
-    ours = lambda pid: asyncio.run(dl.holds_only(look, pid, [1]))  # noqa: E731
-    assert ours(5) and ours("5") and not ours(6) and not ours(7) and not ours(None)
-    there.append({"pid": 5, "window_id": 2, "title": "a book the person opened meanwhile"})
-    assert not ours(5)
+def test_looking_is_not_acting():
     assert dl.acts(dl.CUA + "click") and not dl.acts(dl.CUA + "list_windows") and not dl.acts("web")

@@ -5,7 +5,7 @@ domain: memory
 title: Knowledge graph
 description: Connect people, organisations, projects and facts as entities and relationships.
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [relationship, connected, graph, entities]
 ---
@@ -21,7 +21,7 @@ Connect people, organisations, projects and facts as entities and relationships.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. Extract entities and typed relations from sources.

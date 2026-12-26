@@ -186,12 +186,6 @@ def close_all(db: Session, ent: Any, keep: Iterable[str] = ("exists",)) -> int:
     return n
 
 
-def retract(db: Session, fact_id: uuid.UUID, when: datetime | None = None) -> None:
-    f = db.get(Fact, fact_id)
-    if f is not None and f.valid_to is None:
-        f.valid_to = when or utcnow()
-
-
 def facts_about(db: Session, ent: Any, as_of: datetime | None = None, predicate: str | None = None,
                 both_directions: bool = True) -> list[Fact]:
     """Facts true at `as_of` (default: now) where the entity is the subject (or the object)."""

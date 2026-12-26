@@ -43,13 +43,13 @@ def collect(db: Session, reply_hours: int = 4, followup_hours: int = 48) -> dict
         db.rollback()
     # --- approvals waiting for the owner
     for p in db.scalars(select(OverseerProposal).where(OverseerProposal.status == "awaiting_approval").order_by(OverseerProposal.created_at)):
-        on_me.append({"kind": "approval", "who": "Overseer", "what": f"{p.action} {p.target[:40]} — {p.reason[:120]}",
+        on_me.append({"kind": "approval", "who": "Agentoodle", "what": f"{p.action} {p.target[:40]} — {p.reason[:120]}",
                       "since": _aware(p.created_at).isoformat(), "age": _age(p.created_at, now), "proposal_id": str(p.id)})
     # --- drafts prepared for the owner, not yet acted on (newest 10 from the last week)
     for m in db.scalars(select(OverseerMessage).where(OverseerMessage.thread == "drafts", OverseerMessage.created_at >= now - timedelta(days=7))
                         .order_by(OverseerMessage.created_at.desc()).limit(10)):
         if not m.read:
-            on_me.append({"kind": "draft to review", "who": "Overseer", "what": m.text.split("\n", 1)[0][:160],
+            on_me.append({"kind": "draft to review", "who": "Agentoodle", "what": m.text.split("\n", 1)[0][:160],
                           "since": _aware(m.created_at).isoformat(), "age": _age(m.created_at, now)})
     # --- reminders that are overdue (enabled but due in the past)
     for s in db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True), AgentSchedule.next_run_at < now - timedelta(minutes=30))):

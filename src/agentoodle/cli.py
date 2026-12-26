@@ -211,7 +211,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--tz", default=None)
     p.add_argument("-f", "--follow", action="store_true")
     p.set_defaults(func=cmd_import)
-    p = sub.add_parser("chat", help="send one message to the Main Orchestrator")
+    p = sub.add_parser("chat", help="send one message to Agentoodle")
     p.add_argument("message")
     p.add_argument("--tz", default=os.getenv("TZ_NAME", "Asia/Kolkata"))
     p.set_defaults(func=cmd_chat)
@@ -233,7 +233,7 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=cmd_approve)
     for kind in ("plugins", "skills", "agents"):
         sub.add_parser(kind, help=f"list {kind}").set_defaults(func=cmd_list(kind))
-    p = sub.add_parser("overseer", help="Overseer: status, or the KILL switch")
+    p = sub.add_parser("overseer", help="The watch over everything: status, or the KILL switch")
     p.add_argument("action", choices=["status", "kill"])
     p.add_argument("--reason", default="cli")
     p.set_defaults(func=cmd_overseer)

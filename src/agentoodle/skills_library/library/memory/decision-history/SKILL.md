@@ -5,7 +5,7 @@ domain: memory
 title: Decision history
 description: Track decisions with their reasons so they can be revisited.
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [decided, why did we, decision]
 ---
@@ -21,7 +21,7 @@ Track decisions with their reasons so they can be revisited.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. Record: decision, options considered, reason, who decided, date.

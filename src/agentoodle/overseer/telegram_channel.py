@@ -51,8 +51,8 @@ def enable(db: Session, conn, on: bool, events: str = "all") -> dict[str, Any]:
     return _save(db, conn, enabled=False)
 
 
-WELCOME = ("Linked. This chat is now the Overseer's channel to you: you will get its messages, approvals and results "
-           "here.\nCommands: /status, /feedback <text>, or just write to the Overseer.")
+WELCOME = ("Linked. This chat is now Agentoodle's channel to you: you will get its messages, approvals and results "
+           "here.\nCommands: /status, /feedback <text>, or just write what you want.")
 
 
 def known_chats(db: Session, conn, limit: int = 5) -> list[dict[str, Any]]:
@@ -148,7 +148,7 @@ def pending_outbound(db: Session, conn) -> tuple[list[dict[str, Any]], dict[str,
                            .order_by(OverseerMessage.created_at).limit(20)))
     for m in msgs:
         head = "" if m.thread in {"telegram", "main"} else f"[{m.thread}] "
-        out.append({"text": m.text if m.thread == "apps" else f"🛰 Overseer {head}\n{m.text}", "upto": {"msg_at": _aware(m.created_at).isoformat()},
+        out.append({"text": m.text if m.thread == "apps" else (f"🛰 {head.strip()}\n" if head else "") + m.text, "upto": {"msg_at": _aware(m.created_at).isoformat()},
                     "mood": str((m.refs or {}).get("mood") or ""),
                     **({"buttons": [("👍 Useful", f"w:{m.id}:1"), ("👎 Not important", f"w:{m.id}:0")]} if (m.refs or {}).get("watch") else {})})
     if msgs:
@@ -253,7 +253,7 @@ def _status_text(db: Session) -> str:
     appr = n(select(func.count()).select_from(OverseerProposal).where(OverseerProposal.status == "awaiting_approval")) + \
         n(select(func.count()).select_from(ApprovalRequest).where(ApprovalRequest.status == "pending"))
     day = n(select(func.count()).select_from(Task).where(Task.finished_at > _now() - timedelta(days=1)))
-    return (f"Overseer is running.\nJobs queued/running: {running}\nJobs finished in 24 h: {day}\n"
+    return (f"Agentoodle is running.\nJobs queued/running: {running}\nJobs finished in 24 h: {day}\n"
             f"Investigations active: {inv}\nApprovals waiting for you: {appr}")
 
 
@@ -291,7 +291,7 @@ async def handle_update(db: Session, conn, update: dict[str, Any], client) -> bo
             return True
         if text.split()[0] in {"/start", "/link"} and len(text.split()) == 1 and c.get("pair_code"):   # no code: say how
             await client.call("sendMessage", {"chat_id": chat_id, "text": (
-                "Almost there. To link this chat to your Agentoodle Overseer, either click \"Link this chat\" on the "
+                "Almost there. To link this chat to your Agentoodle, either click \"Link this chat\" on the "
                 "Telegram card in Agentoodle (Integrations), or send /start followed by the code shown there.")})
             return False                     # still stored as an ordinary message: the chat then shows up to link
         return False

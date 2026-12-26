@@ -52,9 +52,9 @@
 
   // ------------------------------------------------------------ built-in tools: on/off switches + CUA install
   const BUILTIN = {
-    terminal: ['Terminal Execution', 'Run PowerShell, cmd or bash commands, scripts, installs, git and builds; start and stop long-running processes. Every command waits for approval.'],
+    terminal: ['Terminal Execution', 'Run PowerShell, cmd or bash commands, scripts, installs, git and builds; start and stop long-running processes. Suspicious commands are held back and reported to you.'],
     cua: ['Desktop automation · CUA Driver', 'See and control the desktop: screenshots, windows, apps, mouse, keyboard and accessibility trees (TryCua CUA Driver). Off by default; switching it on installs the driver if needed and connects it.'],
-    computer_files: ['Computer files', 'Read, search, write, move, delete and open files on your computer. Writing, moving, deleting and opening wait for your approval.'],
+    computer_files: ['Computer files', 'Read, search, write, move, delete and open files on your computer. Earlier versions of changed files are kept; deleting your files is asked for.'],
     filesystem: ['Workspace files', 'Agentoodle\'s own workspace folder (job outputs, uploads, screenshots).'],
     playwright: ['Web browser', 'Open web pages, click, fill forms and read content (your Chrome/Edge with a separate profile when the desktop helper runs).'],
     python: ['Python analysis', 'Run Python with pandas/numpy in an isolated environment with no secrets.'],
@@ -107,7 +107,7 @@
       if (srv?.error && srv.enabled) extra += `<div class="chat-error">${esc(String(srv.error).slice(0, 300))}</div>`;
       return `<div class="pl-builtin-row"><div><strong>${esc(title)}</strong> <code class="muted">${esc(name)}</code> <span class="muted small">· ${esc(status)}</span><p class="muted small">${esc(desc)}</p>${extra}</div><div>${control}</div></div>`;
     }).join('');
-    return `<article class="card pl-builtin"><header class="card-head"><div><h3>Built-in tools</h3><p>Switch a tool off and no agent can use it, even one that was granted it. Switching on does not grant anything: agents still need your approval per tool.</p></div></header>${rows}</article>`;
+    return `<article class="card pl-builtin"><header class="card-head"><div><h3>Built-in tools</h3><p>Switch a tool off and no agent can use it, even one that was granted it. </p></div></header>${rows}</article>`;
   }
   async function pollInstaller() {
     for (let i = 0; i < 600; i++) {

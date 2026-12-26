@@ -5,14 +5,6 @@ from __future__ import annotations
 from agentoodle.capabilities import installer
 from agentoodle.capabilities.registry import BY_ID, CATALOG
 from agentoodle.db import SessionLocal
-from agentoodle.llm import facts
-
-
-def test_the_time_comes_from_the_clock_and_what_there_is_from_the_catalog():
-    assert "Europe/London" in facts.time_in("Europe/London") and facts.is_zone("Europe/London") and not facts.is_zone("Mars/Base")
-    with SessionLocal() as db:
-        assert "ClickUp" in facts.in_catalog("ClickUp", db) and "Catalog" in facts.in_catalog("ClickUp", db)
-        assert "not in the catalog" in facts.in_catalog("Zorblat", db)
 
 
 def test_capability_catalog_levels_and_resolution():

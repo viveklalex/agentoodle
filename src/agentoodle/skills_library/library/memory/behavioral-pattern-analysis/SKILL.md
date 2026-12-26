@@ -5,7 +5,7 @@ domain: memory
 title: Behavioural patterns
 description: Notice recurring patterns in requests and work to anticipate needs.
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [pattern, every week, usually]
 ---
@@ -21,7 +21,7 @@ Notice recurring patterns in requests and work to anticipate needs.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. Look for repeated requests (same task, similar time).

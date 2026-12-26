@@ -23,7 +23,7 @@
           <span class="muted small">${g.delegated_from ? `from ${esc(grantOwner[g.delegated_from] || 'parent')}` : `by ${esc(g.granted_by)}`}${g.expires_at ? ` · until ${esc(new Date(g.expires_at).toLocaleString())}` : ''}</span>
           <button class="small-button danger" data-acc-revoke="${esc(g.id)}" title="Also revokes everything delegated from it">Revoke</button></li>`).join('');
       return `<article class="ap-card">
-        <header><b>${esc(a.name)}</b> <span class="pill">${esc(a.status)}</span>${a.is_system ? ' <span class="pill">orchestrator · holds every tool</span>' : ''}
+        <header><b>${esc(a.name)}</b> <span class="pill">${esc(a.status)}</span>${a.is_system ? ' <span class="pill">main agent · holds every tool</span>' : ''}
           ${parent ? `<span class="muted small"> · child of ${esc(parent)}</span>` : ''}</header>
         ${a.is_system ? '<p class="muted small">Tools it hands to child agents become the roots of their grants.</p>' :
           `<ul class="acc-grants">${grantsHtml || '<li class="muted">No grants</li>'}</ul>

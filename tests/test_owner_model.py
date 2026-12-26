@@ -7,7 +7,6 @@ import pytest
 from sqlalchemy import delete
 
 from agentoodle.agents import owner_model as om
-from agentoodle.agents.fundamentals import fundamentals
 from agentoodle.db import SessionLocal
 from agentoodle.llm import judge
 from agentoodle.models import ChatMessage, ChatSession, PlatformSetting
@@ -70,7 +69,7 @@ def test_a_correction_reaches_every_agent(owner):
     says("no, too long, make it short please")
     model = Model([SHORT])
     assert learn(db, model) == {"read": 1, "learned": 1}
-    assert "The owner wants short answers." in fundamentals(db) and "none of this is a permission" in fundamentals(db)
+    assert "The owner wants short answers." in om.owner_text(db) and "none of this is a permission" in om.owner_text(db)
     asked = model.asked
     assert learn(db, model)["read"] == 0 and model.asked == asked             # read once
 

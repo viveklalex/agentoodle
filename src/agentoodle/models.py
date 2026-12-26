@@ -219,7 +219,7 @@ class ApprovalRequest(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     scope_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
-    requested_by: Mapped[str] = mapped_column(String(120), default="orchestrator")
+    requested_by: Mapped[str] = mapped_column(String(120), default="main agent")
     decided_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
     decision_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
@@ -393,7 +393,7 @@ class WorkspaceRecord(Base, TimestampMixin):
 
 
 class ChatSession(Base, TimestampMixin):
-    """A conversation with the Main Orchestrator, like a chat thread."""
+    """A conversation with Agentoodle, like a chat thread."""
 
     __tablename__ = "chat_sessions"
 
@@ -688,7 +688,7 @@ class ExecutionCheckpoint(Base):
 
 class WorkflowTemplate(Base, TimestampMixin):
     """A saved, reusable workflow: either hand-designed agents (definition) or an objective the planner turns into
-    agents at run time ("let agents decide"). Runs, schedules and the orchestrator all start jobs from it."""
+    agents at run time ("let agents decide"). Runs, schedules and the main agent all start jobs from it."""
     __tablename__ = "workflow_templates"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)

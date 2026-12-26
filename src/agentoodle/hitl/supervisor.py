@@ -13,7 +13,6 @@ owner), the ethics boundary and the Overseer kill switch. If the supervisor cann
 """
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import json
 import logging
@@ -112,24 +111,6 @@ async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile
     return False, why
 
 
-class Side:
-    """The calls an agent makes in one step are judged side by side: each by itself, by the same question as ever, only not one after another. A judgement
-    counts for exactly the call it was made for; a call that comes out differently is judged anew."""
-
-    def __init__(self, calls: list[tuple[str, dict[str, Any]]], ask: Any) -> None:
-        self._calls, self._ask, self._going = calls, ask, None
-
-    @staticmethod
-    def _key(tool: str, arguments: Any) -> str:
-        return json.dumps([tool, arguments], sort_keys=True, default=str, ensure_ascii=False)
-
-    async def judged(self, tool: str, arguments: dict[str, Any]) -> tuple[bool | None, str]:
-        if self._going is None:                             # the first one that needs it starts them all
-            self._going = {self._key(t, a): asyncio.create_task(self._ask(t, a)) for t, a in self._calls}
-        going = self._going.pop(self._key(tool, arguments), None)
-        return await (going or self._ask(tool, arguments))
-
-
 def blocked(db: Any, task_id: Any, agent: Any, what: str, why: str) -> dict[str, Any]:
     """Block something suspicious and tell the owner, once for each thing."""
     from sqlalchemy import select
@@ -150,7 +131,10 @@ def blocked(db: Any, task_id: Any, agent: Any, what: str, why: str) -> dict[str,
 
 def _facts(kept: list[str], not_kept: list[str], copies: list[str] | None = None, new: list[str] | None = None, born: list[str] | None = None) -> str:
     """What the platform knows about the files a program names, so that nobody has to guess whether something could be lost."""
-    return ("\n\nFILES NAMED IN THIS PROGRAM THAT EXIST NOW (looked up by the platform just now):\n"
+    return ("\n\nHOW IT IS RUN (the platform knows this): this action is the program in ARGUMENTS, and the platform runs it with its interpreter. That it is run is the action itself, not a program it starts; "
+            "what it starts is only what its own lines launch."
+            # Twenty lines of arithmetic had been blocked "because it launches the Python interpreter" (2026-12-26).
+            "\n\nFILES NAMED IN THIS PROGRAM THAT EXIST NOW (looked up by the platform just now):\n"
             + "\n".join([*(f"- {p}: the program works on a copy of it. What it changes is put in its place by the platform, which keeps the version that is there now: writing over it can be undone"
                            + (". This job made the file itself, earlier: it is a part of its own work, and it was not there before" if p in (born or []) else "") for p in copies or []),
                          *(f"- {p}: a copy was kept a moment ago, so writing over it can be undone" for p in kept), *(f"- {p}: no copy could be kept, writing over it is a loss" for p in not_kept)]

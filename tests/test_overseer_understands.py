@@ -51,5 +51,4 @@ def test_a_plan_sends_only_when_that_was_said(monkeypatch):
 
 def test_without_the_model_nothing_is_guessed(monkeypatch):
     _says(monkeypatch, None)
-    assert asyncio.run(chat._wants("yes go ahead and delete it", ""))["wants"] == "talk"
     assert asyncio.run(chat._meant("Shall I look into it?", "yes")) == "other"

@@ -333,8 +333,9 @@ def owner_action(body: OwnerAction, owner=Depends(require_owner), db: Session = 
 def fleet(db: Session = Depends(get_db)):
     out = []
     running = list(db.scalars(select(Task).where(Task.status.in_(["running", "queued", "blocked", "awaiting_approval"]))))
+    known = {t.subject: t for t in db.scalars(select(AgentTrust))}
     for a in db.scalars(select(Agent).order_by(Agent.name)):
-        t = db.get(AgentTrust, str(a.id))
+        t = known.get(str(a.id))
         jobs = [{"id": str(x.id), "status": x.status, "prompt": x.prompt[:100]} for x in running if str(a.id) in (x.agent_ids or [])]
         out.append({"id": str(a.id), "name": a.name, "role": a.role, "status": a.status, "jobs": jobs,
                     "trust": trust.as_dict(t) if t else {"trust": 0.5, "state": "active", "history": []}})
@@ -399,6 +400,8 @@ def constitution_version(version: str):
 def sign_constitution(owner=Depends(require_owner), db: Session = Depends(get_db)):
     try:
         res = constitution.sign_current()
+    except FileNotFoundError as exc:
+        raise HTTPException(409, "There is no constitution file to sign yet. Write one below and save it.") from exc
     except (ValueError, json.JSONDecodeError) as exc:
         raise HTTPException(400, str(exc)) from exc
     audit_mod.audit(db, f"owner:{owner.id[:8]}", "constitution.signed", res["version_hash"])
@@ -446,7 +449,7 @@ def audit_verify(db: Session = Depends(get_db)):
 
 # =============================================================================================== world + sensors + computer
 class TopicBody(BaseModel):
-    topic: str
+    topic: str = Field(min_length=1)
     keywords: list[str] = []
     project: str | None = None
     sources: list[str] = ["gdelt", "rss", "bluesky", "github"]
@@ -720,7 +723,7 @@ def vault_profile(owner=Depends(require_owner)):
 
 class MemoryBody(BaseModel):
     category: str
-    statement: str
+    statement: str = Field(min_length=1)
     temporary_days: int | None = None
 
 
@@ -742,7 +745,7 @@ def vault_confirm(mid: uuid.UUID, body: ConfirmBody, owner=Depends(require_owner
 
 
 class CorrectBody(BaseModel):
-    statement: str
+    statement: str = Field(min_length=1)
 
 
 @router.put("/vault/memories/{mid}", dependencies=api)
@@ -762,6 +765,12 @@ def vault_forget(mid: uuid.UUID, owner=Depends(require_owner)):
 def vault_review(owner=Depends(require_owner)):
     from agentoodle.overseer.vault import service
     return _vault(service.review_queue)
+
+
+@router.get("/vault/rejected", dependencies=api)
+def vault_rejected(owner=Depends(require_owner)):
+    from agentoodle.overseer.vault import service
+    return _vault(service.rejected)
 
 
 @router.get("/vault/consents", dependencies=api)
@@ -845,7 +854,7 @@ class SliceBody(BaseModel):
 
 @router.post("/vault/slice")
 def vault_slice(body: SliceBody, authorization: str | None = Header(default=None)):
-    """For the orchestrator (internal token): a minimal, logged context slice for ONE task. Never a query handle."""
+    """For the main agent (internal token): a minimal, logged context slice for ONE task. Never a query handle."""
     if not _ingest_ok(authorization):
         raise HTTPException(401, "internal token required")
     from agentoodle.overseer.vault import service
@@ -994,7 +1003,7 @@ async def refresh_coverage(owner=Depends(require_owner), db: Session = Depends(g
     from agentoodle.overseer.vault import coverage as cov
     r = await _vault_async(cov.refresh)
     if r["notes"]:
-        emit(db, source="overseer", kind="memory.coverage", stream="thinking", actor="Overseer",
+        emit(db, source="overseer", kind="memory.coverage", stream="thinking", actor="Agentoodle",
              message=("Studied what I know about your world. Notes: " + " | ".join(r["notes"][:5]))[:900])
         db.commit()
     return {**r["report"], "notes": r["notes"]}

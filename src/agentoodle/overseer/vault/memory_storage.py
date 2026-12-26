@@ -15,9 +15,10 @@ from functools import lru_cache
 from typing import Any, Protocol
 
 from sqlalchemy import select
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from agentoodle.overseer.vault.store import MemoryMention, MemoryRelation, OwnerMemory
+from agentoodle.overseer.vault.store import MemoryMention, MemoryRelation, OwnerMemory, vault_url
 from agentoodle.llm.embeddings import _ollama
 from agentoodle.llm.embeddings import cosine
 
@@ -97,5 +98,5 @@ def backend() -> StorageBackend:
 
 
 def info() -> dict[str, Any]:
-    return {"backend": "postgresql", "embedding_model": embedding_model(),
+    return {"backend": make_url(vault_url()).get_backend_name(), "embedding_model": embedding_model(),
             "note": "one storage backend for all domains; domains are logical, not databases"}

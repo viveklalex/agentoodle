@@ -67,7 +67,7 @@ def execute(db: Session, verdict_id: uuid.UUID) -> dict[str, Any]:
         before = _snapshot(db, p) if (p.params or {}).get("checkpoint_first") or p.permission_class == "B" else None
         result = _run(db, p)
         p.status, p.result = "executed", {"ok": True, "before": before, **result}
-        emit(db, source="gateway", kind="action.executed", stream="action", actor="Overseer", severity=1,
+        emit(db, source="gateway", kind="action.executed", stream="action", actor="Agentoodle", severity=1,
              message=result.get("summary") or f"Executed {p.action}", subject_type="proposal", subject_id=str(p.id),
              correlation_id=p.correlation_id, commit=False)
         audit(db, "gateway", "execute.ok", f"{p.action}:{p.target}", {"proposal": str(p.id), "result": result}, commit=False)
@@ -209,12 +209,12 @@ def _run(db: Session, p: OverseerProposal) -> dict[str, Any]:
     if a == "create_reminder":
         from agentoodle.scheduling import reminders
         r = reminders.create(db, prm.get("message") or p.reason, when=prm.get("when"), repeat_cron=prm.get("repeat_cron"),
-                             tz=prm.get("tz") or zone(), title=prm.get("title") or "Reminder (Overseer)")
+                             tz=prm.get("tz") or zone(), title=prm.get("title") or "Reminder")
         if not r.get("ok"):
             raise ValueError(r.get("error") or "could not create the reminder")
         return {"summary": f"Reminder set for {r.get('due_local')}: {r.get('message', '')[:100]}", **{k: r[k] for k in ("reminder_id", "due_local") if k in r}}
     if a == "notify_owner":
-        title = prm.get("title") or "Overseer"
+        title = prm.get("title") or "Agentoodle"
         text = prm.get("message") or prm.get("text") or p.reason
         # Never spam the owner: the same message already sent in the last 6 hours is not sent again.
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
@@ -260,8 +260,8 @@ def _run(db: Session, p: OverseerProposal) -> dict[str, Any]:
         src = Path(p.target)
         trash = data_dir() / "trash" / f"{_now().strftime('%Y%m%dT%H%M%S')}-{src.name}"
         trash.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), trash)          # recoverable: moved to the Overseer trash, not destroyed
-        return {"summary": f"Moved {src} to the Overseer trash ({trash}).", "trash": str(trash)}
+        shutil.move(str(src), trash)          # recoverable: moved to the trash of Agentoodle, not destroyed
+        return {"summary": f"Moved {src} to the trash of Agentoodle ({trash}).", "trash": str(trash)}
     if a == "send_email" and not prm.get("tool"):
         return _smtp_send(p)
     if prm.get("tool"):
@@ -299,7 +299,7 @@ def _draft_message(db: Session, p: OverseerProposal) -> dict[str, Any]:
     out = Path(os.environ.get("WORKSPACE_DIR", "./workspace")) / "outputs" / "overseer" / "drafts" / f"{_now():%Y%m%d-%H%M%S}-{slug}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(f"To: {to}\nSubject: {subject}\nChannel: {prm.get('channel') or 'email'}\n\n{body}\n\n"
-                   f"---\nDRAFT prepared by the Overseer ({p.reason[:200]}). Nothing was sent.\n", encoding="utf-8")
+                   f"---\nDRAFT prepared by Agentoodle ({p.reason[:200]}). Nothing was sent.\n", encoding="utf-8")
     db.add(OverseerMessage(thread="drafts", role="overseer", initiated=True,
                            text=f"Draft for your review — to {to or '?'}: {subject}\n\n{body}\n\n(Not sent. File: {out.name})",
                            refs={"proposal": str(p.id), "draft_path": str(out)}))
@@ -358,13 +358,13 @@ def _ask_agent(db: Session, p: OverseerProposal) -> dict[str, Any]:
     prm = p.params or {}
     ag = _agent(db, p.target)
     question = prm.get("question") or p.reason
-    emit(db, source="overseer", kind="agent.question", stream="communication", actor=f"Overseer → {ag.name}",
+    emit(db, source="overseer", kind="agent.question", stream="communication", actor=f"Agentoodle → {ag.name}",
          message=question, subject_type="agent", subject_id=str(ag.id), correlation_id=p.correlation_id, commit=False)
     trace = list(db.scalars(select(ExecutionEvent).where(ExecutionEvent.agent_id == ag.id)
                             .order_by(ExecutionEvent.created_at.desc()).limit(25)))
     lines = "\n".join(f"- {e.created_at:%H:%M:%S} {e.event_type}: {e.message[:200]}" for e in reversed(trace))
     system = (getattr(ag, "system_prompt", None) or f"You are the agent {ag.name}.") + \
-        "\nThe Overseer (your supervisor) is asking about your work. Answer briefly and honestly from your trace; say if you don't know."
+        "\nThe platform is asking about your work. Answer briefly and honestly from your trace; say if you don't know."
     msgs = [{"role": "system", "content": system}, {"role": "user", "content": f"Your recent trace:\n{lines or '(none)'}\n\nQuestion: {question}"}]
     from agentoodle.overseer.settings import get_overseer_settings
     try:
@@ -375,7 +375,7 @@ def _ask_agent(db: Session, p: OverseerProposal) -> dict[str, Any]:
             reply = loop.run_until_complete(OllamaClient().chat(msgs, model=get_overseer_settings().model, max_tokens=300)).get("content") or ""
         finally:
             loop.close()
-    emit(db, source="agent", kind="agent.answer", stream="communication", actor=f"{ag.name} → Overseer", message=reply[:2000],
+    emit(db, source="agent", kind="agent.answer", stream="communication", actor=f"{ag.name} → Agentoodle", message=reply[:2000],
          subject_type="agent", subject_id=str(ag.id), correlation_id=p.correlation_id, commit=False)
     return {"summary": f"{ag.name} answered.", "answer": reply}
 
@@ -404,7 +404,7 @@ def _smtp_send(p: OverseerProposal) -> dict[str, Any]:
     host, user, pw = (os.environ.get(k, "").strip() for k in ("OVERSEER_SMTP_HOST", "OVERSEER_SMTP_USER", "OVERSEER_SMTP_PASSWORD"))
     if not (host and user and pw):
         raise ValueError("sending is not set up: set OVERSEER_SMTP_HOST, OVERSEER_SMTP_USER and OVERSEER_SMTP_PASSWORD in .env "
-                         "(until then the Overseer only prepares drafts)")
+                         "(until then there are only drafts)")
     to = str(prm.get("to") or p.target or "").strip()
     body = str(prm.get("body") or prm.get("message") or "").strip()
     if "@" not in to or not body:
@@ -436,7 +436,7 @@ def _run_tool(db: Session, p: OverseerProposal) -> dict[str, Any]:
     proposer = str(p.proposer or "")
     if proposer.startswith("agent:"):
         # Run it as the agent that asked, with that agent's own permissions: the owner approved THIS agent doing THIS
-        # action. Running it as the Main Orchestrator borrowed a different identity (and failed: it has no
+        # action. Running it as the main agent borrowed a different identity (and failed: it has no
         # write permission on the app). Never fall back to a broader identity.
         from uuid import UUID
         try:

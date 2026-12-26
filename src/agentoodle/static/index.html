@@ -6,14 +6,14 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=58">
+  <link rel="stylesheet" href="/static/style.css?v=105">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/overseer.css?v=8">
-  <link rel="stylesheet" href="/static/theme.css?v=10">
-  <script src="/static/ambient.js?v=3"></script>
+  <link rel="stylesheet" href="/static/overseer.css?v=105">
+  <link rel="stylesheet" href="/static/theme.css?v=105">
+  <script src="/static/ambient.js?v=105"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
-  <link rel="stylesheet" href="/static/premium.css?v=10">
-  <link rel="stylesheet" href="/static/lineage_dash.css?v=49">
+  <link rel="stylesheet" href="/static/premium.css?v=105">
+  <link rel="stylesheet" href="/static/lineage_dash.css?v=105">
 </head>
 <body>
   <!-- Icon sprite: referenced with <svg><use href="#i-name"/></svg> -->
@@ -95,7 +95,7 @@
       <main class="content" id="content">
 
         <!-- ------------------------------ HOME ------------------------------ -->
-        <section class="page page-chat" data-page="home" id="chatSection" data-title="Chat" data-subtitle="Talk to the Main Orchestrator. Every request becomes an answer or a job.">
+        <section class="page page-chat" data-page="home" id="chatSection" data-title="Chat" data-subtitle="Ask anything, or give it something to do.">
           <div class="chat-shell">
             <aside class="chat-sessions" aria-label="Chat sessions">
               <button id="newChatBtn" class="button primary block" type="button"><svg><use href="#i-plus"/></svg>New chat</button>
@@ -103,41 +103,30 @@
               <div id="chatSessionList" class="chat-session-list"></div>
             </aside>
             <div class="chat-main">
-              <div class="chat-agent-bar">
-                <label class="chat-agent-select">Talking to
-                  <select id="chatAgentSelect" aria-label="Choose who to talk to">
-                    <option value="orchestrator">Orchestrator — answers & jobs</option>
-                    <option value="overseer">Overseer — what it sees & decides</option>
-                  </select>
-                </label>
-                <span id="chatAgentHint" class="chat-agent-hint">Every request becomes an answer or a job.</span>
-                <span id="overseerUnread" class="ov-pill warn" hidden></span>
-              </div>
-              <div id="overseerThread" class="chat-thread ov-thread" aria-live="polite" hidden></div>
               <div id="chatThread" class="chat-thread" aria-live="polite"></div>
               <form id="chatComposer" class="chat-composer" autocomplete="off">
                 <div id="chatAttachments" class="chat-attachments" hidden></div>
                 <div class="chat-composer-box">
                   <button id="chatAttachBtn" class="chat-attach" type="button" aria-label="Attach files" title="Attach files — any type: CSV, Excel, JSON, PDF, Word, text, images…">📎</button>
                   <input id="chatFileInput" type="file" multiple hidden>
-                  <textarea id="chatInput" rows="1" placeholder="Message the Main Orchestrator…" aria-label="Message"></textarea>
+                  <textarea id="chatInput" rows="1" placeholder="Message Agentoodle…" aria-label="Message"></textarea>
                   <button id="chatSend" class="chat-send" type="submit" aria-label="Send"><svg><use href="#i-send"/></svg></button>
                 </div>
                 <div class="chat-composer-meta">
-                  <label id="chatBoardTargetWrap" class="chat-board-target">Modify board <select id="chatBoardTarget"><option value="">— none —</option></select></label>
-                  <span>Enter to send · Shift+Enter for a new line · drop files to attach · tools run only after you approve them</span>
+                  <label id="chatBoardTargetWrap" class="chat-board-target">Change a board <select id="chatBoardTarget"><option value="">— none —</option></select></label>
+                  <span>Enter to send · Shift+Enter for a new line · drop files to attach</span>
                 </div>
               </form>
             </div>
           </div>
         </section>
 
-        <!-- ------------------------------ OVERSEER CONTROL CENTER ------------------------------ -->
-        <section class="page page-overseer" data-page="overseer" id="overseerSection" data-title="Overseer — Control Center" data-subtitle="Everything the Overseer sees, decides and is allowed to do. You hold the final authority." hidden>
+        <!-- ------------------------------ WATCH ------------------------------ -->
+        <section class="page page-overseer" data-page="overseer" id="overseerSection" data-title="Watch" data-subtitle="What the platform notices, decides and holds back to keep you safe. You have the last word." hidden>
           <div class="ov-statusbar" id="ovStatusBar">
             <div class="ov-state"><span class="ov-dot" id="ovStateDot"></span><b id="ovState">…</b><small id="ovStateMeta"></small></div>
             <div class="ov-owner" id="ovOwnerBox"></div>
-            <button class="ov-kill" id="ovKillBtn" type="button" title="Stop every agent, computer control and the Overseer now">KILL SWITCH</button>
+            <button class="ov-kill" id="ovKillBtn" type="button" title="Stop every agent and all computer control now">KILL SWITCH</button>
           </div>
           <nav class="ov-tabs" id="ovTabs">
             <button data-tab="overview" class="active">Overview</button>
@@ -153,19 +142,18 @@
             <button data-tab="understanding">Understanding</button>
             <button data-tab="intelligence">Intelligence</button>
             <button data-tab="commitments">Commitments</button>
-            <button data-tab="briefings">Briefings</button>
             <button data-tab="playbooks">Playbooks</button>
             <button data-tab="audit">Audit</button>
           </nav>
           <div class="ov-panel card" id="ovPanel"></div>
         </section>
 
-        <!-- ------------------------------ OVERSEER LIVE INTELLIGENCE ------------------------------ -->
-        <section class="page" data-page="briefings" id="briefingsSection" data-title="Briefings" data-subtitle="What the Overseer tells you, your replies, its briefings, and when they arrive." hidden>
+        <!-- ------------------------------ BRIEFINGS AND LIVE EVENTS ------------------------------ -->
+        <section class="page" data-page="briefings" id="briefingsSection" data-title="Briefings" data-subtitle="Messages and questions for you, your replies, the daily briefing and when it arrives." hidden>
           <nav class="ov-tabs" id="bfTabs"><button data-tab="messages" class="active">Messages</button><button data-tab="briefings">Briefings</button><button data-tab="settings">Settings</button></nav>
           <div id="bfPanel" class="card"></div>
         </section>
-        <section class="page page-overseer-live" data-page="overseer-live" id="overseerLiveSection" data-title="Live Intelligence" data-subtitle="Observations, thinking, decisions, communications, actions and escalations — as they happen. Read-only." hidden>
+        <section class="page page-overseer-live" data-page="overseer-live" id="overseerLiveSection" data-title="Live events" data-subtitle="What is noticed, decided, said and done, as it happens." hidden>
           <div class="ov-live-toolbar">
             <div class="ov-seg" id="ovLiveMode"><button data-mode="timeline" class="active">Timeline</button><button data-mode="columns">Six streams</button></div>
             <div class="ov-filters" id="ovLiveFilters"></div>
@@ -225,10 +213,10 @@
           </article>
         </section>
 
-        <section class="page" data-page="overview" id="overview" data-title="Overview" data-subtitle="Platform health and activity at a glance." hidden>
+        <section class="page" data-page="overview" id="overview" data-title="Metrics" data-subtitle="Health and activity of the platform." hidden>
           <div class="metric-grid" aria-label="Platform metrics">
-            <article class="metric-card c-blue"><span class="metric-label">Total agents</span><strong id="totalAgents">—</strong><small id="activeAgentsSub">registered definitions</small></article>
-            <article class="metric-card c-green"><span class="metric-label">Active agents</span><strong id="activeAgents">—</strong><small>available to orchestrator</small></article>
+            <article class="metric-card c-blue"><span class="metric-label">Agents ever made</span><strong id="totalAgents">—</strong><small id="activeAgentsSub">with those of finished jobs</small></article>
+            <article class="metric-card c-green"><span class="metric-label">Active agents</span><strong id="activeAgents">—</strong><small>kept and ready</small></article>
             <article class="metric-card c-violet"><span class="metric-label">MCP servers</span><strong id="mcpServers">—</strong><small id="mcpToolsSub">tools discovered</small></article>
             <article class="metric-card c-cyan"><span class="metric-label">Running tasks</span><strong id="runningTasks">—</strong><small id="queuedTasksSub">queued: —</small></article>
             <article class="metric-card c-green"><span class="metric-label">Success rate</span><strong id="successRate">—</strong><small>jobs of the last 7 days</small></article>
@@ -261,7 +249,7 @@
         </section>
 
         <!-- ------------------------------ EXECUTIONS ------------------------------ -->
-        <section class="page" data-page="executions" id="executionsSection" data-title="Run history" data-subtitle="Every job run: who triggered it, its Job Leader, agents, tools, and a step-by-step audit trail." hidden>
+        <section class="page" data-page="executions" id="executionsSection" data-title="Run history" data-subtitle="Every job: who started it, which agents and tools it used, and what happened step by step." hidden>
           <div class="mem-toolbar card">
             <input id="exSearch" type="search" placeholder="Search requests…" aria-label="Search executions">
             <select id="exStatus" aria-label="Status"><option value="">All statuses</option><option>running</option><option>queued</option><option>awaiting_approval</option><option>scheduled</option><option>completed</option><option>failed</option><option>cancelled</option></select>
@@ -269,7 +257,7 @@
             <span class="pill" id="exCount">—</span>
           </div>
           <article class="card flush">
-            <div class="table-wrap"><table class="data-table ex-table"><thead><tr><th>Job</th><th>Triggered by</th><th>Job Leader</th><th>Agents</th><th>Tools used</th><th>Status</th><th>Duration</th><th>Model</th><th>Created</th><th></th></tr></thead><tbody id="exRows"><tr><td colspan="10" class="empty-note">Loading…</td></tr></tbody></table></div>
+            <div class="table-wrap"><table class="data-table ex-table"><thead><tr><th>Job</th><th>Triggered by</th><th>Agent</th><th>Helpers</th><th>Tools used</th><th>Status</th><th>Duration</th><th>Model</th><th>Created</th><th></th></tr></thead><tbody id="exRows"><tr><td colspan="10" class="empty-note">Loading…</td></tr></tbody></table></div>
           </article>
         </section>
 
@@ -292,20 +280,21 @@
         <section class="page page-deliveries" data-page="deliveries" id="deliveriesSection" data-title="Deliveries" data-subtitle="Everything your jobs delivered — reports, images, files, boards — with a follow-up chat for each." hidden>
           <div id="dlRoot"></div>
         </section>
-        <section class="page page-knowledge" data-page="knowledge" id="knowledgeSection" data-title="Knowledge Layer" data-subtitle="Every file and table your agents can use — structured, semi-structured and unstructured — with metadata and an ontology you can edit." hidden>
+        <section class="page page-knowledge" data-page="knowledge" id="knowledgeSection" data-title="Knowledge" data-subtitle="Every file and table your agents can use — structured, semi-structured and unstructured — with metadata and an ontology you can edit." hidden>
           <div id="kgRoot"><p class="empty-note">Loading…</p></div>
         </section>
 
         <!-- ------------------------------ AGENTS ------------------------------ -->
-        <section class="page" data-page="agents" id="agentsSection" data-title="Agents" data-subtitle="Definitions, lifecycle and runtime state of every agent." hidden>
+        <section class="page" data-page="agents" id="agentsSection" data-title="Agents" data-subtitle="Agentoodle, the one you talk to, and the agents you asked it to keep. It makes helpers for a job by itself." hidden>
           <article class="card">
-            <header class="card-head"><div><h3>Agent registry</h3><p>Pause, resume or remove agents</p></div><span class="pill" id="agentSectionCount">0 agents</span></header>
+            <header class="card-head"><div><h3>Your agents</h3><p>Ask in Chat to have one made, for example “make me an agent that answers in the style of our handbook”.</p></div><span class="pill" id="agentSectionCount">0 agents</span></header>
             <div id="agentRegistry" class="registry-grid"><p class="empty-note">Loading agents…</p></div>
+            <button id="agentEarlier" class="button ghost small" type="button" hidden></button>
           </article>
         </section>
 
         <!-- ------------------------------ AI BOARDS ------------------------------ -->
-        <section class="page" data-page="boards" id="aiBoardsSection" data-title="AI Boards" data-subtitle="Live, editable dashboards and mini-apps generated by your local model." hidden>
+        <section class="page" data-page="boards" id="aiBoardsSection" data-title="AI Boards" data-subtitle="Live dashboards and small apps over your data. Ask for one in Chat." hidden>
           <div class="boards-layout single">
             <article class="card">
               <header class="card-head"><div><h3>Your boards</h3><p>Create or change boards from Chat — e.g. “build a sales tracker”. Open, stop, resume or delete them here.</p></div><span class="pill" id="aiBoardCount">0 boards</span></header>
@@ -329,7 +318,7 @@
         <!-- ------------------------------ SCHEDULES ------------------------------ -->
         <section class="page" data-page="schedules" id="schedulesSection" data-title="Reminders" data-subtitle="Reminders and timed notifications (no agents involved). Scheduled and 24/7 jobs live in Jobs." hidden>
           <article class="card">
-            <header class="card-head"><div><h3>Schedules</h3><p>Ask on Home with phrases like “every weekday at 9 AM” to create one</p></div><span class="pill" id="scheduleListCount">0 schedules</span></header>
+            <header class="card-head"><div><h3>Schedules</h3><p>Ask in Chat, for example “every weekday at 9 AM”</p></div><span class="pill" id="scheduleListCount">0 schedules</span></header>
             <div id="scheduleList" class="ai-source-list"><p class="empty-note">No schedules configured.</p></div>
           </article>
         </section>
@@ -368,7 +357,7 @@
             <aside class="job-list-panel card" aria-label="Jobs">
               <div class="job-list-head"><strong>Jobs</strong><span class="pill" id="jobCount">0</span></div>
               <input id="jobSearch" class="chat-search" type="search" placeholder="Filter jobs" aria-label="Filter jobs">
-              <button id="jobAllBtn" type="button" class="job-item all active"><span class="job-item-dot s-active"></span><span class="job-item-main"><strong>All jobs</strong><small>Orchestrator overview</small></span></button>
+              <button id="jobAllBtn" type="button" class="job-item all active"><span class="job-item-dot s-active"></span><span class="job-item-main"><strong>All jobs</strong><small>Overview</small></span></button>
               <div id="jobList" class="job-list"></div>
             </aside>
             <div class="lineage-center">
@@ -398,7 +387,7 @@
         </section>
 
         <!-- ------------------------------ TOOLS ------------------------------ -->
-        <section class="page page-plugins" data-page="tools" id="toolsSection" data-title="MCP &amp; tools" data-subtitle="Install plugins (MCP servers) and skills, then choose exactly which agents may use them." hidden>
+        <section class="page page-plugins" data-page="tools" id="toolsSection" data-title="Tools" data-subtitle="Install plugins (MCP servers) and skills, then choose exactly which agents may use them." hidden>
           <div class="pl-tabs seg" role="tablist">
             <button type="button" data-pl-tab="installed" class="active">Installed plugins <span id="plInstalledCount" class="pl-count"></span></button>
             <button type="button" data-pl-tab="caps">Capabilities</button>
@@ -411,7 +400,7 @@
           <div id="plBody" class="pl-body"><p class="empty-note">Loading…</p></div>
         </section>
 
-        <section class="page page-workflows" data-page="workflows" id="workflowsSection" data-title="Job designer" data-subtitle="Design reusable jobs — connect agents yourself or let them decide — then run, schedule or hand them to the orchestrator." hidden>
+        <section class="page page-workflows" data-page="workflows" id="workflowsSection" data-title="Job designer" data-subtitle="Lay out a job once, step by step or in one sentence, then run or schedule it." hidden>
           <div id="wfRoot"><p class="empty-note">Loading…</p></div>
         </section>
         <section class="page page-integrations" data-page="integrations" id="integrationsSection" data-title="Integrations" data-subtitle="Connect an app, keep its data in PostgreSQL memory, and decide exactly which agents may read it or act through it." hidden>
@@ -439,26 +428,23 @@
   </dialog>
   <dialog id="taskDialog" class="modal">
     <form id="taskForm" method="dialog" class="modal-card">
-      <div class="modal-heading"><div><p class="eyebrow">New workflow</p><h2>Give your agents a task</h2></div><button type="button" id="closeTaskDialog" class="icon-button" aria-label="Close">×</button></div>
+      <div class="modal-heading"><div><p class="eyebrow">New job</p><h2>What is to be done?</h2></div><button type="button" id="closeTaskDialog" class="icon-button" aria-label="Close">×</button></div>
       <label class="field" for="prompt">Objective<textarea id="prompt" rows="4" required placeholder="Compare graph-based memory approaches and summarize the trade-offs."></textarea></label>
       <div class="form-grid">
         <label class="field" for="planTimezone">Schedule timezone<input id="planTimezone" type="text" placeholder="as on this device"></label>
         <label class="field" for="runNow">When should it run?<select id="runNow"><option value="">Let Agentoodle decide</option><option value="true">Run once now</option><option value="false">Schedule only</option></select></label>
       </div>
       <label class="check"><input id="retainMemory" type="checkbox" checked> Keep useful long-term learnings</label>
-      <p class="hint">Agentoodle plans agents with your model, uses only configured MCP tools, then asks you to approve tool access.</p>
-      <details class="def-import"><summary>Or import a workflow definition (JSON)</summary>
-        <p class="hint">Skip planning: load a file with <code>summary</code> and <code>agents</code> (key, name, role, system_prompt, parent_key, depends_on, requested_tools). Same validation, approvals and lineage; up to 250 agents. CLI: <code>agentoodle import workflow.json</code></p>
+      <p class="hint">It starts at once. You are asked only for what sends, pays, deletes or looks suspicious.</p>
+      <details class="def-import"><summary>Or import a job design (JSON)</summary>
+        <p class="hint">Load a file with <code>summary</code> and <code>agents</code> (key, name, role, system_prompt, parent_key, depends_on, requested_tools).  CLI: <code>agentoodle import workflow.json</code></p>
         <input id="defFile" type="file" accept=".json,application/json">
-        <div class="row-end"><p id="defMsg" class="form-message"></p><button type="button" id="defImport" class="button secondary">Import &amp; create agents</button></div>
+        <div class="row-end"><p id="defMsg" class="form-message"></p><button type="button" id="defImport" class="button secondary">Import and run</button></div>
       </details>
-      <div class="modal-actions"><p id="taskMessage" class="form-message"></p><button type="submit" class="button primary">Plan &amp; create agents →</button></div>
+      <div class="modal-actions"><p id="taskMessage" class="form-message"></p><button type="submit" class="button primary">Start →</button></div>
     </form>
   </dialog>
 
-  <dialog id="resultDialog" class="modal wide">
-    <div class="modal-card"><div class="modal-heading"><div><p class="eyebrow">Workflow output</p><h2>Final response</h2></div><button type="button" id="closeResultDialog" class="icon-button" aria-label="Close">×</button></div><pre id="resultBody"></pre></div>
-  </dialog>
 
 
   <dialog id="accessDialog" class="modal">
@@ -500,30 +486,30 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=22"></script>
-  <script src="/static/chat.js?v=15"></script>
-  <script src="/static/viz.js?v=6"></script>
-  <script src="/static/knowledge.js?v=7"></script>
-  <script src="/static/board_sources.js?v=1"></script>
-  <script src="/static/lineage.js?v=14"></script>
-  <script src="/static/lineage_dash.js?v=4"></script>
-  <script src="/static/memory.js?v=3"></script>
-  <script src="/static/plugins.js?v=20"></script>
-  <script src="/static/capabilities.js?v=1"></script>
-  <script src="/static/models.js?v=3"></script>
-  <script src="/static/websearch.js?v=2"></script>
-  <script src="/static/access.js?v=1"></script>
-  <script src="/static/dashboard.js?v=m4"></script>
-  <script src="/static/jobs.js?v=2"></script>
-  <script src="/static/approvals.js?v=6"></script>
-  <script src="/static/settings.js?v=94"></script>
-  <script src="/static/executions.js?v=3"></script>
-  <script src="/static/integrations.js?v=13"></script>
-  <script src="/static/deliveries.js?v=3x"></script>
-  <script src="/static/workflows.js?v=1x"></script>
-  <script src="/static/notifications.js?v=5"></script>
-  <script src="/static/overseer.js?v=15"></script>
-  <script src="/static/briefings.js?v=1"></script>
+  <script src="/static/app.js?v=105"></script>
+  <script src="/static/chat.js?v=105"></script>
+  <script src="/static/viz.js?v=105"></script>
+  <script src="/static/knowledge.js?v=105"></script>
+  <script src="/static/board_sources.js?v=105"></script>
+  <script src="/static/lineage.js?v=105"></script>
+  <script src="/static/lineage_dash.js?v=105"></script>
+  <script src="/static/memory.js?v=105"></script>
+  <script src="/static/plugins.js?v=105"></script>
+  <script src="/static/capabilities.js?v=105"></script>
+  <script src="/static/models.js?v=105"></script>
+  <script src="/static/websearch.js?v=105"></script>
+  <script src="/static/access.js?v=105"></script>
+  <script src="/static/dashboard.js?v=105"></script>
+  <script src="/static/jobs.js?v=105"></script>
+  <script src="/static/approvals.js?v=105"></script>
+  <script src="/static/settings.js?v=105"></script>
+  <script src="/static/executions.js?v=105"></script>
+  <script src="/static/integrations.js?v=105"></script>
+  <script src="/static/deliveries.js?v=105"></script>
+  <script src="/static/workflows.js?v=105"></script>
+  <script src="/static/notifications.js?v=105"></script>
+  <script src="/static/overseer.js?v=105"></script>
+  <script src="/static/briefings.js?v=105"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>
 </body>
 </html>

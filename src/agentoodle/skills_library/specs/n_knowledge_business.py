@@ -10,7 +10,7 @@ def _add(domain, folder, name, title, d, trig, use, steps, verify, **kw):
 
 
 K = ("knowledge", "knowledge")
-KT = ["knowledge_query", "knowledge_catalog", "work_memory_search", "work_memory_record"]
+KT = ["workspace_query", "work_memory_search", "work_memory_record"]
 for name, title, d, trig, use, steps, verify in [
     ("knowledge-ingestion", "Ingesting knowledge", "Bring files and information into the searchable knowledge base.", ["ingest", "add to knowledge", "index documents"],
      "New documents should become searchable.", ["Check type and size; extract text.", "Add with title, source, date, tags.", "Test a search for it."], "A search finds the new item."),

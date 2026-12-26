@@ -16,10 +16,5 @@ class PermissionEngine:
     def can_access_memory(agent_id: UUID | None, node: Any, include_shared: bool = True) -> bool:
         return permission_manager.can_access_memory(agent_id, node, include_shared)
 
-    @staticmethod
-    def can_handoff(task: Any, sender_id: str, recipient_id: str) -> bool:
-        allowed = set(task.agent_ids or [])
-        return sender_id in allowed and recipient_id in allowed
-
 
 permission_engine = PermissionEngine()

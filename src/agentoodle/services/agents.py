@@ -4,65 +4,43 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.models import Agent
+from agentoodle.models import Agent, AgentSchedule
 from agentoodle.schemas import AgentCreate
 from agentoodle.services.audit import record_audit
 
-DEFAULT_AGENTS = [
-    {
-        "name": "Main Orchestrator",
-        "role": "orchestrator",
-        "description": "Permanent system controller. Plans work, creates authorized agent hierarchies, supervises activity and coordinates memory, tools and AI Boards.",
-        "lifecycle_type": "permanent",
-        "system_prompt": "You are the permanent Agentoodle system orchestrator. Understand user objectives, create plans and specialist agents when needed, request human approval for capabilities, supervise execution, and never bypass permission gateways.",
-        "allowed_tools": [],
-        "is_system": True,
-        "delegation_depth_limit": 3,
-    },
-]
+MAIN = {"name": "Agentoodle", "role": "main agent", "description": "The one agent you talk to. It does the work itself, with every tool, and gives parts of it to helpers or to agents you keep.",
+        "lifecycle_type": "permanent", "status": "active", "is_system": True, "allowed_tools": [], "delegation_depth_limit": 3,
+        "system_prompt": "You are Agentoodle, the person's own agent."}      # how it works stands in core/loop.py
 
-_LEGACY_SEEDED_AGENTS = {"Research Agent", "Analysis Agent", "Validation Agent", "Report Agent"}
+
+def main_agent(db: Session) -> Agent | None:
+    return db.scalar(select(Agent).where(Agent.is_system.is_(True)).order_by((Agent.name == MAIN["name"]).desc(), Agent.created_at).limit(1))
 
 
 def seed_default_agents(db: Session) -> None:
-    """Seed exactly one platform agent: the permanent Main Orchestrator.
-
-    Earlier MVP builds seeded four specialist agents. They are removed on upgrade so
-    a fresh workspace starts with only the orchestrator; all specialists are created
-    dynamically in response to user prompts.
-    """
-    # Only the old *seeded* specialists: planned agents may legitimately reuse these names.
-    legacy_ids = [agent.id for agent in db.scalars(select(Agent).where(Agent.name.in_(_LEGACY_SEEDED_AGENTS)))
-                  if not (agent.metadata_json or {}).get("created_by") and not (agent.metadata_json or {}).get("task_id")]
-    if legacy_ids:
-        # AgentInstance, private memory, permissions, delegations and approvals use
-        # database-level ON DELETE CASCADE. Remove legacy references from JSON task lists.
-        from agentoodle.models import Task
-        legacy_values = {str(value) for value in legacy_ids}
-        for task in db.scalars(select(Task)):
-            old_ids = list(task.agent_ids or [])
-            new_ids = [value for value in old_ids if str(value) not in legacy_values]
-            if new_ids != old_ids:
-                task.agent_ids = new_ids
-        db.query(Agent).filter(Agent.id.in_(legacy_ids)).delete(synchronize_session=False)
-
-    orchestrator = db.scalar(select(Agent).where(Agent.is_system.is_(True)))
-    if orchestrator is None:
-        orchestrator = db.scalar(select(Agent).where(Agent.name == "Main Orchestrator"))
-    if orchestrator is None:
-        orchestrator = Agent(**DEFAULT_AGENTS[0])
-        db.add(orchestrator)
+    """There is one agent of the platform. Every other one is an agent the person keeps, or a helper that lives as long as its part of a job."""
+    main = main_agent(db)
+    if main is None:
+        db.add(Agent(**MAIN))
     else:
-        orchestrator.name = "Main Orchestrator"
-        orchestrator.role = "orchestrator"
-        orchestrator.description = DEFAULT_AGENTS[0]["description"]
-        orchestrator.lifecycle_type = "permanent"
-        orchestrator.status = "active"
-        orchestrator.is_system = True
-        orchestrator.delegation_depth_limit = 3
-        orchestrator.system_prompt = DEFAULT_AGENTS[0]["system_prompt"]
-        orchestrator.allowed_tools = []
+        for key, value in MAIN.items():
+            if getattr(main, key) != value:
+                setattr(main, key, value)
+    let_go_of_planned(db)
     db.commit()
+
+
+def let_go_of_planned(db: Session) -> int:
+    """The planner of the engine before this one made agents for every single job, and they stayed: 388 of them stood among the person's agents as ready for work
+    (2026-12-26). They are kept as the record of their jobs, and are no agents of today. Whoever a plan of the person still names stays."""
+    named = {str(i) for ids in db.scalars(select(AgentSchedule.agent_ids).where(AgentSchedule.enabled.is_(True))) for i in ids or []}
+    n = 0
+    for agent in db.scalars(select(Agent).where(Agent.is_system.is_(False), Agent.status != "retired")):
+        if (agent.metadata_json or {}).get("created_by") == "prompt_planner" and str(agent.id) not in named:
+            agent.metadata_json = {**agent.metadata_json, "status_before": agent.status}
+            agent.status = "retired"
+            n += 1
+    return n
 
 
 def create_agent(db: Session, payload: AgentCreate) -> Agent:
@@ -92,7 +70,7 @@ def set_agent_status(db: Session, agent_id: UUID, status: str) -> Agent:
     if status not in {"active", "paused", "retired"}:
         raise HTTPException(status_code=400, detail="Invalid agent status")
     if agent.is_system and status != "active":
-        raise HTTPException(status_code=403, detail="The permanent system orchestrator cannot be paused or retired from this endpoint")
+        raise HTTPException(status_code=403, detail="The main agent cannot be paused or retired")
     agent.status = status
     if status in {"paused", "retired"}:
         from agentoodle.agents.subagent_manager import subagent_manager

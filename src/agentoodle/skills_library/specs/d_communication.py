@@ -22,7 +22,7 @@ SKILLS = [
 
     {"name": "email-response", "title": "Writing email replies",
      "d": "Write contextual replies in the person's tone using the thread and memory.",
-     "tools": ["int__gmail", "work_memory_search", "knowledge_query"],
+     "tools": ["int__gmail", "work_memory_search", "workspace_query"],
      "trig": ["reply", "respond to email", "draft response"],
      "use": ["A reply is needed for a specific thread."], "not_": ["Legal/medical/financial commitments — flag for the person."],
      "steps": ["Read the whole thread; list the questions asked.", "Check memory for the person's preferences and facts.",
@@ -42,7 +42,7 @@ SKILLS = [
 
     {"name": "meeting-management", "title": "Meeting preparation and follow-up",
      "d": "Prepare agendas and briefs before meetings, and notes/action items after.",
-     "tools": ["int__google_calendar", "knowledge_query", "work_memory_search", "document_write", "reminder"],
+     "tools": ["int__google_calendar", "workspace_query", "work_memory_search", "document_write", "reminder"],
      "trig": ["meeting prep", "agenda", "minutes", "action items", "follow up"],
      "use": ["Before or after a meeting."], "not_": ["Recording meetings without everyone's consent."],
      "steps": ["Before: gather attendees, past notes, open items → one-page brief.", "After: from notes/transcript extract decisions, owners, due dates.",

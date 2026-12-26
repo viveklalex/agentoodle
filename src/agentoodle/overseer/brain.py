@@ -155,10 +155,10 @@ class Brain:
         book = books.get(f.detector) or books["owner_request"]
         corr = new_correlation()
         allowed = [a for a in book.get("allowed_actions", []) if a in CATALOGUE]
-        emit(db, source="overseer", kind=f"finding.{f.detector}", stream="thinking", actor="Overseer", severity=f.severity,
+        emit(db, source="overseer", kind=f"finding.{f.detector}", stream="thinking", actor="Agentoodle", severity=f.severity,
              message=f"Noticed: {f.summary[:300]}", subject_type=f.subject_type, subject_id=f.subject_id, correlation_id=corr)
         if f.detector == "duplicate_work" and not await self.same_work(db, [f.data.get("keep"), *(f.data.get("duplicates") or [])]):
-            emit(db, source="overseer", kind="action.none", stream="action", actor="Overseer",
+            emit(db, source="overseer", kind="action.none", stream="action", actor="Agentoodle",
                  message="These jobs share words but ask for different results. Both go on.", correlation_id=corr)
             return
         if f.detector == "world_change":
@@ -170,17 +170,17 @@ class Brain:
             seen = f.data.get("items") or []
             kept = await significance.touching(seen, significance.owner(db), ask)
             if not kept:
-                emit(db, source="overseer", kind="action.none", stream="action", actor="Overseer",
+                emit(db, source="overseer", kind="action.none", stream="action", actor="Agentoodle",
                      message=f"Read {len(seen)} new item(s) about '{f.subject_id}': nothing that changes anything for you.", correlation_id=corr)
                 return
             f.data["items"] = kept
             for i in kept:
-                emit(db, source="overseer", kind="news.touches", stream="thinking", actor="Overseer", correlation_id=corr,
+                emit(db, source="overseer", kind="news.touches", stream="thinking", actor="Agentoodle", correlation_id=corr,
                      message=f"This may matter to you: {i['title']} (touches {i['touches']})", data={"title": i["title"], "touches": i["touches"], "changes": i["changes"]})
             f.summary = f"News about '{f.subject_id}' that touches the owner's work: " + "; ".join(f"{i['title']} (touches {i['touches']}: {i['changes']})" for i in kept)
         plan: dict[str, Any] | None = None
         if book.get("think", True):
-            emit(db, source="overseer", kind="thinking", stream="thinking", actor="Overseer",
+            emit(db, source="overseer", kind="thinking", stream="thinking", actor="Agentoodle",
                  message=f"Investigating ({book.get('title', f.detector)}).", correlation_id=corr)
             plan = await self.llm_json(SYSTEM, f"{self.situation(db, f)}\n\nPLAYBOOK: {book.get('guidance')}\n"
                                                f"ALLOWED ACTIONS: {allowed}\n"
@@ -192,7 +192,7 @@ class Brain:
                 if isinstance(a, dict) and a.get("action") in allowed:
                     target, why = self._resolve_target(db, a["action"], str(a.get("target") or ""), f)
                     if why:
-                        emit(db, source="overseer", kind="action.skipped", stream="thinking", actor="Overseer",
+                        emit(db, source="overseer", kind="action.skipped", stream="thinking", actor="Agentoodle",
                              message=f"Skipped {a['action']}: {why}", correlation_id=corr)
                         continue
                     actions.append({"action": a["action"], "target": target,
@@ -219,7 +219,7 @@ class Brain:
         from agentoodle.overseer.cognition import check_actions
         actions, whatif_note = await check_actions(db, actions, f.summary)
         if whatif_note:
-            emit(db, source="overseer", kind="thinking", stream="thinking", actor="Overseer", message=f"What-if check: {whatif_note}"[:600],
+            emit(db, source="overseer", kind="thinking", stream="thinking", actor="Agentoodle", message=f"What-if check: {whatif_note}"[:600],
                  correlation_id=corr)
         # devil's advocate for high-impact actions
         critique = None
@@ -227,17 +227,17 @@ class Brain:
             critique = await self.llm_json(CRITIC, f"SITUATION:\n{self.situation(db, f)}\n\nPROPOSED: {json.dumps(actions)}",
                                            max_tokens=300, model=self.s.critic_model)
             if critique and critique.get("recommend") == "ask_owner":
-                actions = [{"action": "notify_owner", "target": "", "params": {"title": "Overseer needs your decision",
+                actions = [{"action": "notify_owner", "target": "", "params": {"title": "Your decision is needed",
                                                                                "message": f"{f.summary}\nProposed: {json.dumps(actions)[:400]}\nReviewer objection: {critique.get('objection')}"},
                             "reason": "devil's advocate asked for the owner's decision"}]
         if plan.get("thinking_summary"):
-            emit(db, source="overseer", kind="thinking", stream="thinking", actor="Overseer", message=str(plan["thinking_summary"])[:500],
+            emit(db, source="overseer", kind="thinking", stream="thinking", actor="Agentoodle", message=str(plan["thinking_summary"])[:500],
                  correlation_id=corr)
         if plan.get("ask_owner") and not any(a["action"] == "notify_owner" for a in actions):
-            actions.append({"action": "notify_owner", "target": "", "params": {"title": "Question from the Overseer", "message": str(plan["ask_owner"])},
+            actions.append({"action": "notify_owner", "target": "", "params": {"title": "Question for you", "message": str(plan["ask_owner"])},
                             "reason": "uncertain — asking the owner"})
         for a in actions:                    # questions for the owner get answer buttons that fit the question
-            if a["action"] == "notify_owner" and str(a["params"].get("title", "")).startswith(("Question", "Overseer needs")):
+            if a["action"] == "notify_owner" and str(a["params"].get("title", "")).startswith(("Question", "Your decision")):
                 raw = await self.llm_json(ANSWERS, f"SITUATION: {f.summary}\nQUESTION: {a['params'].get('message', '')}",
                                           max_tokens=200, model=self.s.critic_model)
                 a["params"]["answers"] = _clean_answers(raw)
@@ -249,7 +249,7 @@ class Brain:
                              event_ids=f.event_ids, model=self.s.model)
         db.add(d)
         db.commit()
-        emit(db, source="overseer", kind="decision", stream="decision", actor="Overseer", severity=f.severity,
+        emit(db, source="overseer", kind="decision", stream="decision", actor="Agentoodle", severity=f.severity,
              message=f"{plan.get('assessment') or f.summary}"[:600] + (f" → {d.chosen}" if actions else f" No intervention required. {plan.get('no_action_reason') or ''}"),
              subject_type="decision", subject_id=str(d.id), correlation_id=corr,
              data={"options": d.considered, "confidence": d.confidence, "devils_advocate": critique})
@@ -261,7 +261,7 @@ class Brain:
                                           devils_advocate=critique.get("objection") if critique else None)
             logger.info("proposal %s %s → %s", a["action"], a["target"], res.get("verdict"))
         if not actions:
-            emit(db, source="overseer", kind="action.none", stream="action", actor="Overseer",
+            emit(db, source="overseer", kind="action.none", stream="action", actor="Agentoodle",
                  message="Monitoring. No intervention taken.", correlation_id=corr)
 
     AGENT_ACTIONS = {"throttle_agent", "suspend_agent", "resume_agent", "agent_message", "ask_agent", "verify_with_agent"}
@@ -322,8 +322,9 @@ class Brain:
 
     # ------------------------------------------------------------------ heartbeat
     async def heartbeat(self, db: Session) -> None:
+        """The quick round, every quarter of an hour. What takes thought runs beside it (`study`, the briefing): the sign of
+        life was written after all of that, 40 to 65 minutes later, and not at all when a restart came first (2026-12-26)."""
         from agentoodle.overseer import guardian
-        from agentoodle.overseer.briefing import maybe_briefing
         trust.decay_all(db)
         guardian.expire_stale(db)
         self.score_outcomes(db)
@@ -333,22 +334,37 @@ class Brain:
             with vault_session() as vdb:
                 lifecycle(vdb)
         except Exception as exc:  # noqa: BLE001
-            logger.debug("vault lifecycle skipped: %s", exc)
+            logger.warning("vault lifecycle skipped: %s", exc)
+        pending = db.scalar(select(func.count()).select_from(OwnerApproval).where(OwnerApproval.status == "pending")) or 0
+        running = db.scalar(select(func.count()).select_from(Task).where(Task.status == "running")) or 0
+        emit(db, source="overseer", kind="heartbeat", stream="thinking", actor="Agentoodle",
+             message=f"Heartbeat: {running} job(s) running, {pending} approval(s) waiting for you.")
+
+    @staticmethod
+    async def _when_due(name: str, hours: float, work: Any) -> Any:
+        """Do it when its time has come; when that was is kept, so a restart does not start everything anew."""
+        from agentoodle.overseer.vault.store import state_get, state_put, vault_session
+        with vault_session() as vdb:
+            last = state_get(vdb, f"{name}_at")
+            if last and datetime.now(timezone.utc) - datetime.fromisoformat(last) < timedelta(hours=hours):
+                return None
+            result = await work(vdb)
+            state_put(vdb, f"{name}_at", datetime.now(timezone.utc).isoformat())
+            vdb.commit()
+            return result
+
+    async def study(self, db: Session) -> None:
+        """What it learns by thinking about what it knows; each part has its own time, and one that fails leaves the others alone."""
         # CONTINUOUS EVOLUTION: re-examine the memory structure (merge / split / reclassify / connect / archive).
-        hours = float(os.environ.get("OVERSEER_MEM_EVOLVE_HOURS", "6") or 6)
-        if time.time() - getattr(self, "last_evolve", 0.0) > hours * 3600:
-            self.last_evolve = time.time()
-            try:
-                from agentoodle.overseer.vault.memory_engine import evolve
-                from agentoodle.overseer.vault.store import vault_session
-                with vault_session() as vdb:
-                    r = await evolve(vdb, actor="overseer")
-                changed = {k: len(v) for k, v in r.items() if v}
-                if changed:
-                    emit(db, source="overseer", kind="memory.evolved", stream="thinking", actor="Overseer",
-                         message="Re-organised your memory: " + ", ".join(f"{v} {k}" for k, v in changed.items()))
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("memory evolution skipped: %s", exc)
+        try:
+            from agentoodle.overseer.vault.memory_engine import evolve
+            r = await self._when_due("evolve", float(os.environ.get("OVERSEER_MEM_EVOLVE_HOURS", "6") or 6), lambda vdb: evolve(vdb, actor="overseer"))
+            changed = {k: len(v) for k, v in (r or {}).items() if v}
+            if changed:
+                emit(db, source="overseer", kind="memory.evolved", stream="thinking", actor="Agentoodle",
+                     message="Re-organised your memory: " + ", ".join(f"{v} {k}" for k, v in changed.items()))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("memory evolution skipped: %s", exc)
         # WORLD: follow what matters (topics from what it knows), keep the world model current, research impacts.
         try:
             from agentoodle.overseer.world_intel import run_due
@@ -356,33 +372,24 @@ class Brain:
         except Exception as exc:  # noqa: BLE001
             logger.warning("world intelligence skipped: %s", exc)
         # UNIVERSAL CONTEXT: re-measure what it knows about the owner and their world, and note what changed.
-        cov_hours = float(os.environ.get("OVERSEER_COVERAGE_HOURS", "6") or 6)
-        if time.time() - getattr(self, "last_coverage", 0.0) > cov_hours * 3600:
-            self.last_coverage = time.time()
-            try:
-                from agentoodle.overseer.vault.coverage import refresh
-                from agentoodle.overseer.vault.store import vault_session
-                with vault_session() as vdb:
-                    r = await refresh(vdb)
+        try:
+            from agentoodle.overseer.vault.coverage import refresh
+            r = await self._when_due("coverage", float(os.environ.get("OVERSEER_COVERAGE_HOURS", "6") or 6), refresh)
+            if r:
                 sm = r["report"]["summary"]
                 msg = (f"Studied what I know about your world: {sm['rich']} rich, {sm['growing']} growing, {sm['thin']} thin, "
                        f"{sm['empty']} empty areas.")
                 if r["notes"]:
-                    msg += " Notes: " + " | ".join(r["notes"][:5])
-                emit(db, source="overseer", kind="memory.coverage", stream="thinking", actor="Overseer", message=msg[:900])
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("coverage study skipped: %s", exc)
+                    msg += " Notes: " + " | ".join(r["notes"])
+                emit(db, source="overseer", kind="memory.coverage", stream="thinking", actor="Agentoodle", message=msg)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("coverage study skipped: %s", exc)
         # COGNITION: perception, freshness, world links, plans, learning, self-check, causes and forecasts.
         try:
             from agentoodle.overseer.cognition import run as think
             await think(self, db)
         except Exception as exc:  # noqa: BLE001
             logger.warning("cognition skipped: %s", exc)
-        pending = db.scalar(select(func.count()).select_from(OwnerApproval).where(OwnerApproval.status == "pending")) or 0
-        running = db.scalar(select(func.count()).select_from(Task).where(Task.status == "running")) or 0
-        emit(db, source="overseer", kind="heartbeat", stream="thinking", actor="Overseer",
-             message=f"Heartbeat: {running} job(s) running, {pending} approval(s) waiting for you.")
-        await maybe_briefing(db, self)
 
     def score_outcomes(self, db: Session) -> None:
         """Learning: a decision 'worked' if its proposals executed and the same finding has not come back."""
@@ -394,14 +401,14 @@ class Brain:
                 OverseerDecision.situation.like(f"[{key}]%"), OverseerDecision.created_at > d.created_at)) or 0
             if any(p.status == "rejected" for p in props):
                 d.outcome, d.outcome_note = "overturned", "owner rejected a proposal"
-                trust.record_failure(db, "overseer", "Overseer", "owner overturned a decision")
+                trust.record_failure(db, "overseer", "Agentoodle", "owner overturned a decision")
                 self._learn_from_overturn(d)
             elif props and all(p.status == "executed" for p in props) and not recurred:
                 d.outcome = "worked"
-                trust.record_success(db, "overseer", "Overseer", d.chosen[:100])
+                trust.record_success(db, "overseer", "Agentoodle", d.chosen[:100])
             elif recurred:
                 d.outcome, d.outcome_note = "failed", "the same finding came back"
-                trust.record_failure(db, "overseer", "Overseer", "finding recurred")
+                trust.record_failure(db, "overseer", "Agentoodle", "finding recurred")
             else:
                 d.outcome = "unknown"
         db.commit()
@@ -413,10 +420,10 @@ class Brain:
             from agentoodle.overseer.vault.service import infer
             from agentoodle.overseer.vault.store import vault_session
             with vault_session() as vdb:
-                infer(vdb, "preferences", f"Prefers not to have the Overseer '{d.chosen[:80]}' in situations like: {d.trigger}",
+                infer(vdb, "preferences", f"Prefers not to have Agentoodle '{d.chosen[:80]}' in situations like: {d.trigger}",
                       [f"decision {d.id}"], 0.4, source="outcome")
         except Exception as exc:  # noqa: BLE001
-            logger.debug("outcome learning skipped: %s", exc)
+            logger.warning("outcome learning skipped: %s", exc)
 
     # ------------------------------------------------------------------ main loop
     async def tick(self) -> None:
@@ -447,16 +454,20 @@ class Brain:
                     db.rollback()
             if now - self.last_heartbeat > self.s.heartbeat_minutes * 60:
                 self.last_heartbeat = now
-                self._aside("heartbeat", self._heartbeat_alone)
+                self._aside("heartbeat", lambda: self._alone(self.heartbeat))
+                from agentoodle.overseer.briefing import maybe_briefing
+                self._aside("briefing", lambda: self._alone(lambda own: maybe_briefing(own, self)))
+                self._aside("study", lambda: self._alone(self.study))
             if now - self.last_world > self.s.world_poll_minutes * 60:
                 self.last_world = now
                 from agentoodle.overseer.sensors.world import poll_all
 
                 self._aside("world poll", lambda: asyncio.to_thread(poll_all))
 
-    async def _heartbeat_alone(self) -> None:
+    @staticmethod
+    async def _alone(work: Any) -> None:
         with SessionLocal() as db:
-            await self.heartbeat(db)
+            await work(db)
 
     def _aside(self, name: str, work: Any) -> None:
         """Rounds that take minutes run beside the watching of findings, one of a kind at a time: a new mail and every

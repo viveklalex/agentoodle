@@ -73,10 +73,10 @@ async def upload_attachment(file: UploadFile = File(...), session_id: str | None
                                 size_bytes=len(data), category=category_of(prof.get("extension", "")), file_type=prof.get("extension", ""), profile=prof)
     db.add(attachment)
     db.flush()
-    orchestrator = db.scalar(select(Agent).where(Agent.is_system.is_(True)))
-    if orchestrator:
+    main = db.scalar(select(Agent).where(Agent.is_system.is_(True)))
+    if main:
         # Shared work memory: any agent can later find "what files did the user give us".
-        record_work(db, orchestrator, None, f"File uploaded: {name}",
+        record_work(db, main, None, f"File uploaded: {name}",
                     f"{attachment.category.replace('_', '-')} file at workspace path {rel} ({len(data)} bytes).",
                     kind="file" , data={"attachment_id": str(attachment.id), "path": rel, "category": attachment.category}, source="chat_upload")
     record_audit(db, "file.uploaded", "chat_attachment", str(attachment.id), {"filename": name, "path": rel, "bytes": len(data), "category": attachment.category}, actor_type="user")
@@ -159,7 +159,7 @@ async def _outcome(task_id: UUID) -> dict:
 
 @router.get("/progress/{request_id}")
 def chat_progress(request_id: str):
-    """What the orchestrator is doing for a message still being answered, and the answer text so far."""
+    """What the agent is doing for a message still being answered, and the answer text so far."""
     from agentoodle.llm import progress
 
     return progress.get(request_id)

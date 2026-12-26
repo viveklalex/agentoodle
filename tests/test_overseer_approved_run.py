@@ -22,7 +22,7 @@ def test_runs_as_the_proposing_agent_and_reports_failure(monkeypatch):
 
     monkeypatch.setattr(tg.tool_gateway, "execute", fake_execute)
     with SessionLocal() as db:
-        system = Agent(name="Main Orchestrator", role="coordinator", system_prompt="x.", is_system=True)
+        system = Agent(name="Agentoodle", role="main agent", system_prompt="x.", is_system=True)
         messenger = Agent(name="Messenger", role="specialist", system_prompt="Send.")
         db.add_all([system, messenger])
         db.commit()

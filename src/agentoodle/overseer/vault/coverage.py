@@ -417,8 +417,8 @@ async def coverage(db: Session) -> dict[str, Any]:
                      "evidence": evidence.get(k, (0, "not measured"))[1]} for k in data.get("intelligence") or []]
 
     # 5. three models: world (what exists), personal context (the owner and their world), intelligence (inference)
-    kinds = Counter((e.kind or "thing").lower() for e in ents.values())
-    three = {"world_model": {"entities": len(ents), "kinds": dict(kinds.most_common(8)), "world_facts": len(world),
+    of_kind = Counter((e.kind or "thing").lower() for e in ents.values())
+    three = {"world_model": {"entities": len(ents), "kinds": dict(of_kind.most_common(8)), "world_facts": len(world),
                              "impacts": len(impacts),
                              "facts_beyond_personal": sum(level_counts[c] for c in codes[3:]) + len(world)},
              "personal_context": {"facts": sum(level_counts[c] for c in codes[:3]),

@@ -85,7 +85,7 @@ def create(db: Session, goal: str, steps: list[dict[str, Any]], created_by: str 
                      log=[{"at": _now().isoformat(), "what": f"Plan created by {created_by} with {len(clean)} step(s)."}])
     db.add(p)
     db.commit()
-    emit(db, source="overseer", kind="plan.created", stream="decision", actor="Overseer",
+    emit(db, source="overseer", kind="plan.created", stream="decision", actor="Agentoodle",
          message=f"New plan: {p.goal} ({len(clean)} step(s); first check {clean[0]['when'][:16]})", subject_type="plan", subject_id=str(p.id))
     return plan_dict(p)
 
@@ -210,7 +210,7 @@ def replies_from(db: Session, who: str, since: datetime) -> list[dict[str, Any]]
                 if m.get("direction") == "in" and datetime.fromisoformat(m["at"]) > since and contacts_match(who, m.get("from", "")):
                     found.append({"via": "email", "from": m["from"], "about": m.get("subject", ""), "at": m["at"]})
     except Exception as exc:  # noqa: BLE001 - vault locked: chats only
-        logger.debug("email check skipped: %s", exc)
+        logger.warning("email check skipped: %s", exc)
     for i in db.scalars(select(IntegrationItem).where(IntegrationItem.direction == "in", IntegrationItem.created_at > since)):
         if contacts_match(who, f"{i.author or ''} {i.container_name or ''}"):
             found.append({"via": i.namespace, "from": i.author or i.container_name, "about": (i.text or "")[:120],
@@ -268,7 +268,7 @@ async def run_due(db: Session) -> list[dict[str, Any]]:
                     risk_note = f"What-if: proceed={w['proceed']}; breaks: " + "; ".join(b["what"] for b in w["breaks"][:3])
                     s["what_if"] = {k: w[k] for k in ("proceed", "breaks", "consequences", "safer_alternative")}
                 except Exception as exc:  # noqa: BLE001
-                    logger.debug("what-if skipped: %s", exc)
+                    logger.warning("what-if skipped: %s", exc)
             res = await asyncio.to_thread(clients.propose_and_execute, action=s["action"], target=str(params.get("to") or ""),
                                           params=params, reason=f"Plan '{p.goal[:80]}': {s['title']} ({why})",
                                           correlation_id=f"plan:{p.id}", devils_advocate=risk_note)
@@ -289,7 +289,7 @@ async def run_due(db: Session) -> list[dict[str, Any]]:
                 _log(p, "All steps handled.")
             db.commit()
     for c in checkins:
-        emit(db, source="overseer", kind="plan.checkin", stream="decision", actor="Overseer",
+        emit(db, source="overseer", kind="plan.checkin", stream="decision", actor="Agentoodle",
              message=f"Plan check-in — {c['plan'][:80]}: '{c['step']}' {c['outcome']} ({c['why'][:160]})")
     return checkins
 

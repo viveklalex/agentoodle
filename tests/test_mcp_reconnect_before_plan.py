@@ -26,19 +26,6 @@ def _bridge(monkeypatch, fails: int):
 
 
 @pytest.mark.asyncio
-async def test_soon_after_start_it_keeps_trying(monkeypatch):
-    b, tries = _bridge(monkeypatch, fails=2)
-    assert await b.reconnect_failed() == ["desk"] and tries == ["desk"] * 3      # never the switched-off one
-
-
-@pytest.mark.asyncio
-async def test_later_a_dead_server_costs_one_try(monkeypatch):
-    b, tries = _bridge(monkeypatch, fails=99)
-    b._started -= 1000
-    assert await b.reconnect_failed() == [] and tries == ["desk"]
-
-
-@pytest.mark.asyncio
 async def test_a_step_waits_for_the_apps_it_works_with(monkeypatch):
     b, _ = _bridge(monkeypatch, fails=0)
     now = {"t": 1000.0}

@@ -3,7 +3,7 @@
 // every kind (manual, scheduled, 24/7, after other jobs), new job, agent groups.
 // ---------------------------------------------------------------------------
 (() => {
-  const esc = v => escapeHtml(v ?? '');
+  const esc = v => escapeHtml(named(v));
   const byId = id => document.getElementById(id);
   const state = { tab: 'runs', timer: null, data: null };
   const KIND = { manual: 'Manual', schedule: 'Scheduled', continuous: '24/7', after: 'After other jobs', reminder: 'Reminder' };
@@ -87,7 +87,7 @@
           <label><select name="after_mode"><option value="all">all of them</option><option value="any">any of them</option></select></label>
           <label><select name="after_need"><option value="succeeded">only when they succeed</option><option value="completed">whenever they finish</option></select></label></div>
         <label>Agent group (optional) <select name="group_id"><option value="">none</option>${grp.map(g => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
-        <p class="hint">The agents are planned once now and reused by every run. Patterns (parallel, sub-agents, review loops, routing, sub-jobs) are chosen by the planner from what the job needs.</p>
+        <p class="hint">Agentoodle does the job and makes helpers where they save time.</p>
         <button class="button primary" type="submit">Create job</button> <span id="jbMsg" class="small"></span>
       </form>`;
     const form = body.querySelector('#jbForm');
@@ -99,7 +99,7 @@
       const payload = { name: f.get('name'), prompt: f.get('prompt'), kind: f.get('kind'), cron: f.get('cron') || null,
         timezone: f.get('timezone') || 'UTC', gap_seconds: Number(f.get('gap_seconds') || 300), after: f.getAll('after'),
         after_mode: f.get('after_mode'), after_need: f.get('after_need'), group_id: f.get('group_id') || null };
-      byId('jbMsg').textContent = 'Planning the agents…';
+      byId('jbMsg').textContent = 'Saving…';
       try { await api('/api/v1/jobs', { method: 'POST', body: JSON.stringify(payload) }); state.tab = 'defs'; refresh(); }
       catch (e) { byId('jbMsg').textContent = e.message; }
     };

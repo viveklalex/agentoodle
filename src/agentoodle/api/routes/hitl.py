@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -143,7 +143,7 @@ def test_output(agent_id: UUID, payload: TryIn, db: Session = Depends(get_db)):
 
 # ----------------------------------------------------------------------------- reusable rules & schemas
 class RuleIn(BaseModel):
-    name: str
+    name: str = Field(min_length=1)
     kind: str = "business_rule"
     description: str = ""
     definition: dict[str, Any]

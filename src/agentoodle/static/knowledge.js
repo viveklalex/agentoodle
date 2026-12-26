@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Knowledge Layer: every file and table the platform can read (structured, semi-structured, unstructured,
 // other files), searchable, with editable metadata and an editable ontology (concepts, synonyms, joins).
-// Questions are asked in Chat — the Main Orchestrator uses this layer automatically.
+// Questions are asked in Chat — the agents use this layer by themselves.
 // ---------------------------------------------------------------------------
 (() => {
   const esc = v => escapeHtml(v ?? '');
@@ -36,7 +36,7 @@
       ${state.view === 'catalog' ? `<div class="kl-cats">${CATS.map(([k, label]) => `<button type="button" class="kl-cat ${state.cat === k ? 'active' : ''}" data-cat="${k}">${k !== 'all' && ICON[k] ? `<i>${ICON[k]}</i>` : ''}${label}<b>${counts[k] || 0}</b></button>`).join('')}</div>
         <div class="kl-main"><div class="kl-list" id="klList"></div><div class="kl-detail" id="klDetail"></div></div>`
       : `<div id="klOnto"></div>`}
-      <p class="small muted kl-foot">Ask questions in <a href="#/home">Chat</a> — the Main Orchestrator searches this layer, plans the query and answers with evidence. Edits here (semantic types, concepts, synonyms, joins) are kept across rescans.</p>`;
+      <p class="small muted kl-foot">Ask questions in <a href="#/home">Chat</a> — Agentoodle asks these tables and files and answers with evidence. Edits here (semantic types, concepts, synonyms, joins) are kept across rescans.</p>`;
     root.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { state.view = b.dataset.view; refresh(false); });
     root.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { state.cat = b.dataset.cat; refresh(false); });
     byId('klFolders').onclick = () => { state.folders = !state.folders; byId('klFolderPanel').hidden = !state.folders; };

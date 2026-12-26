@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 (() => {
   const byId = id => document.getElementById(id);
-  const esc = v => escapeHtml(v ?? '');
+  const esc = v => escapeHtml(named(v));
   const KIND = { hitl_tool: 'Tool call review', hitl_output: 'Output review (evaluation)', hitl_final: 'Final output sign-off',
                  tool_access: 'Tool access', tool_creation: 'New tool' };
   const OPS = ['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'contains', 'not_contains', 'in', 'not_in', 'exists', 'missing', 'matches'];
@@ -297,7 +297,7 @@
         ['allow', 'Free use, unchecked', 'Nothing is checked. Only for trusted, closed setups.']];
       box.innerHTML = `<b>Access to your computer and outward actions</b>
         <div class="risk-modes">${modes.map(([v, l, d]) => `<label class="risk-mode ${p.high_risk === v ? 'on' : ''}"><input type="radio" name="apRiskMode" value="${v}" ${p.high_risk === v ? 'checked' : ''}><span><b>${l}</b><small>${d}</small></span></label>`).join('')}</div>
-        <small class="muted">Always kept: after reading untrusted web pages, files or mail, actions toward people you did not name go to you; the ethics rules and the Overseer kill switch apply in every mode. ${p.high_risk_tools.length} installed tools are high-risk. An agent's own settings override this per tool.</small>`;
+        <small class="muted">Always kept: after reading untrusted web pages, files or mail, actions toward people you did not name go to you; the ethics rules and the kill switch apply in every mode. ${p.high_risk_tools.length} installed tools are high-risk. An agent's own settings override this per tool.</small>`;
       box.querySelectorAll('input[name=apRiskMode]').forEach(r => r.addEventListener('change', async e => {
         if (e.target.value === 'allow' && !confirm('Free use, unchecked?\n\nSending, posting, deleting and payments will then run WITHOUT any check.')) { renderRisk(); return; }
         try { await api('/api/v1/hitl/risk-policy', { method: 'PUT', body: JSON.stringify({ high_risk: e.target.value }) }); }

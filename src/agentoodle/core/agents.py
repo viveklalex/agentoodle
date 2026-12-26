@@ -34,8 +34,10 @@ def chosen(db: Session, ids: list[Any] | None) -> list[Agent]:
     return [a for a in kept(db) if str(a.id) in wanted] if wanted else []
 
 
-def own_words(agent: Agent) -> str:
-    return f"You are {agent.name}{f' ({agent.role})' if agent.role else ''}, an agent the person keeps for this kind of work. How you work:\n{agent.system_prompt or agent.description or ''}"
+def own_words(db: Session, agent: Agent) -> str:
+    from agentoodle.plugins.service import skills_prompt
+
+    return f"You are {agent.name}{f' ({agent.role})' if agent.role else ''}, an agent the person keeps for this kind of work. How you work:\n{agent.system_prompt or agent.description or ''}{skills_prompt(db, agent)}"
 
 
 def there(db: Session) -> str:

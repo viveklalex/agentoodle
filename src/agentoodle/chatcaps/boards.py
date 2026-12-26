@@ -39,7 +39,7 @@ async def change_board(db, app, prompt: str, platform_data: bool = False) -> dic
     parts = [f"{verb} {title(ids, src)}" for verb, ids, src in (
         ("added", [i for i in after if i not in before], after), ("removed", [i for i in before if i not in after], before),
         ("changed", [i for i in after if i in before and after[i] != before[i]], after)) if ids]
-    return {"kind": "app_updated", "message": f"Updated **{app.name}**: {'; '.join(parts) or 'its name or settings'}. The version before is kept.",
+    return {"kind": "app_updated", "message": f"Updated **{app.name}**: {'; '.join(parts) or 'its name or settings'}. The version before is kept." + (f" Not there: {spec['not_there']}" if spec.get("not_there") else ""),
             "app": _serialize(app)}
 
 

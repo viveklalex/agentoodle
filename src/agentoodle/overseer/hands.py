@@ -48,7 +48,7 @@ async def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
     raise RuntimeError(f"the platform's main assistant cannot be reached ({type(wrong).__name__})")
 
 
-async def carry_out(text: str, thread: str) -> tuple[str, str]:
+async def carry_out(text: str, thread: str, earlier: str = "") -> tuple[str, str]:
     """Gives the owner's words to the main assistant. (what it says, the job it started or "")"""
     from agentoodle.db import SessionLocal
     from agentoodle.whereabouts import zone
@@ -56,7 +56,8 @@ async def carry_out(text: str, thread: str) -> tuple[str, str]:
     with SessionLocal() as db:
         row = db.get(PlatformSetting, SESSIONS)
         session = (row.value or {}).get(thread) if row else None
-    body = {"prompt": text, "timezone": zone(), "wait": True, **({"session_id": session} if session else {})}
+    body = {"prompt": text, "timezone": zone(), "wait": True, **({"session_id": session} if session else {}),
+            **({"context": f"What you wrote to them before this message:\n{earlier}"} if earlier else {})}
     said = await _post("/api/v1/chat", body)
     if (here := str(said.get("session_id") or "")) and here != session:
         with SessionLocal() as db:
@@ -69,14 +70,14 @@ async def carry_out(text: str, thread: str) -> tuple[str, str]:
     return str(said.get("question") or said.get("message") or "Done."), str((said.get("task") or {}).get("id") or "")
 
 
-def start(text: str, thread: str) -> None:
+def start(text: str, thread: str, earlier: str = "") -> None:
     """Planning takes a minute or more: the owner is not kept waiting for it."""
     def run() -> None:
         from agentoodle.db import SessionLocal
         from agentoodle.overseer.models import OverseerMessage
 
         try:
-            reply, task = asyncio.run(carry_out(text, thread))
+            reply, task = asyncio.run(carry_out(text, thread, earlier))
         except Exception as exc:  # noqa: BLE001 - the owner hears why
             logger.exception("an order of the owner could not be passed on")
             reply, task = f"I could not get this started: {str(exc)[:300]}", ""

@@ -1,17 +1,7 @@
 /* Overseer: chat selector, Control Center, Live Intelligence. Uses the main theme variables from style.css. */
-.chat-agent-bar { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); flex-wrap: wrap; }
-.chat-agent-select { display: flex; align-items: center; gap: 8px; }
-.chat-agent-select select { background: var(--surface-2); color: inherit; border: 1px solid var(--border-2); border-radius: 8px; padding: 5px 8px; }
-.chat-agent-hint { font-size: 12px; }
-.chat-shell.ov-mode .chat-main { box-shadow: inset 0 2px 0 #f59e0b; }
-.ov-thread { padding: 14px; overflow-y: auto; }
-.ov-thread-tabs, .ov-quick { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-.ov-thread-tabs button, .ov-quick button, .ov-tabs button, .ov-seg button {
+.ov-tabs button, .ov-seg button {
   background: var(--surface-2); color: var(--text-2, inherit); border: 1px solid var(--border); border-radius: 99px; padding: 5px 11px; font-size: 12px; cursor: pointer; }
-.ov-thread-tabs button.active, .ov-tabs button.active, .ov-seg button.active { background: var(--accent-soft); border-color: var(--accent); color: #fff; }
-.ov-msg { margin: 8px 0; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); max-width: 820px; }
-.ov-msg.user { margin-left: auto; background: var(--accent-soft); }
-.ov-msg-head { font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+.ov-tabs button.active, .ov-seg button.active { background: var(--accent-soft); border-color: var(--accent); color: #fff; }
 .ov-empty { padding: 30px; text-align: center; }
 
 .ov-pill { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--surface-3); border: 1px solid var(--border-2); white-space: nowrap; }

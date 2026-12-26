@@ -5,7 +5,7 @@ domain: memory
 title: Working memory (current task context)
 description: Keep the active task's goal, constraints, progress and open questions in view.
 capabilities: []
-preferred_tools: [work_memory_record, work_memory_search, knowledge_query]
+preferred_tools: [work_memory_record, work_memory_search, workspace_query]
 fallback_tools: []
 triggers: [context, keep track, long task]
 adapted_from: agentic-awesome-skills/context-window-management (ideas)
@@ -22,7 +22,7 @@ Keep the active task's goal, constraints, progress and open questions in view.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_record`, `work_memory_search`, `knowledge_query`
+- Preferred: `work_memory_record`, `work_memory_search`, `workspace_query`
 
 ## Steps
 1. Write a short task state: goal, constraints, done, next, open questions.

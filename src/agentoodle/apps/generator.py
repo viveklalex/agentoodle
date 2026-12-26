@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from decimal import Decimal
 from typing import Any
@@ -9,6 +10,9 @@ from agentoodle.apps.connectors import DataConnectorManager, DataSourceError
 from agentoodle.llm.roles import role_model
 from agentoodle.llm.ollama import OllamaClient
 from agentoodle.models import DataSource, GeneratedApp
+
+
+logger = logging.getLogger(__name__)
 
 
 class AppGenerationError(ValueError):
@@ -135,8 +139,6 @@ class AppGenerator:
         widgets = spec.get("widgets")
         if not isinstance(widgets, list) or not widgets:
             raise AppGenerationError("Generated AI Board must contain at least one widget.")
-        if len(widgets) > 12:
-            raise AppGenerationError("AI Boards are limited to 12 widgets in the MVP.")
         cleaned_widgets: list[dict[str, Any]] = []
         allowed_types = {"metric", "bar", "line", "pie", "scatter", "network", "table", "text"}
         for index, item in enumerate(widgets):
@@ -266,6 +268,39 @@ class AppGenerator:
     def _sources(sources: list[DataSource]) -> list[dict[str, Any]]:
         return [{"id": str(source.id), "name": source.name, "kind": source.kind, "schema": source.schema_json or {}} for source in sources]
 
+    def _rows(self, widget: dict[str, Any], source: DataSource, db) -> list[dict[str, Any]]:
+        if source.kind == "platform":
+            from agentoodle.chatcaps.tables import platform_live
+
+            got = platform_live(db).query(widget["sql"], limit=50)
+            return [dict(zip(got["columns"], row)) for row in got["rows"]]
+        return self.connectors.query_sql(source, widget["sql"])[:50]
+
+    def _seen(self, widget: dict[str, Any], sources: list[DataSource], db) -> dict[str, Any]:
+        """The widget as it looks, for whoever looks it over. Texts out of the person's own databases stay there: of them only is told that a text stands there."""
+        source = next((x for x in sources if str(x.id) == widget.get("source_id")), None)
+        seen = {k: widget[k] for k in ("id", "type", "title", "sql", "query", "value", "category_field", "value_field", "columns") if widget.get(k)}
+        if db is not None and source is not None and widget.get("sql"):
+            own = source.kind == "platform"
+            seen |= {"rows_come_from": "what this platform itself did" if own else source.name,
+                     "first_rows": [{k: v if own or v is None or isinstance(v, (int, float, Decimal)) else "(a text)" if isinstance(v, str) else str(v) for k, v in row.items()} for row in self._rows(widget, source, db)[:5]]}
+        return seen
+
+    async def _look_over(self, prompt: str, new: list[dict[str, Any]], board: list[dict[str, Any]], sources: list[DataSource], db) -> tuple[list[dict[str, Any]], str]:
+        """The new widgets once more, by somebody who sees what came out. A board of job offers had shown the platform's own jobs three times under three titles, and one of
+        the busiest agents how many agents a job had: every query had worked, and nobody had looked at the result (2026-12-26). (What stays, what the data does not have)."""
+        try:
+            said = await self._ask(
+                "Look over the widgets of an AI Board before the person sees them. Each comes with the first rows its query really returns. Go through them one by one and ask what a row stands for: is it what the title says and what "
+                "REQUEST asks for? The same word can name two things: a table of job offers is not made from the jobs this platform ran. Is every figure there once? " + self._RULES +
+                'Return JSON {"look": [{"id": "...", "a_row_is": "...", "fits": true/false}], "change": [{"id": "...", "widget": the complete widget after the change}], "remove": [ids of widgets whose data none of the sources has, or that '
+                'show again what another one shows], "not_there": "what REQUEST asks for and no source holds, in one sentence for the person; empty when everything is there"}. What is right stays as it is and is named only in look. Of widgets_that_were_there change or remove only what REQUEST is about: is all of it done for them too?',
+                {"REQUEST": prompt, "new_widgets": [self._seen(w, sources, db) for w in new], "widgets_that_were_there": [self._seen(w, sources, db) for w in board], "available_sources": self._sources(sources)})
+        except Exception:  # noqa: BLE001 - nobody could look: the widgets work, and stay
+            return [*board, *new], ""
+        kept, changed, _, _ = await self._applied({**said, "add": []}, [*board, *new], prompt, sources, db)
+        return kept, str(said.get("not_there") or "").strip()
+
     def _try_out(self, widget: dict[str, Any], sources: list[DataSource], db) -> dict[str, Any]:
         """The checked widget, run once: a query that fails or a field that is not in its result is an error now, not on the board."""
         widget = self.validate_spec({"title": "check", "widgets": [widget]}, sources)["widgets"][0]
@@ -275,13 +310,7 @@ class AppGenerator:
         for unit, name in _CUT.findall(widget["sql"]):          # one row per day under the name "month" is another figure
             if name.lower().rstrip("s") in _UNITS and name.lower().rstrip("s") != unit.lower():
                 raise AppGenerationError(f"Widget {widget['title']}: the query cuts time by {unit} but calls it {name}. Cut by the unit the request names.")
-        if source.kind == "platform":
-            from agentoodle.chatcaps.tables import platform_live
-
-            got = platform_live(db).query(widget["sql"], limit=50)
-            rows = [dict(zip(got["columns"], row)) for row in got["rows"]]
-        else:
-            rows = self.connectors.query_sql(source, widget["sql"])[:50]
+        rows = self._rows(widget, source, db)
         if rows:
             columns = list(rows[0])
             numbers = [c for c in columns if any(isinstance(r[c], (int, float, Decimal)) and not isinstance(r[c], bool) for r in rows)]
@@ -298,7 +327,7 @@ class AppGenerator:
     def _sort_out(self, widgets: Any, sources: list[DataSource], db) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
         """(widgets that work, what is wrong with the others)"""
         good, bad = [], []
-        for widget in (widgets if isinstance(widgets, list) else [])[:12]:
+        for widget in (widgets if isinstance(widgets, list) else []):
             try:
                 good.append(self._try_out(widget, sources, db))
             except (AppGenerationError, DataSourceError, ValueError, TypeError, KeyError) as exc:
@@ -320,7 +349,7 @@ class AppGenerator:
 
     async def generate(self, prompt: str, sources: list[DataSource], db=None) -> dict[str, Any]:
         system = ("You are Agentoodle AppGenerator. Generate a JSON dashboard specification only. " + self._RULES +
-                  "Return JSON with keys title, description, refresh_seconds, widgets. Keep the dashboard compact and useful, with at most 8 widgets.")
+                  "Return JSON with keys title, description, refresh_seconds, widgets. Keep the dashboard compact and useful.")
         user = {"request": prompt, "available_sources": self._sources(sources),
                 "example": {"title": "Sales overview", "description": "...", "refresh_seconds": 15,
                             "widgets": [{"id": "revenue", "type": "metric", "title": "Total revenue", "source_id": "SOURCE_ID",
@@ -329,10 +358,14 @@ class AppGenerator:
             spec = await self._ask(system, user)
             good, bad = self._sort_out(spec.get("widgets"), sources, db)
             good += await self._repair(bad, prompt, sources, db, good)
-            if good:
-                return self.validate_spec({**spec, "widgets": good}, sources)
-        except Exception:
-            pass
+            good, missing = await self._look_over(prompt, own_ids(good), [], sources, db) if good else ([], "")
+        except Exception:  # noqa: BLE001
+            logger.exception("a board could not be written")
+            good, missing = [], ""
+        if good:
+            return {**self.validate_spec({**spec, "widgets": good}, sources), **({"not_there": missing} if missing else {})}
+        if missing:
+            raise AppGenerationError(f"The connected data does not have what this board is to show: {missing} Bring the data together first (a table of its own that an agent fills, or a file), then make the board on it.")
         # A schema-aware fallback keeps boards usable when the model is offline or every
         # generated widget is invalid (common with small local models).
         return self.validate_spec(self._fallback(prompt, sources), sources)
@@ -348,6 +381,25 @@ class AppGenerator:
                   "remove only what the person wants gone.")
         plan = await self._ask(system, {"change_request": prompt, "board": {"title": current.get("title"), "description": current.get("description"), "widgets": widgets},
                                         "available_sources": self._sources(sources)})
+        result, changed, more, errors = await self._applied(plan, widgets, prompt, sources, db)
+        before = {w["id"]: w for w in widgets}
+        new = [w for w in result if before.get(w["id"]) != w]
+        missing = ""
+        if new:
+            looked, missing = await self._look_over(prompt, new, [w for w in result if w not in new], sources, db)
+            now = {w["id"]: w for w in looked}
+            result = [now[w["id"]] for w in result if w["id"] in now]              # in the order they had
+        gone = [i for i in before if i not in {w["id"] for w in result}]
+        title = str(plan.get("title") or "").strip() or current.get("title") or app.name
+        description = str(plan.get("description") or "").strip() or current.get("description")
+        if not (gone or changed or more or title != (current.get("title") or app.name) or description != current.get("description")):
+            raise AppGenerationError("nothing on the board could be changed as asked" + (f" ({'; '.join(errors)[:300]})" if errors else "") + ".")
+        if not result:
+            raise AppGenerationError(missing or "that would leave the board empty; ask to delete the board instead.")
+        return {**self.validate_spec({**current, "title": title, "description": description, "widgets": result}, sources), **({"not_there": missing} if missing else {})}
+
+    async def _applied(self, plan: dict[str, Any], widgets: list[dict[str, Any]], prompt: str, sources: list[DataSource], db) -> tuple[list[dict[str, Any]], dict[str, Any], bool, list[str]]:
+        """(the widgets after "add", "change" and "remove", the changed ones, whether some came in, what did not work)"""
         there = {w["id"] for w in widgets}
         gone = {str(i) for i in plan.get("remove") or []} & there
         changed: dict[str, dict[str, Any]] = {}
@@ -367,15 +419,8 @@ class AppGenerator:
         errors += [b["error"] for b in bad][len(fixed):]
         kept = [changed.get(w["id"], w) for w in widgets if w["id"] not in gone]
         shown = {_same_figure(w) for w in kept}                  # a figure that is on the board already is not added a second time
-        good, fixed = [w for w in good if _same_figure(w) not in shown], [w for w in fixed if _same_figure(w) not in shown]
-        result = own_ids(kept + good + fixed)
-        title = str(plan.get("title") or "").strip() or current.get("title") or app.name
-        description = str(plan.get("description") or "").strip() or current.get("description")
-        if not (gone or changed or good or fixed or title != (current.get("title") or app.name) or description != current.get("description")):
-            raise AppGenerationError("nothing on the board could be changed as asked" + (f" ({'; '.join(errors)[:300]})" if errors else "") + ".")
-        if not result:
-            raise AppGenerationError("that would leave the board empty; ask to delete the board instead.")
-        return self.validate_spec({**current, "title": title, "description": description, "widgets": result}, sources)
+        more = [w for w in [*good, *fixed] if _same_figure(w) not in shown]
+        return own_ids(kept + more), changed, bool(more), errors
 
 
 app_generator = AppGenerator()

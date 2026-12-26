@@ -5,7 +5,7 @@ domain: files
 title: File metadata and indexing
 description: Read and use file metadata (dates, EXIF, authors, tags) to index and organise.
 capabilities: []
-preferred_tools: [mcp__computer_files__files, mcp__python__run_python, knowledge_catalog]
+preferred_tools: [mcp__computer_files__files, mcp__python__run_python, workspace_query]
 fallback_tools: []
 triggers: [metadata, exif, date taken, tags, index files]
 ---
@@ -21,7 +21,7 @@ Read and use file metadata (dates, EXIF, authors, tags) to index and organise.
 - Sharing location EXIF data externally — it is personal.
 
 ## Tools and dependencies
-- Preferred: `mcp__computer_files__files`, `mcp__python__run_python`, `knowledge_catalog`
+- Preferred: `mcp__computer_files__files`, `mcp__python__run_python`, `workspace_query`
 
 ## Steps
 1. Read metadata (get_file_info; Pillow for EXIF; docx core properties).

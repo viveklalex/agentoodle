@@ -142,7 +142,7 @@ ${c.app ? `
           </dl>
           <h4>Agent tools for this connection</h4>
           <div class="pl-tools">${c.tools.map(t => `<code>${esc(t)}</code>`).join(' ')}</div>
-          <p class="muted small">Planners request these when a job is about this app; they are granted with the job, or grant access in the Agent access tab.</p>
+          <p class="muted small">Agentoodle uses these when a job is about this app. Kept agents get them in the Agent access tab.</p>
         </article>
       </div>`;
   }
@@ -152,11 +152,11 @@ ${c.app ? `
     if (!o) return '';
     const bot = c.account?.username ? '@' + c.account.username : 'the bot';
     const pairing = o.enabled && !o.paired
-      ? `<div class="int-pair"><strong>Link your Telegram chat:</strong> open ${esc(bot)} in Telegram and send <code>/start ${esc(o.pair_code || '')}</code>. Only that chat will be able to talk to the Overseer and approve things.${(o.known_chats || []).length ? `<div class="int-pair-chats">Or link a chat that already wrote to the bot: ${o.known_chats.map((k) => `<button class="small-button" type="button" data-oc-link="${esc(k.id)}">Link ${esc(k.name)}</button>`).join(' ')}</div>` : ''}${o.last_poll ? ` <span class="muted small">Listening · checked ${ago(o.last_poll)}</span>` : ''}</div>`
+      ? `<div class="int-pair"><strong>Link your Telegram chat:</strong> open ${esc(bot)} in Telegram and send <code>/start ${esc(o.pair_code || '')}</code>. Only that chat will be able to talk to Agentoodle and approve things.${(o.known_chats || []).length ? `<div class="int-pair-chats">Or link a chat that already wrote to the bot: ${o.known_chats.map((k) => `<button class="small-button" type="button" data-oc-link="${esc(k.id)}">Link ${esc(k.name)}</button>`).join(' ')}</div>` : ''}${o.last_poll ? ` <span class="muted small">Listening · checked ${ago(o.last_poll)}</span>` : ''}</div>`
       : '';
     const linked = o.paired ? `<p class="muted small">Linked to <strong>${esc(o.chat_name || 'your chat')}</strong>${o.last_out ? ` · last sent ${ago(o.last_out)}` : ''}${o.last_in ? ` · last received ${ago(o.last_in)}` : ''} · <button class="small-button" id="intOcUnpair" type="button">Link a different chat</button></p>` : '';
-    return `<article class="card" id="intOwnerChannel"><header class="card-head"><div><h3>Overseer communication</h3>
-        <p>When ticked, the Overseer talks to you here 24/7: everything it says, approvals with Approve / Reject buttons, finished jobs and investigation results. Reply to talk to it, send <code>/feedback …</code> to correct it, <code>/status</code> for what is running.</p></div></header>
+    return `<article class="card" id="intOwnerChannel"><header class="card-head"><div><h3>Talk to Agentoodle here</h3>
+        <p>When ticked, Agentoodle writes to you here at any time: approvals with Approve / Reject buttons, finished jobs and investigation results. Reply to talk to it, send <code>/feedback …</code> to correct it, <code>/status</code> for what is running.</p></div></header>
       <label class="check-row"><input id="intOcOn" type="checkbox" ${o.enabled ? 'checked' : ''}> Enable communication</label>
       <label class="field">Send<select id="intOcEvents" ${o.enabled ? '' : 'disabled'}><option value="all" ${o.events === 'all' ? 'selected' : ''}>Everything (messages, approvals, jobs, investigations)</option><option value="essential" ${o.events === 'essential' ? 'selected' : ''}>Only messages and approvals</option></select></label>
       ${pairing}${linked}
@@ -309,7 +309,7 @@ ${c.app ? `
       <div class="kg2">
         <div class="kg2-canvas"><svg class="kg2-svg" viewBox="${minX} ${minY} ${W} ${H}" preserveAspectRatio="xMidYMid meet"><g class="kg2-edges">${edgeSvg}</g><g>${nodeSvg}</g></svg></div>
         <aside id="kgInfo" class="kg2-info"><p class="ins-eyebrow">Knowledge graph</p><h3>${entities.length} entities · ${edges.filter(e => !e._src).length} facts</h3>
-          <p class="muted small">Extracted by the local model from the stored messages. Every entity and fact links back to the message it came from. Hover a node to trace its connections; click for details.</p></aside>
+          <p class="muted small">Extracted from the stored messages. Every entity and fact links back to the message it came from. Hover a node to trace its connections; click for details.</p></aside>
       </div>`;
     const svg = body.querySelector('.kg2-svg');
     let view = { x: minX, y: minY, w: W, h: H };
@@ -353,7 +353,7 @@ ${c.app ? `
   function renderAccess(body, c) {
     const perms = Object.fromEntries(c.agents.map(a => [a.id, a.permission]));
     body.innerHTML = `
-      <p class="muted">Read lets an agent search messages, list chats and sync. Write also lets it send messages as the bot. No agent has access until you grant it here or a job's planner grants it (sending still waits for your approval). Every grant is stored in <code>memory_permissions</code> and audited.</p>
+      <p class="muted">Read lets an agent search messages, list chats and sync. Write also lets it send messages as the bot. No agent has access until you grant it here; sending to other people waits for your approval. Every grant is stored in <code>memory_permissions</code> and audited.</p>
       <input id="intAgFilter" class="int-filter" placeholder="Filter agents…">
       <div class="int-access">${state.agents.map(a => `
         <div class="int-access-row" data-name="${esc(`${a.name} ${a.role}`.toLowerCase())}">

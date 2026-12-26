@@ -158,7 +158,13 @@ def connected(db) -> list[Any]:
     """The databases and data files the person registered (Tools & Integrations), newest first."""
     from agentoodle.models import DataSource
 
-    return list(db.scalars(select(DataSource).where(DataSource.status == "active", DataSource.kind.in_(SQL_KINDS)).order_by(DataSource.created_at.desc()).limit(12)))
+    return list(db.scalars(select(DataSource).where(DataSource.status == "active", DataSource.kind.in_(SQL_KINDS)).order_by(DataSource.created_at.desc())))
+
+
+def at_hand(db) -> str:
+    """For every agent: which databases there are. One that did not know looked for the person's connected shop database among the files of the disk (2026-12-26)."""
+    rows = [f"- {s.name}: {', '.join(t['name'] for t in (s.schema_json or {}).get('tables') or []) or 'no tables found yet'}" for s in connected(db)]
+    return "DATABASES THE PERSON CONNECTED (tool data, with the name as database; each with its tables):\n" + "\n".join(rows) if rows else ""
 
 
 def outline(source) -> str:
@@ -181,7 +187,7 @@ class Connected:
     def schema(self) -> str:
         links = [f"{t['name']}.{', '.join(k['columns'])} -> {k['references_table']}.{', '.join(k['references_columns'])}" for t in self.found for k in t.get("foreign_keys") or []]
         return (f"DATABASE: {self.dialect}. Write {self.dialect} syntax, one plain SELECT: no WITH, no UNION, joins as JOIN ... ON.\n"
-                + "\n".join(f"TABLE \"{t['name']}\": " + ", ".join(f"\"{c['name']}\" {c['type']}" for c in t.get("columns") or []) for t in self.found[:40])
+                + "\n".join(f"TABLE \"{t['name']}\": " + ", ".join(f"\"{c['name']}\" {c['type']}" for c in t.get("columns") or []) for t in self.found)
                 + ("\nLINKS:\n" + "\n".join(links) if links else "") + self._meanings() + "\n" + today())
 
     def _meanings(self) -> str:
@@ -191,15 +197,16 @@ class Connected:
 
         with SessionLocal() as db:
             lines = semantics.dictionary(semantics.view(db, semantics.tables_of(db, self.source)))
-        return "\nMEANING (= other words for it):\n" + "\n".join(lines[:200]) if lines else ""
+        return "\nMEANING (= other words for it):\n" + "\n".join(lines) if lines else ""
 
     def query(self, sql: str, limit: int = 500) -> dict[str, Any]:
         from agentoodle.apps.connectors import data_connector_manager
+        from agentoodle.config import get_settings
 
         found = data_connector_manager.query_sql(self.source, sql.replace('"', "`") if self.source.kind == "mysql" else sql)[:limit]
         columns = list(found[0]) if found else []
         plain = lambda v: float(v) if isinstance(v, Decimal) else v if isinstance(v, (int, float, bool, str)) or v is None else str(v)  # noqa: E731
-        return {"columns": columns, "rows": [[plain(r[c]) for c in columns] for r in found], "row_count": len(found), "truncated": len(found) >= limit}
+        return {"columns": columns, "rows": [[plain(r[c]) for c in columns] for r in found], "row_count": len(found), "truncated": len(found) >= min(limit, get_settings().app_max_rows)}
 
 
 @contextmanager

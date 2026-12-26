@@ -184,7 +184,6 @@ class Kernel:
             except Exception as exc:  # noqa: BLE001
                 db.rollback()
                 logger.warning("repo step failed: %s", exc)
-            report["judgements"] = reasoning.sync_judgements(db)
             self._mark(c, "perceive")
         field = goals.field(db)
         for g in goals.active(db):
@@ -256,6 +255,16 @@ class Kernel:
                 db.rollback()
                 logger.warning("exploring skipped: %s", exc)
                 vitals.failed(db, "exploring on my own", exc)
+        if self._due(c, "ideas", _env("COGNITION_TEST_IDEAS_MINUTES", 60)) and self._llm_ok(db, c):
+            self._spend(c)
+            self._mark(c, "ideas")
+            try:
+                report["testing"] = getattr(await delegation.test_an_idea(db, self._chat), "objective", None)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                logger.warning("no explanation was put to the test: %s", exc)
+                vitals.failed(db, "testing my own explanations", exc)
         if workspace and self._llm_ok(db, c):
             self._spend(c)
             try:

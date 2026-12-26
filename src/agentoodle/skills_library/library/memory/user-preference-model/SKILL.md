@@ -5,7 +5,7 @@ domain: memory
 title: Person's preferences
 description: Learn and apply how the person likes things done (format, tone, tools, timing).
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [prefer, i like, always, never do]
 ---
@@ -21,7 +21,7 @@ Learn and apply how the person likes things done (format, tone, tools, timing).
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. Record explicit preferences immediately.

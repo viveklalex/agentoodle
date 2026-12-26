@@ -26,13 +26,13 @@ from agentoodle.tools import replaced, ten
 
 FILES, PYTHON, JAVASCRIPT = "mcp__computer_files__files", "mcp__python__run_python", "mcp__python__run_javascript"
 SKILLS = {"skill_search", "skill_run", "skill_save", "tool_create", "capability_search", "capability_install"}
-DATA = {"knowledge_query", "knowledge_catalog", "workspace_query", "database_query", "workspace_datasets_list", "workspace_records_list", "workspace_record_upsert", "workspace_record_delete"}
+DATA = {"workspace_query", "database_query", "workspace_datasets_list", "workspace_records_list", "workspace_record_upsert", "workspace_record_delete"}
 # Done by the loop itself, or only of use to the old engine.
-OWN = {"job_status", "work_memory_search", "work_memory_record", "world_recall", "history_search", "time_now",
+OWN = {"job_status", "watch_records", "work_memory_search", "work_memory_record", "world_recall", "history_search", "time_now",
        PYTHON, JAVASCRIPT, "mcp__python__analyze_table", "mcp__python__installed_packages"}
 BEHIND = {"code": [PYTHON], "memory": ["work_memory_search", "world_recall", "history_search", "work_memory_record"]}       # what the loop's own tools are made of
 SAID = {
-    "data": "Tables and records of the platform: data sources that were connected or uploaded, and records agents keep",
+    "data": "Tables: the databases the person connected, table files, what the platform recorded of itself, and records agents keep",
     "skills": "Ways of working and programs that were kept from earlier work: find one, use it, keep a new one that will be of use again; add a program or package that is missing (the person is asked)",
 }
 
@@ -147,6 +147,11 @@ class Hand:
 
     def real(self, name: str, arguments: Any) -> tuple[str, dict[str, Any], str]:
         """(the tool that does it, its arguments, what is wrong with the call or "")"""
+        tool, args, wrong = self._real(name, arguments)
+        spec = next((s for s in [*self.own, *(x for specs in self.groups.values() for x in specs)] if ten._fn(s).get("name") == tool), None)
+        return tool, ten.typed(args, ten._fn(spec).get("parameters") or {}) if spec else args, wrong
+
+    def _real(self, name: str, arguments: Any) -> tuple[str, dict[str, Any], str]:
         name = str(name or "").split(".")[-1]
         if isinstance(arguments, str):
             try:
@@ -167,8 +172,13 @@ class Hand:
             if any(ten._fn(s).get("name") == name for s in specs):
                 return name, arguments, self._left_out(name, arguments)
         there = [g for g, specs in self.groups.items() if len(specs) > 1 or ten._inner(specs[0]) if name in ten._actions(specs)]
+        if len(there) > 1:                                     # several have an action of that name: the one that takes these arguments is meant
+            takes = {g: set((ten._fn(next(s for s in self.groups[g] if ten._fn(s)["name"] == ten._actions(self.groups[g])[name][0])).get("parameters") or {}).get("properties") or {}) for g in there}
+            there = [g for g in there if arguments and set(arguments) <= takes[g]] or there
         if len(there) == 1:                                    # an action called as if it were the tool
-            return self.real(there[0], ten._with_action(name, arguments))
+            return self._real(there[0], ten._with_action(name, arguments))
+        if there:
+            return name, arguments, f"{name} is an action of {' and of '.join(there)}: call the one you mean, with action {name}."
         return name, arguments, f"There is no tool {name}. You have: {', '.join(ten._fn(s)['name'] for s in self._shown)}."
 
     def _left_out(self, tool: str, arguments: dict[str, Any]) -> str:

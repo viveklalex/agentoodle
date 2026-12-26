@@ -1,12 +1,12 @@
 // ---------------------------------------------------------------------------
 // Deliveries — what finished jobs produced (text, images, files, boards,
-// charts), one place per job, with a follow-up chat to the Main Orchestrator.
+// charts), one place per job, with a follow-up chat.
 // Depends on app.js (api, escapeHtml, formatDate, openAiBoard) and chat.js
 // (renderMarkdown, AgentoodleChat.messageHtml) + viz.js (AgentoodleViz).
 // ---------------------------------------------------------------------------
 (() => {
   const byId = id => document.getElementById(id);
-  const esc = v => escapeHtml(v);
+  const esc = v => escapeHtml(named(v));
   const md = t => (window.renderMarkdown ? window.renderMarkdown(t || '') : esc(t || '').replace(/\n/g, '<br>'));
   const state = { list: [], selected: null, detail: null, q: '', sending: false, pending: null };
   const statusClass = s => ({ completed: 'completed', completed_with_warnings: 'paused', failed: 'failed', cancelled: 'cancelled', stopped: 'cancelled' })[s] || 'queued';
@@ -77,7 +77,7 @@
         <details class="dl-more"><summary>Original request</summary><p>${esc(d.prompt)}</p><a class="small" href="#/executions" data-dl-exec="${esc(d.id)}">Open in Executions →</a></details>
       </article>
       <article class="card dl-chat">
-        <header><h3>Follow up on this delivery</h3><p class="muted small">Ask about the result, analyse it further, or ask for a new version. The Main Orchestrator sees this job's output and decides whether to answer, analyse or start a new job.</p></header>
+        <header><h3>Follow up on this delivery</h3><p class="muted small">Ask about the result, analyse it further, or ask for a new version. Agentoodle has this job's output in front of it.</p></header>
         <div id="dlThread" class="dl-thread chat-thread">${thread.map(m => window.AgentoodleChat?.messageHtml ? window.AgentoodleChat.messageHtml(m) : `<p>${esc(m.content)}</p>`).join('') || '<p class="muted small">No follow-ups yet.</p>'}</div>
         <form id="dlForm" class="dl-form"><input id="dlInput" placeholder="e.g. Which of these jobs are remote? · Summarise in 3 bullets · Email this to me tomorrow" autocomplete="off" ${state.sending ? 'disabled' : ''}>
           <button class="button primary" ${state.sending ? 'disabled' : ''}>Send</button></form>

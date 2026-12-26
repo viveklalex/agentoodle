@@ -351,7 +351,7 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
     links = [{"from": e["from"], "to": e["to"], "count": e["count"], "kind": min(e["kinds"], key=lambda k: (order[k] if e["from"] != CENTER else -order[k]))}
              for e in edges.values()]
     working = sum(t.status in LIVE for t in latest)
-    center = node(CENTER, label=main.name if main else "Main Orchestrator", role="orchestrator", state="active" if (chosen.status in LIVE if chosen else working) else "idle")
+    center = node(CENTER, label=main.name if main else "Agentoodle", role="main agent", state="active" if (chosen.status in LIVE if chosen else working) else "idle")
     center["messages"] = sum(p["count"] for p in pairs.values())
 
     # ---- lists beside and below it

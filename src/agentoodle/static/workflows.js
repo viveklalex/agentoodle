@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
 // Workflows — saved, reusable workflows. Design the agents yourself (visual
 // builder: connect agent → agent, give each its own prompt, tools/MCPs, model
-// and execution policy) or let the planner design them from an objective.
-// Run, schedule, duplicate, import/export JSON; the orchestrator reuses them.
+// and execution policy) or give only the objective.
+// Run, schedule, duplicate, import/export JSON; Agentoodle reuses them.
 // Depends on app.js helpers: api, escapeHtml, formatDate, setMessage, navigate.
 // ---------------------------------------------------------------------------
 (() => {
@@ -29,7 +29,7 @@
   function renderList() {
     const root = byId('wfRoot');
     root.innerHTML = `
-      <div class="wf-head"><div><h3>Saved workflows</h3><p class="muted small">Design once, run any time, schedule it, or ask the orchestrator: “run the <i>name</i> workflow”.</p></div>
+      <div class="wf-head"><div><h3>Saved workflows</h3><p class="muted small">Design once, run any time, schedule it, or ask in Chat: “run the <i>name</i> workflow”.</p></div>
         <div class="row-actions"><button class="button ghost" type="button" data-wf-quick>Quick plan from a sentence</button><button class="button primary" type="button" data-wf-new><svg><use href="#i-plus"/></svg>New workflow</button></div></div>
       <div class="wf-grid">${state.list.map(w => `
         <article class="wf-card">
@@ -95,7 +95,7 @@
   // ------------------------------------------------------------------ builder
   function blank() {
     return { id: null, name: '', description: '', mode: 'designed', objective: '', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', auto_approve_known_tools: true,
-      definition: { summary: '', agents: [{ key: 'leader', name: 'Job Leader', role: 'coordinator', description: 'Combine the team results into the final deliverable.', system_prompt: 'You are the Job Leader. Coordinate the team and write the final answer from their hand-offs. Never invent results.', requested_tools: [], depends_on: [] }] },
+      definition: { summary: '', agents: [{ key: 'leader', name: 'Lead', role: 'coordinator', description: 'Combine the team results into the final deliverable.', system_prompt: 'You lead this job. Coordinate the others and write the final answer from their hand-offs. Never invent results.', requested_tools: [], depends_on: [] }] },
       layout: { leader: { x: 80, y: 200 } } };
   }
 
@@ -150,7 +150,7 @@
         </div>
       </div>
       <div class="wfb-meta">
-        <input id="wfDesc" placeholder="Short description (shown on the card and to the orchestrator)" value="${esc(wf.description)}">
+        <input id="wfDesc" placeholder="Short description (shown on the card)" value="${esc(wf.description)}">
         <input id="wfTz" placeholder="Timezone" value="${esc(wf.timezone)}" title="Timezone used for schedules">
         <label class="check-row" title="Tools a person approved for an agent of this workflow on an earlier run are approved again automatically (audited)"><input id="wfAuto" type="checkbox" ${wf.auto_approve_known_tools ? 'checked' : ''}> Re-approve tools approved on earlier runs</label>
       </div>
@@ -172,7 +172,7 @@
   function autoHtml() {
     return `<div class="wfb-auto card">
       <h3>Objective</h3>
-      <p class="muted small">At every run the local planner designs the team for this objective: a Job Leader, assistants and sub-assistants, each with only the tools and MCP servers the task needs. Tools are granted with each run; risky actions (sending, deleting, desktop control, commands) wait for you in Approvals.</p>
+      <p class="muted small">At every run Agentoodle works towards this and makes helpers where they save time. You are asked only for what sends, pays, deletes or looks suspicious.</p>
       <textarea id="wfObjective" rows="7" placeholder="Search the web for new data-engineer jobs in India posted today, extract title, company, link and a one-line description, and update the job board.">${esc(state.wf.objective)}</textarea>
     </div>`;
   }
@@ -213,7 +213,7 @@
         const p = L[a.key];
         return `<div class="wfb-node ${a.key === state.sel ? 'sel' : ''} ${a === lead ? 'lead' : ''}" data-key="${esc(a.key)}" style="left:${p.x}px;top:${p.y}px">
           <div class="wfb-orb"><span>${esc(ini(a.name))}</span>${a === lead ? '<i class="wfb-crown">★</i>' : ''}${(a.requested_tools || []).length ? `<i class="wfb-badge">⚙${a.requested_tools.length}</i>` : ''}<b class="wfb-handle" title="Drag to connect">●</b></div>
-          <strong>${esc(a.name)}</strong><small>${esc(a === lead ? 'Job Leader' : a.role || 'specialist')}${a.condition ? ' · if…' : ''}</small></div>`;
+          <strong>${esc(a.name)}</strong><small>${esc(a === lead ? 'Lead' : a.role || 'specialist')}${a.condition ? ' · if…' : ''}</small></div>`;
       }).join('')}</div>`;
     canvas.querySelectorAll('[data-edge]').forEach(el => el.addEventListener('click', () => removeEdge(edges()[Number(el.dataset.edge)])));
     canvas.querySelectorAll('.wfb-node').forEach(bindNode);
@@ -306,11 +306,11 @@
       .filter(t => !q || `${t.name} ${t.description}`.toLowerCase().includes(q) || (a.requested_tools || []).includes(t.name))
       .forEach(t => { (groups[t.provider || 'built-in'] = groups[t.provider || 'built-in'] || []).push(t); });
     box.innerHTML = `
-      <p class="ins-eyebrow">${isLead ? 'Job Leader' : 'Agent'}</p>
+      <p class="ins-eyebrow">${isLead ? 'Lead' : 'Agent'}</p>
       <label class="field">Name<input data-f="name" value="${esc(a.name)}"></label>
       <div class="form-grid">
         <label class="field">Role<select data-f="role">${ROLES.map(r => `<option ${r === a.role ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
-        <label class="field">Reports to<select data-f="parent_key" ${isLead ? 'disabled' : ''}>${isLead ? '<option>— (Job Leader)</option>' : others.filter(o => !reaches(a.key, o.key) || o.key === a.parent_key).map(o => `<option value="${esc(o.key)}" ${o.key === a.parent_key ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></label>
+        <label class="field">Reports to<select data-f="parent_key" ${isLead ? 'disabled' : ''}>${isLead ? '<option>— (leads)</option>' : others.filter(o => !reaches(a.key, o.key) || o.key === a.parent_key).map(o => `<option value="${esc(o.key)}" ${o.key === a.parent_key ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></label>
       </div>
       <label class="field">Task (what this agent must do)<textarea data-f="description" rows="3">${esc(a.description)}</textarea></label>
       <label class="field">System prompt<textarea data-f="system_prompt" rows="4">${esc(a.system_prompt)}</textarea></label>

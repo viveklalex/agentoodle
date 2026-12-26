@@ -306,36 +306,6 @@ PACE = 3.0                                # seconds between two searches limited
 _timed: dict[str, float] = {"next": 0.0}
 
 
-async def newer_pages(query: str, days: float, n: int = 20) -> list[dict[str, Any]]:
-    """Pages that appeared in the last days, from the platform's own search engine (the other free sources cannot be asked for a time).
-    One engine stands behind it. It takes several searches at once for a robot and then answers none, so they go out one after the other,
-    and after a refusal it is left alone for a while instead of being asked again."""
-    cfg = load_config()
-    if not (cfg["enabled"].get("searxng") and cfg.get("searxng_url")):
-        return (await web_search(query, max_results=n)).get("results") or []
-    span = "day" if days <= 1 else "week" if days <= 7 else "month" if days <= 31 else "year"
-    rows: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        for page in range(1, 4):
-            wait = _timed["next"] - time.monotonic()
-            if wait > PACE * 12:                                             # resting after a refusal
-                break
-            _timed["next"] = max(time.monotonic(), _timed["next"]) + PACE    # the next one in line, also across agents
-            await asyncio.sleep(max(0.0, wait))
-            try:
-                r = await _get(client, f"{cfg['searxng_url']}/search", params={"q": query, "format": "json", "time_range": span, "pageno": page}, headers={"User-Agent": BOT_UA})
-                said = r.json() if r.status_code == 200 else {}
-            except (httpx.HTTPError, ValueError, RuntimeError):
-                break
-            found = said.get("results") or []
-            rows += found
-            if not found and said.get("unresponsive_engines"):
-                _timed["next"] = time.monotonic() + 180
-            if not found or len(rows) >= n:
-                break
-    return [{"title": i.get("title"), "url": i.get("url"), "snippet": i.get("content") or ""} for i in rows[:n] if urlparse(i.get("url") or "").netloc]
-
-
 async def _duckduckgo(client, q, n, cfg):
     r = await client.post("https://html.duckduckgo.com/html/", data={"q": q}, headers={"User-Agent": BROWSER_UA}, follow_redirects=True)
     if r.status_code != 200:                 # 202 is its robot check: a no, not something to get around
@@ -759,4 +729,3 @@ async def web_crawl(url: str, max_pages: int | None = None, same_domain: bool = 
     return {"ok": True, "start": start, "pages": pages, "count": len(pages), "skipped_by_robots": skipped, "saved_site": bool(saved),
             "engine": "nutch" if listed else "built-in",
             **({"not_read_yet": [u for u in queue if u not in seen]} if queue else {}), **({"note": note} if note else {})}
-

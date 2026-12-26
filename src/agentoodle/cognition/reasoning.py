@@ -12,17 +12,20 @@ from __future__ import annotations
 
 import math
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from agentoodle.cognition.models import Cursor, Hypothesis, Judgement, utcnow
+from agentoodle.cognition.models import Hypothesis, Judgement, utcnow
 
 
 # ------------------------------------------------------------------------------------------------ hypotheses
 def open_question(db: Session, question: str, hypotheses: list[dict[str, Any]], domain: str = "general") -> uuid.UUID:
+    known = db.scalar(select(Hypothesis.group_id).where(Hypothesis.question == question, Hypothesis.status == "open").limit(1))
+    if known:                                              # asked already and not answered yet: the same thing that happens again is no new question
+        return known
     group = uuid.uuid4()
     hs = [h for h in hypotheses if str(h.get("statement") or "").strip()]
     total = sum(float(h.get("prior") or 1.0) for h in hs) or 1.0
@@ -75,16 +78,45 @@ def next_test(db: Session, group_id: uuid.UUID) -> dict[str, Any] | None:
     return {"hypothesis_id": str(best.id), "statement": best.statement, "test": best.test, "confidence": round(best.confidence, 3)}
 
 
+def untested(db: Session, since: datetime) -> list[tuple[uuid.UUID, str, list[Hypothesis]]]:
+    """The open questions, newest first, each with its explanations and the check that would decide."""
+    out: dict[uuid.UUID, tuple[uuid.UUID, str, list[Hypothesis]]] = {}
+    for h in db.scalars(select(Hypothesis).where(Hypothesis.status == "open", Hypothesis.created_at > since, Hypothesis.group_id.is_not(None))
+                        .order_by(Hypothesis.created_at.desc(), Hypothesis.confidence.desc())):
+        out.setdefault(h.group_id, (h.group_id, h.question, []))[2].append(h)
+    return list(out.values())
+
+
+def let_go(db: Session, before: datetime) -> int:
+    """Nobody looked into it while it mattered: what happened then is over."""
+    return db.execute(update(Hypothesis).where(Hypothesis.status == "open", Hypothesis.created_at < before).values(status="dropped", resolved_at=utcnow())).rowcount
+
+
+def looked_into(db: Session, group_id: uuid.UUID, verdicts: list[Any], source: str) -> list[Hypothesis]:
+    """Somebody tested the explanations of a question. `verdicts`: {n, true, evidence}, n as they were numbered. The ones that hold come back."""
+    hs = sorted(group(db, group_id), key=lambda h: str(h.id))
+    said = {int(v["n"]): v for v in verdicts if isinstance(v, dict) and str(v.get("n")).isdigit() and isinstance(v.get("true"), bool)}
+    held = []
+    for n, h in sorted(enumerate(hs, 1), key=lambda x: (said.get(x[0]) or {}).get("true") is True):     # one that holds rules the others out, so what was seen of them is written first
+        if (v := said.get(n)) and h.status == "open":
+            h.evidence = [*(h.evidence or []), {"for": v["true"], "text": str(v.get("evidence") or ""), "source": source[:120], "at": utcnow().isoformat()}]
+            resolve(db, h.id, v["true"])
+            held += [h] if v["true"] else []
+    return held
+
+
 def resolve(db: Session, hyp_id: uuid.UUID, true: bool) -> None:
     h = db.get(Hypothesis, hyp_id)
     if h is None:
         return
+    judge(db, "explanation", h.statement, h.prior, ref=f"hypothesis:{h.id}")
     h.status, h.resolved_at = ("supported" if true else "refuted"), utcnow()
     settle(db, f"hypothesis:{h.id}", true)
     if true and h.group_id:
         for other in group(db, h.group_id):
             if other.id != h.id and other.status == "open":
                 other.status, other.resolved_at = "refuted", utcnow()
+                judge(db, "explanation", other.statement, other.prior, ref=f"hypothesis:{other.id}")
                 settle(db, f"hypothesis:{other.id}", False)
 
 
@@ -130,13 +162,37 @@ def calibration(db: Session, domain: str | None = None, days: int = 180) -> dict
     return out
 
 
-def adjust(db: Session, domain: str, p: float, min_n: int = 10) -> float:
-    """A probability corrected by this domain's track record (shrinks toward what actually happened)."""
+def rate(db: Session, domain: str) -> float:
+    """How likely a claim of this kind turns out right, from how the earlier ones came out (even odds while there are none)."""
+    told = list(db.scalars(select(Judgement.outcome).where(Judgement.domain == domain, Judgement.outcome.is_not(None))))
+    return (1 + sum(told)) / (2 + len(told))
+
+
+# ------------------------------------------------------------------------------------------------ the agents' own answers
+ANSWER = "answer."
+
+
+def answered(db: Session, task_id: str, confidence: float) -> None:
+    """Somebody who read an answer said how sure they are that it is right. The last word before it goes out counts."""
+    ref = f"answer:{task_id}"
+    j = db.scalar(select(Judgement).where(Judgement.ref == ref).limit(1)) or judge(db, ANSWER, "the answer is right and complete", confidence, ref=ref)
+    j.confidence = max(0.0, min(1.0, confidence))
+    db.flush()
+
+
+def turned_out(db: Session, task_id: str, right: bool, kind: str = "") -> None:
+    """What an answer was really worth. The person's own word comes later than the grader's and counts more."""
+    for j in db.scalars(select(Judgement).where(Judgement.ref == f"answer:{task_id}")):
+        j.outcome, j.settled_at = right, utcnow()
+        j.domain = f"{ANSWER}{kind}"[:60] if kind else j.domain
+
+
+def own_record(db: Session, kind: str) -> str:
+    """How far the team can trust itself in this kind of work, in words for whoever does it or reads it over. "" while nothing is known."""
+    domain = f"{ANSWER}{kind}"[:60]
     c = calibration(db, domain).get(domain)
-    if not c or c["n"] < min_n:
-        return p
-    w = min(0.8, c["n"] / 100)
-    return max(0.01, min(0.99, p - w * c["overconfidence"]))
+    return (f"HOW FAR WE CAN TRUST OURSELVES HERE: of the last {c['n']} answers to this kind of work that were checked afterwards, {round(c['n'] * c['accuracy'])} were right and complete; "
+            f"before they went out we had been {round(c['mean_confidence'] * 100)} of 100 sure of them on average.") if c else ""
 
 
 def self_model(db: Session) -> dict[str, Any]:
@@ -145,30 +201,6 @@ def self_model(db: Session) -> dict[str, Any]:
     weak = sorted([d for d, c in cal.items() if c["n"] >= 10 and c["brier"] >= 0.25], key=lambda d: -cal[d]["brier"])
     over = [d for d, c in cal.items() if c["n"] >= 10 and c["overconfidence"] > 0.1]
     return {"calibration": cal, "reliable_in": strong, "unreliable_in": weak, "overconfident_in": over}
-
-
-def sync_judgements(db: Session, limit: int = 500) -> int:
-    """Agents' answers become judgements settled by the independent check (critic pass/revise events)."""
-    from agentoodle.models import ExecutionEvent
-
-    c = db.get(Cursor, "sync.critic") or Cursor(name="sync.critic", position="", data={})
-    db.add(c)
-    try:
-        since = datetime.fromisoformat(c.position) if c.position else utcnow() - timedelta(days=30)
-    except ValueError:
-        since = utcnow() - timedelta(days=30)
-    since = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
-    n, last = 0, since
-    for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type.in_(["critic.pass", "critic.revise"]),
-                                                     ExecutionEvent.created_at > since).order_by(ExecutionEvent.created_at).limit(limit)):
-        ref = f"critic:{e.id}"
-        j = judge(db, "agent.answer", "the agent's answer is correct and complete", 0.9, ref=ref)
-        j.outcome, j.settled_at = e.event_type == "critic.pass", utcnow()
-        ts = e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=timezone.utc)
-        last = max(last, ts)
-        n += 1
-    c.position = last.isoformat()
-    return n
 
 
 def scoreboard(db: Session) -> dict[str, Any]:

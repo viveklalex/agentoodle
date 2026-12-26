@@ -35,7 +35,7 @@ def _due(name: str, minutes: float) -> bool:
 
 
 def _say(db: Session, kind: str, message: str, stream: str = "thinking", severity: int = 1) -> None:
-    emit(db, source="overseer", kind=kind, stream=stream, actor="Overseer", message=message[:900], severity=severity)
+    emit(db, source="overseer", kind=kind, stream=stream, actor="Agentoodle", message=message[:900], severity=severity)
 
 
 async def run(brain: Any, db: Session, force: bool = False) -> dict[str, Any]:
@@ -177,5 +177,5 @@ async def check_actions(db: Session, actions: list[dict[str, Any]], situation: s
                                    f"Safer: {w['safer_alternative'] or 'wait for your decision'}."}}]
         return actions, " | ".join(notes)
     except Exception as exc:  # noqa: BLE001
-        logger.debug("what-if skipped: %s", exc)
+        logger.warning("what-if skipped: %s", exc)
         return actions, None

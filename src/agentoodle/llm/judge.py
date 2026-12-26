@@ -50,11 +50,3 @@ async def which(question: str, kinds: dict[str, str], texts: list[str], *, clien
     while len(_known) > 20000:
         _known.popitem(last=False)
     return out
-
-
-def which_now(question: str, kinds: dict[str, str], texts: list[str]) -> list[str | None]:
-    """`which` for code that runs in a thread of its own, without an event loop."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    with ThreadPoolExecutor(1) as pool:
-        return pool.submit(lambda: asyncio.run(which(question, kinds, texts))).result()

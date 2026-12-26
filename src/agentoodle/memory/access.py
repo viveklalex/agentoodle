@@ -1,8 +1,8 @@
 """Who reads and who changes which memory (owner's rule, 2026-12-25).
 
-The orchestrator and the Overseer read everything: every agent's memory and every job as it went. Any other agent reads the common memory, all of its
+The main agent and the Overseer read everything: every agent's memory and every job as it went. Any other agent reads the common memory, all of its
 own, and that of the agents its work is tied to: those it builds on and those that build on it, who gave it its part and whom it gave one.
-It changes and forgets what it wrote itself and what this job or an earlier run of it wrote; the orchestrator any of it.
+It changes and forgets what it wrote itself and what this job or an earlier run of it wrote; the main agent any of it.
 """
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def circle(db: Session, agent: Agent, task_id: Any) -> set[uuid.UUID]:
 
 
 def readable(db: Session, agent: Agent | None, task_id: Any = None, shared: bool = True, everything: bool = False) -> Any:
-    """The condition for the memories this one may read. Without an agent only the common ones, unless the caller is the orchestrator or the Overseer."""
+    """The condition for the memories this one may read. Without an agent only the common ones, unless the caller is the main agent or the Overseer."""
     if everything or knows_all(agent):
         return true()
     parts = [MemoryNode.scope == "shared"] if shared or agent is None else []

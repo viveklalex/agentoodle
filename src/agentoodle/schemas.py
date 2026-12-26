@@ -231,7 +231,7 @@ class ChatRequest(BaseModel):
     app_id: uuid.UUID | None = None
     session_id: uuid.UUID | None = None
     attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
-    # Extra context the orchestrator sees but the thread does not show (e.g. a delivered job's output for a follow-up).
+    # Extra context the agent sees but the thread does not show (e.g. a delivered job's output for a follow-up).
     context: str | None = None
     # The caller has no page that follows the job: the reply comes when it is done.
     wait: bool = False

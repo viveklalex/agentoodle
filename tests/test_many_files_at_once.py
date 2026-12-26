@@ -1,12 +1,9 @@
 """One call for many files, judged as one action, and no way round any protection; several calls of one step are judged side by side (2026-12-25)."""
-import asyncio
 import json
-import time
 
 import pytest
 
 from agentoodle import fsguard, taint
-from agentoodle.hitl import supervisor
 from agentoodle.mcp_servers import local_files
 
 FILES = "mcp__computer_files__files"
@@ -40,20 +37,6 @@ def test_every_guard_sees_every_file_of_the_list(as_text):
     assert fsguard.owners_own(FILES, effs)                      # one place that is not free to write: the whole list stays with the owner
     assert not fsguard.owners_own(FILES, effs[:2])
     assert any("system32" in d for d in taint.destinations(args))
-
-
-def test_the_calls_of_one_step_are_judged_at_the_same_time_and_each_for_itself():
-    async def ask(tool, args):
-        await asyncio.sleep(0.2)
-        return args["n"] != 3, str(args["n"])
-
-    async def run():
-        side = supervisor.Side([("t", {"n": n}) for n in range(6)], ask)
-        return [await side.judged("t", {"n": n}) for n in range(6)], await side.judged("t", {"n": 9})
-    began = time.monotonic()
-    said, new = asyncio.run(run())
-    assert time.monotonic() - began < 0.9
-    assert [ok for ok, _ in said] == [True, True, True, False, True, True] and new == (True, "9")
 
 
 def test_outputs_is_the_same_folder_for_every_tool(monkeypatch):

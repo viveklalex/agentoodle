@@ -674,7 +674,7 @@ table { width: 100%; border-collapse: collapse; }
 .typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
 .typing span { margin-left: 6px; }
 @keyframes typing { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
-.chat-error { background: var(--red-soft); color: #fecaca; border: 1px solid rgba(248,113,113,.25); padding: 10px 12px; border-radius: var(--r-sm); font-size: 13.5px; overflow-wrap: anywhere; }
+.chat-error { background: var(--red-soft); color: var(--red); border: 1px solid rgba(248,113,113,.25); padding: 10px 12px; border-radius: var(--r-sm); font-size: 13.5px; overflow-wrap: anywhere; }
 
 .chat-composer { padding: 10px clamp(12px, 4vw, 56px) 14px; border-top: 1px solid var(--border); background: var(--bg-2); }
 .chat-composer-box {
@@ -693,7 +693,7 @@ table { width: 100%; border-collapse: collapse; }
 .chat-send svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; }
 .chat-send:disabled { opacity: .45; cursor: default; }
 .chat-composer-meta { max-width: 860px; margin: 7px auto 0; display: flex; justify-content: space-between; gap: 12px; font-size: 11.5px; color: var(--faint); flex-wrap: wrap; }
-.chat-board-target { display: inline-flex; align-items: center; gap: 6px; }
+.chat-board-target { display: inline-flex; align-items: center; white-space: nowrap; gap: 6px; }
 .chat-board-target select { background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border); border-radius: 6px; font-size: 11.5px; padding: 2px 6px; max-width: 220px; }
 .chat-board-target.active { color: var(--accent); }
 .chat-board-target.active select { border-color: var(--accent); color: var(--text); }
@@ -1648,8 +1648,9 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 @media (max-width: 960px) { .dl-layout { grid-template-columns: 1fr; } .dl-side { position: static; max-height: 320px; } }
 /* markdown tables, links and images in chat + deliveries */
 .md-table-wrap { overflow-x: auto; margin: 8px 0; }
-.md-table { border-collapse: collapse; font-size: 13px; min-width: 50%; }
-.md-table th, .md-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+.md-table { border-collapse: collapse; font-size: 13px; min-width: 50%; overflow-wrap: normal; word-break: normal; }
+.md-table th, .md-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; overflow-wrap: normal; word-break: normal; min-width: 6em; }
+.md-table td a, .md-table td code { overflow-wrap: anywhere; }
 .md-table th { background: var(--panel-2); font-weight: 600; }
 .md-img { max-width: 100%; max-height: 360px; border-radius: 8px; border: 1px solid var(--border); }
 .msg-text a { color: var(--accent, #8f84ff); word-break: break-word; }
@@ -1715,6 +1716,8 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 .file-cards { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
 .file-card { display: flex; align-items: center; gap: 10px; min-width: 200px; max-width: 320px; padding: 8px 12px; border: 1px solid var(--line, #d9dee7); border-radius: 10px; background: var(--panel, #fff); cursor: pointer; text-align: left; font: inherit; color: inherit; }
 .file-card:hover { border-color: var(--accent, #2f6fde); }
+.file-picture { display: block; max-width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text-3, inherit); cursor: pointer; text-align: left; }
+.file-picture img { display: block; max-width: 100%; max-height: 420px; border-radius: 6px; margin-bottom: 4px; }
 .file-card-icon { font-size: 22px; }
 .file-card-main { display: flex; flex-direction: column; min-width: 0; }
 .file-card-main strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

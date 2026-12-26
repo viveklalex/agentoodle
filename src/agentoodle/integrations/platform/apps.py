@@ -28,6 +28,7 @@ from agentoodle.integrations import signin
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.integrations.platform import service
 from agentoodle.models import Agent, IntegrationConnection, IntegrationCredential, IntegrationItem, IntegrationSyncState, MemoryNamespace, PluginInstall
+from agentoodle.services.agents import main_agent
 from agentoodle.services.audit import record_audit
 from agentoodle.timeutil import now
 
@@ -46,7 +47,7 @@ def is_app(conn: IntegrationConnection) -> bool:
 
 # ------------------------------------------------------------------------------------------------ connecting
 async def connected(db: Session, app: dict[str, Any], secret: dict[str, Any], who: dict[str, str], *, again: UUID | None = None) -> IntegrationConnection:
-    """The person signed in and allowed access: keep the sign-in, switch the app's tools on, and let the Main Orchestrator read."""
+    """The person signed in and allowed access: keep the sign-in, switch the app's tools on, and let the main agent read."""
     conn = db.get(IntegrationConnection, again) if again else None
     if conn is None:                                    # the same account of the same app is not connected twice
         same = [c for c in db.scalars(select(IntegrationConnection).where(IntegrationConnection.provider == app["id"], IntegrationConnection.status != "disconnected"))
@@ -80,7 +81,7 @@ async def connected(db: Session, app: dict[str, Any], secret: dict[str, Any], wh
             await mcp_bridge.resume_server(conn.namespace)
         except Exception as exc:  # noqa: BLE001 - shown on the page; tried again by itself
             conn.last_error = str(exc)[:300]
-    main = db.scalar(select(Agent).where(Agent.name == "Main Orchestrator"))
+    main = main_agent(db)
     if main:
         service.grant(db, conn, main, "read", OWNER)     # what sends or changes something is asked for when a job needs it
     db.commit()

@@ -18,8 +18,8 @@ router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"], dependencies=[Depends
 
 
 def _default_agent_ids(db: Session) -> list[str]:
-    orchestrator = db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active"))
-    return [str(orchestrator.id)] if orchestrator else []
+    main = db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active"))
+    return [str(main.id)] if main else []
 
 
 @router.post("", response_model=TaskRead, status_code=202)
@@ -70,7 +70,7 @@ def stop_task(task_id: UUID, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Task not found")
     if task.status == "running":
         # Cooperative stop: the active model/tool call is allowed to return, then
-        # the orchestrator stops before issuing another agent/tool operation.
+        # the agent stops before issuing another agent/tool operation.
         task.status = "cancel_requested"
         record_audit(db, "task.stop_requested", "task", str(task.id))
         add_execution_event(db, "task.stop_requested", "Stop requested; waiting for the active step to finish", task_id=task.id, level="warning")

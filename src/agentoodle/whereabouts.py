@@ -98,4 +98,4 @@ def text(profile: dict[str, Any]) -> str:
     if profile.get("location"):
         return ""
     where = country(zone())
-    return f"Where they are, as their device says: {where} (the town is not known: say so when it matters, or ask). " if where else ""
+    return f"Where they are, as their device says: {where} (the town is not known; only a request that depends on it needs a word about that). " if where else ""

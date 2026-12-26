@@ -177,7 +177,7 @@ async def maybe_briefing(db: Session, brain) -> None:
         if not (f["completed"] or f["failed"] or f["blocked"] or f["found"]):
             return
     b = await generate(db, kind, 12, brain)
-    clients.propose_and_execute(action="notify_owner", params={"title": f"Overseer {kind} briefing", "message": b.text,
+    clients.propose_and_execute(action="notify_owner", params={"title": f"Your {kind} briefing", "message": b.text,
                                                                "thread": "briefings"}, reason=f"{kind} briefing")
 
 
@@ -264,7 +264,7 @@ def _more_facts(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
     return out
 
 
-COMPOSE = """You are the owner's Overseer — their chief of staff. Write today's briefing from the SOURCES only.
+COMPOSE = """You are the owner's chief of staff. Write today's briefing from the SOURCES only.
 Think like a sharp human assistant: what happened, what changed, what needs attention, commitments approaching,
 what is overdue, opportunities, decisions waiting, what they might have forgotten, what they expect (their own stated
 expectations, standards and past rejections from 'owner memory'), what you did on your own, and one thing they should know.

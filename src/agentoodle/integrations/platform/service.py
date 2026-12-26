@@ -236,7 +236,7 @@ async def sync(db: Session, conn: IntegrationConnection, *, actor_type: str = "w
         return {"ok": False, "error": f"{conn.namespace} is {conn.status}"}
     if ((conn.config or {}).get("owner_channel") or {}).get("enabled"):
         # the Overseer's owner channel reads this bot's updates continuously (Telegram allows one reader per bot)
-        return {"ok": True, "updates": 0, "stored": 0, "note": "read continuously by the Overseer owner channel"}
+        return {"ok": True, "updates": 0, "stored": 0, "note": "read all the time as your channel to Agentoodle"}
     from agentoodle.integrations.platform import apps
 
     if apps.is_app(conn):

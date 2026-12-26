@@ -1,5 +1,4 @@
 """Collecting single things from the web: lists are opened, not reported; dates come from the page; no subject or site is known to the code."""
-import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -36,35 +35,14 @@ def web(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer)))
     monkeypatch.setattr(service, "load_config", lambda db=None: {"enabled": {}, "sites": [], "searxng_url": "", "nutch_url": "", "secrets": {}})
 
-    async def newer(query, days, n=20):
-        return [{"url": u} for u in ("https://list.example/all", "https://single.example/x", "https://nodate.example/y", "https://refuses.example/z")]
-
     async def allowed(client, url):
         return True
 
     async def others(query, max_results=8, **kw):
         return {"results": []}
 
-    monkeypatch.setattr(service, "newer_pages", newer)
     monkeypatch.setattr(service, "web_search", others)
     monkeypatch.setattr(service, "_allowed", allowed)
-
-
-def test_timed_searches_go_out_one_by_one_and_stop_after_a_refusal(monkeypatch):
-    asked = []
-
-    def answer(request):
-        asked.append(request.url.params["pageno"])
-        full = len(asked) == 1
-        return httpx.Response(200, json={"results": [{"url": f"https://a.example/{i}"} for i in range(10)] if full else [], "unresponsive_engines": [] if full else [["x", "CAPTCHA"]]})
-
-    real = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer)))
-    monkeypatch.setattr(service, "load_config", lambda db=None: {"enabled": {"searxng": True}, "searxng_url": "http://search.test"})
-    monkeypatch.setattr(service, "PACE", 0.01)
-    monkeypatch.setattr(service, "_timed", {"next": 0.0})
-    assert len(asyncio.run(service.newer_pages("pumps", 1, 20))) == 10 and asked == ["1", "2"]
-    assert asyncio.run(service.newer_pages("pumps", 1, 20)) == [] and len(asked) == 2      # it said no: it is left alone
 
 
 def test_one_broken_link_does_not_cost_the_page():

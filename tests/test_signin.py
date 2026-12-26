@@ -167,7 +167,7 @@ def test_one_click_connects_copies_and_signs_out(app):
         assert "access-1" not in kept and "access-1" not in json.dumps(service.connection_out(db, conn), default=str)
 
         t = {n: f"mcp__{conn.namespace}__{n}" for n, _ in TOOLS}
-        main = db.scalar(select(Agent).where(Agent.name == "Main Orchestrator"))
+        main = db.scalar(select(Agent).where(Agent.is_system.is_(True)))
         if main:
             assert t["newest_letters"] in main.allowed_tools and not {t["post_letter"], t["write_draft"]} & set(main.allowed_tools)
         assert [controller.is_high_risk(t[n]) for n, _ in TOOLS] == [False, False, True, True, True]

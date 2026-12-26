@@ -500,15 +500,6 @@ def tool_open_path(path: str, config: Path | None = None) -> dict[str, Any]:
     return {"ok": True, "opened": str(target)}
 
 
-def guarded(fn, **kwargs) -> dict[str, Any]:
-    try:
-        return fn(**kwargs)
-    except Denied as exc:
-        return {"ok": False, "error": str(exc), "denied": True}
-    except OSError as exc:
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-
-
 def tool_copy_path(source: str, destination: str, config: Path | None = None) -> dict[str, Any]:
     import shutil
 

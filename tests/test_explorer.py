@@ -206,17 +206,16 @@ def test_a_long_job_says_where_it_is_and_less_often_with_time():
     from agentoodle.jobs import updates
 
     with SessionLocal() as db:
-        t = Task(prompt="Compare ten suppliers", agent_ids=[], status="running", plan_json={"agents": [{"key": "find_suppliers"}, {"key": "compare"}, {"key": "report"}]})
+        t = Task(prompt="Compare ten suppliers", agent_ids=[], status="running")
         db.add(t)
         db.flush()
         began = utcnow() - timedelta(minutes=12)
-        for i, (kind, d) in enumerate((("task.started", {}), ("node.running", {"node": "find_suppliers", "state": "running"}), ("node.succeeded", {"node": "find_suppliers", "state": "succeeded"}),
-                        ("node.running", {"node": "compare", "state": "running"}))):
+        for i, (kind, d) in enumerate((("task.started", {}), ("tool.started", {"tool": "code"}), ("tool.completed", {"tool": "code"}), ("tool.started", {"tool": "web", "arguments": {"query": "suppliers"}}))):
             db.add(ExecutionEvent(event_type=kind, message=kind, task_id=t.id, details=d, created_at=began + timedelta(seconds=i)))
         db.commit()
         assert updates.tell(db) == 1 and updates.tell(db) == 0
         text = db.scalar(select(OverseerMessage)).text
-        assert "1 of 3 steps done (last: find suppliers)" in text and "Now: compare" in text
+        assert "2 steps taken" in text and "Now: Looking on the web: suppliers" in text
         assert updates.tell(db, utcnow() + timedelta(minutes=9)) == 1                # 20 minutes in
 
 

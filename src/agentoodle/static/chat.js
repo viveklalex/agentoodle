@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Home = a chat with the Main Orchestrator: persistent sessions, a message
+// Home = a chat with Agentoodle: persistent sessions, a message
 // thread, and live job cards (agents, approvals, progress, final output).
 // Depends on helpers from app.js: api, escapeHtml, navigate, refresh,
 // refreshAiBoardCatalog, openAiBoard, refreshApprovals.
@@ -293,17 +293,17 @@
     }
     const body = message.pending
       ? (message.live
-        ? `${message.live.text ? `<div class="msg-text">${markdown(message.live.text)}</div>` : ''}<div class="typing"><i></i><i></i><i></i><span>${esc(message.live.phase || 'Main Orchestrator is thinking…')}${message.live.text ? '' : '…'}</span></div>`
-        : '<div class="typing"><i></i><i></i><i></i><span>Main Orchestrator is thinking…</span></div>')
+        ? `${message.live.text ? `<div class="msg-text">${markdown(message.live.text)}</div>` : ''}<div class="typing"><i></i><i></i><i></i><span>${esc(message.live.phase || 'Thinking…')}${message.live.text ? '' : '…'}</span></div>`
+        : '<div class="typing"><i></i><i></i><i></i><span>Thinking…</span></div>')
       : (message.payload?.kind === 'error' ? '' : `<div class="msg-text">${markdown(message.content)}</div>`);
     return `<div class="msg assistant"><div class="msg-avatar" aria-hidden="true">✳</div>
-      <div class="msg-body"><div class="msg-name">Main Orchestrator</div>${body}${message.pending ? '' : payloadHtml(message)}</div></div>`;
+      <div class="msg-body"><div class="msg-name">Agentoodle</div>${body}${message.pending ? '' : payloadHtml(message)}</div></div>`;
   }
 
   function renderThread(scroll = false) {
     const thread = byId('chatThread');
     if (!state.messages.length) {
-      thread.innerHTML = `<div class="chat-empty"><img src="/static/agentoodle-logo.png" alt=""><h2>Main Orchestrator</h2>
+      thread.innerHTML = `<div class="chat-empty"><img src="/static/agentoodle-logo.png" alt=""><h2>Agentoodle</h2>
         <p>Ask a question, or describe a job. For example: research news sites, monitor files, build a tracker app, or schedule a report.</p></div>`;
       return;
     }
@@ -386,7 +386,7 @@
     return `${now}${approvalRows}${error}${draft}${result}${drawings}${files}
       <details class="job-more" ${state.openJobs.has(id) ? 'open' : ''} data-job-more="${esc(id)}"><summary>How it was done</summary>
       <div class="chat-card-head"><span class="chat-card-icon">◈</span><div><strong>Job: ${esc(job.title || 'Workflow')}</strong>
-        <small>${agents.length} agents${job.leader ? ` · led by ${esc(job.leader)}` : ''}${scheduleNode ? ` · ⏱ ${esc(scheduleNode.cron)} ${scheduleNode.enabled ? '' : '(paused)'}` : ''}</small></div>${statusChip(job.status)}</div>
+        <small>${agents.length > 1 ? `Agentoodle and ${agents.length - 1} helper${agents.length > 2 ? 's' : ''}` : 'Done by one agent'}${scheduleNode ? ` · ⏱ ${esc(scheduleNode.cron)} ${scheduleNode.enabled ? '' : '(paused)'}` : ''}</small></div>${statusChip(job.status)}</div>
       <div class="job-progress"><i style="width:${progress}%"></i></div>
       <div class="job-agents">${agentRows}</div>
       <div class="chat-card-actions"><button class="small-button" data-open-lineage="${esc(id)}">Open in Lineage</button>${runNow}</div></details>
@@ -498,6 +498,7 @@
   function fileCardHtml(f) {
     const ext = String(f.name || '').split('.').pop().toLowerCase();
     const where = f.on_computer || f.path;
+    if (f.image && f.bytes) return `<button type="button" class="file-picture" data-view-file="${esc(where)}" title="${esc(where)}"><img src="${esc(wsFile(f.path))}" alt="${esc(f.name)}" loading="lazy"><small>${esc(f.name)}</small></button>`;
     return `<button type="button" class="file-card" data-view-file="${esc(f.on_computer || f.path)}" title="${esc(where)}">
       <span class="file-card-icon">${FILE_ICON[ext] || '📄'}</span><span class="file-card-main"><strong>${esc(f.name)}</strong>
       <small>${esc(ext.toUpperCase())}${f.bytes != null ? ` · ${sizeText(f.bytes)}` : ''}${f.by ? ` · ${esc(f.by)}` : ''}</small></span></button>`;
@@ -613,7 +614,7 @@
       }
       Object.assign(placeholder, { pending: false, content: result.message || '', payload: result });
       if (result.app) setBoardTarget('');
-      byId('chatInput').placeholder = 'Message the Main Orchestrator…';
+      byId('chatInput').placeholder = 'Message Agentoodle…';
       loadSessions();
       if (result.task || result.app) { refresh?.(true); refreshAiBoardCatalog?.(true); refreshApprovals?.(); }
     } catch (error) {

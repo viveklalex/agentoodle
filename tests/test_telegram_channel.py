@@ -127,7 +127,7 @@ def test_owner_channel_end_to_end(monkeypatch):
         assert any("echo: what are you doing?" in m["text"] for m in tg.sent)
         tg.push(_msg(42, "/status"))
         asyncio.run(tc.step(db, conn, tg))
-        assert "Overseer is running" in tg.sent[-1]["text"]
+        assert "Agentoodle is running" in tg.sent[-1]["text"]
 
         # switching it off stops the channel; the normal sync takes the bot back
         tc.enable(db, conn, False)
@@ -143,7 +143,7 @@ def test_ordinary_sync_yields_to_the_owner_channel():
         tc.enable(db, conn, True)
         db.commit()
         r = asyncio.run(service.sync(db, conn))
-        assert r["ok"] and "owner channel" in r["note"]
+        assert r["ok"] and "your channel" in r["note"]
 
 
 def test_messages_to_the_owner_need_no_approval_others_do(monkeypatch):

@@ -5,7 +5,7 @@ domain: memory
 title: Episodic memory (what happened)
 description: Record and recall experiences: what was done, when, and how it went.
 capabilities: []
-preferred_tools: [work_memory_search, work_memory_record, knowledge_query]
+preferred_tools: [work_memory_search, work_memory_record, workspace_query]
 fallback_tools: []
 triggers: [last time, previously, remember when, history]
 ---
@@ -21,7 +21,7 @@ Record and recall experiences: what was done, when, and how it went.
 - The information is sensitive (passwords, IDs, health/financial numbers) — do not store it.
 
 ## Tools and dependencies
-- Preferred: `work_memory_search`, `work_memory_record`, `knowledge_query`
+- Preferred: `work_memory_search`, `work_memory_record`, `workspace_query`
 
 ## Steps
 1. work_memory_search for similar past jobs (keywords + entity names).

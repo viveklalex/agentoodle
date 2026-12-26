@@ -34,13 +34,13 @@ def _job(db, prompt="find jobs"):
     return t
 
 
-def _says(monkeypatch, grade, learned):
+def _says(monkeypatch, grade, learned, wrong=False):
     seen = []
 
     async def ask(system, user, schema, **kw):
         seen.append(user)
         if schema is playbook._GRADE_SHAPE:
-            return {"why": "57 lost", "grade": grade}
+            return {"why": "57 lost", "right": grade >= 50, "before_was_wrong": wrong, "grade": grade}
         return {"guide": learned["guide"]} if schema is playbook._GUIDE_SHAPE else learned
     monkeypatch.setattr(judge, "ask", ask)
     return seen
@@ -56,7 +56,7 @@ def test_a_job_that_counts_as_done_teaches_too_and_the_next_one_reads_it(db, mon
     nxt = Task(prompt="find jobs again", status="running")
     db.add(nxt)
     db.commit()
-    said = playbook.offer(db, str(nxt.id), nxt.prompt)
+    said, _ = playbook.offer(db, str(nxt.id), nxt.prompt)
     assert "Hand on all of them." in said and "Say what you leave out" in said and "of the last day" not in said          # what is known about a tool comes with its first result
     assert playbook.about_tools(db, ["web_collect"]) == "Hand on all of them." and playbook.about_tools(db, ["file_read"]) == ""
     book = playbook.of_kind(db, "job search")
@@ -187,3 +187,27 @@ def test_the_one_loop_gives_along_what_was_learned(db, monkeypatch):
     monkeypatch.setattr(playbook, "about_tools", lambda db, names: "world_recall and history_search know it." if "world_recall" in names else "")
     first = loop._about("memory", "memory")
     assert "memory and memory know it." in first and loop._about("memory", "memory") == "" and loop._about("web", "web") == ""         # once, with the names the agent has for its tools
+
+
+def test_the_persons_word_about_an_answer_counts_more_than_any_grade(db, monkeypatch):
+    """What an answer was worth is held against how sure the team had been, and the person putting it right with their next words has the last word."""
+    from agentoodle.cognition import reasoning
+    from agentoodle.cognition.models import Judgement
+
+    chat = {"type": "chat", "session_id": "s-" + str(id(db))}
+    first = _job(db)
+    first.trigger_json = chat
+    reasoning.answered(db, str(first.id), 0.9)
+    _says(monkeypatch, 80, {"used": [], "seen": [], "guide": ""})
+    asyncio.run(playbook.learn(db, first, "sums"))
+    of = lambda t: db.query(Judgement).filter(Judgement.ref == f"answer:{t.id}").one()  # noqa: E731
+    assert of(first).outcome is True and of(first).domain == "answer.sums"
+    second = _job(db, "No, the total is wrong")
+    second.trigger_json = chat
+    db.commit()
+    seen = _says(monkeypatch, 80, {"used": [], "seen": [], "guide": ""}, wrong=True)
+    out = asyncio.run(playbook.learn(db, second, "sums"))
+    assert "THE ANSWER: 7 jobs" in seen[0] and out["put_right_by_the_person"] and of(first).outcome is False
+    assert "of the last 1 answers" in reasoning.own_record(db, "sums") and "0 were right" in reasoning.own_record(db, "sums")
+    db.query(Judgement).filter(Judgement.domain == "answer.sums").delete()
+    db.commit()

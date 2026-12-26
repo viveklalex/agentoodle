@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from agentoodle.fsguard import command_effects, effects, file_it_reads
+from agentoodle.fsguard import command_effects, effects
 
 READS = ["ls -la /home", "dir /s /b C:\\a", "dir 2>nul", "ls 2>/dev/null | head -3", "ls 2>&1", "cat a.txt | grep -n x | sort | uniq -c", "sort -k2 a.txt",
          "sed -n 1,5p a", 'grep -n "a & b" f.txt', 'grep "a|b" f.txt', 'sort "a -o b"', "Get-ChildItem -Recurse | Select-Object -First 5", "cd a && ls", "date +%F",
@@ -29,7 +29,7 @@ def test_what_only_reads_needs_no_permission(cmd):
 @pytest.mark.parametrize("cmd", ASKS)
 def test_what_can_run_or_write_something_does(cmd):
     assert [e.op for e in command_effects(cmd)] == ["execute"]
-    assert effects("mcp__terminal__run_command", {"command": cmd}) and not file_it_reads("mcp__terminal__run_command", {"command": cmd})
+    assert effects("mcp__terminal__run_command", {"command": cmd})
 
 
 def test_odd_text_is_judged_quickly():
@@ -37,11 +37,3 @@ def test_odd_text_is_judged_quickly():
     for cmd in ("date " + "+a" * 4000, "sort " + "-n " * 3000 + "!", "tree " + "-a " * 3000 + "-", 'echo "' * 2000, "sed -n 1p " + "a " * 3000 + "-"):
         command_effects(cmd)
     assert time.monotonic() - began < 2
-
-
-def test_a_command_that_shows_one_file_is_done_by_the_file_tool():
-    shows = lambda c, tool="mcp__terminal__run_command": file_it_reads(tool, {"command": c})  # noqa: E731
-    assert shows('type "C:/Users/a b/r.md"') == "C:/Users/a b/r.md" and shows("cat C:\\a\\r.md") == "C:\\a\\r.md" and shows("Get-Content -Raw 'C:/a/r.md'") == "C:/a/r.md"
-    for other in ("cat r.md", 'type "C:/a/*.md"', "type C:/a/r.md | findstr x", "type C:/a/r.md C:/b/r.md", "type %TEMP%/x", "del C:/a/r.md"):
-        assert shows(other) == "", other
-    assert shows("type C:/a/r.md", "mcp__terminal__start_process") == ""

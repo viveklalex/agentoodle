@@ -2,7 +2,7 @@
 
 A delivery is one finished job (task). Recurring runs of the same schedule are grouped: the latest run is shown and
 earlier runs are listed as history. Outputs are rendered inline in the UI (markdown, images, files, boards, analysis
-results), and a follow-up message goes to the Main Orchestrator with the job's output as context, so the decision engine
+results), and a follow-up message goes to Agentoodle with the job's output as context, so the decision engine
 can answer, analyse, or start a new job from it.
 """
 from __future__ import annotations
@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, undefer
 from sqlalchemy.orm.attributes import flag_modified
 
+from agentoodle.api.routes.executions import TRIGGER_LABELS
 from agentoodle.db import get_db
 from agentoodle.mcp_servers.local_files import each
 from agentoodle.models import ChatMessage, ChatSession, GeneratedApp, Task
@@ -103,7 +104,7 @@ def _brief(task: Task, runs: int) -> dict[str, Any]:
     final = str(result.get("final_output") or task.error or "")
     return {"id": str(task.id), "title": _title(task), "status": task.status, "finished_at": task.finished_at,
             "created_at": task.created_at, "runs": runs, "schedule_id": str(task.schedule_id) if task.schedule_id else None,
-            "trigger": (task.trigger_json or {}).get("type") or ("schedule" if task.schedule_id else "job"),
+            "trigger": TRIGGER_LABELS.get(said := (task.trigger_json or {}).get("type") or ("schedule" if task.schedule_id else "job"), said),
             "agents": len(result.get("outputs") or []), "preview": final[:240],
             "has_followup": bool(result.get("followup_session_id"))}
 
@@ -258,7 +259,7 @@ class FollowUp(BaseModel):
 
 @router.post("/{task_id}/followup")
 async def follow_up(task_id: UUID, payload: FollowUp, db: Session = Depends(get_db)):
-    """Ask the Main Orchestrator about this job's output (answer / analyse / start a new job)."""
+    """Ask Agentoodle about this job's output (answer / analyse / start a new job)."""
     from agentoodle.api.routes.chat import chat
     from agentoodle.schemas import ChatRequest
 

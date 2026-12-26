@@ -80,6 +80,49 @@ def test_a_change_that_does_nothing_or_empties_the_board_is_refused(db, board, m
     assert len(app.app_spec["widgets"]) == 2
 
 
+def test_a_new_board_is_looked_over_with_the_rows_that_came(db, board, monkeypatch):
+    """Job offers had been shown from the platform's own jobs, three times under three titles: every query had worked."""
+    _, source = board
+    w = lambda i, t, sql: {"id": i, "type": "table", "title": t, "source_id": str(source.id), "sql": sql}  # noqa: E731
+    seen = []
+    answers = [{"title": "Offers", "widgets": [w("o", "Job offers", "SELECT request FROM jobs"), w("s", "Runs by outcome", "SELECT status FROM jobs"), w("d", "All jobs", "SELECT status FROM jobs")]},
+               {"look": [], "change": [{"id": "s", "widget": {"title": "Outcomes"}}], "remove": ["o", "d"], "not_there": "Job offers are in none of the sources."}]
+
+    async def ask(system, user):
+        seen.append(user)
+        return answers.pop(0)
+    monkeypatch.setattr(app_generator, "_ask", ask)
+    spec = asyncio.run(app_generator.generate("the job offers found, and outcomes", [source], db=db))
+    assert [x["title"] for x in spec["widgets"]] == ["Outcomes"] and spec["not_there"].startswith("Job offers")
+    assert {"request": "a"} in seen[1]["new_widgets"][0]["first_rows"] and seen[1]["new_widgets"][0]["rows_come_from"] == "what this platform itself did"
+    answers[:] = [{"title": "Offers", "widgets": [w("o", "Job offers", "SELECT request FROM jobs")]}, {"remove": ["o"], "not_there": "No offers."}]
+    with pytest.raises(AppGenerationError, match="No offers"):
+        asyncio.run(app_generator.generate("job offers", [source], db=db))                             # nothing is better than a board that shows something else
+
+
+def test_the_look_sees_what_was_there_before_and_can_finish_the_change(db, board, monkeypatch):
+    """"Every figure only once" had been done for the new figure, and the old ones stayed on the board twice."""
+    app, source = board
+    added = {"type": "table", "title": "Outcomes", "source_id": str(source.id), "sql": "SELECT status FROM jobs"}
+    plan(monkeypatch, {"add": [added]}, {"look": [], "remove": ["b"]})
+    asyncio.run(boards.change_board(db, app, "add the outcomes, and every figure only once"))
+    assert [w["title"] for w in app.app_spec["widgets"]] == ["Jobs", "Outcomes"]
+
+
+def test_texts_of_the_persons_database_do_not_leave_it_for_the_look(monkeypatch):
+    monkeypatch.setattr(app_generator, "_rows", lambda *a: [{"name": "Anna B.", "total": 12.5}])
+    source = type("S", (), {"id": "s1", "kind": "postgresql", "name": "Shop"})()
+    seen = app_generator._seen({"id": "a", "type": "table", "title": "t", "source_id": "s1", "sql": "SELECT 1"}, [source], object())
+    assert seen["first_rows"] == [{"name": "(a text)", "total": 12.5}] and "Anna" not in str(seen)
+
+
+def test_every_agent_knows_the_connected_databases(monkeypatch):
+    monkeypatch.setattr(tables, "connected", lambda db: [type("S", (), {"name": "Shop orders", "schema_json": {"tables": [{"name": "customers"}, {"name": "orders"}]}})()])
+    assert "- Shop orders: customers, orders" in tables.at_hand(None)
+    monkeypatch.setattr(tables, "connected", lambda db: [])
+    assert tables.at_hand(None) == ""
+
+
 def reply(refuses=False, new_request=False, agrees=False):
     return {"reply_means": "", "refuses": refuses, "new_request": new_request, "agrees": agrees}
 

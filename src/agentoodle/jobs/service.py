@@ -271,6 +271,7 @@ def overview(db: Session, hours: int = 24) -> dict[str, Any]:
     line = lambda text, n: scrub(" ".join(str(text or "").split()))[:n]  # noqa: E731
     counts: dict[str, int] = {}
     failed, partial, refused, done, by_itself = [], [], [], [], 0
+    days: dict[str, dict[str, int]] = {}
     here = ZoneInfo(zone())
     causes: dict[str, list[str]] = {}
     now, ended, seen = datetime.now(timezone.utc), [], {}
@@ -278,6 +279,9 @@ def overview(db: Session, hours: int = 24) -> dict[str, Any]:
     ago = lambda t: round((now - t).total_seconds() / 3600, 1)  # noqa: E731
     for t, output in db.execute(select(Task, func.coalesce(Task.result["final_output"].as_string(), "")).where(Task.created_at > since).order_by(Task.created_at.desc())):
         counts[t.status] = counts.get(t.status, 0) + 1
+        day = days.setdefault(aware(t.created_at).astimezone(here).strftime("%a %d %b %Y"), {"all": 0})
+        day["all"] += 1
+        day[t.status] = day.get(t.status, 0) + 1
         entry = {"job_id": str(t.id)[:8], "about": line(t.prompt, 110)}
         if t.status in {"failed", "blocked", "completed"}:
             ended.append(aware(t.created_at))
@@ -327,13 +331,14 @@ def overview(db: Session, hours: int = 24) -> dict[str, Any]:
             tools_now.append({"tool": tool, "times": v["times"], "in_jobs": len(v["jobs"]), "examples": v["jobs"][:3], "error": v["error"] or cause,
                               "last": f"{ago(v['last'])} hours ago; {later} calls of this tool went well since"})
     return {"ok": True, "hours": hours, "jobs_by_status": counts,
+            "all_jobs_by_day_they_were_asked": days,             # counted by eye from the list below, 88 jobs of a day became 7 in a chart (2026-12-26)
             "done_newest_first": done, "done_by_the_platform_for_itself": by_itself,      # an agent asked what was done last had only the failures here, and named work of the day before (2026-12-26)
             "causes_most_frequent_first": causes_now[:10],
             "tools_that_failed_most_affected_jobs_first": tools_now[:10],
             "already_solved_nothing_to_do": gone[:8],          # only a line each: with numbers and examples a small model proposed to mend them again
             "rules_that_worked_as_intended": [f"{tool} held back {v['times']} time(s) by the rule: {rule}" for (tool, rule), v in sorted(held.items(), key=lambda kv: -kv[1]["times"])[:6]],
             "failed_jobs": [f for f in failed if f["job_id"] not in over][:20], "refused_by_the_owner": refused[:10], "partly_done_jobs": partial[:10],
-            "note": "Each error is counted by itself. What stands under already_solved_nothing_to_do has not come back since: no problem of today. "
+            "note": "The lists below the counts leave out jobs the platform did for itself: take numbers from the counts, and any other count from the tool data with activity: true. Each error is counted by itself. What stands under already_solved_nothing_to_do has not come back since: no problem of today. "
                     "What stands under rules_that_worked_as_intended is a protection, no fault."}
 
 
@@ -347,7 +352,7 @@ def job_status(db: Session, job_id: str = "", hours: int = 24) -> dict[str, Any]
         return {"ok": False, "error": f"There is no job with the number {str(job_id)[:60]}. For the counted record of all jobs of the last hours "
                                       "call job_status again without job_id.", "latest_jobs": recent}
     result = task.result or {}
-    return {"ok": True, "job_id": str(task.id), "status": task.status,
+    return {"ok": True, "job_id": str(task.id), "status": task.status, "asked": task.prompt,
             "result": str(result.get("final_output") or "") if task.status not in ACTIVE else None,
             "error": task.error}
 

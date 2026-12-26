@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Inline analysis for the orchestrator chat: answer + chart (SVG) + table + SQL +
+// Inline analysis for the chat: answer + chart (SVG) + table + SQL +
 // evidence, and multi-panel dashboards. Charts: one axis, thin marks, rounded
 // data ends, recessive grid, hover tooltips, legend only for 2+ series,
 // palette in fixed order (reference palette), downloadable as PNG.

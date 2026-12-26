@@ -80,13 +80,6 @@ def how(ref: str) -> str:
     return f"The whole is kept: {TOOL} with ref \"{ref}\" and find (words to look for) or start (a position) gives you any part of it, take (words next to a number) the lowest, highest, sum and average over all its lines"
 
 
-def all_of(records: list[dict[str, Any]], job: Any = None) -> str:
-    """The line behind many shortened results that leads to all of them; "" when they could not be kept."""
-    ref = keep_records(records, job)
-    return (f"\n\n[{len(records)} results, shortened above so that all fit. Each is kept whole, with who made it, what it was about and how it ended: {TOOL} with ref \"{ref}\" and "
-            "find (words to look for in all of them), who (the name of one) or take (words next to a number: code gives lowest, highest, sum and average over all). Look there before you count, list or compare anything over all of them.]") if ref else ""
-
-
 def shown(text: str, room: int, job: Any = None) -> str:
     """What the model gets of a long text: its beginning, its end and the way to the rest. A text that fits stays as it is."""
     if len(text) <= room:
@@ -229,15 +222,3 @@ def read(job: Any, ref: str, find: str = "", start: Any = 0, room: int = 20_000,
     if len(top) > most:                                        # equally good ones come in their order: the next page follows
         return {**out, "next_start": chosen[-1] + _WINDOW, "note": f"{len(top) - most} more such places: ask again with the same words and start {chosen[-1] + _WINDOW}."}
     return {**out, **({"note": f"{len(ahead) - len(parts)} weaker places left out; look for more exact words to see them."} if len(ahead) > len(parts) else {"end": True})}
-
-
-def whole_list(answer: str, rows: list[dict[str, Any]]) -> str:
-    """The answer with the entries of a finished list that it left out. `rows` come from the runs themselves: {"what", "url", "files"}. Only for an
-    answer that gives that list at all: one that names none of them is about something else."""
-    def named(r: dict[str, Any]) -> bool:
-        return bool(r.get("url") and r["url"] in answer) or any(Path(f).name in answer for f in r.get("files") or [])
-    missing = [r for r in rows if (r.get("url") or r.get("files")) and not named(r)]
-    if not missing or len(missing) == len(rows):
-        return answer
-    return answer.rstrip() + "\n\n**Also done, and left out above:**\n" + "\n".join(
-        f"- {r['what']}" + (f" | {r['url']}" if r.get("url") else "") + (f" | {', '.join(r['files'])}" if r.get("files") else "") for r in missing)

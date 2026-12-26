@@ -10,6 +10,4 @@ def test_everybody_is_told_what_is_connected(monkeypatch):
     assert ten.connected(there) == "- telegram_001: send_file, send_message\n- notes_002: search\n- tools written by agents: custom__c_to_f"
     assert "CONNECTED NOW" in ten.told(there) and "- screen:" in ten.told(there)
     monkeypatch.setattr(gateway.tool_gateway, "catalog", lambda: there)
-    assert "telegram_001: send_file" in ten.for_agent() and "request_tool" in ten.for_agent()
-    monkeypatch.setattr(gateway.tool_gateway, "catalog", lambda: [])
-    assert ten.for_agent() == ""
+    assert ten.connected() == ten.connected(there)

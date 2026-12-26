@@ -18,7 +18,7 @@ from agentoodle.security import require_api_key
 router = APIRouter(prefix="/api/v1/executions", tags=["executions"], dependencies=[Depends(require_api_key)])
 
 TRIGGER_LABELS = {"chat": "Chat", "workflow": "New workflow", "api": "API", "mcp": "MCP client", "schedule": "Schedule",
-                  "cli": "CLI", "run_now": "Run now", "integration": "Integration"}
+                  "cli": "CLI", "run_now": "Run now", "integration": "Integration", "overseer": "By itself", "agent": "An agent", "subjob": "Part of a job"}
 
 
 def _trigger(db: Session, task: Task) -> dict[str, Any]:
@@ -42,7 +42,7 @@ def _trigger(db: Session, task: Task) -> dict[str, Any]:
         detail = f"via {t['client']}"
     if t.get("inferred"):
         detail = "inferred — run before trigger tracking"
-    return {**t, "label": label, "detail": detail, "by": t.get("by") or ("scheduler" if t.get("type") == "schedule" else "user")}
+    return {**t, "label": label, "detail": detail, "by": "Agentoodle" if t.get("by") == "overseer" else t.get("by") or ("scheduler" if t.get("type") == "schedule" else "user")}
 
 
 def _agents_for(db: Session, tasks: list[Task]) -> dict[str, list[Agent]]:
@@ -162,7 +162,7 @@ def execution_detail(task_id: UUID, db: Session = Depends(get_db)):
         "title": (_job_summary(task) if task.plan_json else {"title": task.prompt[:120]})["title"],
         "leader": {"id": str(leader.id), "name": leader.name} if leader else None,
         "agents": [{"id": str(a.id), "name": a.name, "role": a.role, "status": a.status, "lifecycle": a.lifecycle_type,
-                    "parent": names.get(a.parent_agent_id) if a.parent_agent_id else "Main Orchestrator"} for a in team],
+                    "parent": names.get(a.parent_agent_id) if a.parent_agent_id else "Agentoodle"} for a in team],
         "created_at": task.created_at, "started_at": task.started_at, "finished_at": task.finished_at, "attempts": task.attempts,
         "steps": steps, "trace_ids": traces,
         "approvals": [{"tool": a.resource_name, "agent": names.get(a.agent_id), "status": a.status, "requested_by": a.requested_by,

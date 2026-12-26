@@ -158,16 +158,6 @@ def command_effects(cmd: str) -> list[Effect]:
     return [] if not cmd or _only_reads(cmd) else [Effect("execute", cmd[:900])]
 
 
-def file_it_reads(name: str, args: dict[str, Any] | None) -> str:
-    """The file, when a terminal call does nothing but show one ("type C:/a/b.md"). The file tool does that with its own protections and without a
-    question; four of six questions about the terminal in one week were this."""
-    if name != "mcp__terminal__run_command" or not _only_reads(cmd := str((args or {}).get("command") or "").strip()):
-        return ""
-    m = re.fullmatch(r"(?:cat|type|more|gc|get-content)(?:\s+-raw)?\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s\"'|;&]+))", cmd, re.I)
-    path = next((g for g in m.groups() if g), "") if m else ""
-    return path if re.match(r"[A-Za-z]:[\\/]|/(?:Users|home)/", path) and not re.search(r"[*?%$|;&<>]", path) else ""
-
-
 def host_abs(raw: str) -> str | None:
     """A Windows path stays a Windows path even when Agentoodle runs in a Linux container (the computer tools act
     on the person's computer, through the desktop host helper): never resolve it against the container's folders."""

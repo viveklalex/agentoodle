@@ -116,7 +116,7 @@ def test_hypotheses_update_with_evidence_and_calibration_is_measured():
             reasoning.settle(db, f"r{i}", i % 2 == 0)
         cal = reasoning.calibration(db)["forecast"]
         assert cal["n"] == 12 and cal["overconfidence"] > 0.3
-        assert reasoning.adjust(db, "forecast", 0.9) < 0.9                 # corrected by its own track record
+        assert reasoning.rate(db, "forecast") == 0.5                      # how such claims really came out
         assert "forecast" in reasoning.self_model(db)["overconfident_in"]
 
 
@@ -202,3 +202,29 @@ def test_the_mark_of_a_round_stays_when_the_session_is_rolled_back():
         assert not kernel._due(c, "a round for the test", 60)
         c.data = {k: v for k, v in c.data.items() if k != "a round for the test"}
         db.commit()
+
+
+def test_an_idea_is_put_to_the_test_and_what_is_found_out_is_kept(monkeypatch):
+    """1,265 explanations had been written down and none ever looked into."""
+    import asyncio
+
+    from agentoodle.cognition import delegation, reasoning
+    from agentoodle.cognition.models import Investigation
+
+    with SessionLocal() as db:
+        db.query(Investigation).filter(Investigation.specialty == delegation.TESTER).delete()
+        gid = reasoning.open_question(db, "Why is the disk full?", [{"statement": "Old logs", "prior": 0.5}, {"statement": "A big download", "prior": 0.5}])
+        db.commit()
+        sent = {}
+        monkeypatch.setattr(delegation, "spawn", lambda db, kind, question, **kw: sent.update(kind=kind, question=question, **kw) or sent)
+
+        async def chat(role, messages, shape):
+            asked = __import__("json").loads(messages[1]["content"])["OPEN"]
+            return {"content": __import__("json").dumps({"why": "w", "n": next(o["n"] for o in asked if o["question"] == "Why is the disk full?")})}
+        asyncio.run(delegation.test_an_idea(db, chat))
+        assert sent["question"] == "Why is the disk full?" and sent["scope"]["explains"] == str(gid) and "Old logs" in sent["scope"]["context"]
+        hs = sorted(reasoning.group(db, gid), key=lambda h: str(h.id))
+        reasoning.looked_into(db, gid, [{"n": 1, "true": True}, {"n": 2, "true": False}], "job x")
+        assert [h.status for h in hs] == ["supported", "refuted"] and hs[0].evidence[-1]["source"] == "job x"
+        assert gid not in [g for g, *_ in reasoning.untested(db, reasoning.utcnow())]
+        db.rollback()

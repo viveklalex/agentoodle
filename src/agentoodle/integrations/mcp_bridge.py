@@ -432,28 +432,6 @@ class MCPBridge:
                 return down
             await asyncio.sleep(2)
 
-    async def reconnect_failed(self, startup_window: float = 90.0, max_wait: float = 25.0) -> list[str]:
-        """Reconnect switched-on servers that are offline, before a plan is made from the tool list. A planner that
-        looks while a server is still reconnecting would report it as switched off. Each offline server gets one try;
-        soon after a start (servers are still coming up) it keeps trying for a short while."""
-        def offline() -> list[str]:
-            return [n for n in self.servers if n not in self.disabled_servers and f"__error__{n}" in self.external_tools]
-
-        back: list[str] = []
-        deadline = time.monotonic() + max_wait
-        while offline():
-            for name in offline():
-                self._retry_at[name] = time.monotonic()
-                try:
-                    await asyncio.wait_for(self.resume_server(name), timeout=max_wait)
-                    back.append(name)
-                except (MCPBridgeError, asyncio.TimeoutError):
-                    pass
-            if not offline() or time.monotonic() - self._started > startup_window or time.monotonic() >= deadline:
-                break
-            await asyncio.sleep(2)
-        return back
-
     async def sync_installed(self) -> dict[str, list[str]]:
         """Pick up plugins installed/removed through the UI without restarting the process."""
         configs = self._installed_from_db()

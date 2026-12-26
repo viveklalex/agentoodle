@@ -44,10 +44,6 @@ SENSITIVE_PATTERNS = ("*send*", "*email*", "*mail*", "*post*", "*publish*", "*de
                       "*browser_fill_form*", "*file_upload*")
 
 
-class HumanRejected(PermissionError):
-    """A person rejected the output (or it timed out with on_timeout=reject/fail). Fatal: never retried."""
-
-
 # ----------------------------------------------------------------------------- pause clock
 class PauseClock:
     """Seconds a node spent waiting for a person; the Execution Manager adds them to the node's deadline. It also knows when the agent last got something new:
@@ -225,15 +221,6 @@ def effective_tool_policy(db: Session, cfg: AgentHitlConfig | None, tool_name: s
 def is_sensitive(tool_name: str) -> bool:
     short = tool_name.split("__")[-1].lower()
     return any(fnmatch.fnmatch(short, p) or fnmatch.fnmatch(tool_name.lower(), p) for p in SENSITIVE_PATTERNS)
-
-
-def apply_node_config(db: Session, agent: Agent, node: dict[str, Any]) -> None:
-    """Workflow definitions may carry ``hitl`` / ``evaluation`` blocks per agent; store them as the agent's config."""
-    hitl, evaluation = node.get("hitl"), node.get("evaluation")
-    if isinstance(hitl, dict) and hitl:
-        save_hitl_config(db, agent.id, hitl)
-    if isinstance(evaluation, dict) and evaluation:
-        save_output_config(db, agent.id, evaluation)
 
 
 def save_hitl_config(db: Session, agent_id: UUID, data: dict[str, Any]) -> AgentHitlConfig:

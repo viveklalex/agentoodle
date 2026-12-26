@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 (() => {
   const byId = id => document.getElementById(id);
-  const esc = v => escapeHtml(v);
+  const esc = v => escapeHtml(named(v));
   const state = { rows: [], detail: null, tab: 'steps', open: null, busy: false, stepFilter: 'all' };
   const chip = s => `<span class="status-chip s-${esc(String(s || '').replace(/[^a-z_]/gi, ''))}">${esc(String(s || '').replace(/_/g, ' '))}</span>`;
   const TRIG_ICON = { chat: '💬', workflow: '☰', cli: '⌨', schedule: '⏱', api: '⇄', mcp: '⚙', integration: '⇆', run_now: '▶' };
@@ -101,7 +101,7 @@
     const d = state.detail;
     const t = d.trigger || {};
     byId('exTitle').textContent = d.title;
-    byId('exSub').innerHTML = `${chip(d.status)} ${TRIG_ICON[t.type] || ''} ${esc(t.label)}${t.detail ? ` · ${esc(t.detail)}` : ''} · by ${esc(t.by || 'user')} · ${esc(dur(d.started_at, d.finished_at))}${d.leader ? ` · led by ${esc(d.leader.name)}` : ''}`;
+    byId('exSub').innerHTML = `${chip(d.status)} ${TRIG_ICON[t.type] || ''} ${esc(t.label)}${t.detail ? ` · ${esc(t.detail)}` : ''} · by ${esc(t.by || 'user')} · ${esc(dur(d.started_at, d.finished_at))}${d.leader ? ` · by ${esc(d.leader.name)}` : ''}`;
     document.querySelectorAll('[data-ex-tab]').forEach(b => b.classList.toggle('active', b.dataset.exTab === state.tab));
     let html = '';
     if (state.tab === 'steps') {
@@ -122,13 +122,13 @@
           <div><span>Agent states</span><strong>${Object.entries(counts).map(([k, v]) => `${chip(k)} ${v}`).join(' ')}</strong></div>
         </div>
         <table class="trace-table ex-nodes"><thead><tr><th>Agent</th><th>State</th><th>Tries</th><th>Waits for</th><th>Rule</th><th>Why / error</th><th></th></tr></thead><tbody>${d.nodes.map(n => `
-        <tr><td>${esc(n.name || n.key)}${n.parent ? '' : ' <span class="ln-badge">Job Leader</span>'}</td><td>${chip(n.state)}</td><td>${n.attempts || 0}${n.model ? ` <small>${esc(n.model)}</small>` : ''}</td>
+        <tr><td>${esc(n.name || n.key)}${n.parent ? '' : ' <span class="ln-badge">main</span>'}</td><td>${chip(n.state)}</td><td>${n.attempts || 0}${n.model ? ` <small>${esc(n.model)}</small>` : ''}</td>
           <td>${n.depends_on.map(k => esc(names[k] || k)).join(', ') || '—'}${n.optional.length ? `<br><small>optional: ${n.optional.map(k => esc(names[k] || k)).join(', ')}</small>` : ''}${n.condition ? `<br><small>if ${esc(names[n.condition.node] || n.condition.node)} ${esc(n.condition.op || 'succeeded')} ${esc(n.condition.value || '')}</small>` : ''}</td>
           <td>${esc(rule(n))}</td><td><small>${esc(n.error || n.reason || '')}</small></td>
           <td>${live && !['succeeded', 'failed', 'timed_out', 'blocked', 'skipped', 'cancelled'].includes(n.state) && !n.cancel_requested ? `<button class="small-button danger" data-node-cancel="${esc(n.key)}">Cancel</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
     } else if (state.tab === 'agents') {
       html = `<table class="trace-table"><thead><tr><th>Agent</th><th>Role</th><th>Reports to</th><th>Lifecycle</th><th>Status</th></tr></thead><tbody>${d.agents.map(a => `
-        <tr><td><a href="#" data-agent="${esc(a.id)}">${esc(a.name)}</a>${d.leader && d.leader.id === a.id ? ' <span class="ln-badge">Job Leader</span>' : ''}</td><td>${esc(a.role)}</td><td>${esc(a.parent || '—')}</td><td>${esc(a.lifecycle)}</td><td>${chip(a.status)}</td></tr>`).join('')}</tbody></table>`;
+        <tr><td><a href="#" data-agent="${esc(a.id)}">${esc(a.name)}</a>${d.leader && d.leader.id === a.id ? ' <span class="ln-badge">main</span>' : ''}</td><td>${esc(a.role)}</td><td>${esc(a.parent || '—')}</td><td>${esc(a.lifecycle)}</td><td>${chip(a.status)}</td></tr>`).join('')}</tbody></table>`;
     } else if (state.tab === 'approvals') {
       html = d.approvals.length ? `<table class="trace-table"><thead><tr><th>Tool</th><th>Agent</th><th>Status</th><th>Requested</th><th>Decided</th></tr></thead><tbody>${d.approvals.map(a => `
         <tr><td><code>${esc(short(a.tool))}</code></td><td>${esc(a.agent || '—')}</td><td>${chip(a.status === 'approved' ? 'granted' : a.status)}</td><td>${esc(a.requested_by)} · ${esc(formatDate(a.created_at))}</td><td>${a.decided_at ? `${esc(a.decided_by || 'user')} · ${esc(formatDate(a.decided_at))}` : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="empty-note">This run needed no permissions.</p>';
