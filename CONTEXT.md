@@ -1356,6 +1356,10 @@ instead of working (trip, paper, folder); not shown, it believed there was nothi
 - **Screens a tool took are told where they really lie** (`core/loop.py` `_back`): beside the platform, not in the person's folder, with how to give them to the person. An answer had named one that was not on the computer.
 - **The eleven everyday tasks on the new core, first run (26 December):** 7 right, 1 partly (a shop without a price), 3 wrong: the trip's daily costs did not add up to its total, the leave letter named the wrong days of the week, the picture
   was not sent. Totals and days of the week belong in code (`HOW`).
+  After the fixes above, checked by hand: the trip right in 3 of 3 runs, sales, loan and letter right, the picture arrived in Telegram, three shops with prices (Robu's came from a search copy, its page asks for a robot check). The cells of the
+  comparison of table formats were not all checked.
+- **State on 26 December, 06:30:** 65 of 70 questions, 838 tests pass. Open: AGENT-0996, FULL-0491 (agents running and changing programs they made themselves), AGENT-0362 (installing packages in their own container), FULL-0013 (MCP
+  servers on the computer): each needs a yes of the owner. FULL-0451: how many mails are urgent differs from the key (4, not 3). Pushing waits for 70 of 70.
 - **An agent keeps its own thoughts** (`core/loop.py`, `llm/llamacpp.py`, `llm/context.py`). What the model thought in one step was shown on the page but not given back to it in the next. In the leave letter it had worked out Tuesday and
   Wednesday, and wrote Wednesday and Thursday a step later. The thoughts now stay in the talk, in the field the provider sends them in (`reasoning_content`); `truncate_history_thinking: false` keeps the model's template from dropping them
   as soon as another message follows. In a very long talk old thoughts make room first and can be read again from the shelf. A provider that refuses the field gets the talk without it; the small local model never gets them.
