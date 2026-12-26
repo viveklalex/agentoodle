@@ -365,3 +365,32 @@ def test_a_job_the_person_stops_closes_its_windows_and_an_interrupted_one_keeps_
             await loop.run("x", "")
     asyncio.run(go())
     assert ended == ([(True, "The person stopped the job before it was done.")] if stopped else [])
+
+
+def test_looking_around_in_the_program_the_person_asked_about_is_allowed_and_nothing_else():
+    """Asked for somebody's last message, the agent could not choose the chat, because another one was open (2026-12-26)."""
+    look = {"action_effect": "only_looks", "content_now": "persons_own", "request_names_it": False, "asks_to_look_in_this_program": True}
+    for facts, allowed in ((look, True), ({**look, "asks_to_look_in_this_program": False}, False), ({**look, "action_effect": "changes_what_is_shown"}, False)):
+        loop, desk, asked = _loop([MAIL], json.dumps(facts))
+        loop.asked = "what did they write last?"
+        asyncio.run(loop.observe())
+        loop.current = dict(MAIL)
+        asyncio.run(loop.observe())
+        said = asyncio.run(loop.act("click", {"element": 3}))
+        assert ("click" in {c[0] for c in desk.calls}) is allowed and ("NOT DONE" in said) is not allowed
+        assert not loop.own_place and "what did they write last?" in asked[0][1]["content"]       # the place stays theirs: the next step is asked about again
+        assert "NOT DONE" in asyncio.run(loop.act("close_window", {}))
+
+
+def test_each_line_of_the_screen_stands_in_the_talk_once_and_what_is_gone_from_it_stays():
+    talk = [{"role": "system", "content": "x"}]
+    for look in ('- [1] Text "one long line of the page"\n- [2] Text "two long line of the page"', '- [7] Text "two long line of the page"\n- [8] Text "three long line of the page"'):
+        dl.once(talk, look)
+        talk.append({"role": "user", "content": f"Task: t\nStep 1.\n\n{look}"})
+    whole = "\n".join(m["content"] for m in talk)
+    assert [whole.count(w) for w in ("one long", "two long", "three long")] == [1, 1, 1] and "[7]" in whole and "Task: t" in talk[1]["content"]
+
+
+def test_what_a_window_tells_is_kept_whole_without_its_empty_room():
+    tree = '- [1] Window "w" id=a1\n    - (area 2) Pane\n            - [3] Text "first\n   second line"\n            - [4] Button "ok" actions=[invoke]\n    - [5] Text "end"'
+    assert dl.readable(tree) == '- [1] Window "w"\n - [3] Text "first\nsecond line"\n - [4] Button "ok"\n - [5] Text "end"'

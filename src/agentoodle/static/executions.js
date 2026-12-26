@@ -51,6 +51,7 @@
         <td>${esc(formatDate(r.created_at))}</td>
         <td class="ex-actions"><button class="small-button" data-ex-open="${esc(r.id)}">Trace</button>
           <button class="small-button" data-ex-lineage="${esc(r.id)}">Lineage</button>
+          ${['running', 'queued'].includes(r.status) ? `<button class="small-button" data-ex-hold="${esc(r.id)}" data-hold="pause">Pause</button>` : r.status === 'blocked' ? `<button class="small-button success" data-ex-hold="${esc(r.id)}" data-hold="resume">Resume</button>` : ''}
           ${live ? `<button class="small-button danger" data-ex-stop="${esc(r.id)}">Stop</button>` : `<button class="small-button danger" data-ex-del="${esc(r.id)}">Delete</button>`}</td></tr>`;
     }).join('') : '<tr><td colspan="10" class="empty-note">No executions match.</td></tr>';
     const root = byId('exRows');
@@ -58,6 +59,7 @@
     root.querySelectorAll('.ex-row').forEach(tr => tr.addEventListener('click', e => { if (!e.target.closest('button,a')) open(tr.dataset.ex); }));
     root.querySelectorAll('[data-agent]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); window.openAgentTrace?.(a.dataset.agent); }));
     root.querySelectorAll('[data-ex-lineage]').forEach(b => b.addEventListener('click', () => { window.AgentoodleLineage?.selectJob(b.dataset.exLineage); navigate('lineage'); }));
+    root.querySelectorAll('[data-ex-hold]').forEach(b => b.addEventListener('click', async () => { try { await api(`/api/v1/tasks/${b.dataset.exHold}/${b.dataset.hold}`, { method: 'POST' }); refresh(); } catch (e) { alert(e.message); } }));
     root.querySelectorAll('[data-ex-stop]').forEach(b => b.addEventListener('click', async () => { if (!confirm('Stop this job?')) return; try { await api(`/api/v1/tasks/${b.dataset.exStop}/stop`, { method: 'POST' }); refresh(); } catch (e) { alert(e.message); } }));
     root.querySelectorAll('[data-ex-del]').forEach(b => b.addEventListener('click', async () => { if (!confirm('Delete this execution record? This cannot be undone.')) return; try { await api(`/api/v1/tasks/${b.dataset.exDel}`, { method: 'DELETE' }); refresh(); } catch (e) { alert(e.message); } }));
   }

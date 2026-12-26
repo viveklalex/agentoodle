@@ -1,6 +1,6 @@
 /* The receipt under an answer (receipt.js). */
 .receipt { margin-top: 10px; }
-.receipt .rc-line { all: unset; box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; cursor: pointer; font-size: 12.5px; color: var(--muted); padding: 5px 0; }
+.receipt .rc-line { all: unset; box-sizing: border-box; display: inline-flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; cursor: pointer; font-size: 12.5px; color: var(--muted); padding: 5px 0; }
 .receipt .rc-line b { color: var(--accent); font-weight: 600; }
 .receipt .rc-line:hover b { text-decoration: underline; }
 .receipt .rc-line:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
@@ -24,3 +24,11 @@
 .rc-steps pre { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 4px 0 8px; padding: 10px; border-radius: 8px; background: var(--surface-3); }
 .rc-link { all: unset; cursor: pointer; color: var(--accent); font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .rc-body { animation: none; } }
+.rc-rate { display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; font-size: 12.5px; }
+.rc-rate button { all: unset; cursor: pointer; color: var(--muted); padding: 2px 8px; border-radius: 6px; }
+.rc-rate button:hover, .rc-rate button.on { color: var(--text); background: var(--surface-2); }
+.rc-rate button.on { font-weight: 600; }
+.rc-rate button:focus-visible { outline: 2px solid var(--accent); }
+.rc-rate small { color: var(--muted); margin-left: 4px; }
+.rc-tell { display: flex; gap: 8px; margin-top: 4px; max-width: 560px; }
+.rc-tell input { flex: 1; min-width: 0; }

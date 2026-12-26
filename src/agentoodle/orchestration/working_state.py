@@ -10,9 +10,10 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.dialects import postgresql, sqlite
 
-from agentoodle.db import SessionLocal
+from agentoodle.db import LightSession, SessionLocal, _without_nul
 from agentoodle.models import AgentWorkingState, ApprovalRequest
 
 logger = logging.getLogger("agentoodle.working_state")
@@ -22,15 +23,21 @@ def step_key(*parts: Any) -> str:
     return hashlib.sha256("\x1f".join(str(p or "") for p in parts).encode()).hexdigest()[:40]
 
 
-def save(task_id: UUID, step: str, state: dict[str, Any]) -> None:
-    """Best effort: an agent that cannot be saved still works, it only starts its step again after a restart."""
+def save(task_id: UUID, step: str, state: dict[str, Any], certain: bool = True) -> None:
+    """Best effort: an agent that cannot be saved still works, it only starts its step again after a restart. `certain`: on the disk before anything else is done, for a step that changes something."""
     state = {**state, "messages": [{k: v for k, v in m.items() if k != "images"} for m in state["messages"]]}        # pixels are looked at once
     try:
-        with SessionLocal() as db:
-            db.merge(AgentWorkingState(task_id=task_id, step=step, state=state))
-            db.commit()
+        with (SessionLocal if certain else LightSession)() as db:
+            _put(db, task_id, step, state)
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not keep where an agent is: %s", type(exc).__name__)
+
+
+def _put(db: Any, task_id: UUID, step: str, state: dict[str, Any]) -> None:
+    """One question to the database in place of a look, a change and an end."""
+    insert = (postgresql if db.get_bind().dialect.name == "postgresql" else sqlite).insert(AgentWorkingState).values(task_id=task_id, step=step, state=_without_nul(state))
+    db.execute(insert.on_conflict_do_update(index_elements=["task_id", "step"], set_={"state": insert.excluded.state, "updated_at": func.now()}))
+    db.commit()
 
 
 def load(task_id: UUID, step: str) -> dict[str, Any] | None:
@@ -58,8 +65,7 @@ def item_done(task_id: UUID | None, name: str, result: dict[str, Any]) -> None:
         return
     try:
         with SessionLocal() as db:
-            db.merge(AgentWorkingState(task_id=task_id, step=name, state={"result": result}))
-            db.commit()
+            _put(db, task_id, name, {"result": result})
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not tick off an item: %s", type(exc).__name__)
 

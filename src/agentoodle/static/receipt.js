@@ -47,11 +47,29 @@
       ${steps ? `<section><h4>What was done</h4><ol class="rc-steps">${steps}</ol></section>` : ''}`;
   }
 
+  // Whether the answer was right: the person's word is what the agents learn most from.
+  function rating(entry) {
+    const r = entry.data.rated;
+    if (!['completed', 'failed'].includes(entry.data.status)) return '';
+    if (entry.telling) return `<form class="rc-tell" data-rc-tell><input type="text" name="words" placeholder="What was wrong, or how do you want it?" aria-label="What was wrong"><button class="small-button">Send</button></form>`;
+    return `<span class="rc-rate"><button type="button" data-rc-rate="1" class="${r?.right === true ? 'on' : ''}" aria-pressed="${r?.right === true}">Right</button>
+      <button type="button" data-rc-rate="" class="${r?.right === false ? 'on' : ''}" aria-pressed="${r?.right === false}">Not right</button>${entry.thanks ? `<small>${esc(entry.thanks)}</small>` : ''}</span>`;
+  }
+
+  async function rate(id, right, words = '') {
+    const entry = known.get(id), before = entry.data.rated;
+    entry.data.rated = { right, words }; entry.telling = !right && !words; entry.thanks = words ? 'Thank you, the agents learn from it.' : '';
+    redraw(id);
+    if (entry.telling) document.querySelector(`[data-receipt="${CSS.escape(id)}"] .rc-tell input`)?.focus();
+    try { await api(`/api/v1/tasks/${id}/rate`, { method: 'POST', body: JSON.stringify({ right, words }) }); }
+    catch (error) { entry.data.rated = before; entry.telling = false; entry.thanks = `That was not kept: ${error.message}`; redraw(id); }
+  }
+
   function html(id) {
     const entry = known.get(id);
     if (!entry?.data) return `<div class="receipt" data-receipt="${esc(id)}"></div>`;
     return `<div class="receipt" data-receipt="${esc(id)}"><button type="button" class="rc-line" data-rc-open aria-expanded="${!!entry.open}">
-      <span>${esc(line(entry.data))}</span><b>${entry.open ? 'Hide proof' : 'Show proof'}</b></button>${entry.open ? `<div class="rc-body">${body(entry)}</div>` : ''}</div>`;
+      <span>${esc(line(entry.data))}</span><b>${entry.open ? 'Hide proof' : 'Show proof'}</b></button>${rating(entry)}${entry.open ? `<div class="rc-body">${body(entry)}</div>` : ''}</div>`;
   }
 
   function redraw(id) {
@@ -90,6 +108,13 @@
   function wire(box) {
     const id = box.dataset.receipt;
     box.querySelector('[data-rc-open]')?.addEventListener('click', () => { const e = known.get(id); e.open = !e.open; redraw(id); if (e.open && e.data.steps.length) prove(id); });
+    box.querySelectorAll('[data-rc-rate]').forEach(b => b.addEventListener('click', () => rate(id, b.dataset.rcRate === '1')));
+    box.querySelector('[data-rc-tell]')?.addEventListener('submit', e => {
+      e.preventDefault();
+      const entry = known.get(id), words = new FormData(e.target).get('words').trim();
+      entry.telling = false;
+      words ? rate(id, false, words) : redraw(id);
+    });
     box.querySelector('[data-rc-prove]')?.addEventListener('click', () => prove(id));
     box.querySelectorAll('[data-rc-undo]').forEach(b => b.addEventListener('click', () => { b.disabled = true; undo(id, b.dataset.rcUndo); }));
   }

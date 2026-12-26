@@ -1,11 +1,30 @@
 [
-  {"title": "Everything opens behind your window", "points": [
-    "A page or program you ask for opens behind what you are doing; say so when you want it in front",
-    "A plugin is looked at before it is installed: who made it, what is known against it, what its code does",
-    "All kept versions are under Models, Versions"]},
-  {"title": "Works behind your windows, and a way back", "points": [
-    "Pages and programs an agent needs open behind what you are doing, in a window of their own",
-    "Under each answer: what was done, the proof for it, and a way to take it back",
-    "You are told when a connected app drops, and when it is back",
-    "Every version that ran well is kept, and one click brings it back"]}
+ {
+  "title": "Reads every program as text, finds memories in other words, and learns from your word",
+  "points": [
+   "What stands in any open program is read directly as text, also when it is minimized. A picture is taken only when the agent sees that the text does not tell enough.",
+   "What changes, such as messages, is looked up fresh and not answered from memory.",
+   "A running job can be paused and goes on from the same place. You can ask to see a plan or draft first.",
+   "Memory finds things asked in quite other words, and names and numbers beside them.",
+   "Under an answer you can say Right or Not right, and what was wrong. The agents learn from it.",
+   "What waits for you now leaves out offers and notices, and shows what you promised to others."
+  ]
+ },
+ {
+  "title": "Everything opens behind your window",
+  "points": [
+   "A page or program you ask for opens behind what you are doing; say so when you want it in front",
+   "A plugin is looked at before it is installed: who made it, what is known against it, what its code does",
+   "All kept versions are under Models, Versions"
+  ]
+ },
+ {
+  "title": "Works behind your windows, and a way back",
+  "points": [
+   "Pages and programs an agent needs open behind what you are doing, in a window of their own",
+   "Under each answer: what was done, the proof for it, and a way to take it back",
+   "You are told when a connected app drops, and when it is back",
+   "Every version that ran well is kept, and one click brings it back"
+  ]
+ }
 ]

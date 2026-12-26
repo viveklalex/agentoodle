@@ -48,3 +48,14 @@ def test_the_first_version_can_be_read_while_it_is_checked():
     running, over = Of(id="x", status="running"), Of(id="x", status="completed")
     assert _draft(running, [drafted]) == "42"
     assert _draft(running, [drafted, checked]) is None and _draft(over, [drafted]) is None and _draft(running, []) is None
+
+
+def test_what_it_cost_by_the_prices_of_the_models(monkeypatch):
+    from agentoodle.llm import registry
+    with SessionLocal() as db:
+        name = "priced-model-" + "x" * 6
+        usage.add(db, name, {"prompt_tokens": 2_000_000, "completion_tokens": 500_000}, program="t")
+        monkeypatch.setattr(registry, "load", lambda fresh=False: {"models": [{"name": "other", "provider": "p"}]})
+        assert usage.lately(db)["cost"] is None                                       # nobody gave a price: no number is made up
+        monkeypatch.setattr(registry, "load", lambda fresh=False: {"models": [{"name": name, "provider": "p", "price_in": 0.5, "price_out": 2}]})
+        assert usage.lately(db)["cost"] == 2.0

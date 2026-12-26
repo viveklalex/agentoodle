@@ -31,7 +31,7 @@
       <td class="small">${p.running === true ? '<b class="good">running</b>' : p.running === false ? '<span class="muted">stopped</span>' : '<span class="muted">remote</span>'}<br><span class="muted">${esc(p.note)}</span></td>
       <td><button class="button ghost small" data-edit-prov="${esc(p.id)}" type="button">Edit</button>${p.builtin ? '' : ` <button class="button ghost small" data-del-prov="${esc(p.id)}" type="button">Remove</button>`}</td></tr>`).join('');
     byId('regModels').innerHTML = reg.models.length ? reg.models.map(m => `<tr>
-      <td><b>${esc(m.name)}</b></td><td>${esc(m.provider)}</td><td class="small">${esc(m.kinds.join(', '))}</td><td>${m.ctx || 'default'}</td>
+      <td><b>${esc(m.name)}</b></td><td>${esc(m.provider)}</td><td class="small">${esc(m.kinds.join(', '))}</td><td>${m.ctx || 'default'}${m.price_in || m.price_out ? `<br><span class="muted small">${m.price_in || 0} read / ${m.price_out || 0} written per million</span>` : ''}</td>
       <td>${m.kinds.includes('chat') ? `<button class="button primary small" data-use-model="${esc(key(m.provider, m.name))}" type="button">Use for everything</button> ` : ''}<button class="button ghost small" data-del-model="${esc(key(m.provider, m.name))}" type="button">Remove</button></td></tr>`).join('')
       : '<tr><td colspan="5" class="empty-note">No models registered yet: every role uses the .env defaults.</td></tr>';
     byId('regMProv').innerHTML = reg.providers.map(p => `<option value="${esc(p.id)}">${esc(p.label || p.id)}</option>`).join('');
@@ -105,7 +105,7 @@
     try { extra = byId('regMExtra').value.trim() ? JSON.parse(byId('regMExtra').value) : {}; }
     catch { setMessage('regModelMsg', 'Extra fields must be JSON.', 'error'); return; }
     const kinds = [...byId('regMKinds').querySelectorAll('input:checked')].map(i => i.value);
-    const body = { provider: byId('regMProv').value, name: byId('regMName').value.trim(), kinds, ctx: +byId('regMCtx').value || 0, extra };
+    const body = { provider: byId('regMProv').value, name: byId('regMName').value.trim(), kinds, ctx: +byId('regMCtx').value || 0, extra, price_in: +byId('regMIn').value || 0, price_out: +byId('regMOut').value || 0 };
     try { await api(`${R}/models`, { method: 'PUT', body: JSON.stringify(body) }); setMessage('regModelMsg', 'Added. Pick it for a role above.', 'good'); byId('regMName').value = ''; await load(); }
     catch (e) { setMessage('regModelMsg', e.message, 'error'); }
   });

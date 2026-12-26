@@ -227,6 +227,36 @@ def stopped_above(db: Session, trigger: dict[str, Any] | None) -> bool:
     return False
 
 
+def pause(db: Session, t: Task, why: str = "paused by you") -> bool:
+    """Hold a job where it is. The worker lets it go before its next step, and a question to the model that is under way is dropped; nothing that was done is lost."""
+    if t.status not in {"running", "queued", "scheduled"} or (t.trigger_json or {}).get("merged_into"):
+        return False
+    t.status, t.error = "blocked", why
+    add_execution_event(db, "task.paused", "Paused; it goes on from here when it is resumed", task_id=t.id, details={"why": why})
+    return True
+
+
+def resume(db: Session, t: Task, by: str = "you") -> bool:
+    """On from where it was. One the worker has not let go of yet simply goes on."""
+    if t.status != "blocked":
+        return False
+    t.status, t.error, t.available_at, t.attempts = "running" if t.locked_by else "queued", None, _now(), 0
+    add_execution_event(db, "task.resumed", "It goes on from where it was", task_id=t.id, details={"by": by})
+    return True
+
+
+def end(db: Session, t: Task, by: str = "you") -> bool:
+    """Stop it for good."""
+    if t.status in {"completed", "failed", "cancelled"}:
+        return False
+    if t.status in {"running", "cancel_requested"} or t.locked_by:
+        t.status = "cancel_requested"
+    else:
+        t.status, t.finished_at = "cancelled", _now()
+    add_execution_event(db, "task.stop_requested", "It is to stop", task_id=t.id, details={"by": by}, level="warning")
+    return True
+
+
 def find(db: Session, number: str) -> Task | None:
     """A job by its number, whole or the short form the platform shows (7b5d26b4), when only one job begins that way."""
     said = str(number or "").strip().lstrip("#").lower()

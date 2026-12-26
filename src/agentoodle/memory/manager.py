@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.cognition.scrub import scrub, scrub_all
 from agentoodle.memory import access
+from agentoodle.memory.texts import Texts
 from agentoodle.models import Agent, MemoryEdge, MemoryNode
 
 
@@ -54,12 +56,11 @@ class MemoryManager:
         picked: dict[Any, tuple[float, MemoryNode]] = {}
         meaning = self._by_meaning(db, base_stmt, text)            # None when no embedding model is installed
         if meaning is not None:
-            # Meaning first: a memory about "salary in Berlin" is found for "pay in Germany". Shared words add a little.
-            for node, sim in meaning:
-                hay = (node.label + " " + json.dumps(node.content, ensure_ascii=False, default=str)).lower()
-                bonus = 0.02 * sum(1 for w in words if w in hay)
-                if sim >= SIMILAR or node.node_type == "user_profile":
-                    picked[node.id] = (100 * (sim + min(bonus, 0.1)) + (5 if node.node_type == "user_profile" else 0), node)
+            # Whoever searches gets the closest there are, best first, and sees himself whether they are about it. Only what was nearer than a fixed number had been given:
+            # asked in other words than it was written, 24 of 30 entries were kept back although 27 stood among the first eight (benchmarks/memory_recall.py, 2026-12-26).
+            best = _mixed(*meaning, 3 * limit)
+            whole = {n.id: n for k in range(0, len(best), 1000) for n in db.scalars(select(MemoryNode).where(MemoryNode.id.in_(best[k:k + 1000])))}
+            picked = {i: (float(len(best) - at), whole[i]) for at, i in enumerate(best) if i in whole}
         elif words:
             text_col = cast(MemoryNode.content, String)
             match = or_(*[or_(MemoryNode.label.ilike(f"%{w}%"), text_col.ilike(f"%{w}%")) for w in words])
@@ -91,7 +92,7 @@ class MemoryManager:
         return unique[:limit]
 
     def _by_meaning(self, db: Session, base_stmt, text: str, backfill: int = 160):
-        """[(memory, similarity)] for the memories in scope that are near enough to matter, and what is known of the person, best first; None without embeddings.
+        """({memory: how near it is in meaning}, {memory: how much of the question's words stand in it}) for the memories in scope; None without embeddings.
         Missing or stale vectors are computed (at most `backfill` per call) and stored, so each memory is embedded once."""
         import hashlib
 
@@ -141,9 +142,20 @@ class MemoryManager:
             return {**got, **fresh}.items()
 
         alike = embeddings.likeness(f"memory {model}", query[0], list(dict.fromkeys(hashes.values())), load)
-        near = [i for i, _, kind in rows if (s := alike.get(hashes.get(i))) is not None and (s >= SIMILAR or kind == "user_profile")]
-        whole = {n.id: n for k in range(0, len(near), 1000) for n in db.scalars(select(MemoryNode).where(MemoryNode.id.in_(near[k:k + 1000])))}
-        return sorted(((whole[i], alike[hashes[i]]) for i in near if i in whole), key=lambda x: -x[1])
+        near = {i: s for i, _, _ in rows if (s := alike.get(hashes.get(i))) is not None}
+        # A name or a number that stands there word for word counts beside the meaning; the rarer a word is among all memories, the more.
+        words = keywords(text, 50)
+        ids = list(marks.values())
+
+        def told(missing: list) -> list:
+            return [(marks[i], f"{label}\n{raw}") for i, label, raw in db.execute(select(MemoryNode.id, MemoryNode.label, cast(MemoryNode.content, String)).where(MemoryNode.id.in_([i for i, _ in missing])))]
+        held = {w: _SAID.points(ids, [(w, 1.0)], told) for w in words}
+        worth = {w: math.log((len(ids) + 1) / max(1, len(there))) for w, there in held.items()}
+        share: dict[Any, float] = {}
+        for w, there in held.items():
+            for i, _ in there:
+                share[i] = share.get(i, 0.0) + worth[w] / (sum(worth.values()) or 1.0)
+        return near, share
 
     def remember_shared(self, db: Session, label: str, content: dict[str, Any], node_type: str = "fact",
                         memory_type: str = "ltm", days: int | None = None, provenance: dict[str, Any] | None = None) -> MemoryNode:
@@ -192,8 +204,22 @@ def purge_expired(db: Session) -> int:
     return len(ids)
 
 
-# How close in meaning a memory must be to count as relevant (cosine; calibrated on qwen3-embedding).
-SIMILAR = 0.62      # related memories scored 0.72-0.89, unrelated 0.45-0.58 on this installation's memories
+def _mixed(near: dict[Any, float], share: dict[Any, float], most: int) -> list[Any]:
+    """The first `most`: by meaning, with a little for the words that stand there; and every fourth place is for the one with the most of the words, wherever its meaning puts it.
+    With one number for both, either names were not found (4 of 10 stood first) or what was asked for in other words (22 instead of 27 of 30 on the first page)."""
+    whole = {i: near.get(i, 0.0) + 0.1 * share.get(i, 0.0) for i in {*near, *share}}
+    meant, said = sorted(whole, key=lambda i: -whole[i]), iter(sorted(share, key=lambda i: (-share[i], -near.get(i, 0.0))))
+    out: dict[Any, None] = {}
+    for i in meant:
+        if len(out) >= most:
+            break
+        out.setdefault(i)
+        if len(out) % 4 == 3 and (word := next((w for w in said if w not in out), None)) is not None:
+            out[word] = None
+    return list(out)[:most]
+
+
+_SAID = Texts()                                # what each memory says, to look for words in all of them
 
 
 _HASH_OF: dict[tuple[Any, str], str] = {}      # a memory as it is stored (its id and which version) → the hash its vector is kept under

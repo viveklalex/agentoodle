@@ -521,8 +521,8 @@
     async commitments(el) {
       const c = await api(`${OV}/commitments`);
       const list = (rows, empty) => rows.length ? `<table class="ov-table"><tr><th>What</th><th>Who</th><th>Detail</th><th>For</th></tr>${rows.map(r =>
-        `<tr><td>${esc(r.kind)}</td><td>${esc(r.who)}</td><td>${esc(r.what)}</td><td>${esc(r.age)}</td></tr>`).join('')}</table>` : `<p class="muted">${empty}</p>`;
-      el.innerHTML = `<p class="muted">Built from records only: connected messages, approvals, drafts, reminders, delegated jobs and questions to agents.</p>
+        `<tr><td>${esc(r.kind)}</td><td>${esc(r.who)}</td><td>${esc(r.what)}${r.until ? ` <b>until ${esc(r.until)}</b>` : ''}</td><td>${esc(r.age)}</td></tr>`).join('')}</table>` : `<p class="muted">${empty}</p>`;
+      el.innerHTML = `<p class="muted">Built from records only: connected messages, what you promised in them, approvals, drafts, reminders, delegated jobs and questions to agents.</p>
         <h3>⏳ Waiting on you (${c.waiting_on_me.length})</h3>${list(c.waiting_on_me, 'Nothing is waiting on you.')}
         <h3>📤 Waiting on others (${c.waiting_on_others.length})</h3>${list(c.waiting_on_others, 'You are not waiting on anyone.')}`;
     },

@@ -617,7 +617,7 @@ def keep(db: Session, conn: IntegrationConnection, found: list[dict[str, Any]], 
         item.author, item.text, item.extracted_at = who[:240] or None, body, None
         own = str((conn.account or {}).get("email") or "").lower()
         item.direction = "out" if own and own in who.lower() else "in"      # what the owner sent is no news to them
-        item.occurred_at, item.raw = at or item.occurred_at, {**(item.raw or {}), "was": before.isoformat()} if moved else item.raw or {}
+        item.occurred_at, item.raw = at or item.occurred_at, {**{k: v for k, v in (item.raw or {}).items() if k != "judged"}, **({"was": before.isoformat()} if moved else {})}      # what goes on is read anew
         db.flush()
     return new
 

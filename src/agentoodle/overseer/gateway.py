@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.core import MODE
-from agentoodle.jobs.service import wait_for
+from agentoodle.jobs.service import pause, resume, wait_for
 from agentoodle.models import Agent, ExecutionCheckpoint, Task
 from agentoodle.overseer import killswitch, trust
 from agentoodle.overseer.audit import audit
@@ -119,15 +119,11 @@ def _run(db: Session, p: OverseerProposal) -> dict[str, Any]:
     # ---------------------------------------------------------------- task control (B)
     if a == "pause_task":
         t = _task(db, p.target)
-        if t.status == "running":
-            t.status = "cancel_requested"
-        elif t.status in {"queued", "scheduled"}:
-            t.status = "blocked"
-        t.error = PAUSE_MARK
+        pause(db, t, PAUSE_MARK)
         return {"summary": f"Paused job {str(t.id)[:8]}."}
     if a == "resume_task":
         t = _task(db, p.target)
-        t.status, t.error, t.available_at = "queued", None, _now()
+        resume(db, t, "overseer")
         return {"summary": f"Resumed job {str(t.id)[:8]}."}
     if a == "restart_task":
         t = _task(db, p.target)
@@ -188,9 +184,7 @@ def _run(db: Session, p: OverseerProposal) -> dict[str, Any]:
         n = 0
         for t in db.scalars(select(Task).where(Task.status.in_(["queued", "running"]))):
             if str(ag.id) in (t.agent_ids or []):
-                t.status = "cancel_requested" if t.status == "running" else "blocked"
-                t.error = PAUSE_MARK
-                n += 1
+                n += pause(db, t, PAUSE_MARK)
         return {"summary": f"Suspended agent {ag.name}; {n} job(s) paused."}
     if a == "resume_agent":
         ag = _agent(db, p.target)

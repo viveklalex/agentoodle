@@ -14,7 +14,7 @@ from sqlalchemy import and_, delete, func, not_, or_, select
 from agentoodle.bell import Bell
 from agentoodle.memory import warm
 from agentoodle.config import get_settings
-from agentoodle.core.loop import execute
+from agentoodle.core.loop import Paused, execute
 from agentoodle.db import SessionLocal, init_db
 from agentoodle.jobs.service import settle_merged
 from agentoodle.models import ExecutionCheckpoint, ExecutionEvent, MemoryNode, Task
@@ -162,7 +162,7 @@ class TaskWorker:
             try:
                 with SessionLocal.begin() as db:
                     task = db.get(Task, task_id)
-                    if not task or task.status != "running" or task.locked_by != self.worker_id:
+                    if not task or task.status not in {"running", "blocked"} or task.locked_by != self.worker_id:
                         return
                     task.locked_at = datetime.now(timezone.utc)
             except Exception:
@@ -255,6 +255,14 @@ class TaskWorker:
                     raise
                 self._hand_back(task_id)
                 logger.info("Handed task %s back", task_id)
+            except Paused:
+                with SessionLocal.begin() as db:
+                    task = db.get(Task, task_id, with_for_update=True)
+                    if task:
+                        task.locked_by = task.locked_at = None
+                        if task.status == "running":       # resumed before it was let go
+                            task.status, task.available_at = "queued", datetime.now(timezone.utc)
+                logger.info("Task %s is paused", task_id)
             except Exception as exc:  # Worker must survive individual failed task runs.
                 logger.exception("Task %s failed: %s", task_id, exc)
                 with SessionLocal.begin() as db:

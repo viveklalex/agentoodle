@@ -75,12 +75,37 @@ def tell_task(task_id: UUID, payload: Told, db: Session = Depends(get_db)):
     task = db.get(Task, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    if task.status not in {"queued", "running", "awaiting_approval", "scheduled"}:
+    if task.status not in {"queued", "running", "awaiting_approval", "scheduled", "blocked"}:
         raise HTTPException(status_code=409, detail="This job is over already. Ask in the chat instead.")
     activities.tell(db, task.id, payload.text.strip())
     record_audit(db, "task.told", "task", str(task.id))
     db.commit()
     return {"ok": True}
+
+
+@router.post("/{task_id}/pause", response_model=TaskRead)
+def pause_task(task_id: UUID, db: Session = Depends(get_db)):
+    """Hold a job where it is; /resume lets it go on from there."""
+    return _held(db, task_id, "pause")
+
+
+@router.post("/{task_id}/resume", response_model=TaskRead)
+def resume_task(task_id: UUID, db: Session = Depends(get_db)):
+    return _held(db, task_id, "resume")
+
+
+def _held(db: Session, task_id: UUID, what: str) -> Task:
+    from agentoodle.jobs import service as jobs
+
+    task = db.get(Task, task_id, with_for_update=True)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if not getattr(jobs, what)(db, task):
+        raise HTTPException(status_code=409, detail=f"This job is {task.status}; it cannot be {what}d now")
+    record_audit(db, f"task.{what}d", "task", str(task.id))
+    db.commit()
+    db.refresh(task)
+    return task
 
 
 @router.post("/{task_id}/stop", response_model=TaskRead)

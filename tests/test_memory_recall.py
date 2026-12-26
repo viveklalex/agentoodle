@@ -22,8 +22,13 @@ def test_recall_by_meaning(monkeypatch):
         for label in ["Salary for data engineers in Berlin", "Salary for data engineers in Berlin", "Weather in Chennai"]:
             db.add(MemoryNode(scope="shared", memory_type="ltm", node_type="fact", label=label, content={"v": label}))
         db.commit()
-        got = [n.label for n in mm.memory_manager.relevant(db, None, "what pay can I expect", only_matches=True)]
-        assert got == ["Salary for data engineers in Berlin"]          # found without a shared word, once, no weather
+        got = [n.label for n in mm.memory_manager.relevant(db, None, "what pay can I expect", limit=1000, only_matches=True)]
+        assert got[0] == "Salary for data engineers in Berlin" and got.count(got[0]) == 1 and "Weather in Chennai" in got[1:]      # found without a shared word, first and once; what is far off comes after it
+
+
+def test_names_are_found_beside_what_is_only_near_in_meaning():
+    near = {n: 1 - n / 100 for n in range(50)}
+    assert mm._mixed(near, {40: 1.0, 41: 0.3}, 8) == [0, 1, 2, 40, 3, 4, 5, 41] and mm._mixed(near, {}, 3) == [0, 1, 2] and mm._mixed({}, {7: 0.5}, 8) == [7]
 
 
 def test_recall_falls_back_to_words_without_embeddings(monkeypatch):

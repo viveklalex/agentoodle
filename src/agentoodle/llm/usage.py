@@ -65,6 +65,17 @@ def note(model: str, told: dict[str, Any], failed: bool = False) -> None:
         threading.Thread(target=write, daemon=True).start()
 
 
+def _cost(db: Session, since: datetime) -> float | None:
+    """What it cost by the prices the person gave their models. None: none of them has a price."""
+    from agentoodle.llm import registry
+
+    prices = {m["name"]: (float(m.get("price_in") or 0), float(m.get("price_out") or 0)) for m in registry.load().get("models") or [] if m.get("price_in") or m.get("price_out")}
+    if not prices:
+        return None
+    used = db.execute(select(ModelUse.model, func.sum(ModelUse.prompt_tokens), func.sum(ModelUse.completion_tokens)).where(ModelUse.hour > since, ModelUse.model.in_(prices)).group_by(ModelUse.model))
+    return round(sum((read * prices[m][0] + wrote * prices[m][1]) / 1e6 for m, read, wrote in used), 4)
+
+
 def lately(db: Session, hours: int = 24) -> dict[str, Any]:
     """What all programs together asked in these hours. `since`: when counting began, if that is later."""
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
@@ -73,5 +84,5 @@ def lately(db: Session, hours: int = 24) -> dict[str, Any]:
     began = db.scalar(select(func.min(ModelUse.hour)))
     began = began.replace(tzinfo=timezone.utc) if began and began.tzinfo is None else began
     answered = calls - failed
-    return {"calls": int(calls), "failed": int(failed), "tokens": int(asked + said), "seconds_per_answer": round(took / answered / 1000, 2) if answered else None,
+    return {"calls": int(calls), "failed": int(failed), "tokens": int(asked + said), "cost": _cost(db, since), "seconds_per_answer": round(took / answered / 1000, 2) if answered else None,
             "since": began.isoformat() if began and began > since else None}

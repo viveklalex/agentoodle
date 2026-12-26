@@ -312,3 +312,32 @@ def test_the_sign_of_life_does_not_wait_for_the_thinking(monkeypatch, tmp_path):
     asyncio.run(go())
     with SessionLocal() as db:
         assert db.query(OverseerEvent).filter(OverseerEvent.kind == "heartbeat").count() == 1
+
+
+def test_what_waits_for_the_person_is_what_was_read_and_what_they_promised_themselves(mail):
+    """Every old mail stood among what waits for them, offers too, with its signs still coded; a promise of their own stood nowhere (2026-12-26)."""
+    from agentoodle.overseer import commitments
+    db, conn, arrive, _ = mail
+
+    class Reads(Model):
+        async def chat(self, messages, **k):
+            if "promises" in k["response_format"]["properties"]:
+                self.asked.append(messages)
+                took_on = "send you" in messages[-1]["content"]
+                return {"content": json.dumps({"promises": took_on, "what": "Send Ann&#39;s plan" if took_on else "", "until": "Friday" if took_on else ""})}
+            return await super().chat(messages, **k)
+    arrive("Can you come? <asks>", "Everything cheaper <offer>")
+    for text in ("I will send you the plan on Friday", "Thanks, that was nice"):
+        db.add(IntegrationItem(connection_id=conn.id, namespace=conn.namespace, external_id=uuid.uuid4().hex, container_id=uuid.uuid4().hex, text=text, direction="out", raw={}))
+    db.commit()
+    model = Reads()
+    assert asyncio.run(watch.look(db, model))["promises"] == 1
+    for i in db.scalars(select(IntegrationItem).where(IntegrationItem.connection_id == conn.id)):
+        i.occurred_at = now() - timedelta(hours=6)
+    db.commit()
+    mine = [x for x in commitments.collect(db)["waiting_on_me"] if x.get("where") in (conn.namespace, conn.name)]
+    assert {(x["kind"], x["what"], x.get("until")) for x in mine if x["kind"] == "you promised"} == {("you promised", "Send Ann's plan", "Friday")}
+    assert any(x["kind"] == "reply" and x["what"] == "They wait for your answer." for x in mine) and not any("cheaper" in x["what"] for x in mine)
+    asked = len(model.asked)
+    asyncio.run(watch.look(db, model))
+    assert len(model.asked) == asked                                                 # each is read once

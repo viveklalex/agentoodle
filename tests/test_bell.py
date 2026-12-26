@@ -48,3 +48,17 @@ def test_a_review_that_could_not_be_made_is_not_taken_for_one(monkeypatch):
     assert len(asked) == 2
     with SessionLocal() as db:
         assert db.query(__import__("agentoodle.models", fromlist=["ExecutionEvent"]).ExecutionEvent).filter_by(event_type=ethics.REVIEWED, message=ethics._name_of("no model 4711", "", None)).count() == 0
+
+
+def test_whoever_waits_for_an_answer_hears_the_bell_too():
+    from agentoodle import bell
+
+    async def run():
+        ringer = bell.Bell()
+        waits = [asyncio.create_task(bell.next_ring(30)) for _ in range(3)]
+        await asyncio.sleep(0)
+        ringer.ring()
+        await asyncio.wait_for(asyncio.gather(*waits), 1)
+        await bell.next_ring(0.01)                       # nobody rings: it goes on by itself
+        assert not bell._beside
+    asyncio.run(run())

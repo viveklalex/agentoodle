@@ -169,3 +169,34 @@ def test_the_routes(db):
     assert client.get(f"/api/v1/tasks/{task.id}/receipt").json()["steps"] == []
     assert client.post(f"/api/v1/tasks/{task.id}/undo", json={}).json() == {"ok": True, "undone": [], "failed": []}
     assert client.post(f"/api/v1/tasks/{running.id}/undo", json={}).status_code == 409 and client.get(f"/api/v1/tasks/{uuid.uuid4()}/receipt").status_code == 404
+    assert client.post(f"/api/v1/tasks/{running.id}/rate", json={"right": True}).status_code == 409
+
+
+def test_the_persons_word_is_kept_and_what_was_learned_already_is_read_again_with_it(db, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from agentoodle.agents import owner_model
+    from agentoodle.main import app
+    from agentoodle.overseer import learning, playbook
+    from agentoodle.timeutil import now
+
+    began, client, read = now(), TestClient(app), []
+    task = _task(db, "Twelve.")
+
+    async def learn(db, t, kind, client=None):
+        read.append((t.id, kind, playbook.run_of(db, t)[0]))
+        add_execution_event(db, "experience.learned", "x", task_id=t.id, details={"kind": kind, "grade": 20})
+        db.commit()
+        return {"kind": kind, "new_notes": 1}
+    monkeypatch.setattr(playbook, "learn", learn)
+    assert client.post(f"/api/v1/tasks/{task.id}/rate", json={"right": True}).json() == {"ok": True}
+    assert client.post(f"/api/v1/tasks/{task.id}/rate", json={"right": False, "words": "prices always in rupees"}).json() == {"ok": True}
+    assert client.get(f"/api/v1/tasks/{task.id}/receipt").json()["rated"] == {"right": False, "words": "prices always in rupees"}
+    assert [s["text"] for s in owner_model.signals(db, began) if s["where"] == "rating"] == ["prices always in rupees"]
+    assert asyncio.run(learning._told_since(db)) == {} and not read                       # it was not learned from yet: its turn comes, and the word stands in the run
+    add_execution_event(db, "answer.rated", "The person says this answer was NOT right", task_id=task.id, details={"right": False, "words": ""})
+    db.commit()
+    add_execution_event(db, "experience.learned", "x", task_id=task.id, details={"kind": "sales", "grade": 90}).created_at = began
+    db.commit()
+    assert asyncio.run(learning._told_since(db)) == {"read_again": 1, "new_notes": 1} and read[0][1] == "sales" and "NOT right: prices always in rupees" in read[0][2]
+    assert asyncio.run(learning._told_since(db)) == {}

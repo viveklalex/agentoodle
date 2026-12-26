@@ -6,16 +6,16 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=119">
+  <link rel="stylesheet" href="/static/style.css?v=121">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/overseer.css?v=119">
-  <link rel="stylesheet" href="/static/theme.css?v=119">
-  <script src="/static/ambient.js?v=119"></script>
+  <link rel="stylesheet" href="/static/overseer.css?v=121">
+  <link rel="stylesheet" href="/static/theme.css?v=121">
+  <script src="/static/ambient.js?v=121"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
-  <link rel="stylesheet" href="/static/premium.css?v=119">
-  <link rel="stylesheet" href="/static/lineage_dash.css?v=119">
-  <link rel="stylesheet" href="/static/receipt.css?v=119">
-  <link rel="stylesheet" href="/static/ui.css?v=119">
+  <link rel="stylesheet" href="/static/premium.css?v=121">
+  <link rel="stylesheet" href="/static/lineage_dash.css?v=121">
+  <link rel="stylesheet" href="/static/receipt.css?v=121">
+  <link rel="stylesheet" href="/static/ui.css?v=121">
 </head>
 <body>
   <!-- Icon sprite: referenced with <svg><use href="#i-name"/></svg> -->
@@ -213,6 +213,8 @@
                 <label class="field">Provider<select id="regMProv"></select></label>
                 <label class="field">Model id<input id="regMName" list="regMList" placeholder="pick from the provider's list or type"><datalist id="regMList"></datalist></label>
                 <label class="field">Context tokens (0 = default)<input id="regMCtx" type="number" min="0" value="0"></label>
+                <label class="field">Price per million tokens read (optional)<input id="regMIn" type="number" min="0" step="any" placeholder="free"></label>
+                <label class="field">Price per million tokens written (optional)<input id="regMOut" type="number" min="0" step="any" placeholder="free"></label>
                 <label class="field">Extra request fields (JSON, optional)<input id="regMExtra" placeholder='{"reasoning_budget": 4096}'></label>
               </div>
               <div id="regMKinds" class="reg-kinds"></div>
@@ -229,7 +231,7 @@
             <article class="metric-card c-cyan"><span class="metric-label">Running tasks</span><strong id="runningTasks">—</strong><small id="queuedTasksSub">queued: —</small></article>
             <article class="metric-card c-green"><span class="metric-label">Success rate</span><strong id="successRate">—</strong><small>jobs of the last 7 days</small></article>
             <article class="metric-card c-violet"><span class="metric-label">Model latency</span><strong id="avgLatency">—</strong><small>one model answer, last 24 hours</small></article>
-            <article class="metric-card c-amber"><span class="metric-label">Tokens</span><strong id="tokenUsage">—</strong><small>last 24 hours</small></article>
+            <article class="metric-card c-amber"><span class="metric-label">Tokens</span><strong id="tokenUsage">—</strong><small id="tokenUsageSub">last 24 hours</small></article>
           </div>
 
           <div class="grid-3">
@@ -496,33 +498,33 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=119"></script>
-  <script src="/static/receipt.js?v=119"></script>
-  <script src="/static/chat.js?v=119"></script>
-  <script src="/static/viz.js?v=119"></script>
-  <script src="/static/knowledge.js?v=119"></script>
-  <script src="/static/board_sources.js?v=119"></script>
-  <script src="/static/lineage.js?v=119"></script>
-  <script src="/static/lineage_dash.js?v=119"></script>
-  <script src="/static/memory.js?v=119"></script>
-  <script src="/static/plugins.js?v=119"></script>
-  <script src="/static/capabilities.js?v=119"></script>
-  <script src="/static/models.js?v=119"></script>
-  <script src="/static/websearch.js?v=119"></script>
-  <script src="/static/access.js?v=119"></script>
-  <script src="/static/dashboard.js?v=119"></script>
-  <script src="/static/jobs.js?v=119"></script>
-  <script src="/static/approvals.js?v=119"></script>
-  <script src="/static/settings.js?v=119"></script>
-  <script src="/static/executions.js?v=119"></script>
-  <script src="/static/integrations.js?v=119"></script>
-  <script src="/static/deliveries.js?v=119"></script>
-  <script src="/static/workflows.js?v=119"></script>
-  <script src="/static/notifications.js?v=119"></script>
-  <script src="/static/overseer.js?v=119"></script>
-  <script src="/static/briefings.js?v=119"></script>
-  <script src="/static/activity.js?v=119"></script>
-  <script src="/static/versions.js?v=119"></script>
+  <script src="/static/app.js?v=121"></script>
+  <script src="/static/receipt.js?v=121"></script>
+  <script src="/static/chat.js?v=121"></script>
+  <script src="/static/viz.js?v=121"></script>
+  <script src="/static/knowledge.js?v=121"></script>
+  <script src="/static/board_sources.js?v=121"></script>
+  <script src="/static/lineage.js?v=121"></script>
+  <script src="/static/lineage_dash.js?v=121"></script>
+  <script src="/static/memory.js?v=121"></script>
+  <script src="/static/plugins.js?v=121"></script>
+  <script src="/static/capabilities.js?v=121"></script>
+  <script src="/static/models.js?v=121"></script>
+  <script src="/static/websearch.js?v=121"></script>
+  <script src="/static/access.js?v=121"></script>
+  <script src="/static/dashboard.js?v=121"></script>
+  <script src="/static/jobs.js?v=121"></script>
+  <script src="/static/approvals.js?v=121"></script>
+  <script src="/static/settings.js?v=121"></script>
+  <script src="/static/executions.js?v=121"></script>
+  <script src="/static/integrations.js?v=121"></script>
+  <script src="/static/deliveries.js?v=121"></script>
+  <script src="/static/workflows.js?v=121"></script>
+  <script src="/static/notifications.js?v=121"></script>
+  <script src="/static/overseer.js?v=121"></script>
+  <script src="/static/briefings.js?v=121"></script>
+  <script src="/static/activity.js?v=121"></script>
+  <script src="/static/versions.js?v=121"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>
 </body>
 </html>

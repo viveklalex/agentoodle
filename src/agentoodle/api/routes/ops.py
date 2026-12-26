@@ -135,6 +135,7 @@ def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session = Depe
     latency_samples = [r.latency for r in answers_24h if r.latency is not None]
     avg_model_latency = round(sum(latency_samples) / len(latency_samples) / 1000, 2) if latency_samples else None
     grades = [g for g in db.scalars(select(ExecutionEvent.details["grade"].as_float()).where(ExecutionEvent.event_type == "experience.learned", ExecutionEvent.created_at >= now - timedelta(days=7))) if g is not None]
+    word = {e.task_id: (e.details or {}).get("right") for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type == "answer.rated", ExecutionEvent.created_at >= now - timedelta(days=7)).order_by(ExecutionEvent.created_at))}
     task_status_counts = {status: count for status, count in db.execute(select(Task.status, func.count()).group_by(Task.status)).all()}
     memory_breakdown = {kind: count for kind, count in db.execute(select(MemoryNode.memory_type, func.count()).group_by(MemoryNode.memory_type)).all()}
     # An agent works only while its job does: one left "running" by a job that ended long ago is not counted as working.
@@ -287,6 +288,7 @@ def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session = Depe
             "model_use_24h": model_use.lately(db),
             # "Completed" says that a job ran to its end, not that its result is right. This is how the platform graded the results, reading each run again.
             "result_grades_7d": {"jobs": len(grades), "average": round(sum(grades) / len(grades)), "below_60": sum(g < 60 for g in grades)} if grades else None,
+            "your_word_7d": {"rated": len(word), "right": sum(bool(r) for r in word.values())} if word else None,
             "memory_nodes": all_memory_nodes,
             "enabled_schedules": db.scalar(select(func.count()).select_from(AgentSchedule).where(AgentSchedule.enabled.is_(True))) or 0,
             "task_status_counts": task_status_counts,

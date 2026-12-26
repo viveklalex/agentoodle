@@ -12,15 +12,27 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger("agentoodle.bell")
 WORK = "agentoodle_work"
+_beside: set[asyncio.Event] = set()             # who waits in this program for something else than a new job (a person's answer)
 SELDOM = 5                                      # with a bell that works, looking is needed this many times less often
 
 
 @event.listens_for(Session, "after_flush")
 def _ring(session, _context) -> None:
-    from agentoodle.models import Task
+    from agentoodle.models import ApprovalRequest, Task
 
-    if any(isinstance(o, Task) and o.status in {"queued", "cancel_requested"} for o in [*session.new, *session.dirty]) and session.get_bind().dialect.name == "postgresql":
+    if any(isinstance(o, Task) and o.status in {"queued", "cancel_requested"} or isinstance(o, ApprovalRequest) and o.status != "pending" for o in [*session.new, *session.dirty]) and session.get_bind().dialect.name == "postgresql":
         session.execute(text(f"NOTIFY {WORK}"))            # inside the transaction: heard when it is saved, never before
+
+
+async def next_ring(seconds: float) -> None:
+    """Until the bell of this program rings, at most `seconds`. A job went on up to a second and a half after the person had said yes (2026-12-26)."""
+    _beside.add(rung := asyncio.Event())
+    try:
+        await asyncio.wait_for(rung.wait(), seconds)
+    except TimeoutError:
+        pass
+    finally:
+        _beside.discard(rung)
 
 
 class Bell:
@@ -32,6 +44,8 @@ class Bell:
 
     def ring(self) -> None:
         self._rung.set()
+        for other in _beside:
+            other.set()
 
     async def wait(self, seconds: float) -> None:
         """Until it rings, at most `seconds` (longer when the bell works)."""

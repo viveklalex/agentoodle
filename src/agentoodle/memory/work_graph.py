@@ -17,7 +17,6 @@ from sqlalchemy import String, cast, or_, select
 from sqlalchemy.orm import Session
 
 from agentoodle.memory import access
-from agentoodle.memory.texts import Texts
 from agentoodle.models import Agent, MemoryEdge, MemoryNode, Task
 
 WORK_KINDS = ("finding", "decision", "artifact", "result", "dataset", "note", "file")
@@ -136,13 +135,10 @@ def _links(db: Session, ids: list[uuid.UUID]) -> list[tuple[uuid.UUID, uuid.UUID
             + [(e.target_node_id, e.source_node_id, f"{e.relationship} (from the other)") for e in edges if e.target_node_id in ids])
 
 
-_SAID = Texts()
-
-
 def _by_words(db: Session, all_of_it, words: list[str], have: set[uuid.UUID], enough: int, mine) -> list[MemoryNode]:
     """Those with the most of these words first, then the newest; as many as the page can need. The words are looked for in memory, and only what is shown is read whole:
     the database read the text of every memory again for each question, a fifth of a second (2026-12-26)."""
-    from agentoodle.memory.manager import version_of
+    from agentoodle.memory.manager import _SAID, version_of
 
     rows = {(i, mark): task for i, mark, task in db.execute(all_of_it.with_only_columns(MemoryNode.id, version_of(db), MemoryNode.task_id)) if i not in have}
     marks = {i: (i, mark) for i, mark in rows}
@@ -167,7 +163,7 @@ def search_work(db: Session, query: str = "", limit: int = 8, task_id: uuid.UUID
     mine, runs = jobs_of(db, task_id)
     words = list(dict.fromkeys(w for w in query.lower().split() if len(w) > 2))
     if words:
-        rows = memory_manager.relevant(db, agent, query, limit=1000, only_matches=True, task_id=task_id, everything=everything)
+        rows = memory_manager.relevant(db, agent, query, limit=start + limit + 1, only_matches=True, task_id=task_id, everything=everything)
         have = {n.id for n in rows}
         # When what is near in meaning fills the page already, the rest can only add what this job itself found, which comes first.
         full = len(rows) >= start + limit

@@ -308,7 +308,9 @@ async def learn(db: Session, t: Task, kind: str, client: Any = None) -> dict[str
     marks = await put(_GRADE, seen, _GRADE_SHAPE, max_tokens=1500)
     if not isinstance((marks or {}).get("grade"), int):
         return {}
-    reasoning.turned_out(db, str(t.id), marks.get("right") is True, kind)
+    said = db.scalar(select(ExecutionEvent.details["right"].as_boolean()).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type == "answer.rated").order_by(ExecutionEvent.created_at.desc()).limit(1))
+    marks["right"] = marks.get("right") is True if said is None else bool(said)               # the person's own word stands above the grader's
+    reasoning.turned_out(db, str(t.id), marks["right"], kind)
     if earlier is not None and marks.get("before_was_wrong") is True:
         reasoning.turned_out(db, str(earlier.id), False)
     node = _node(db, kind)

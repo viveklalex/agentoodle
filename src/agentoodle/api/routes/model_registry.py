@@ -35,6 +35,8 @@ class ModelIn(BaseModel):
     kinds: list[str] = ["chat"]
     ctx: int = Field(0, ge=0, le=10_000_000)
     extra: dict[str, Any] = {}
+    price_in: float = Field(0, ge=0)            # for a million tokens read, and for a million written; 0: free, or not known
+    price_out: float = Field(0, ge=0)
 
 
 class RoleIn(BaseModel):
@@ -165,7 +167,7 @@ def put_model(body: ModelIn, db: Session = Depends(get_db)):
     kinds = [k for k in body.kinds if k in registry.KINDS] or ["chat"]
     data = registry.load(fresh=True)
     rest = [m for m in data.get("models") or [] if not (m.get("provider") == body.provider and m.get("name") == name)]
-    entry = {"provider": body.provider, "name": name, "kinds": kinds, "ctx": body.ctx, "extra": body.extra}
+    entry = {"provider": body.provider, "name": name, "kinds": kinds, "ctx": body.ctx, "extra": body.extra, **({"price_in": body.price_in, "price_out": body.price_out} if body.price_in or body.price_out else {})}
     registry.save(db, {**data, "models": [*rest, entry]})
     record_audit(db, "settings.registry.model", "platform_setting", f"{body.provider}/{name}", entry, actor_type="user")
     db.commit()

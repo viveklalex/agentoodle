@@ -4,6 +4,7 @@ Built only from records: integration messages (in/out), Overseer approvals, remi
 questions the Overseer asked agents. No guessing."""
 from __future__ import annotations
 
+import html
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -30,15 +31,22 @@ def collect(db: Session, reply_hours: int = 4, followup_hours: int = 48) -> dict
     try:
         last: dict[str, IntegrationItem] = {}
         for i in db.scalars(select(IntegrationItem).where(IntegrationItem.created_at >= now - timedelta(days=14)).order_by(IntegrationItem.created_at)):
-            last[i.container_id or i.external_id] = i
+            last[i.container_id if i.container_id and i.container_id != i.namespace else i.external_id] = i      # in a mail app all lie in one place: each is a matter of its own
         for i in last.values():
-            when = _aware(i.occurred_at or i.created_at)
+            when, judged = _aware(i.occurred_at or i.created_at), (i.raw or {}).get("judged") or {}
+            if i.direction == "in" and judged and not judged.get("asks"):
+                continue                            # it was read: an offer or a notice, nobody waits for an answer
             if i.direction == "in" and when < now - timedelta(hours=reply_hours):
                 on_me.append({"kind": "reply", "who": i.author or "?", "where": i.container_name or i.namespace,
-                              "what": (i.text or "")[:160], "since": when.isoformat(), "age": _age(when, now)})
+                              "what": html.unescape(judged.get("why") or i.text or "")[:160], "since": when.isoformat(), "age": _age(when, now), **({"until": judged["until"]} if judged.get("until") else {})})
             elif i.direction == "out" and when < now - timedelta(hours=followup_hours):
                 on_others.append({"kind": "no reply yet", "who": i.container_name or i.namespace, "where": i.namespace,
-                                  "what": (i.text or "")[:160], "since": when.isoformat(), "age": _age(when, now)})
+                                  "what": html.unescape(i.text or "")[:160], "since": when.isoformat(), "age": _age(when, now)})
+        for i in db.scalars(select(IntegrationItem).where(IntegrationItem.created_at >= now - timedelta(days=14), IntegrationItem.direction == "out")):
+            if (promised := (i.raw or {}).get("judged") or {}).get("promises"):
+                when = _aware(i.occurred_at or i.created_at)
+                on_me.append({"kind": "you promised", "who": html.unescape(i.container_name or i.namespace), "where": i.namespace, "what": html.unescape(promised["what"])[:160],
+                              "since": when.isoformat(), "age": _age(when, now), **({"until": promised["until"]} if promised.get("until") else {})})
     except Exception:  # noqa: BLE001 - no integrations
         db.rollback()
     # --- approvals waiting for the owner

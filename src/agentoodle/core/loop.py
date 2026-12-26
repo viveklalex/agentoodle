@@ -30,7 +30,7 @@ from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
 from agentoodle.core import MODE, agents, begin, gate, known, memory, reflex, show, table, talk, tools
-from agentoodle.db import SessionLocal, released
+from agentoodle.db import LightSession, SessionLocal, released
 from agentoodle.hitl import controller as hitl
 from agentoodle.hitl import supervisor
 from agentoodle.lifecycle.manager import lifecycle_manager
@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 HOW = """You are Agentoodle, a personal agent. You work for one person, on their own computer and in their accounts, and you do the work yourself with your tools.
 
-- Do what was asked, all of it and nothing beside it. What you know for certain or can work out needs no tool: answer at once. What may have changed since you learned it, and whatever stands in the person's files, accounts or on their computer, you look up.
+- Do what was asked, all of it and nothing beside it. What you know for certain or can work out needs no tool: answer at once. What may have changed since you learned it, and whatever stands in the person's files, accounts or on their computer, you look up. Memory tells how it was then: for what goes on changing (the last message, what is open, a price, how something stands) you look where it stands now.
 - You choose the way. When something tells you how it is best reached, go there directly: a connected app or a known address before a search, a search before a browser, a browser before the person's screen. When one way fails, read why, and take another. Calls that do not depend on one another go in one step.
 - Every number, name and fact in your answer comes from something you saw in a result, or from what you surely know. What you could not find out you say. Before you add rows up, look at what kinds of rows there are: some may not count for what is asked (given back, cancelled, there twice), and you say what you counted. Sums, totals, dates and days of the week you calculate with code, not in your head; a table with a total is printed by the program that adds it up, every row that is in the sum, and goes into the answer or the file as it was printed. Where your sources disagree on something the answer rests on, say so and what follows from each. A figure that moves with time, like a rate or a price, comes from a source of today even when you remember one. What you compare stands on the same footing: the same currency, unit and date. What you had to assume stands beside the result it changes, in your answer too.
 - The person must be able to check you. What you took from the web stands with the full address of its page beside it, and what you took from a file with the name of the file. A search shows only extracts: open the pages your answer rests on.
@@ -89,6 +89,10 @@ def _same(path: Any) -> str:
 
 class Stopped(Exception):
     pass
+
+
+class Paused(Stopped):
+    """Not over: where it is stands kept, and it goes on from there when the person says so."""
 
 
 class Failed(RuntimeError):
@@ -147,6 +151,8 @@ def stopped(task_id: UUID) -> None:
         above = status not in {"cancel_requested", "cancelled"} and stopped_above(db, trigger)
     if status in {"cancel_requested", "cancelled"}:
         raise Stopped(stop_reason(why))
+    if status == "blocked":
+        raise Paused(why or "paused")
     if above:
         raise Stopped("the job it worked for was stopped")
 
@@ -205,13 +211,13 @@ def _said_to(task_id: UUID) -> list[dict[str, Any]]:
 HEARD = {True: "The person says this while you work:\n{what}\n\nIt belongs to what they asked. Go on with it in mind; what is done already stays done unless this changes it.",
          False: "Somebody who watches the background work has looked at your steps:\n{what}\n\nThey may be wrong. If it helps, go on in that way."}
 A_WHILE = 30.0                                              # seconds of fetching pages before the agent hears how far it is
-WHOLE_WORK = {"screen_work", "helpers"}                    # no step but the work of somebody else, with steps of its own: known by heart it would be done the long way for ever
+WHOLE_WORK = {"screen_work", "helpers", "ask_first"}                    # no step but the work of somebody else, with steps of its own: known by heart it would be done the long way for ever
 
 
 class Loop:
-    def __init__(self, job: Job, key: str, name: str, messages: list[dict[str, Any]], helper: bool = False, kept: bool = False) -> None:
-        """`kept`: this helper is an agent the person keeps, with what they set up for it."""
-        self.job, self.key, self.name, self.messages, self.helper, self.kept = job, key, name, messages, helper, kept
+    def __init__(self, job: Job, key: str, name: str, messages: list[dict[str, Any]], helper: bool = False, kept: bool = False, leads: bool = False) -> None:
+        """`kept`: this helper is an agent the person keeps, with what they set up for it. `leads`: it may have helpers of its own."""
+        self.job, self.key, self.name, self.messages, self.helper, self.kept, self.leads = job, key, name, messages, helper, kept, leads
         self.sure, self.record, self.put_back = -1, "", 0  # how sure whoever read the answer was; how often such answers were right before; answers that were not as the person set it up
         self.hand: tools.Hand | None = None
         self.notes, self.notes_at = "", 0
@@ -225,15 +231,16 @@ class Loop:
         self.went_well = False                             # whether every call of the last step worked
         self.steps: list[list[dict[str, Any]]] = []        # the calls of each step that worked: one of them may be known by heart from now on (core/known.py)
         self.browser = False
+        self.was_begun = True                              # whether the call it was cut off at had been made
         self.heard = 0                                     # how many of the words said to this job while it runs it has taken in
         self.page: dict[str, tuple[dict[str, Any], Any, int]] = {}      # the last call of each tool with what it brought, and how many entries so far: does the next one ask for the page after it?
         self.workspace = Path(get_settings().workspace_dir)
 
     # ------------------------------------------------------------------ where it is, kept after every step: a restart of the platform costs nothing
-    def _keep(self, open_calls: list[dict[str, Any]]) -> None:
+    def _keep(self, open_calls: list[dict[str, Any]], certain: bool = False, begun: bool = True) -> None:
         job = self.job
-        working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "reminded": self.reminded, "named_missing": self.named_missing, "sure": self.sure, "heard": self.heard, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
-                                                   "idle": self.idle, "seen": sorted(self.seen), **({} if self.helper else {"refused": job.refused, "told": sorted(job.told), "screen": job.screen, "made": job.made, "born": job.born, "used": job.used, "usage": job.usage, "shown": job.shown})})
+        working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "begun": begun, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "reminded": self.reminded, "named_missing": self.named_missing, "sure": self.sure, "heard": self.heard, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
+                                                   "idle": self.idle, "seen": sorted(self.seen), **({} if self.helper else {"refused": job.refused, "told": sorted(job.told), "screen": job.screen, "made": job.made, "born": job.born, "used": job.used, "usage": job.usage, "shown": job.shown})}, certain)
 
     def _resume(self) -> list[dict[str, Any]]:
         kept = working_state.load(self.job.task_id, self.key)
@@ -241,7 +248,7 @@ class Loop:
             return []
         self.messages, self.notes, self.notes_at, self.unseen = kept["messages"], kept["notes"], kept["notes_at"], kept["unseen"]
         self.named_missing, self.read_over = bool(kept.get("named_missing")), bool(kept.get("read_over"))
-        self.heard = int(kept.get("heard") or 0)
+        self.heard, self.was_begun = int(kept.get("heard") or 0), kept.get("begun", True)
         self.sure, self.record, self.put_back = int(kept.get("sure", -1)), str(kept.get("record") or ""), int(kept.get("put_back") or 0)
         self.reminded, self.idle, self.seen = kept["reminded"], kept["idle"], set(kept["seen"])
         if not self.helper:
@@ -251,7 +258,7 @@ class Loop:
         return kept["open_calls"]
 
     def _event(self, kind: str, message: str, details: dict[str, Any], level: str = "info") -> None:
-        with SessionLocal() as db:
+        with LightSession() as db:
             activity_manager.record(db, kind, message, task_id=self.job.task_id, agent_id=self.job.agent_id, level=level, details={**details, "by": self.name})
             db.commit()
 
@@ -273,7 +280,7 @@ class Loop:
     async def run(self) -> str:
         shelf.JOB.set(str(self.job.task_id))
         with SessionLocal() as db:
-            self.hand = tools.Hand(tool_gateway.available_for(db.get(Agent, self.job.agent_id)), self.helper, many.room(self.job.model))
+            self.hand = tools.Hand(tool_gateway.available_for(db.get(Agent, self.job.agent_id)), self.helper, many.room(self.job.model), leads=self.leads)
         beginning = self.messages
         cut_off = self._resume()
         fresh = self.messages is beginning and not self.helper and not self.kept
@@ -282,7 +289,7 @@ class Loop:
             self.messages[0] = {**self.messages[0], "content": self.messages[0]["content"] + await off_loop(self._learned)}
         if cut_off:
             await self._may_begin()
-            await self._do(cut_off, after_restart=True)
+            await self._do(cut_off, after_restart=self.was_begun)
         try:
             while True:
                 stopped(self.job.task_id)
@@ -582,8 +589,12 @@ class Loop:
         meant = [self.hand.real((c.get("function") or {}).get("name"), (c.get("function") or {}).get("arguments") or {}) for c in calls]
         news, n, well = False, 0, True
         while n < len(calls):
-            stopped(self.job.task_id)
-            self._keep(calls[n:])
+            try:
+                stopped(self.job.task_id)
+            except Paused:
+                self._keep(calls[n:], certain=True, begun=False)
+                raise
+            self._keep(calls[n:], certain=not self._only_looks(*meant[n]) and meant[n][0] != "notes")
             side = 1                                       # calls that only look go side by side, the others one after another
             if self._only_looks(*meant[n]):
                 while n + side < len(calls) and self._only_looks(*meant[n + side]):
@@ -598,14 +609,14 @@ class Loop:
         return news
 
     def _changes(self, name: str, args: dict[str, Any], wrong: str) -> bool:
-        if wrong or name in {"notes", "helpers", "result_read", tools.LOOK}:
+        if wrong or name in {"notes", "helpers", "ask_first", "result_read", "window_text", tools.LOOK}:
             return False
         if name == "agents":
             return args.get("action") != "list"
         return name in {"code", "schedule", "screen_work", "show"} or (args.get("action") in memory.WRITES if name == "memory" else gate.changes(name, args))
 
     def _only_looks(self, name: str, args: dict[str, Any], wrong: str) -> bool:
-        return bool(wrong) or not self._changes(name, args, wrong) and name not in {"notes", "helpers"} and not name.startswith(("mcp__playwright__", desktop_loop.CUA, "custom__"))
+        return bool(wrong) or not self._changes(name, args, wrong) and name not in {"notes", "helpers", "ask_first"} and not name.startswith(("mcp__playwright__", desktop_loop.CUA, "custom__"))
 
     async def _one(self, name: str, args: dict[str, Any], wrong: str) -> dict[str, Any]:
         """One call; whatever happens comes back as a result."""
@@ -613,7 +624,7 @@ class Loop:
             result = {"ok": False, "not_run": True, "error": wrong}
             self._log(name, args, result)
             return result
-        own = {tools.LOOK: self._look, "notes": self._notes, "code": self._code, "memory": self._memory, "helpers": self._helpers, "schedule": self._schedule, "screen_work": self._screen, "show": self._show, "picture": self._image, "agents": self._agents}.get(name)
+        own = {tools.LOOK: self._look, "notes": self._notes, "code": self._code, "memory": self._memory, "helpers": self._helpers, "ask_first": self._ask_first, "schedule": self._schedule, "window_text": self._window_text, "screen_work": self._screen, "show": self._show, "picture": self._image, "agents": self._agents}.get(name)
         try:
             result = await (own(args) if own else self._to_the_end(name, args))
         except (Stopped, asyncio.CancelledError):
@@ -834,7 +845,7 @@ class Loop:
 
     async def _helpers(self, args: dict[str, Any]) -> dict[str, Any]:
         self._leave_browser()                              # they may need it
-        given = [t for t in args.get("tasks") or [] if isinstance(t, dict) and str(t.get("task") or "").strip()]
+        given, line = [t for t in args.get("tasks") or [] if isinstance(t, dict) and str(t.get("task") or "").strip()], self.job.line
         if not given:
             return {"ok": False, "error": "tasks is a list of {name, task}."}
 
@@ -849,10 +860,10 @@ class Loop:
                     return {"name": name, "ok": False, "error": f"The person keeps no agent {t['agent']}. {agents.there(db)}".strip()}
                 job = replace(self.job, agent_id=kept.id, model=kept.model_name or self.job.model) if kept else self.job       # it works with its own permissions
                 name, itself = (kept.name, agents.own_words(db, kept)) if kept else (name, "")
-            async with self.job.line:
+            async with line:
                 self._event("agent.started", f"{name} started", {"role": "helper", "task": task, "model": job.model})
                 try:
-                    said = await Loop(job, key[len(working_state._ITEM):], name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, {"role": "user", "content": task}], helper=True, kept=kept is not None).run()
+                    said = await Loop(job, key[len(working_state._ITEM):], name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, {"role": "user", "content": task}], helper=True, kept=kept is not None, leads=bool(t.get("leads")) and not self.helper).run()
                     report = {"name": name, "ok": True, "report": said}
                 except (Stopped, asyncio.CancelledError):
                     raise
@@ -864,8 +875,50 @@ class Loop:
             working_state.item_done(self.job.task_id, key, report)
             return report
 
-        reports = await asyncio.gather(*(fair(one(n, t)) for n, t in enumerate(given)))
+        if self.helper:                                    # who leads others gives its place in the line to them while it waits: all places could be held by leaders who wait for one
+            await line.__aexit__()
+        team = [asyncio.ensure_future(fair(one(n, t))) for n, t in enumerate(given)]
+        try:
+            reports = await asyncio.gather(*team)
+        except BaseException:                              # stopped or paused: nobody of them works on behind it
+            for t in team:
+                t.cancel()
+            await asyncio.gather(*team, return_exceptions=True)
+            line.active += self.helper                     # its place is given back once more on the way out
+            raise
+        if self.helper:
+            await line.__aenter__()
         return {"ok": any(r["ok"] for r in reports), "reports": reports}
+
+    async def _ask_first(self, args: dict[str, Any]) -> dict[str, Any]:
+        """A place to stop at and be seen: the work goes on with the person's yes, or as they changed it."""
+        shown = str(args.get("show") or "").strip()
+        if not shown:
+            return {"ok": False, "error": "show is what the person is to decide on, complete."}
+        with SessionLocal() as db:
+            me = db.get(Agent, self.job.agent_id)
+        said = await hitl.request_and_wait(task_id=self.job.task_id, agent=me, kind="hitl_tool", resource="ask_first", description=str(args.get("question") or "May I go on like this?"),
+                                           payload={"tool": "ask_first", "arguments": {"show": shown}}, cfg=None, check_cancel=lambda: stopped(self.job.task_id))
+        now = str((said.modified or {}).get("show") or "") if isinstance(said.modified, dict) else ""
+        result = {"ok": said.proceed, "answer": "yes" if said.proceed and not now else "yes, changed as it stands under changed" if said.proceed else said.status, **({"changed": now} if now else {}), **({"they_said": said.reason} if said.reason else {}),
+                  **({} if said.proceed else {"error": "They did not say yes. Do not go on with it as it was: do what they said, or end and say where it stands."})}
+        self._log("ask_first", args, result)
+        return result
+
+    async def _window_text(self, args: dict[str, Any]) -> dict[str, Any]:
+        """What the windows with these words in their title or program say, whole. No loop and no model: reading is one step."""
+        there = desktop_loop._sc(await self._small(desktop_loop.CUA + "list_windows", {})).get("windows")
+        if there is None:
+            return {"ok": False, "error": "The person's computer does not answer at the moment."}
+        there, wanted = [w for w in there if w.get("title")], str(args.get("window") or "").strip()
+        found = desktop_loop.windows_text(there, wanted)
+        listed = [f"{w.get('title')} ({w.get('app_name') or w.get('app') or ''}){'' if w.get('is_on_screen', True) else ', minimized'}" for w in there]
+        if not found:
+            return {"ok": not wanted, "open_windows": listed, **({"error": f"No open window has '{wanted}' in its title or program. A program that is not open is started with the screen tool or by screen_work."} if wanted else {})}
+        states = [await self._small(desktop_loop.CUA + "get_window_state", {"pid": w.get("pid"), "window_id": w.get("window_id"), "include_screenshot": bool(args.get("picture")), "max_elements": 2500, "timeout_ms": 120000}) for w in found]
+        read = [{"window": w.get("title"), "program": w.get("app_name") or w.get("app"), "says": desktop_loop.readable(str(desktop_loop._sc(s).get("tree_markdown") or "")) or "(nothing as text: ask with picture)"} for w, s in zip(found, states)]
+        pictures = [i for s in states for i in s.get("images") or []]
+        return {"ok": True, "windows": read, **({"images": pictures} if pictures else {})}
 
     async def _screen(self, args: dict[str, Any]) -> dict[str, Any]:
         """The person's screen is worked on by the loop made for it: it sees each window before it acts and keeps to its own."""
@@ -1062,6 +1115,11 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
         answer = await main.run()
     except EthicsRefusal as exc:
         answer = _refusal(exc.verdict)
+        add_execution_event(db, "goal.refused", f"Not begun after the review of its goal: {exc.verdict.get('reason')}", task_id=task_id, agent_id=agent.id, level="warning", details=exc.verdict)
+        db.commit()
+    except Paused:
+        db.rollback()
+        raise
     except Stopped as exc:
         ending, error, answer = ("cancelled", str(exc), "") if job.verdict is None else ("completed", None, _refusal(job.verdict))
     except Exception as exc:

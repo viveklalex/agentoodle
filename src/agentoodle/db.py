@@ -1,9 +1,10 @@
 import logging
+import time
 from collections.abc import Coroutine, Generator
 from threading import Thread
 
 from sqlalchemy import create_engine, event, inspect, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DisconnectionError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.elements import TextClause
@@ -18,7 +19,8 @@ class Base(DeclarativeBase):
 
 
 _settings = get_settings()
-_engine_kwargs: dict = {"pool_pre_ping": True, "future": True}
+IDLE = 5.0                   # seconds after which a connection that lay unused is asked whether it is still there
+_engine_kwargs: dict = {"future": True}
 if _settings.database_url.startswith("sqlite"):
     _engine_kwargs["connect_args"] = {"check_same_thread": False}
     if ":memory:" in _settings.database_url:
@@ -26,6 +28,29 @@ if _settings.database_url.startswith("sqlite"):
 
 engine = create_engine(_settings.database_url, **_engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session)
+# For what is written down beside the work (events, where an agent is): the disk is written to a moment later, not waited for. That wait was 7 of the 8.5 ms of each such line, and an agent writes
+# thirty of them (2026-12-26). Only a power cut can take the last half second, nothing gets out of order, and the next ordinary commit makes everything before it certain too.
+light_engine = engine if engine.dialect.name != "postgresql" else create_engine(_settings.database_url, connect_args={"options": "-c synchronous_commit=off"}, **_engine_kwargs)
+LightSession = sessionmaker(bind=light_engine, autoflush=False, expire_on_commit=False, class_=Session)
+
+
+def _given_back(_connection, record) -> None:
+    record.info["used"] = time.monotonic()
+
+
+def _taken(connection, record, _proxy) -> None:
+    """Asking each time whether the connection still stands made every look at the database two."""
+    if time.monotonic() - record.info.get("used", time.monotonic()) < IDLE:
+        return
+    try:
+        engine.dialect.do_ping(connection)
+    except Exception as exc:
+        raise DisconnectionError() from exc                    # the pool takes a new one
+
+
+for _e in {engine, light_engine}:
+    event.listen(_e, "checkin", _given_back)
+    event.listen(_e, "checkout", _taken)
 
 
 @event.listens_for(Session, "after_flush")

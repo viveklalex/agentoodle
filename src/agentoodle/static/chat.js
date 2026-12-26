@@ -467,9 +467,9 @@
     const files = (entry.files || []).length ? `<div class="file-cards">${entry.files.map(fileCardHtml).join('')}</div>` : '';
     const error = graph.error ? `<div class="chat-error">${esc(graph.error)}</div>` : '';
     const runNow = job.status === 'scheduled' && !pending.length ? `<button class="small-button" data-run-job="${esc(id)}">Run now</button>` : '';
-    const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button" data-tell-job="${esc(id)}">Add something</button><button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
+    const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button" data-tell-job="${esc(id)}">Add something</button>${job.status === 'awaiting_approval' ? '' : `<button class="small-button" data-hold-job="${esc(id)}" data-hold="pause">Pause</button>`}<button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : job.status === 'blocked' ? `<button class="small-button success" data-hold-job="${esc(id)}" data-hold="resume">Resume</button><button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
     const over = FINAL.has(job.status);
-    const now = !over && !pending.length && !state.live.get(id)?.items.length ? `<div class="typing" data-now><i></i><i></i><i></i><span>${esc(agents.map(node => node.activity).filter(Boolean).pop() || 'Thinking…')}</span></div>` : '';
+    const now = job.status === 'blocked' ? '<p class="muted">Paused. It goes on from here when you press Resume.</p>' : !over && !pending.length && !state.live.get(id)?.items.length ? `<div class="typing" data-now><i></i><i></i><i></i><span>${esc(agents.map(node => node.activity).filter(Boolean).pop() || 'Thinking…')}</span></div>` : '';
     return `${now}<div data-live="${esc(id)}">${liveHtml(id, over)}</div>${approvalRows}${error}${draft}${result}${drawings}${files}${over && (answer || job.status !== 'completed') ? window.AgentoodleReceipt?.html(id) || '' : ''}
       <details class="job-more" ${state.openJobs.has(id) ? 'open' : ''} data-job-more="${esc(id)}"><summary>How it was done</summary>
       <div class="chat-card-head"><span class="chat-card-icon">◈</span><div><strong>Job: ${esc(job.title || 'Workflow')}</strong>
@@ -525,6 +525,11 @@
       if (!text) return;
       button.disabled = true;
       try { await api(`/api/v1/tasks/${button.dataset.tellJob}/tell`, { method: 'POST', body: JSON.stringify({ text }) }); button.textContent = 'Told'; }
+      catch (error) { alert(error.message); button.disabled = false; }
+    }));
+    root.querySelectorAll('[data-hold-job]').forEach(button => button.addEventListener('click', async () => {
+      button.disabled = true;
+      try { await api(`/api/v1/tasks/${button.dataset.holdJob}/${button.dataset.hold}`, { method: 'POST' }); await pollJobs(true); }
       catch (error) { alert(error.message); button.disabled = false; }
     }));
     root.querySelectorAll('[data-stop-job]').forEach(button => button.addEventListener('click', async () => {

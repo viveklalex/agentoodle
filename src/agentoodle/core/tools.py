@@ -61,14 +61,26 @@ HELPERS = _spec("helpers", "Give parts of the work to helpers. Each is an agent 
                 {"tasks": {"type": "array", "items": {"type": "object", "properties": {
                     "name": {"type": "string", "description": "a short name for this helper"},
                     "task": {"type": "string", "description": "everything it needs: the aim, what is known already, the exact paths and addresses, what it must not do, and what its report has to contain"},
-                    "agent": {"type": "string", "description": "only when one of the agents the person keeps is to do it: its name"}},
+                    "agent": {"type": "string", "description": "only when one of the agents the person keeps is to do it: its name"},
+                    "leads": {"type": "boolean", "description": "true only for a part that is a project of its own, with parts that several can work on at once: then this helper has helpers too, plans its part and puts their results together"}},
                     "required": ["name", "task"]}}}, ["tasks"])
+ASK_FIRST = _spec("ask_first", "Lay something before the person in the middle of the work and wait for their yes. Only when they said that they want to see or decide it first: the plan, a draft, which of several ways. "
+                  "They want everything else done without being asked, and what needs their permission by the rules is asked for by itself. In a talk where nothing is begun yet, simply end your answer with the question instead. "
+                  "They can say yes, say no and why, or change the text; you go on from what comes back, also when that is tomorrow.",
+                  {"show": {"type": "string", "description": "what they are to decide on, complete: the steps of the plan, the whole draft, each way with what speaks for it"}, "question": {"type": "string"}}, ["show"])
 SCHEDULE = _spec("schedule", "Work that is to be done later or again and again, by an agent like you that starts at that time. For a plain reminder take the reminder of the tool message instead. Choose an action:\n"
                  "- create: `task` is what is to be done each time, complete in itself; when: `cron` (minute hour day month weekday) for repeated work, or `at` (2026-12-31T18:00) for once.\n"
-                 "- list: what is planned, and the workflows the person saved. - stop: switch off the plan with this `id`. - run: start the plan or saved workflow with this `id` now, as a job of its own.",
-                 {"action": {"type": "string", "enum": ["create", "list", "stop", "run"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
+                 "- list: what is planned, and the workflows the person saved. - stop: switch off the plan with this `id`. - run: start the plan or saved workflow with this `id` now, as a job of its own.\n"
+                 "- jobs: what is at work, waits in line or is paused now. - pause / resume: hold the job with this `id` where it is, or let it go on from there. - end: stop it for good.",
+                 {"action": {"type": "string", "enum": ["create", "list", "stop", "run", "jobs", "pause", "resume", "end"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
                   "timezone": {"type": "string", "description": "the person's own when not given"}, "id": {"type": "string"}}, ["action"])
-SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's computer: click, type, read what it shows. When a program or a web page only has to be opened for the person, also the results of a search or a video in a browser they named, the screen tool does that at once with its address. Say in `goal` everything that is to be done there and how one sees that it is done. "
+WINDOW_TEXT = _spec("window_text", "Read what a program on the person's computer shows, as text, at once: everything in its window, also what lies below the part one sees, and also when it is minimized or behind others. Nothing on their screen moves and no picture is taken. "
+                    "The first way to anything that stands in an open program: a message, a name in a list, a value, what is chosen. Several windows of one program are all read. Some programs draw what they hold and tell little of it as text: when what you need is not in the text although it should show there, ask again with `picture`. "
+                    "Without `window` you are told which windows are open. What only shows after a click (another chat, page or folder) is the work of screen_work.",
+                    {"window": {"type": "string", "description": "words of its title or the name of its program"},
+                     "picture": {"type": "boolean", "description": "true: a picture of the window is taken and read too. Slower; only when the text was not enough, or when it is about how something looks"}}, [])
+READ_BY_WINDOW_TEXT = (desktop_loop.CUA + "get_window_state", desktop_loop.CUA + "list_windows")      # one way to read a window, not two
+SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's computer: click, type, read what comes. To read what a window shows already, take window_text: it is there in a second. When a program or a web page only has to be opened for the person, also the results of a search or a video in a browser they named, the screen tool does that at once with its address. Say in `goal` everything that is to be done there and how one sees that it is done. "
                     "A program that is closed it starts, one that is minimized or behind others it brings up, so the person never has to open anything for you. It can take a picture of one program's window alone, and tells you the file and what is on it. "
                     "It works in windows of its own behind what the person is doing, who can go on meanwhile, and in the end puts everything back as it was: closes what it opened, minimizes again what was minimized. "
                     "Slower than any other way: take it when what is wanted is a program itself or its window, when there is no other way, or when the person wants it done on the screen. What another of your tools can do, such as sending a file or searching the web, is not part of the goal: do that yourself with what this brings back.", {"goal": {"type": "string"}}, ["goal"])
@@ -113,18 +125,19 @@ def _there() -> str:
 class Hand:
     """What one agent holds: the tools as the model sees them, and which small tool a call means."""
 
-    def __init__(self, specs: list[dict[str, Any]], helper: bool = False, room: int = 0) -> None:
+    def __init__(self, specs: list[dict[str, Any]], helper: bool = False, room: int = 0, leads: bool = False) -> None:
         """`room`: how many characters the tools of one kind may take; when they would take more, they are searched for (tools/many.py). 0: show them all."""
         self.groups: dict[str, list[dict[str, Any]]] = {}
         self.kept_results = next((s for s in specs if ten._fn(s).get("name") == shelf.TOOL), None)
         servers = {str(ten._fn(s).get("name")).split("__")[1] for s in specs if str(ten._fn(s).get("name")).startswith("mcp__")}
+        double = READ_BY_WINDOW_TEXT if any(ten._fn(s).get("name") == READ_BY_WINDOW_TEXT[0] for s in specs) else ()
         for spec in specs:
             if _copy_of(str(ten._fn(spec).get("name")), servers):
                 continue
-            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", desktop_loop.MINIMIZE, desktop_loop.BEHIND, "mcp__computer_files__past_chats"} and (g := _group(spec)):
+            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, desktop_loop.BEHIND, "mcp__computer_files__past_chats"} and (g := _group(spec)):
                 self.groups.setdefault(g, []).append(spec)
         names = self._names = {ten._fn(s).get("name") for s in specs}
-        self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([] if helper else [HELPERS, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]
+        self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([HELPERS] if leads and helper else []), *([] if helper else [HELPERS, ASK_FIRST, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([WINDOW_TEXT] if desktop_loop.CUA + "get_window_state" in names else []), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]
         self.searched = {g: many.Many(s) for g, s in self.groups.items() if room and len(s) > ten.MANY and many.length(s) > room}
         self._acts: dict[str, dict[str, tuple[str, str | None]]] = {}
         self._big: dict[str, str] = {}
@@ -139,7 +152,7 @@ class Hand:
         """The small tools whose meaning comes closest to these words, each by its own name."""
         from agentoodle.tools import semantic
 
-        small = [{"name": ten._short(ten._fn(s)["name"]), "description": str(ten._fn(s).get("description") or ""), "spec": s} for specs in self.groups.values() for s in specs]
+        small = [{"name": ten._short(ten._fn(s)["name"]), "description": str(ten._fn(s).get("description") or ""), "spec": s} for specs in [*self.groups.values(), [WINDOW_TEXT] if WINDOW_TEXT in self.own else []] for s in specs]
         near = semantic.rank(words, small)
         most = most if any(n for _, n in near) else len(near)  # nothing tells which are close: then all of them
         ranked = [i["spec"] for i, _ in near]
@@ -420,8 +433,9 @@ def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool) -> dict[st
     from sqlalchemy import select
 
     from agentoodle.core import MODE
+    from agentoodle.jobs import service as jobs
     from agentoodle.jobs.service import enqueue
-    from agentoodle.models import AgentSchedule, WorkflowTemplate
+    from agentoodle.models import AgentSchedule, Task, WorkflowTemplate
     from agentoodle.scheduling.natural_language import ONCE, natural_language_scheduler
     from agentoodle.scheduling.reminders import _local, replace_same
     from agentoodle.whereabouts import zone
@@ -443,6 +457,16 @@ def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool) -> dict[st
         row.enabled = False
         db.commit()
         return {"ok": True, "stopped": row.name}
+    if action == "jobs":
+        rows = db.scalars(select(Task).where(Task.status.in_((*jobs.ACTIVE, "blocked"))).order_by(Task.created_at.desc()))
+        return {"ok": True, "jobs": [{"id": str(t.id), "asked": t.prompt, "state": "paused" if t.status == "blocked" else t.status, "since": t.created_at.isoformat(timespec="minutes")} for t in rows]}
+    if action in {"pause", "resume", "end"}:
+        job = jobs.find(db, str(args.get("id") or ""))
+        if job is None:
+            return {"ok": False, "error": "There is no job with this id; jobs shows them all."}
+        did = {"pause": jobs.pause, "resume": jobs.resume, "end": jobs.end}[action](db, job, f"paused by agent:{agent.name}" if action == "pause" else f"agent:{agent.name}")
+        db.commit()
+        return {"ok": did, "id": str(job.id), "state": "paused" if job.status == "blocked" else job.status, **({} if did else {"error": f"It is {job.status}; this cannot be done to it now."})}
     if action == "run":
         try:
             number = UUID(str(args.get("id")))
@@ -456,7 +480,7 @@ def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool) -> dict[st
         db.commit()
         return {"ok": True, "started": (flow or plan).name, "job": str(job.id), "note": "It works by itself and reports to the person; memory, action jobs, shows how far it is."}
     if action != "create":
-        return {"ok": False, "error": "action is one of: create, list, stop, run."}
+        return {"ok": False, "error": "action is one of: create, list, stop, run, jobs, pause, resume, end."}
     task, cron, at, tz = str(args.get("task") or "").strip(), str(args.get("cron") or "").strip(), str(args.get("at") or "").strip(), str(args.get("timezone") or "").strip() or zone()
     if not task or not (cron or at):
         return {"ok": False, "error": "create needs task, and cron or at."}

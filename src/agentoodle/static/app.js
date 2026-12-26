@@ -112,6 +112,7 @@ function renderMetrics(data) {
   $('successRate').textContent = m.success_rate == null ? '—' : `${m.success_rate}%`;
   $('avgLatency').textContent = m.avg_latency_seconds == null ? '—' : `${m.avg_latency_seconds}s`;
   $('tokenUsage').textContent = compactNumber(Math.max(m.tokens_24h || 0, m.model_use_24h?.tokens || 0));
+  $('tokenUsageSub').textContent = `last 24 hours${m.model_use_24h?.cost != null ? ` · cost ${m.model_use_24h.cost}` : ''}`;
   $('scheduleMetric').textContent = m.enabled_schedules ?? 0;
   $('memoryMetric').textContent = m.memory_nodes ?? 0;
   $('instanceMetric').textContent = Object.values(m.agent_instance_counts || {}).reduce((a, b) => a + b, 0);

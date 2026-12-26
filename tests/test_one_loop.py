@@ -156,7 +156,7 @@ def test_everything_connected_is_in_hand_and_only_input_on_the_screen_goes_anoth
     hand = tools.Hand(specs)
     held = {ten._fn(s)["name"] for g in hand.groups.values() for s in g}
     left_out = {ten._fn(s)["name"] for s in specs} - held
-    assert left_out - tools.OWN == {"result_read", "mcp__cua__click", "mcp__cua__kill_app"} and "mcp__cua__list_windows" in held
+    assert left_out - tools.OWN == {"result_read", "mcp__cua__click", "mcp__cua__kill_app"} and "mcp__cua__list_windows" in held      # no window can be read here; where one can, window_text does both
     names = [s["function"]["name"] for s in hand.shown(None)]
     assert len(names) == len(set(names)) and {"notes", "code", "memory", "helpers", "schedule", "screen_work", "files", "web", "browser", "terminal", "skills", "apps", "message"} <= set(names)
     helper = {s["function"]["name"] for s in tools.Hand(specs, helper=True).shown(None)}

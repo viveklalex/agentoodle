@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from agentoodle.models import Agent, ExecutionEvent, Task
 from agentoodle.overseer import playbook
@@ -144,7 +144,7 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
     tasks = list(db.scalars(select(Task).where(Task.status.in_(["completed", "failed"]), Task.finished_at > since)
                             .order_by(Task.finished_at).limit(limit)))
     if not tasks:
-        return {"learned": 0}
+        return {"learned": 0, **await _told_since(db)}
     telling = [t for t in tasks if not taught_nothing(t)]
     kinds = await _kinds(db, telling) if telling else {}
     learned, procs, taught = 0, 0, []
@@ -208,6 +208,24 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
         learned += 1
         done(t)
     return {"learned": learned, "new_procedures": procs, "new_notes": sum(x.get("new_notes", 0) for x in taught), "guides": [x["kind"] for x in taught if x.get("guide")]}
+
+
+async def _told_since(db: Session) -> dict[str, int]:
+    """An answer the person called wrong after its job had been learned from: the run is read once more, now with their word in it. One in a round, when nothing newer waits."""
+    lesson = select(ExecutionEvent.id).where(ExecutionEvent.event_type == "experience.learned", ExecutionEvent.task_id == Task.id)
+    word = aliased(ExecutionEvent)
+    t = db.scalar(select(Task).join(word, word.task_id == Task.id).where(word.event_type == "answer.rated", word.details["right"].as_boolean().is_(False), word.created_at > _now() - timedelta(days=2),
+                                                                       lesson.exists(), ~lesson.where(ExecutionEvent.created_at > word.created_at).exists()).order_by(word.created_at).limit(1))
+    if t is None:
+        return {}
+    kind = db.scalar(select(ExecutionEvent.details["kind"].as_string()).where(ExecutionEvent.event_type == "experience.learned", ExecutionEvent.task_id == t.id).order_by(ExecutionEvent.created_at.desc()).limit(1))
+    try:
+        got = await playbook.learn(db, t, kind or "")
+    except Exception as exc:  # noqa: BLE001 - learning never breaks the platform
+        logger.warning("nothing learned from what was said of %s: %s", t.id, type(exc).__name__)
+        db.rollback()
+        return {}
+    return {"read_again": 1, "new_notes": got.get("new_notes", 0)} if got else {}
 
 
 def _slug(text: str) -> str:

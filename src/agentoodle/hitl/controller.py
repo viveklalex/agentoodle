@@ -26,6 +26,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from agentoodle.bell import next_ring
 from agentoodle.db import SessionLocal
 from agentoodle.models import (Agent, AgentEvaluationRule, AgentHitlConfig, AgentOutputConfig, ApprovalHistory,
                                ApprovalRequest, EvaluationRule, OutputEvaluation, Task)
@@ -495,7 +496,7 @@ async def _answer(request_id: UUID, check_cancel: Callable[[], None] | None, pol
                 db.commit()
                 return Decision(status=row.status, reason=row.decision_reason, modified=row.payload.get("modified"), request_id=str(row.id),
                                 on_timeout=row.on_timeout or "reject", extra={"decided_by": row.decided_by or ""})
-        await asyncio.sleep(poll_seconds)
+        await next_ring(poll_seconds)
 
 
 # ----------------------------------------------------------------------------- output evaluation (engine hook)

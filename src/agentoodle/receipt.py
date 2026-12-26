@@ -17,6 +17,7 @@ from agentoodle.cognition import undo
 from agentoodle.models import ExecutionEvent, Task
 
 ENDS = {"tool.completed", "tool.failed"}
+RATED = "answer.rated"                       # what the person said about an answer
 _SCHEMA = {"type": "object", "properties": {"statements": {"type": "array", "items": {"type": "object", "properties": {
     "statement": {"type": "string"}, "rests_on": {"type": "string", "enum": ["step", "question", "own_work", "nothing"]}, "step": {"type": "integer"}, "words": {"type": "string"}},
     "required": ["statement", "rests_on", "step", "words"]}}}, "required": ["statements"]}
@@ -49,7 +50,7 @@ def of(db: Session, task: Task) -> dict[str, Any]:
 
     steps = _steps(db, task)
     changes = undo.changes_of(db, task.id)
-    last = {e.event_type: e for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type.in_({"answer.read_over", "answer.put_right", "answer.proof"}))
+    last = {e.event_type: e for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type.in_({"answer.read_over", "answer.put_right", "answer.proof", RATED}))
                                                 .order_by(ExecutionEvent.created_at))}
     rows, looked, lasting = [], {}, []
     for n, e in enumerate(steps, 1):
@@ -67,7 +68,20 @@ def of(db: Session, task: Task) -> dict[str, Any]:
             "can_undo": any(c["can_undo"] for c in changes),
             "checked": {"fine": not (read.details or {}).get("found"), "found": (read.details or {}).get("found") or "", "put_right": "answer.put_right" in last} if read is not None else None,
             "tokens": int(usage.get("total_tokens") or 0), "seconds": round((task.finished_at - task.started_at).total_seconds(), 1) if task.finished_at and task.started_at else None,
-            "proof": (proof.details or {}).get("statements") if proof is not None else None}
+            "proof": (proof.details or {}).get("statements") if proof is not None else None,
+            "rated": {"right": (last[RATED].details or {}).get("right"), "words": (last[RATED].details or {}).get("words") or ""} if RATED in last else None}
+
+
+def rate(db: Session, task: Task, right: bool, words: str = "") -> None:
+    """The person says whether the answer was right. It counts more than any grader's word: it stands in the run the team learns from (overseer/learning.py, which reads the run once
+    more when it was learned from already), and what they write is read for how they want things (agents/owner_model.py)."""
+    from agentoodle.cognition import reasoning
+    from agentoodle.services.execution_events import add_execution_event
+
+    words = " ".join(words.split())
+    add_execution_event(db, RATED, f"The person says this answer was {'right' if right else 'NOT right'}" + (f": {words}" if words else ""), task_id=task.id, details={"right": right, "words": words})
+    reasoning.turned_out(db, str(task.id), right)
+    db.commit()
 
 
 def _plain(text: str) -> str:

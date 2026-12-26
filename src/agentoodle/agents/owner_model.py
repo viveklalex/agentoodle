@@ -23,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.llm import judge
-from agentoodle.models import ApprovalRequest, ChatMessage, PlatformSetting
+from agentoodle.models import ApprovalRequest, ChatMessage, ExecutionEvent, PlatformSetting, Task
 from agentoodle.overseer.models import OverseerMessage
 from agentoodle.timeutil import now
 
@@ -117,6 +117,10 @@ def signals(db: Session, since: datetime) -> list[dict[str, Any]]:
     for r in db.scalars(select(ApprovalRequest).where(ApprovalRequest.decided_at > since, ApprovalRequest.status == "rejected").order_by(ApprovalRequest.decided_at).limit(AT_ONCE)):
         if _by_owner(r.decided_by) and (r.decision_reason or "").strip():            # a bare no says nothing about why
             found.append({"at": _aware(r.decided_at), "text": f"I turned this down: {r.decision_reason}", "before": f"{r.resource_name}: {r.description or ''}", "where": "approval"})
+    for e, asked in db.execute(select(ExecutionEvent, Task.prompt).join(Task, Task.id == ExecutionEvent.task_id).where(ExecutionEvent.event_type == "answer.rated", ExecutionEvent.created_at > since)
+                               .order_by(ExecutionEvent.created_at).limit(AT_ONCE)):
+        if words := str((e.details or {}).get("words") or "").strip():
+            found.append({"at": _aware(e.created_at), "text": words, "before": f"They had asked: {asked}\nThey called the answer {'right' if e.details.get('right') else 'not right'}.", "where": "rating"})
     return [s for s in sorted(found, key=lambda s: s["at"]) if (s["text"] or "").strip()][:AT_ONCE]
 
 

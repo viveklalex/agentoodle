@@ -22,6 +22,11 @@ class Only(BaseModel):
     changes: list[int] | None = None
 
 
+class Rating(BaseModel):
+    right: bool
+    words: str = ""
+
+
 def _task(db: Session, task_id: UUID, over: bool = False) -> Task:
     task = db.get(Task, task_id)
     if task is None:
@@ -44,6 +49,12 @@ async def prove(task_id: UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
         raise
     except Exception as exc:  # noqa: BLE001 - the model did not answer: the rest of the receipt stands
         raise HTTPException(status_code=503, detail=f"The proof could not be looked up just now ({type(exc).__name__}). Try again.") from exc
+
+
+@router.post("/{task_id}/rate")
+def rate(task_id: UUID, body: Rating, db: Session = Depends(get_db)) -> dict[str, Any]:
+    receipt.rate(db, _task(db, task_id, over=True), body.right, body.words)
+    return {"ok": True}
 
 
 @router.post("/{task_id}/undo")
