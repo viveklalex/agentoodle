@@ -1,0 +1,19 @@
+/* Small things added on 2026-12-26: a line when an app drops, the kept versions, what was found out about a plugin; and long lines no longer push a page wider than the window. */
+.main, .content, .page, .page > *, .table-wrap, #jbRoot, #jbBody, #apRoot, .jb-run { min-width: 0; }
+.page:not(.page-chat) { grid-template-columns: minmax(0, 1fr); }
+.table-wrap { overflow-x: auto; }
+
+/* what drops, what went back */
+.sh-notice { margin: 0 0 14px; padding: 11px 16px; border-radius: 12px; background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 30%, transparent); font-size: 13.5px; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; justify-content: space-between; }
+.sh-notice[hidden] { display: none; } .sh-notice p { margin: 0; } .sh-notice a { font-weight: 600; }
+.sh-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; align-items: center; }
+.sh-version { display: flex; gap: 20px; justify-content: space-between; align-items: flex-start; padding: 16px 0; border-bottom: 1px solid var(--border); }
+.sh-version:first-child { padding-top: 2px; } .sh-version:last-child { border: 0; padding-bottom: 2px; }
+.sh-version h4 { margin: 0; font-size: 14.5px; } .sh-version small, .sh-version summary { color: var(--muted); font-size: 12.5px; }
+.sh-version details { margin-top: 8px; } .sh-version summary { cursor: pointer; } .sh-version ul { margin: 8px 0 0; padding-left: 18px; font-size: 13.5px; line-height: 1.6; color: var(--text-2); }
+
+/* what was found out about a plugin before it is installed */
+.pl-vet { margin-top: 12px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-2); background: var(--surface-2); font-size: 13px; line-height: 1.5; }
+.pl-vet b { display: block; font-size: 14px; } .pl-vet p { margin: 4px 0 0; } .pl-vet ul { margin: 6px 0; padding-left: 18px; } .pl-vet small { color: var(--muted); }
+.pl-vet.fine { border-color: color-mix(in srgb, var(--green) 40%, transparent); } .pl-vet.look_out { border-color: color-mix(in srgb, var(--amber) 55%, transparent); background: var(--amber-soft); }
+.pl-vet.dont { border-color: color-mix(in srgb, var(--red) 55%, transparent); background: var(--red-soft); }

@@ -1634,3 +1634,13 @@ A kept program carries a seal made with a key beside the owner's secrets (`data/
 - `open_app` has `asked_to_see_it` in place of `in_front`: the name says what decides. The model still sets it for some searches; so, whatever was asked, a window does not come to the front while the person typed or clicked in the last two seconds (`apps._busy`), and the agent is told that it opened behind.
 - An address alone opens in the browser the person uses and is watched like any other program, so it stays behind as well when it should.
 - Live, the request "search norway flag on google in edge": 183 s before 15.10, 10 to 13 s now, front window unchanged in the last run. One run in between hung for 66 s on a single answer of the model; that time is NVIDIA's, not ours.
+
+### 15.13 Everything opens behind, a plugin is looked at before it is installed, and the layout stays (2026-12-26, 22:50)
+
+- `open_app(name, address, bring_to_front=False)`: whatever the words were ("open", "play"), it opens behind the window the person is in, under it also where it would not have taken the keyboard (`_stay_with`, `_above`). In front only when they say so in so many words. Steps known by heart from before still carry the old argument; it is ignored. Live, "Can you open youtube.com in edge": 7.5 s, front window unchanged.
+- `plugins/check.py` + `POST /api/v1/plugins/check`: before anything of a plugin is fetched and started, its maker, downloads and known problems (npm, PyPI, OSV.dev, GitHub) are looked up and ALL of its code is read by the model. Verdicts fine / look_out / dont; `dont` and `look_out` are held back until the person says "install it all the same" (`despite`). The version that was read is the version that is installed. Live: filesystem, playwright, git, a remote one: fine (17 to 77 s, facts in 0.4 to 2.1 s); a name nobody has taken and a package that sends SSH keys away: dont.
+- Kept versions have their page: Models, Versions (`static/versions.js`, `ui.css`). The line about dropped apps stands above every page.
+- Files with `?v=` are kept by the browser for a year, everything else is asked for anew (`main.PageFiles`): raise `?v=` in index.html with every change of a script or style.
+- **The owner rejected a regrouped sidebar** (six places instead of thirteen, chats in the sidebar, no banner): it was taken back whole. Sections keep their names and places; a change of layout is shown as a picture first, never tried on the live page.
+- `docs/COMPETITOR_REPORT_2026-12-26.md`: what people want and hardly anybody gives, and the fair test of the agents' notes (24 pairs, 21 right with and 20 without: no difference shown; slower with them).
+- Tests: 1,005 passed before the last change of `open_app`, its 49 tests after it.

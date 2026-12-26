@@ -292,6 +292,7 @@ const SECTIONS = {
   profile: [['profile', 'Profile'], ['memory', 'Memory']],
   jobs: [['jobs', 'Jobs'], ['deliveries', 'Deliveries'], ['executions', 'Run history'], ['workflows', 'Job designer'], ['schedules', 'Reminders']],
   tools: [['tools', 'Plugins & tools']],
+  models: [['models', 'Models'], ['versions', 'Versions']],
   overseer: [['overseer', 'Watch'], ['overseer-live', 'Live events'], ['overview', 'Metrics']],
 };
 const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).flatMap(([sec, items]) => items.map(([r]) => [r, sec])));

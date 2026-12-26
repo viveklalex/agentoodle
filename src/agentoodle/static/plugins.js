@@ -552,6 +552,30 @@
     try { await fn(); await refresh(); } catch (error) { alert(error.message); } finally { button.disabled = false; }
   }
 
+  // Before anything is fetched and started: who made it, what is known against it, what its code does. Goes on by itself when all is well; else the person reads why and decides.
+  const WORDS = { fine: 'Looks fine', look_out: 'Think twice', dont: 'Better not' };
+  const near = n => n == null ? '' : new Intl.NumberFormat(undefined, { notation: 'compact' }).format(n);
+  function vetHtml(c, busy) {
+    const f = c.facts || {}, p = f.project || {};
+    const facts = [f.name && `${f.name} ${f.version || ''}`, f.publishers?.length && `by ${f.publishers.join(', ')}`, f['downloads last month'] != null && `${near(f['downloads last month'])} downloads last month`,
+      p.stars != null && `${near(p.stars)} stars`, f['first published'] && `since ${new Date(f['first published']).toLocaleDateString([], { month: 'short', year: 'numeric' })}`, f.address].filter(Boolean);
+    return `<div class="pl-vet ${esc(c.verdict || 'reading')}" role="status"><b>${busy ? 'Reading its code before it is installed…' : esc(WORDS[c.verdict] || '')}</b>${c.does ? `<p>${esc(c.does)}</p>` : ''}
+      ${c.reasons?.length ? `<ul>${c.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}${facts.length ? `<small>${esc(facts.join(' · '))}</small>` : ''}
+      ${busy || c.verdict === 'fine' ? '' : '<div class="pl-actions"><button type="button" class="small-button" data-vet="no">Leave it</button><button type="button" class="small-button danger" data-vet="yes">Install it all the same</button></div>'}</div>`;
+  }
+  async function vet(what, after) {
+    after.parentElement.querySelector('.pl-vet')?.remove();
+    const box = document.createElement('div'); after.insertAdjacentElement('afterend', box);
+    let c = {}; box.innerHTML = vetHtml(c, true);
+    do {
+      c = await api('/api/v1/plugins/check', { method: 'POST', body: JSON.stringify(what) });
+      box.innerHTML = vetHtml(c, c.state === 'reading');
+      if (c.state === 'reading') await new Promise(r => setTimeout(r, 1500));
+    } while (c.state === 'reading' && box.isConnected);
+    if (c.verdict === 'fine') return { go: true, despite: false };
+    return new Promise(done => box.querySelectorAll('[data-vet]').forEach(b => b.addEventListener('click', () => { const go = b.dataset.vet === 'yes'; box.remove(); done({ go, despite: true }); })));
+  }
+
   function bind(root) {
     bindSignIn(root);
     root.querySelectorAll('[data-open-agent]').forEach(a => a.addEventListener('click', ev => { ev.preventDefault(); window.openAgentTrace?.(a.dataset.openAgent); }));
@@ -560,9 +584,12 @@
       const secrets = {};
       card.querySelectorAll('[data-secret]').forEach(i => { secrets[i.dataset.secret] = i.value; });
       const msg = card.querySelector('[data-pl-msg]');
-      b.disabled = true; msg.textContent = 'Installing and connecting… (first run may download the server)'; msg.className = 'form-message';
+      b.disabled = true; msg.textContent = ''; msg.className = 'form-message';
       try {
-        const r = await api('/api/v1/plugins/install', { method: 'POST', body: JSON.stringify({ catalog_id: b.dataset.plInstall, secrets }) });
+        const { go, despite } = await vet({ catalog_id: b.dataset.plInstall }, msg.parentElement);
+        if (!go) { b.disabled = false; return; }
+        msg.textContent = 'Installing and connecting… (first run may download the server)';
+        const r = await api('/api/v1/plugins/install', { method: 'POST', body: JSON.stringify({ catalog_id: b.dataset.plInstall, secrets, despite }) });
         msg.textContent = r.status === 'online' ? `Online · ${r.tools.length} tools` : `Installed but ${r.status}: ${(r.error || '').slice(0, 160)}`;
         msg.className = `form-message ${r.status === 'online' ? 'good' : 'error'}`;
         await refresh();
@@ -636,9 +663,12 @@
       const env = Object.fromEntries(byId('plcEnv').value.split('\n').map(l => l.trim()).filter(l => l.includes('=')).map(l => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1).trim()]));
       const body = { name: byId('plcName').value.trim(), title: byId('plcTitle').value.trim(), transport, secrets: env,
         ...(transport === 'stdio' ? { command: target, args: byId('plcArgs').value.split('\n').map(x => x.trim()).filter(Boolean) } : { url: target }) };
-      setMessage('plcMsg', 'Installing and connecting…');
+      setMessage('plcMsg', '');
       try {
-        const r = await api('/api/v1/plugins/custom', { method: 'POST', body: JSON.stringify(body) });
+        const { go, despite } = await vet({ transport, command: body.command, args: body.args, url: body.url }, byId('plcMsg').parentElement);
+        if (!go) return;
+        setMessage('plcMsg', 'Installing and connecting…');
+        const r = await api('/api/v1/plugins/custom', { method: 'POST', body: JSON.stringify({ ...body, despite }) });
         setMessage('plcMsg', r.status === 'online' ? `Online · ${r.tools.length} tools` : `Installed but ${r.status}: ${(r.error || '').slice(0, 160)}`, r.status === 'online' ? 'good' : 'error');
         await refresh();
       } catch (error) { setMessage('plcMsg', error.message, 'error'); }

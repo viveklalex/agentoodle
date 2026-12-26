@@ -14,7 +14,13 @@ class Handles:
     """Windows as the opener sees them; what opens pushes itself to the front."""
     def __init__(self):
         self.front, self.all = 1, [{"handle": 1, "pid": 1, "title": "Letter", "minimized": False}]
-        self.user32 = SimpleNamespace(GetForegroundWindow=lambda: self.front)
+        self.user32 = SimpleNamespace(GetForegroundWindow=lambda: self.front, SetWindowPos=self.under)
+        self.wt = SimpleNamespace(HWND=lambda h: h)
+
+    def under(self, handle, other, *_):
+        moved = next(w for w in self.all if w["handle"] == handle)
+        self.all.remove(moved)
+        self.all.insert([w["handle"] for w in self.all].index(other) + 1, moved)
 
     def windows(self):
         return [dict(w) for w in self.all]
@@ -26,7 +32,7 @@ def pc(monkeypatch):
 
     def start(app, address):
         started.append(address)
-        desk.all.append({"handle": 2, "pid": 2, "title": "Results - Brave", "minimized": False})
+        desk.all.insert(0, {"handle": 2, "pid": 2, "title": "Results - Brave", "minimized": False})
         desk.front = 2
     monkeypatch.setattr(apps, "installed", lambda anew=False: {"Brave": {"by": "Brave", "program": "C:/brave.exe"}})
     monkeypatch.setattr(apps, "_desk", lambda: desk)
@@ -40,8 +46,9 @@ def pc(monkeypatch):
 
 def test_a_page_opens_behind_or_in_front_as_it_is_wanted(pc):
     desk, started = pc
-    said = apps.open_app("Brave", "https://a.example/search?q=norway+flag", in_front=False)
-    assert said["window"]["window_id"] == 2 and desk.front == 1 and started == ["https://a.example/search?q=norway+flag"]
+    said = apps.open_app("Brave", "https://a.example/search?q=norway+flag")
+    assert said["window"]["window_id"] == 2 and desk.front == 1 and started == ["https://a.example/search?q=norway+flag"] and "behind" in said["note"]
+    assert [w["handle"] for w in desk.all] == [1, 2]          # it does not cover the window they are in either
     desk.all.pop()
     apps.open_app("Brave", "https://a.example", in_front=True)
     assert desk.front == 2 and started[-1] == "https://a.example"

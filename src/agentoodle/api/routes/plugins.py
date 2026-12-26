@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from agentoodle.db import get_db
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.models import Agent, IntegrationConnection, PluginInstall, Skill
-from agentoodle.plugins import service
+from agentoodle.plugins import check, service
 from agentoodle.plugins.catalog import CATALOG, PLACEHOLDERS, requirement_status
 from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
@@ -25,6 +25,16 @@ class InstallRequest(BaseModel):
     catalog_id: str
     name: str | None = None
     secrets: dict[str, str] = Field(default_factory=dict)
+    despite: bool = False               # the person has read what speaks against it and wants it all the same
+
+
+class CheckRequest(BaseModel):
+    catalog_id: str | None = None
+    transport: str = "stdio"
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    url: str | None = None
+    anew: bool = False
 
 
 class CustomPluginRequest(BaseModel):
@@ -36,6 +46,7 @@ class CustomPluginRequest(BaseModel):
     args: list[str] = Field(default_factory=list)
     url: str | None = None
     secrets: dict[str, str] = Field(default_factory=dict)
+    despite: bool = False
 
 
 class AgentAccess(BaseModel):
@@ -110,6 +121,27 @@ def list_plugins(db: Session = Depends(get_db)):
     return out
 
 
+async def _checked(config: dict[str, Any], despite: bool) -> dict[str, Any]:
+    """Nothing is fetched and started unseen. What was looked at is what runs: its version is written down with it."""
+    seen = await check.finished(config)
+    if seen["verdict"] != check.FINE and not despite:
+        raise HTTPException(409, "Held back. " + " ".join(seen["reasons"]))
+    return check.pinned(config, check.named(config), (seen.get("facts") or {}).get("version", ""))
+
+
+@router.post("/plugins/check")
+async def check_plugin(payload: CheckRequest):
+    """Who made it, how it is used, what is known against it, and what its code does. Asked again while "state" is "reading"."""
+    if payload.catalog_id:
+        entry = next((e for e in CATALOG if e["id"] == payload.catalog_id), None)
+        if not entry:
+            raise HTTPException(404, "Unknown catalog plugin")
+        config = dict(entry["config"])
+    else:
+        config = {"transport": payload.transport, "command": payload.command, "args": payload.args, "url": payload.url}
+    return await check.look(config, anew=payload.anew)
+
+
 async def _activate(db: Session, plugin: PluginInstall, actor: str) -> dict[str, Any]:
     db.commit()
     await mcp_bridge.sync_installed()
@@ -150,8 +182,9 @@ async def install_plugin(payload: InstallRequest, db: Session = Depends(get_db))
         secret = service.encrypt_env({k: payload.secrets[k].strip() for k in keys if (payload.secrets.get(k) or "").strip()}) if keys else None
     except Exception as exc:
         raise HTTPException(400, f"Cannot store secrets: {exc}") from exc
+    config = await _checked(dict(entry["config"]), payload.despite)
     plugin = PluginInstall(name=name, title=entry["title"], description=entry["description"], source="catalog",
-                           catalog_id=entry["id"], config=dict(entry["config"]), secret_env=secret)
+                           catalog_id=entry["id"], config=config, secret_env=secret)
     db.add(plugin)
     return await _activate(db, plugin, "user")
 
@@ -179,6 +212,7 @@ async def install_custom(payload: CustomPluginRequest, db: Session = Depends(get
         secret = service.encrypt_env(payload.secrets) if payload.secrets else None
     except Exception as exc:
         raise HTTPException(400, f"Cannot store secrets: {exc}") from exc
+    config = await _checked(config, payload.despite)
     plugin = PluginInstall(name=name, title=payload.title or name, description=payload.description, source="custom",
                            config=config, secret_env=secret)
     db.add(plugin)

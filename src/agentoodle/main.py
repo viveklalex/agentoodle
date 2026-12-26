@@ -96,7 +96,17 @@ app = FastAPI(
 app.add_middleware(OwnPageOnly)
 
 static_dir = Path(__file__).parent / "static"
-app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+class PageFiles(StaticFiles):
+    """What the page asks for with its version in the address (?v=) never changes under that address: the browser keeps it and asks no more."""
+    async def get_response(self, path, scope):
+        answer = await super().get_response(path, scope)
+        answer.headers["Cache-Control"] = "public, max-age=31536000, immutable" if scope.get("query_string", b"").startswith(b"v=") else "no-cache"
+        return answer
+
+
+app.mount("/static", PageFiles(directory=static_dir), name="static")
 app.include_router(system.router)
 app.include_router(signin_routes.router)
 app.include_router(agents.router)

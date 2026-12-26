@@ -6,15 +6,16 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=113">
+  <link rel="stylesheet" href="/static/style.css?v=119">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/overseer.css?v=113">
-  <link rel="stylesheet" href="/static/theme.css?v=113">
-  <script src="/static/ambient.js?v=113"></script>
+  <link rel="stylesheet" href="/static/overseer.css?v=119">
+  <link rel="stylesheet" href="/static/theme.css?v=119">
+  <script src="/static/ambient.js?v=119"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
-  <link rel="stylesheet" href="/static/premium.css?v=113">
-  <link rel="stylesheet" href="/static/lineage_dash.css?v=113">
-  <link rel="stylesheet" href="/static/receipt.css?v=113">
+  <link rel="stylesheet" href="/static/premium.css?v=119">
+  <link rel="stylesheet" href="/static/lineage_dash.css?v=119">
+  <link rel="stylesheet" href="/static/receipt.css?v=119">
+  <link rel="stylesheet" href="/static/ui.css?v=119">
 </head>
 <body>
   <!-- Icon sprite: referenced with <svg><use href="#i-name"/></svg> -->
@@ -95,6 +96,7 @@
       </header>
 
       <main class="content" id="content">
+        <div id="shDropped" class="sh-notice" role="status" hidden></div>
 
         <!-- ------------------------------ HOME ------------------------------ -->
         <section class="page page-chat" data-page="home" id="chatSection" data-title="Chat" data-subtitle="Ask anything, or give it something to do.">
@@ -412,6 +414,9 @@
         <section class="page page-integrations" data-page="integrations" id="integrationsSection" data-title="Connected account" data-subtitle="What this plugin keeps in memory, which agents may read it or act through it, and every call it made." hidden>
           <div id="intDetail" class="int-detail" hidden></div>
         </section>
+        <section class="page page-versions" data-page="versions" id="versionsSection" data-title="Versions" data-subtitle="Every version that ran well is kept. If an update is worse for you, go back with one click." hidden>
+          <div class="card" id="versionsBody"><p class="empty-note">Loading…</p></div>
+        </section>
       </main>
     </div>
   </div>
@@ -491,32 +496,33 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=113"></script>
-  <script src="/static/receipt.js?v=113"></script>
-  <script src="/static/chat.js?v=113"></script>
-  <script src="/static/viz.js?v=113"></script>
-  <script src="/static/knowledge.js?v=113"></script>
-  <script src="/static/board_sources.js?v=113"></script>
-  <script src="/static/lineage.js?v=113"></script>
-  <script src="/static/lineage_dash.js?v=113"></script>
-  <script src="/static/memory.js?v=113"></script>
-  <script src="/static/plugins.js?v=113"></script>
-  <script src="/static/capabilities.js?v=113"></script>
-  <script src="/static/models.js?v=113"></script>
-  <script src="/static/websearch.js?v=113"></script>
-  <script src="/static/access.js?v=113"></script>
-  <script src="/static/dashboard.js?v=113"></script>
-  <script src="/static/jobs.js?v=113"></script>
-  <script src="/static/approvals.js?v=113"></script>
-  <script src="/static/settings.js?v=113"></script>
-  <script src="/static/executions.js?v=113"></script>
-  <script src="/static/integrations.js?v=113"></script>
-  <script src="/static/deliveries.js?v=113"></script>
-  <script src="/static/workflows.js?v=113"></script>
-  <script src="/static/notifications.js?v=113"></script>
-  <script src="/static/overseer.js?v=113"></script>
-  <script src="/static/briefings.js?v=113"></script>
-  <script src="/static/activity.js?v=113"></script>
+  <script src="/static/app.js?v=119"></script>
+  <script src="/static/receipt.js?v=119"></script>
+  <script src="/static/chat.js?v=119"></script>
+  <script src="/static/viz.js?v=119"></script>
+  <script src="/static/knowledge.js?v=119"></script>
+  <script src="/static/board_sources.js?v=119"></script>
+  <script src="/static/lineage.js?v=119"></script>
+  <script src="/static/lineage_dash.js?v=119"></script>
+  <script src="/static/memory.js?v=119"></script>
+  <script src="/static/plugins.js?v=119"></script>
+  <script src="/static/capabilities.js?v=119"></script>
+  <script src="/static/models.js?v=119"></script>
+  <script src="/static/websearch.js?v=119"></script>
+  <script src="/static/access.js?v=119"></script>
+  <script src="/static/dashboard.js?v=119"></script>
+  <script src="/static/jobs.js?v=119"></script>
+  <script src="/static/approvals.js?v=119"></script>
+  <script src="/static/settings.js?v=119"></script>
+  <script src="/static/executions.js?v=119"></script>
+  <script src="/static/integrations.js?v=119"></script>
+  <script src="/static/deliveries.js?v=119"></script>
+  <script src="/static/workflows.js?v=119"></script>
+  <script src="/static/notifications.js?v=119"></script>
+  <script src="/static/overseer.js?v=119"></script>
+  <script src="/static/briefings.js?v=119"></script>
+  <script src="/static/activity.js?v=119"></script>
+  <script src="/static/versions.js?v=119"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>
 </body>
 </html>

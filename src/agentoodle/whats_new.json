@@ -1,4 +1,8 @@
 [
+  {"title": "Everything opens behind your window", "points": [
+    "A page or program you ask for opens behind what you are doing; say so when you want it in front",
+    "A plugin is looked at before it is installed: who made it, what is known against it, what its code does",
+    "All kept versions are under Models, Versions"]},
   {"title": "Works behind your windows, and a way back", "points": [
     "Pages and programs an agent needs open behind what you are doing, in a window of their own",
     "Under each answer: what was done, the proof for it, and a way to take it back",

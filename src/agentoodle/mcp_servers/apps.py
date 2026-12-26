@@ -126,7 +126,7 @@ def _plain(address: str) -> str:
     return whole
 
 
-def open_app(name: str = "", address: str = "", in_front: bool = True) -> dict[str, Any]:
+def open_app(name: str = "", address: str = "", in_front: bool = False) -> dict[str, Any]:
     began = time.monotonic()
     try:
         address = _plain(address)
@@ -168,9 +168,11 @@ def open_app(name: str = "", address: str = "", in_front: bool = True) -> dict[s
             if in_front and not busy:
                 _to_front(desk, shown["handle"])
             else:
-                _stay_with(desk, front, shown["handle"])
+                _stay_with(desk, front, shown["handle"], before)
             if busy:
                 out["note"] = "The person was typing or clicking in another window just then, so it opened behind that. Tell them it is open."
+            elif not in_front and front not in (0, shown["handle"]):
+                out["note"] = "It is open behind the window the person is in."
             return {**out, "window": {"window_id": shown["handle"], "title": shown["title"], "pid": shown["pid"]}, "after_ms": round((time.monotonic() - began) * 1000)}
         if time.monotonic() - started > AGAIN and any(w["handle"] in before and its(w) for w in now):
             break                                             # it was open and shows nothing new: a second window does not come any more
@@ -231,13 +233,21 @@ def _busy(desk: Any) -> bool:
     return (ctypes.windll.kernel32.GetTickCount() - last.at) % 2**32 < HANDS * 1000
 
 
-def _stay_with(desk: Any, before: int, handle: int) -> None:
+def _stay_with(desk: Any, before: int, handle: int, were_there: Any = ()) -> None:
     """The person goes on in the window they are in: a program that pushes itself to the front as it opens goes behind it again. If they have gone somewhere else meanwhile, that stays."""
     until = time.monotonic() + SETTLE
     while before and before != handle and time.monotonic() < until:
         if desk.user32.GetForegroundWindow() == handle:
             _to_front(desk, before)
+        if handle not in were_there and _above(desk, handle, before):
+            desk.user32.SetWindowPos(desk.wt.HWND(handle), desk.wt.HWND(before), 0, 0, 0, 0, 0x13)      # no size, no move, no activation: only under the window they are in
         time.sleep(0.02)
+
+
+def _above(desk: Any, handle: int, other: int) -> bool:
+    """Whether a window lies over another: one that did not take the keyboard can still cover what the person reads."""
+    order = [w["handle"] for w in desk.windows()]             # Windows names them from the top down
+    return handle in order and other in order and order.index(handle) < order.index(other)
 
 
 def _to_front(desk: Any, handle: int) -> None:

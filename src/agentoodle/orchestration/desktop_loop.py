@@ -647,7 +647,7 @@ class DesktopLoop:
         name, urls = str(args.get("name") or ""), args.get("urls") or []
         if args.get("additional_arguments") or len(urls) > 1 or "/" in name or "\\" in name:
             return None
-        r = await self.call(OPENER, {"name": name, "address": "".join(urls), "asked_to_see_it": False})
+        r = await self.call(OPENER, {"name": name, "address": "".join(urls)})
         said = _sc(r) if isinstance(r, dict) else {}
         if not said and isinstance(r, dict):
             text = r["content"][0] if isinstance(r.get("content"), list) and r["content"] else r.get("content")
