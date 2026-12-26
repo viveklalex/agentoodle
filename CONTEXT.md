@@ -1520,3 +1520,10 @@ up to 17 s (0.4 to 0.8 s alone): the open point of speed.
 Jobs with notes look worse than jobs without (77.8 / 86.1) only because nearly all of them ran on the old engine. On the new core 4 graded jobs had the notes: whether the notes help is NOT proven yet.
 
 **Checked**: 875 tests pass.
+
+**Next for speed: why memory searches in jobs are slow** (measured, nothing changed yet). `core/memory.py` asks three searches at the same time, sometimes for two questions at once. Together they took 2.9 to 6.6 s, two questions at once 4.4 s; alone: earlier work
+0.8 s, the person's world 0.4 s, old chats 3.7 s.
+- Old chats (`cognition/cass.py` `history_search`) mostly wait for CASS on the PC, 1.5 to 3.5 s. A change on that side needs a restart of the desktop helper.
+- The other two become about twice as slow together. Likely: they share one Python process, and each makes its own vector of the same question (`llm/embeddings.py` `embed_many`). Ideas, not tried: make that vector once for all three; compute less in Python
+  for each stored vector.
+- Reading everything ahead after a restart takes 12 s; a job in that time waits for it.
