@@ -1702,3 +1702,17 @@ The owner asked for the last message in a chat program and waited many minutes w
   ones, so a warning that came up in between would not be seen. That makes a safety check weaker, which only the owner decides.
 - **Only measured, nothing changed**: agent graph about 0.2 s, three memory searches at once 0.3-0.4 s.
 - Tests: 1,032 passed, 12 of 12 parts.
+
+### 15.18 What the agent graph and the searches carried around for nothing (2026-12-27, 02:30)
+
+- **From a thing to its neighbours** (`cognition/memory.spread`): up to 9,000 facts were carried into Python to keep 60 things. PostgreSQL now compares and hands over one row for each neighbour (`_NEIGHBOURS`); only in the last step
+  it leaves out what is too weak to be kept anyway. Two indexes (`ix_cog_facts_out`, `ix_cog_facts_in`) answer it without opening the facts. Compared directly on real data: 36 of 36 the same strengths (things that are equally
+  strong at the very end can be others, as their order was never fixed). Other databases go the old way; the automatic tests see only that way and what is asked, the PostgreSQL question itself was checked by this comparison.
+- **Agent graph** (`api/routes/lineage_dashboard.py`, `jobs/live.py`, `services/event_rows.py`): nine of ten events say nothing about who works for whom and are left out before counting; the slices of the time line are cut out of the
+  ordered rows; events are counted once and not twice; the last runs come from the jobs held in memory; the answer is written as JSON directly.
+- **Old chats** (`cognition/histories.search`): a turn stored twice is recognised before its best part is looked for. **Earlier work** (`memory/manager._by_meaning`): plain numbers as keys instead of UUID objects.
+- **"localhost"** (`docker-compose.yml`): it is tried as `::1` first, where nothing answered, so every new connection waited 0.21 s. The API is now published on `[::1]:8001` too, also only for this computer. The open page was hardly
+  concerned (it keeps its connection, a request takes about 5 ms); scripts and the first opening were. Times measured before with `localhost` hold these 0.2 s.
+- **Measured** (middle, inside the platform, old and new one after the other): world 88 → 51 ms, earlier work 73 → 65, old chats 167 → 138, three at once 242 → 204, agent graph 183 → 132. Again after going live, with only
+  244 MB of memory free: 79, 74, 150, 217 and 132 ms. The graph page over HTTP 0.46 → 0.15 s, of which 0.2 s is the connection.
+- Tests: 1,035 passed, 12 of 12 parts.

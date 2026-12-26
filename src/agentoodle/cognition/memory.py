@@ -290,21 +290,39 @@ def episodes_of(db: Session, ids: Iterable[str]):
     return ((named, summary, ts) for named, summary, ts in db.execute(rows) if wanted & set(named or []))
 
 
+# The best way to each neighbour of the things given. The database compares and hands over one row for each: nine thousand facts carried here to keep sixty took a quarter of a second
+# (2026-12-27). In the last step only the `most` strongest new ones can still be among those that are kept, beside the ones already known.
+_NEIGHBOURS = sql("""WITH way AS (
+    SELECT other, max(gain) AS gain FROM (
+        SELECT f.object_id AS other, s.w * f.confidence AS gain FROM unnest(CAST(:ids AS uuid[]), CAST(:weights AS float8[])) AS s(id, w)
+            JOIN cog_facts f ON f.subject_id = s.id WHERE f.valid_to IS NULL AND f.object_id IS NOT NULL
+        UNION ALL
+        SELECT f.subject_id, s.w * f.confidence FROM unnest(CAST(:ids AS uuid[]), CAST(:weights AS float8[])) AS s(id, w)
+            JOIN cog_facts f ON f.object_id = s.id WHERE f.valid_to IS NULL AND f.object_id IS NOT NULL) AS each_way GROUP BY other)
+    SELECT other, gain FROM way WHERE CAST(:most AS int) IS NULL OR other = ANY(CAST(:known AS uuid[]))
+    UNION SELECT * FROM (SELECT other, gain FROM way WHERE NOT other = ANY(CAST(:known AS uuid[])) ORDER BY gain DESC LIMIT :most) AS strongest""")
+
+
+def _neighbours(db: Session, frontier: dict[uuid.UUID, float], decay: float, known: dict[uuid.UUID, float], most: int | None) -> Iterable[tuple[uuid.UUID, float]]:
+    ids = list(frontier)
+    if db.get_bind().dialect.name == "postgresql":
+        return db.execute(_NEIGHBOURS, {"ids": ids, "weights": [frontier[i] * decay for i in ids], "known": list(known), "most": most}).all()
+    return [(b, frontier[a] * decay * confidence)
+            for one, other, confidence in db.execute(select(Fact.subject_id, Fact.object_id, Fact.confidence).where(Fact.valid_to.is_(None), or_(Fact.subject_id.in_(ids), Fact.object_id.in_(ids))))
+            for a, b in ((one, other), (other, one)) if a in frontier and b is not None]
+
+
 def spread(db: Session, seeds: dict[uuid.UUID, float], hops: int = 2, decay: float = 0.5, cap: int = 60) -> dict[uuid.UUID, float]:
     """Spreading activation over current facts: related things light up with what was asked about."""
     act = dict(seeds)
     frontier = dict(seeds)
-    for _ in range(hops):
+    for hop in range(hops):
         nxt: dict[uuid.UUID, float] = {}
-        ids = list(frontier)
-        if not ids:
+        if not frontier:
             break
-        for one, other, confidence in db.execute(select(Fact.subject_id, Fact.object_id, Fact.confidence).where(Fact.valid_to.is_(None), or_(Fact.subject_id.in_(ids), Fact.object_id.in_(ids)))):
-            for a, b in ((one, other), (other, one)):
-                if a in frontier and b is not None:
-                    gain = frontier[a] * decay * confidence
-                    if gain > act.get(b, 0.0) * 0.5:
-                        nxt[b] = max(nxt.get(b, 0.0), gain)
+        for b, gain in _neighbours(db, frontier, decay, act, cap if hop == hops - 1 else None):
+            if gain > act.get(b, 0.0) * 0.5:
+                nxt[b] = max(nxt.get(b, 0.0), gain)
         for k, v in nxt.items():
             act[k] = act.get(k, 0.0) + v
         frontier = nxt

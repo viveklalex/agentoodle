@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.models import AgentSchedule, Task
+from agentoodle.services import job_rows
 from agentoodle.timeutil import aware as _aware
 from agentoodle.timeutil import iso as _iso
 
@@ -110,7 +111,8 @@ def _hired(db: Session) -> dict[str, Any]:
     from agentoodle.cognition.models import Investigation
 
     try:
-        return {str(i.task_id): i for i in db.scalars(select(Investigation).where(Investigation.task_id.is_not(None)))}
+        return {str(i.task_id): i for i in db.execute(select(Investigation.id, Investigation.task_id, Investigation.title, Investigation.specialty, Investigation.objective)
+                                                      .where(Investigation.task_id.is_not(None)))}
     except Exception:  # noqa: BLE001 - no Overseer tables
         db.rollback()
         return {}
@@ -139,7 +141,8 @@ def work(db: Session, members, since: datetime | None = None, title=lambda t: (t
     schedules = list(db.scalars(select(AgentSchedule)))
     have = {t.id for t in tasks}
     last = select(Task.schedule_id, func.max(Task.created_at).label("at")).where(Task.schedule_id.is_not(None)).group_by(Task.schedule_id).subquery()
-    tasks += [t for t in db.scalars(select(Task).join(last, (last.c.schedule_id == Task.schedule_id) & (last.c.at == Task.created_at))) if t.id not in have]      # the last run says which agents a schedule uses
+    newest_runs = select(Task.id).join(last, (last.c.schedule_id == Task.schedule_id) & (last.c.at == Task.created_at))
+    tasks += [t for t in job_rows.jobs(db, Task.id.in_(newest_runs)) if t.id not in have]      # the last run says which agents a schedule uses
     wanted = {str((t.trigger_json or {}).get("parent_task_id") or "") for t in tasks} - {str(t.id) for t in tasks} - {""}
     if wanted:
         import uuid

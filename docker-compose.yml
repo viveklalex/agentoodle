@@ -79,6 +79,7 @@ services:
       - ./OWNER_CONSTITUTION.md:/app/OWNER_CONSTITUTION.md:ro
     ports:
       - "127.0.0.1:8001:8000"
+      - "[::1]:8001:8000"       # "localhost" is tried here first; without it every new connection waits 0.2 s. This computer only, too.
     depends_on:
       db:
         condition: service_healthy

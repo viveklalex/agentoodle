@@ -181,6 +181,9 @@ _INDEXES = {
     "ix_cog_entities_last_part": "cog_entities (left(lower(split_part(name, '/', -1)), 300)) WHERE merged_into IS NULL AND name <> ''",
     "ix_cog_entities_with_vector": "cog_entities (id) WHERE embedding IS NOT NULL AND merged_into IS NULL",
     "ix_cog_facts_current": "cog_facts (predicate, subject_id) WHERE valid_to IS NULL",
+    # From one thing to its neighbours, without opening the facts themselves (cognition/memory.py spread).
+    "ix_cog_facts_out": "cog_facts (subject_id) INCLUDE (object_id, confidence) WHERE valid_to IS NULL AND object_id IS NOT NULL",
+    "ix_cog_facts_in": "cog_facts (object_id) INCLUDE (subject_id, confidence) WHERE valid_to IS NULL AND object_id IS NOT NULL",
     "ix_overseer_events_source_seq": "overseer_events (source, seq DESC)",                    # the Computer page: the last ones of each sensor
 }
 

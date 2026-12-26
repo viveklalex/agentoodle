@@ -62,7 +62,7 @@ class _Held:
                 fresh = read(db, E.created_at >= self.until)
                 self.rows = self.rows[:bisect_left(self.rows, self.until, key=lambda r: r.created_at)] + fresh
                 if again > self.until:
-                    self.known, self.until = self._count(db, self.start, again), again
+                    self.known, self.until = self.known + self._count(db, self.until, again), again       # those before were counted a moment ago
             else:
                 self.rows, self.start, self.until, self.bind = read(db, E.created_at >= start), start, again, db.get_bind()
                 self.known = self._count(db, start, again)

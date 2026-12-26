@@ -117,7 +117,8 @@ class MemoryManager:
             for k in range(0, len(ids), 1000):
                 for i, label, raw in db.execute(select(MemoryNode.id, MemoryNode.label, cast(MemoryNode.content, String)).where(MemoryNode.id.in_(ids[k:k + 1000]))):
                     said[i] = text_for_vector(label, json.loads(raw or "null"))
-        marks = {i: (i, mark) for i, mark, _ in rows}
+        marks = {i: (i.int, mark) for i, mark, _ in rows}          # plain numbers: thousands of UUID objects cost more to look up than the vectors to compare
+        whose = {m: i for i, m in marks.items()}
         new = [i for i, mark in marks.items() if mark not in _HASH_OF]
         read(new)
         _HASH_OF.update({marks[i]: hashlib.sha1(said[i].encode("utf-8")).hexdigest() for i in new if i in said})
@@ -148,12 +149,12 @@ class MemoryManager:
         ids = list(marks.values())
 
         def told(missing: list) -> list:
-            return [(marks[i], f"{label}\n{raw}") for i, label, raw in db.execute(select(MemoryNode.id, MemoryNode.label, cast(MemoryNode.content, String)).where(MemoryNode.id.in_([i for i, _ in missing])))]
+            return [(marks[i], f"{label}\n{raw}") for i, label, raw in db.execute(select(MemoryNode.id, MemoryNode.label, cast(MemoryNode.content, String)).where(MemoryNode.id.in_([whose[m] for m in missing])))]
         held = {w: _SAID.points(ids, [(w, 1.0)], told) for w in words}
         worth = {w: math.log((len(ids) + 1) / max(1, len(there))) for w, there in held.items()}
         share: dict[Any, float] = {}
         for w, there in held.items():
-            for i, _ in there:
+            for i in map(whose.get, there):
                 share[i] = share.get(i, 0.0) + worth[w] / (sum(worth.values()) or 1.0)
         return near, share
 

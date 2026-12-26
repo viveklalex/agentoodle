@@ -5,7 +5,7 @@ import json
 import sys
 import threading
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -237,3 +237,49 @@ def test_an_earlier_memory_is_found_by_its_words_also_after_it_was_changed():
         db.flush()
         assert found(b) == ["three"]
         db.rollback()
+
+
+def test_the_slices_of_the_overview_hold_every_row_once():
+    from types import SimpleNamespace
+
+    from agentoodle.api.routes import lineage_dashboard as page
+
+    start = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    row = lambda hours, kind, latency=None: SimpleNamespace(created_at=start + timedelta(hours=hours), event_type=kind, latency=latency)  # noqa: E731
+    rows = [row(-1, "tool.completed"), row(0, "tool.failed"), row(1, "llm.response", 2000.0), row(1, "llm.response", 4000.0), row(1.5, "agent.started"), row(23, "tool.completed"),
+            row(25, "tool.completed"), row(25, "llm.response")]
+    points = page._series(rows, start, start + timedelta(hours=24))["points"]
+    assert len(points) == 24 and [p["tasks"] for p in points] == [2, *[0] * 22, 2]          # before and after the period: with the first and the last
+    assert points[1]["latency"] == 3.0 and points[23]["latency"] is None
+
+
+def test_what_says_nothing_about_who_works_for_whom_changes_no_agent():
+    from types import SimpleNamespace
+
+    from agentoodle.api.routes import lineage_dashboard as page
+
+    row = lambda kind, agent, child=None: SimpleNamespace(event_type=kind, agent_id=agent, task_id="t", child=child, sender=None, recipient=None)  # noqa: E731
+    names = {"a": "A", "b": "B", "c": "C"}
+    assert page._agents([row("agent.started", "a"), row("agent.delegated", None, "b"), row("tool.completed", "c"), row("llm.response", "c")], names) == {"a", "b"}
+
+
+def test_things_light_up_along_the_strongest_way(monkeypatch):
+    import uuid
+    from types import SimpleNamespace
+
+    from agentoodle.cognition import memory
+
+    a, b, c = (uuid.uuid4() for _ in range(3))
+    db = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="other")), execute=lambda q: [(a, b, 0.4), (b, a, 1.0), (b, c, 1.0), (a, None, 1.0)])
+    assert memory.spread(db, {a: 1.0}, hops=1) == {a: 1.0, b: 0.5}
+    assert memory.spread(db, {a: 1.0}, hops=2) == {a: 1.0, b: 0.5, c: 0.25}
+    asked = []
+
+    class Postgres:
+        get_bind = staticmethod(lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+
+        def execute(self, q, given):
+            asked.append(given["most"])
+            return SimpleNamespace(all=lambda: [(b, 0.5)] if len(asked) == 1 else [(c, 0.25)])
+    assert memory.spread(Postgres(), {a: 1.0}, hops=2, cap=7) == {a: 1.0, b: 0.5, c: 0.25}
+    assert asked == [None, 7]                             # only the last step may leave the weakest out: before it they are the way to others

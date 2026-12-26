@@ -972,9 +972,11 @@ def search(db: Session, query: str, limit: int = 10, agent: str | None = None) -
             if eid not in whole:                         # deleted meanwhile
                 continue
         e = whole[eid]
+        key = " ".join(e.summary.lower().split())
+        if key in seen:                                   # the same turn stored twice is one result
+            continue
         snippet = focus(e.summary, words)
-        key = hashlib.sha1(re.sub(r"\s+", " ", e.summary.lower()).encode()).hexdigest()
-        if key in seen or snippet in seen:                # the same turn stored twice is one result
+        if snippet in seen:
             continue
         seen.update({key, snippet})
         out.append({"agent": (e.data or {}).get("agent"), "conversation": (e.data or {}).get("conversation"),

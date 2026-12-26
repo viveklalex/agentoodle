@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -34,6 +35,7 @@ TOOL_DONE = ("tool.completed", "tool.failed")
 TALK = ("agent.delegated", "agent.message.relayed", "memory.shared_to_agent")
 RUN_END = {"agent.completed": "completed", "agent.failed": "failed", "agent.lifecycle.failed": "failed", "node.failed": "failed",
            "node.cancelled": "cancelled"}
+MANY = {*TOOL_DONE, "llm.response"}
 LIVE = {"running", "queued", "retrying", "cancel_requested"}
 OVER = {"completed", "failed", "cancelled"}
 MOST_JOBS = 24                                                 # drawn at once; the list beside the graph has them all
@@ -56,8 +58,14 @@ def _events(db: Session, since: datetime | None, job: UUID | None) -> list:
     return event_rows.read(db, E.task_id == job) if job else event_rows.since(db, since)
 
 
+def _told(rows: list) -> list:
+    """Without the tool calls and the answers of the model: nine of ten rows, and they say nothing about who works for whom."""
+    return [r for r in rows if r.event_type not in MANY]
+
+
 def _agents(rows: list, names: dict[str, str]) -> set[str]:
     """Agents that worked, or that were given work or a message. The same ones the graph draws."""
+    rows = _told(rows)
     return set(_states(rows, set(), set())) & set(names) | {x for pair in _pairs(rows, names) for x in pair if x != CENTER}
 
 
@@ -198,20 +206,22 @@ def _series(rows: list, start: datetime, end: datetime) -> dict:
     span = max((end - start).total_seconds(), 60.0)
     n = 24 if span > 1800 else 12
     width = span / n
-    work, waits = [0] * n, [[] for _ in range(n)]
-    for r in rows:
-        i = min(n - 1, max(0, int((_aware(r.created_at) - start).total_seconds() // width)))
-        if r.event_type in TOOL_DONE:
-            work[i] += 1
-        elif r.event_type == "llm.response" and (x := _number(r.latency)) is not None:
-            waits[i].append(x / 1000)
+    # The rows come oldest first: each slice is a piece of them, and what lies before or after the period counts with the first or the last.
+    edges = [0, *(bisect_left(rows, start + timedelta(seconds=width * i), key=lambda r: r.created_at) for i in range(1, n)), len(rows)]
+    slices = [rows[a:b] for a, b in zip(edges, edges[1:])]
+    work = [sum(r.event_type in TOOL_DONE for r in part) for part in slices]
+    waits = [[r.latency / 1000 for r in part if r.event_type == "llm.response" and r.latency is not None] for part in slices]
     return {"slice_minutes": round(width / 60, 2), "points": [
         {"at": (start + timedelta(seconds=width * i)).isoformat(), "throughput": round(work[i] / (width / 60), 3), "tasks": work[i],
          "latency": None if not waits[i] else round(_mean(waits[i]), 2)} for i in range(n)]}
 
 
 @router.get("")
-def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", db: Session = Depends(get_db)):
+def page(job: UUID | None = None, hours: int = 168, show: str = "active", db: Session = Depends(get_db)):
+    return JSONResponse(dashboard(job, hours, show, db))          # it is plain already: to look through all of it for other things took longer than to write it
+
+
+def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", db: Session | None = None):
     now = datetime.now(timezone.utc)
     since = now - timedelta(hours=hours) if hours > 0 else None
     chosen = db.get(Task, job) if job else None
@@ -248,8 +258,9 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
     # ---- agents and edges of the graph
     waiting = {str(a) for a in db.scalars(select(ApprovalRequest.agent_id).where(ApprovalRequest.status == "pending")) if a}
     live = {t.id for t in latest if t.status in LIVE}
-    states = _states(shown, live, waiting)
-    pairs = _pairs(shown, names)
+    told = _told(shown)
+    states = _states(told, live, waiting)
+    pairs = _pairs(told, names)
     tasks_of = [chosen] if chosen else period
     member: dict[str, Task] = {}
     plan_edges: dict[tuple[str, str], dict] = {}
