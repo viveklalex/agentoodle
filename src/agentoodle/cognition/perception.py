@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,37 @@ def set_roots(db: Session, paths: list[str]) -> list[str]:
     return roots(db)
 
 
+def _mounted(folder: str, mounts: str) -> str | None:
+    """Where on the person's computer a folder of this container lies, as Docker tells it."""
+    for line in mounts.splitlines():
+        about, _, kind = line.partition(" - ")
+        fields, source = about.split(" "), kind.split(" ")
+        if len(fields) > 4 and fields[4] == folder and len(source) > 1:
+            drive = re.match(r"([A-Za-z]:)(?:\\134)?$", source[1])                # Windows: the drive stands in the source, with \134 for the backslash
+            return (drive.group(1) if drive else "") + fields[3].replace("\\040", " ")
+    return None
+
+
+@lru_cache(maxsize=1)
+def _own_places() -> tuple[str, ...]:
+    """The folder in which Agentoodle keeps its own results and records, by every name it has. What it writes there while it works is not news about the person's
+    work: 5,298 of 6,649 file changes noted in two days were its own, and one of them was investigated for nine minutes (2026-12-27)."""
+    from agentoodle.config import get_settings
+
+    data = get_settings().workspace_dir.resolve().parent / "data"
+    places = [str(data)]
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8") as f:
+            places.append(_mounted(data.as_posix(), f.read()) or "")
+    except OSError:                          # not in a container: the first name is the only one
+        pass
+    return tuple(mem.norm_key("directory", p) + "/" for p in places if p)
+
+
+def _own(path: str) -> bool:
+    return mem.norm_key("file", path).startswith(_own_places())
+
+
 # ------------------------------------------------------------------------------------------------------ scanning
 def scan(db: Session, root: str, max_index: int = 300, budget_seconds: float = 20.0) -> dict[str, int]:
     """One incremental pass over a folder. Indexes at most `max_index` changed files (the rest next time).
@@ -75,7 +107,10 @@ def scan(db: Session, root: str, max_index: int = 300, budget_seconds: float = 2
         if fs is not None:
             fs.mtime, fs.size = t["mtime"], t["size"]
     for rec in res.get("changes") or []:
-        _apply(db, root, rec, rows.get(rec["path"]))
+        if _own(rec["path"]):
+            _seen(db, root, rec, rows.get(rec["path"]))
+        else:
+            _apply(db, root, rec, rows.get(rec["path"]))
     for path in res.get("left") or []:
         if path in rows:
             db.delete(rows[path])
@@ -84,6 +119,8 @@ def scan(db: Session, root: str, max_index: int = 300, budget_seconds: float = 2
         if fs is None:
             continue
         fs.deleted = True
+        if _own(d["path"]):
+            continue
         f_ent = mem.entity(db, "file", d["path"], d["name"])
         ep = mem.record(db, "workspace", "file.deleted", f"Deleted {d['path']}", {"path": d["path"]}, entities=[f_ent],
                         severity=2, chash=mem.content_hash("del", d["path"], fs.content_hash))
@@ -141,13 +178,19 @@ def _apply(db: Session, root: str, rec: dict[str, Any], fs: FileState | None) ->
             if p.get("version"):
                 mem.assert_fact(db, e, f"version_in_{rec['project_name']}"[:80], value=p["version"], source=f"manifest:{manifest}")
     _mark_dirty(db, rec["parent"], rec["project"])
+    _seen(db, root, rec, fs)
+
+
+def _seen(db: Session, root: str, rec: dict[str, Any], fs: FileState | None) -> None:
+    """Remember that this state of the file has been looked at, so it is not looked at again."""
+    path = rec["path"]
     if fs is None:
         fs = db.get(FileState, path)         # already known through another watched folder that contains this one
     if fs is None:
         fs = FileState(path=path, root=str(root))
         db.add(fs)
-    fs.size, fs.mtime, fs.content_hash, fs.modality = rec["size"], rec["mtime"], rec["digest"], mod
-    fs.summary, fs.indexed_at, fs.deleted = info["summary"][:2000], utcnow(), False
+    fs.size, fs.mtime, fs.content_hash, fs.modality = rec["size"], rec["mtime"], rec["digest"], rec["mod"]
+    fs.summary, fs.indexed_at, fs.deleted = rec["info"]["summary"][:2000], utcnow(), False
 
 
 def _mark_dirty(db: Session, directory: Path, project: Path | None) -> None:

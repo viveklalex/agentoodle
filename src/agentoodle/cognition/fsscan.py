@@ -179,10 +179,10 @@ def index_file(path: str, mod: str) -> dict[str, Any]:
                 out["summary"] = f"image {im.width}x{im.height} {im.mode}"
             out["needs"].append("vision")
         elif mod in {"audio", "video"}:
-            out["summary"] = f"{mod} file, {os.path.getsize(path) // 1024} KB"
+            out["summary"] = f"{mod} file, {_size(path)}"
             out["needs"].append("transcript")
         else:
-            out["summary"] = f"{Path(path).suffix or 'file'} {os.path.getsize(path) // 1024} KB"
+            out["summary"] = f"{Path(path).suffix or 'file'} {_size(path)}"
     except ImportError as exc:  # this program lacks the reader: nothing is wrong with the file
         out["needs"].append(f"reader:{exc.name}")
         out["summary"] = _without_reader(path, mod)
@@ -190,6 +190,12 @@ def index_file(path: str, mod: str) -> dict[str, Any]:
         out["needs"].append("readable")
         out["summary"] = f"{Path(path).suffix or 'file'} that could not be opened: {str(exc)[:160]}"
     return out
+
+
+def _size(path: str) -> str:
+    """907 bytes are not "0 KB": that was read as an empty file (2026-12-27)."""
+    n = os.path.getsize(path)
+    return f"{n // 1024} KB" if n >= 1024 else f"{n} bytes"
 
 
 def _without_reader(path: str, mod: str) -> str:
@@ -201,7 +207,7 @@ def _without_reader(path: str, mod: str) -> str:
             return re.sub(r"\s+", " ", read_text(Path(path))[0])[:400]
         except Exception:  # noqa: BLE001
             pass
-    return f"{Path(path).suffix or 'file'} {os.path.getsize(path) // 1024} KB"
+    return f"{Path(path).suffix or 'file'} {_size(path)}"
 
 
 MANIFESTS = {"requirements.txt", "requirements-dev.txt", "pyproject.toml", "package.json", "cargo.toml", "go.mod",

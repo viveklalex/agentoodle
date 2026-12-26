@@ -1684,5 +1684,8 @@ The owner asked for the last message in a chat program and waited many minutes w
 - **Measured at the end** (`benchmarks/platform_speed.py`, which no longer waits for the live stream that never ends): 120 pages, middle 14 ms, the slowest 0.26 s; database 2 ms; search in old chats 1.2 s → 0.2 s;
   a job is taken up after about 20-70 ms. Overseer at rest 2 % of a core; the first minutes after a start more, while it catches up.
 - **The PC itself**: with 92 MB of 16 GB free every step takes seconds, whatever the code does. Look at free memory before measuring.
-- Tests: 1,028 passed, 12 of 12 parts.
+- **Its own files are no news** (`cognition/perception._own_places`): 5,298 of 6,649 file changes noted in two days were Agentoodle's own results, and the Overseer had investigated one of them for nine minutes
+  as "empty" (907 bytes, written down as "0 KB"). Files in its own data folder are now only ticked off; where that folder lies on the computer is read from Docker's list of mounts. Small sizes are given in bytes
+  (`fsscan._size`; for files on the PC from the next start of the desktop helper on).
+- Tests: 1,030 passed, 12 of 12 parts.
 

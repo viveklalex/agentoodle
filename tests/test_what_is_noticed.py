@@ -68,3 +68,34 @@ def test_novelty_is_counted_once_for_the_whole_batch(db):
     bare = mem.record(db, "sensor", "beep", "z")
     seen = attention.seen_lately(db, {"file.changed", "beep"})
     assert (attention.novelty(many[0], seen), attention.novelty(one, seen), attention.novelty(bare, seen)) == (0.25, 1.0, 1.0)
+
+
+def test_what_the_platform_writes_for_itself_is_no_news(tmp_path, monkeypatch):
+    from agentoodle.cognition.memory import norm_key
+
+    ours = tmp_path / "platform" / "data"
+    (ours / "results").mkdir(parents=True)
+    (tmp_path / "work").mkdir()
+    (ours / "results" / "own-xq1.gz").write_bytes(b"1" * 907)
+    (tmp_path / "work" / "theirs-xq1.gz").write_bytes(b"2" * 907)
+    monkeypatch.setattr(perception, "_own_places", lambda: (norm_key("directory", str(ours)) + "/",))
+    db = SessionLocal()
+    try:
+        perception.scan(db, str(tmp_path))
+        said = [e.summary for e in db.scalars(select(Episode).where(Episode.summary.like("%-xq1.gz%")))]
+        assert len(said) == 1 and "theirs-xq1.gz" in said[0] and "907 bytes" in said[0]            # and not "0 KB", which was read as empty
+        assert perception.scan(db, str(tmp_path))["indexed"] == 0                                  # it is ticked off all the same
+        (ours / "results" / "own-xq1.gz").unlink()
+        perception.scan(db, str(tmp_path))
+        assert not [e for e in db.scalars(select(Episode).where(Episode.kind == "file.deleted")) if "own-xq1" in e.summary]
+    finally:
+        db.rollback()
+        db.close()
+
+
+def test_docker_says_where_a_folder_lies_on_the_computer():
+    windows = r"1565 1439 0:69 /Users/me/My\040Work/platform/data /app/data ro,noatime - 9p C:\134 rw,aname=drvfs;path=C:\;uid=0"
+    linux = "88 77 8:1 /home/me/platform/data /app/data rw,relatime master:1 - ext4 /dev/sda1 rw"
+    assert perception._mounted("/app/data", windows) == "C:/Users/me/My Work/platform/data"
+    assert perception._mounted("/app/data", linux) == "/home/me/platform/data"
+    assert perception._mounted("/app/other", linux) is None
