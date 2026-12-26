@@ -122,6 +122,7 @@ def _before_tool(db: Session, name: str, args: dict[str, Any], task_id=None) -> 
 def before_code(name: str, args: dict[str, Any], task_id=None) -> tuple[list[str], list[str]] | None:
     """(files a program names that are there now and of which a copy is kept, those that could not be copied); None for a tool that runs no program. Every other way of
     writing a file could be undone; a program's could not, so the guard had to fear the worst of a program that saved the very table it was asked for (2026-12-25)."""
+    from agentoodle import folders
     from agentoodle.config import get_settings
     from agentoodle.db import SessionLocal
     from agentoodle.fsguard import SANDBOX
@@ -129,7 +130,7 @@ def before_code(name: str, args: dict[str, Any], task_id=None) -> tuple[list[str
     if not name.startswith(SANDBOX):
         return None
     root, said = Path(get_settings().workspace_dir), "\n".join(str(v) for v in args.values())
-    there = [p for p in (*root.glob("*"), *(root / "outputs").rglob("*")) if p.name in said and p.is_file()]
+    there = [p for p in (*root.glob("*"), *folders.files(root / "outputs")) if p.name in said and p.is_file()]
     kept, not_kept = [], []
     with SessionLocal() as db:
         for p in there:

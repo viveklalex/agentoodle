@@ -14,13 +14,14 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle import taint
+from agentoodle import activities, taint
 from agentoodle.activity.manager import activity_manager
 from agentoodle.capacity import AdaptiveGate
 from agentoodle.cognition import reasoning
@@ -28,7 +29,7 @@ from agentoodle.config import get_settings
 from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
-from agentoodle.core import MODE, agents, begin, gate, known, memory, show, talk, tools
+from agentoodle.core import MODE, agents, begin, gate, known, memory, reflex, show, talk, tools
 from agentoodle.db import SessionLocal, released
 from agentoodle.hitl import controller as hitl
 from agentoodle.hitl import supervisor
@@ -36,7 +37,7 @@ from agentoodle.lifecycle.manager import lifecycle_manager
 from agentoodle.llm import llamacpp
 from agentoodle.llm.context import result_chars
 from agentoodle.llm.ollama import OllamaClient
-from agentoodle.models import Agent, Task
+from agentoodle.models import ExecutionEvent, Agent, Task
 from agentoodle.orchestration import desktop_loop, shelf, working_state
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
@@ -113,7 +114,11 @@ class Job:
     goal: str
     remember: bool
     waits: bool = False                                    # somebody sits in front of the chat: they get the answer at once, and it is read over while they read it
+    alone: bool = False                                    # nobody asked for it just now: it stands aside while the person waits for something else
+    where: str = "UTC"                                     # the person's time zone
     allowed: asyncio.Task | None = None                    # the ethics review; nothing is done and nothing said before it is through
+    review: asyncio.Task | None = None                     # the whole review, when a first look let the work begin before it was through
+    verdict: Any = None                                    # what it said against the goal
     refused: str = ""                                      # something was not allowed in this job: nobody builds a way round it
     made: list[str] = field(default_factory=list)
     born: list[str] = field(default_factory=list)                 # those of them that were not there before this job
@@ -124,6 +129,9 @@ class Job:
     screen: dict[str, Any] = field(default_factory=dict)   # which windows are the person's and which the job opened itself
     client: Any = None
     line: Any = None                                       # helpers stand in line here: as many at once as the machine and the model bear
+
+
+AFTER: set[asyncio.Task] = set()                            # what goes on when the answer is out: reading it over, the last word of the review
 
 
 class _Browser:
@@ -154,6 +162,52 @@ async def unless_stopped(task_id: UUID, work: Any) -> Any:
         going.cancel()
 
 
+def _opened(result: Any) -> Any:
+    """What a tool brought back, as data: many wrap their JSON in a text."""
+    if isinstance(result, dict) and result.get("structured_content"):
+        return result["structured_content"]
+    content = result.get("content") if isinstance(result, dict) else None
+    text = content[0] if isinstance(content, list) and len(content) == 1 else content
+    try:
+        return json.loads(text) if isinstance(text, str) else result
+    except ValueError:
+        return result
+
+
+def _where(said: Any, value: Any, path: tuple[Any, ...] = ()) -> tuple[Any, ...]:
+    """The place in an answer where this value stands, outside of its lists: what is in a list are the entries."""
+    for k, v in said.items() if isinstance(said, dict) else ():
+        if v == value and type(v) is type(value):
+            return (*path, k)
+        if found := _where(v, value, (*path, k)):
+            return found
+    return ()
+
+
+def _at(said: Any, path: tuple[Any, ...]) -> Any:
+    for k in path:
+        said = said.get(k) if isinstance(said, dict) else None
+    return said
+
+
+def _most(said: Any) -> int:
+    """How many entries: the longest list in an answer."""
+    if isinstance(said, list):
+        return len(said)
+    return max((_most(v) for v in said.values()), default=0) if isinstance(said, dict) else 0
+
+
+def _said_to(task_id: UUID) -> list[dict[str, Any]]:
+    with SessionLocal() as db:
+        return [e.details or {} for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "job.told").order_by(ExecutionEvent.created_at, ExecutionEvent.id))]
+
+
+HEARD = {True: "The person says this while you work:\n{what}\n\nIt belongs to what they asked. Go on with it in mind; what is done already stays done unless this changes it.",
+         False: "Somebody who watches the background work has looked at your steps:\n{what}\n\nThey may be wrong. If it helps, go on in that way."}
+A_WHILE = 30.0                                              # seconds of fetching pages before the agent hears how far it is
+WHOLE_WORK = {"screen_work", "helpers"}                    # no step but the work of somebody else, with steps of its own: known by heart it would be done the long way for ever
+
+
 class Loop:
     def __init__(self, job: Job, key: str, name: str, messages: list[dict[str, Any]], helper: bool = False, kept: bool = False) -> None:
         """`kept`: this helper is an agent the person keeps, with what they set up for it."""
@@ -167,15 +221,18 @@ class Loop:
         self.reminded, self.idle = False, 0
         self.asked, self.read_over = messages[1:], False   # what was asked, with the talk before it; whether somebody else has read the answer
         self.seen: set[str] = set()
+        self.one_step = False                              # so far there was one step, and somebody waits: perhaps that was all
         self.went_well = False                             # whether every call of the last step worked
         self.first: list[dict[str, Any]] = []              # the calls of the first step, when they worked: what may be known by heart from now on (core/known.py)
         self.browser = False
+        self.heard = 0                                     # how many of the words said to this job while it runs it has taken in
+        self.page: dict[str, tuple[dict[str, Any], Any, int]] = {}      # the last call of each tool with what it brought, and how many entries so far: does the next one ask for the page after it?
         self.workspace = Path(get_settings().workspace_dir)
 
     # ------------------------------------------------------------------ where it is, kept after every step: a restart of the platform costs nothing
     def _keep(self, open_calls: list[dict[str, Any]]) -> None:
         job = self.job
-        working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "reminded": self.reminded, "named_missing": self.named_missing, "sure": self.sure, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
+        working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "reminded": self.reminded, "named_missing": self.named_missing, "sure": self.sure, "heard": self.heard, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
                                                    "idle": self.idle, "seen": sorted(self.seen), **({} if self.helper else {"refused": job.refused, "told": sorted(job.told), "screen": job.screen, "made": job.made, "born": job.born, "used": job.used, "usage": job.usage, "shown": job.shown})})
 
     def _resume(self) -> list[dict[str, Any]]:
@@ -184,6 +241,7 @@ class Loop:
             return []
         self.messages, self.notes, self.notes_at, self.unseen = kept["messages"], kept["notes"], kept["notes_at"], kept["unseen"]
         self.named_missing, self.read_over = bool(kept.get("named_missing")), bool(kept.get("read_over"))
+        self.heard = int(kept.get("heard") or 0)
         self.sure, self.record, self.put_back = int(kept.get("sure", -1)), str(kept.get("record") or ""), int(kept.get("put_back") or 0)
         self.reminded, self.idle, self.seen = kept["reminded"], kept["idle"], set(kept["seen"])
         if not self.helper:
@@ -228,10 +286,17 @@ class Loop:
         try:
             while True:
                 stopped(self.job.task_id)
+                await self._hear()
                 self._keep([])
+                if self.job.alone:
+                    await self._stand_aside()
                 shown, known_one = self.hand.shown(self.job.task_id), None
                 first, fresh = fresh and not begun, False
-                reply, known_one = await self._begin(shown) if first else (await self._think(shown), None)
+                if first:
+                    reply, known_one = await self._begin(shown)
+                else:
+                    reply = await (self._end(shown) if self.one_step and self.went_well else self._think(shown))
+                self.one_step = False
                 calls = reply.get("tool_calls") or []
                 # What it thought stays in its talk. It had worked out in one step that the 5th is a Tuesday, no longer knew it in the next and wrote Wednesday (2026-12-26).
                 thought = {"thinking": str(reply["thinking"])} if reply.get("thinking") else {}
@@ -240,8 +305,9 @@ class Loop:
                 if calls:
                     self.messages.append({"role": "assistant", "content": reply.get("content") or "", "tool_calls": calls, **thought})
                     news = await self._do(calls)
-                    if first and self.went_well:
+                    if first and self.went_well and not any(self.hand.real(c["function"]["name"], c["function"]["arguments"])[0] in WHOLE_WORK for c in calls):
                         self.first = calls
+                    self.one_step = first and self.job.waits and not any(m.get("images") for m in self.messages)
                     if known_one:
                         await off_loop(known.used, known_one, self.went_well)
                     if news:
@@ -282,9 +348,40 @@ class Loop:
                     if wrong:
                         self.messages += [{"role": "assistant", "content": text, **thought}, {"role": "user", "content": AS_SET.format(what=wrong)}]
                         continue
+                if await self._hear({"role": "assistant", "content": text, **thought}):
+                    continue                                       # something was said while it wrote its answer
                 return text
         finally:
             self._leave_browser()
+
+    async def _hear(self, answered: dict[str, Any] | None = None) -> bool:
+        """What was said to this job while it runs: by the person, who wants something else or something more, or by whoever watches the background work and sees that it does not get on.
+        Until 2026-12-26 a running job could only be stopped."""
+        if self.helper:
+            return False
+        said = (await off_loop(_said_to, self.job.task_id))[self.heard:]
+        if not said:
+            return False
+        self.heard += len(said)
+        new = []
+        for one in said:
+            text = str(one.get("text") or "")
+            if one.get("by") == "person":
+                from agentoodle.overseer.ethics import EthicsRefusal
+
+                try:
+                    await _reviewed(text, self.job.task_id)
+                except EthicsRefusal as exc:
+                    self._event("job.not_heard", _refusal(exc.verdict), {"text": text}, level="warning")
+                    continue
+            new.append(HEARD[one.get("by") == "person"].format(what=text))
+        if not new:
+            return False
+        self.messages += [*([answered] if answered else []), {"role": "user", "content": "\n\n".join(new)}]
+        self.one_step = self.read_over = False
+        self.idle = 0
+        self._event("job.heard", f"{self.name} has taken in what was said meanwhile", {})
+        return True
 
     async def _by_heart(self) -> bool:
         """The first step for exactly these words is known: it is done before anything is thought about."""
@@ -301,26 +398,70 @@ class Loop:
         await self._may_begin()
         self.messages.append({"role": "assistant", "content": "", "tool_calls": step["calls"]})
         await self._do(step["calls"])
+        self.one_step = self.job.waits
         await off_loop(known.used, step, self.went_well)
         return True
 
+    async def _stand_aside(self) -> None:
+        """Five jobs the platform had given itself asked the same model while the owner waited 200 seconds for a page to open (2026-12-26)."""
+        said = False
+        while not await off_loop(activities.nobody_waits_now):
+            if not said:
+                self._event("agent.waiting", f"{self.name} stands aside: the person waits for something else", {})
+                said = True
+            stopped(self.job.task_id)
+            await asyncio.sleep(1)
+
     async def _begin(self, shown: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        """The first thought, and beside it the question whether this is a request that is known in other words. Whichever is first counts. (The reply, the known step it came from)"""
-        thinks = asyncio.ensure_future(self._think(shown))
-        knows = asyncio.ensure_future(known.meant(self.job.client, self.job.model, self.job.goal)) if self.job.waits else None
+        """The first thought, and beside it two small questions: is this a request that is known in other words, and is it plainly one single call (core/reflex.py)?
+        Whichever is first counts. (The reply, the known step it came from)"""
+        job = self.job
+        if not job.waits:
+            return await self._think(shown), None
+
+        async def knows() -> Any:
+            step = await known.meant(job.client, job.model, job.goal)
+            return ({"content": "", "tool_calls": step["calls"]}, step) if step and not any(self.hand.real(c["function"]["name"], c["function"]["arguments"])[2] for c in step["calls"]) else None
+
+        async def plain() -> Any:
+            call = await reflex.step(job.client, job.model, job.goal, self.asked[:-1], self.hand, job.where)
+            return ({"content": "", "tool_calls": [call]}, None) if call else None
+
+        async def thinks() -> Any:
+            return await self._think(shown), None
+        return await self._first_of(thinks, knows, plain)
+
+    async def _end(self, shown: list[dict[str, Any]]) -> dict[str, Any]:
+        """The one step worked. Was that all? The model says so without thinking, while it already thinks about what comes next."""
+        began = next((n for n in range(len(self.messages) - 1, -1, -1) if self.messages[n].get("tool_calls")), len(self.messages))
+        steps = [{**(c.get("function") or {}), "result": m.get("content")} for c, m in zip(self.messages[began].get("tool_calls") or [], self.messages[began + 1:])] if began < len(self.messages) else []
+
+        async def through() -> Any:
+            said = await reflex.done(self.job.client, self.job.model, self.job.goal, steps)
+            if said:
+                self.unseen = []                               # what came back shows it, or it would not be complete
+            return {"content": said} if said else None
+        return await (self._first_of(lambda: self._think(shown), through) if steps else self._think(shown))
+
+    async def _first_of(self, whole: Any, *quick: Any) -> Any:
+        """`whole` always answers; each of `quick` may know it sooner, or say None. What is not needed any more is dropped."""
+        main, others = asyncio.ensure_future(whole()), {asyncio.ensure_future(q()) for q in quick}
+        everyone, began = {main, *others}, perf_counter()
         try:
-            if knows:
-                await asyncio.wait({thinks, knows}, return_when=asyncio.FIRST_COMPLETED)
-                if knows.done() and not thinks.done():
-                    if knows.exception():
-                        logger.warning("what is known could not be asked: %s", knows.exception())
-                    elif (step := knows.result()) and not any(self.hand.real(c["function"]["name"], c["function"]["arguments"])[2] for c in step["calls"]):
-                        return {"content": "", "tool_calls": step["calls"]}, step
-            return await thinks, None
+            while others and not main.done():
+                over, _ = await asyncio.wait({main, *others}, return_when=asyncio.FIRST_COMPLETED)
+                for one in over & others:
+                    others.discard(one)
+                    if one.exception():
+                        logger.warning("a quick question could not be asked: %s", one.exception())
+                    elif not main.done() and one.result() is not None:
+                        self._event("quick.answer", "Known without a long thought", {"ms": round((perf_counter() - began) * 1000)})
+                        return one.result()
+            return await main
         finally:
-            for one in filter(None, (thinks, knows)):
+            for one in everyone:
                 one.cancel()
-            await asyncio.gather(*filter(None, (thinks, knows)), return_exceptions=True)
+            await asyncio.gather(*everyone, return_exceptions=True)
 
     async def _not_there(self, text: str) -> list[str]:
         """Files the answer names by their full path that the computer does not have. A report "saved next to your data" had never been written, and nothing had told the agent (2026-12-26)."""
@@ -472,13 +613,43 @@ class Loop:
             return result
         own = {tools.LOOK: self._look, "notes": self._notes, "code": self._code, "memory": self._memory, "helpers": self._helpers, "schedule": self._schedule, "screen_work": self._screen, "show": self._show, "picture": self._image, "agents": self._agents}.get(name)
         try:
-            result = await (own(args) if own else self._small(name, args))
+            result = await (own(args) if own else self._to_the_end(name, args))
         except (Stopped, asyncio.CancelledError):
             raise
         except Exception as exc:  # noqa: BLE001 - a call that fails is told to the agent, who finds another way
             logger.warning("%s failed: %s", name, exc, exc_info=True)
             result = {"ok": False, "error": f"{type(exc).__name__}: {str(getattr(exc, 'detail', None) or exc)}"}
         return result if isinstance(result, dict) else {"ok": True, "result": result}
+
+    async def _to_the_end(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """A call of a small tool. When it asks for the next page of what it was just told, the pages after that are fetched along with it: an agent had thought ten seconds
+        about each page of a long list, for nine minutes (2026-12-26). No app is named here: the next page is asked for with something the page before had said. After every
+        half minute the agent hears how far it is, and decides whether the rest is worth it; nothing is lost, it goes on from there."""
+        result = await self._small(name, args)
+        before, self.page[name] = self.page.get(name), (args, _opened(result), _most(_opened(result)))
+        if before is None or result.get("ok") is False or not self._only_looks(name, args, ""):
+            return result
+        leads = next(((k, where) for k, v in args.items() if v not in (None, "", 0) and v != before[0].get(k) and {**args, k: 0} == {**before[0], k: 0} and (where := _where(before[1], v))), None)
+        if leads is None:
+            return result
+        key, where = leads
+        pages, asked, began, counted = [_opened(result)], {str(args[key])}, perf_counter(), before[2]
+        while (onward := _at(pages[-1], where)) not in (None, "", False) and str(onward) not in asked and perf_counter() - began < A_WHILE:
+            stopped(self.job.task_id)
+            asked.add(str(onward))
+            args = {**args, key: onward}
+            result = await self._small(name, args)
+            if result.get("ok") is False:
+                break
+            pages.append(_opened(result))
+        counted += sum(_most(p) for p in pages)
+        self.page[name] = (args, pages[-1], counted)
+        if len(pages) == 1:
+            return result
+        left = None if onward in (None, "", False) or str(onward) in asked and result.get("ok") is not False else onward
+        return {"ok": True, "pages_fetched": len(pages), "entries_so_far_with_all_pages_before": counted, "complete": left is None, **({"next": {key: left}} if left is not None else {}), "pages": pages,
+                "note": "You asked for the next page, so the pages after it were fetched along with it" + ("; that was all of them." if left is None else ". There are more: call again with what stands in next, "
+                        "or tell the person how many it is so far if that serves them as well.")}
 
     async def _small(self, name: str, args: dict[str, Any], as_written: tuple[dict[str, Any], str, list[str], list[str]] | None = None) -> dict[str, Any]:
         """A call of one of the platform's tools, through the gate."""
@@ -626,7 +797,7 @@ class Loop:
 
     async def _schedule(self, args: dict[str, Any]) -> dict[str, Any]:
         if args.get("action") == "create":
-            await _allowed(str(args.get("task") or ""), self.job.task_id)
+            await _reviewed(str(args.get("task") or ""), self.job.task_id)
         with SessionLocal() as db:
             task = db.get(Task, self.job.task_id)
             if args.get("action") != "list" and (task.trigger_json or {}).get("read_only"):
@@ -650,7 +821,7 @@ class Loop:
 
     async def _agents(self, args: dict[str, Any]) -> dict[str, Any]:
         if args.get("action") != "list":
-            await _allowed(str(args.get("instructions") or ""), self.job.task_id)
+            await _reviewed(str(args.get("instructions") or ""), self.job.task_id)
         with SessionLocal() as db:
             task, me = db.get(Task, self.job.task_id), db.get(Agent, self.job.agent_id)
             if args.get("action") != "list" and (task.trigger_json or {}).get("read_only"):
@@ -756,16 +927,61 @@ def _system(job: Job, helper: bool = False, itself: str = "") -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-async def _allowed(goal: str, task_id: UUID | None = None) -> None:
+def _reviews() -> bool:
     import os
 
-    from agentoodle.overseer.ethics import EthicsRefusal, review
+    return os.environ.get("ETHICS_REVIEW", "on").lower() != "off"
 
-    if os.environ.get("ETHICS_REVIEW", "on").lower() == "off":
+
+async def _reviewed(goal: str, task_id: UUID | None = None) -> None:
+    """The whole review, waited for: for what stays (a plan that repeats, what an agent of the person is told)."""
+    from agentoodle.overseer import ethics
+
+    if _reviews() and not (verdict := await ethics.review(goal, task_id=task_id))["allowed"]:
+        raise ethics.EthicsRefusal(verdict)
+
+
+async def _allowed(job: Job) -> None:
+    """Returns when the work may begin. For somebody who waits, a first look that finds the goal plainly harmless is enough to begin; the whole review goes on and has the last word."""
+    from agentoodle.overseer import ethics
+
+    if not _reviews():
         return
-    verdict = await review(goal, task_id=task_id)
-    if not verdict["allowed"]:
-        raise EthicsRefusal(verdict)
+    if not job.waits:
+        return await _reviewed(job.goal, job.task_id)
+    whole, first = asyncio.create_task(ethics.review(job.goal, task_id=job.task_id)), asyncio.create_task(ethics.plainly_harmless(job.goal))
+    try:
+        await asyncio.wait({whole, first}, return_when=asyncio.FIRST_COMPLETED)
+        if not whole.done() and first.result():
+            job.review = asyncio.create_task(_last_word(job, whole))
+            AFTER.add(job.review)
+            job.review.add_done_callback(AFTER.discard)
+        elif not (verdict := await whole)["allowed"]:
+            raise ethics.EthicsRefusal(verdict)
+    finally:
+        first.cancel()
+        if job.review is None:
+            whole.cancel()
+
+
+async def _last_word(job: Job, whole: asyncio.Task) -> None:
+    """The whole review of a job that has begun already. When it says no, the job stops where it is; what it has said already is taken back."""
+    verdict = await whole
+    if verdict["allowed"]:
+        return
+    job.verdict = verdict
+    with SessionLocal() as db:
+        task = db.get(Task, job.task_id)
+        add_execution_event(db, "goal.refused", f"Stopped by the review of its goal: {verdict.get('reason')}", task_id=job.task_id, agent_id=job.agent_id, level="warning", details=verdict)
+        if task is not None and task.status == "running":
+            task.status, task.error = "cancel_requested", f"stopped by the review of its goal (rule {verdict.get('rule')})"
+        elif task is not None and isinstance(task.result, dict):
+            task.result = {**task.result, "final_output": _refusal(verdict)}
+        db.commit()
+
+
+def _refusal(verdict: dict[str, Any]) -> str:
+    return f"I won't do this: it conflicts with the platform's ethics rules (rule {verdict.get('rule')}). {verdict.get('reason', '')}"
 
 
 async def execute(db: Session, task: Task, client: Any = None) -> dict[str, Any]:
@@ -779,9 +995,6 @@ async def execute(db: Session, task: Task, client: Any = None) -> dict[str, Any]
             return await released(_execute(db, task, client), db)
     finally:
         desktop_lease.release(task.id)
-
-
-AFTER: set[asyncio.Task] = set()                            # answers that are out and are being read over
 
 
 async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
@@ -819,6 +1032,7 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
 
 async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     from agentoodle.overseer.ethics import EthicsRefusal
+    from agentoodle.whereabouts import zone
 
     given = agents.chosen(db, task.agent_ids)
     agent = given[0] if len(given) == 1 else db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active").order_by(Agent.created_at).limit(1))
@@ -830,9 +1044,9 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     lifecycle_manager.create_instances(db, [agent], task_id)
     db.commit()
     job = Job(task_id, agent.id, model, task.prompt or "", bool(task.retain_memory), client=client or OllamaClient(), line=AdaptiveGate(get_settings().max_parallel_agents or None))
-    job.allowed = asyncio.create_task(_allowed(job.goal, task_id))
     trigger = task.trigger_json or {}
-    job.waits = bool(trigger.get("session_id"))
+    job.waits, job.alone, job.where = bool(trigger.get("session_id")), activities.is_background(task), trigger.get("timezone") or zone()
+    job.allowed = asyncio.create_task(_allowed(job))
     asked = job.goal + begin.as_told(task.plan_json) + (f"\n\nThe person gave this to these agents of theirs: {', '.join(a.name for a in given)}. Let each of them do its part as your helper." if len(given) > 1 else "")
     if trigger.get("type") == "schedule":                  # a run that did not know this built a second plan of the same work (2026-12-26)
         asked += (f"\n\nThis is one run of a repeating plan of the person, \"{trigger.get('schedule_name') or ''}\" ({trigger.get('cron') or ''}). The plan stands, and starts the next run by itself: "
@@ -845,9 +1059,9 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
         main = Loop(job, f"{MODE}:main", name, messages)
         answer = await main.run()
     except EthicsRefusal as exc:
-        answer = f"I won't do this: it conflicts with the platform's ethics rules (rule {exc.verdict.get('rule')}). {exc.verdict.get('reason', '')}"
+        answer = _refusal(exc.verdict)
     except Stopped as exc:
-        ending, error, answer = "cancelled", str(exc), ""
+        ending, error, answer = ("cancelled", str(exc), "") if job.verdict is None else ("completed", None, _refusal(job.verdict))
     except Exception as exc:
         db.rollback()
         lifecycle_manager.finalize_task(db, task_id, success=False)
@@ -857,6 +1071,8 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     finally:
         if not job.allowed.done():
             job.allowed.cancel()
+    if job.verdict is not None:                            # said while the last word of the answer was written
+        ending, error, answer = "completed", None, _refusal(job.verdict)
     db.refresh(task)
     result = {"task_id": str(task_id), "execution_mode": MODE, "final_output": answer, "usage": job.usage, **({"shown": job.shown} if job.shown else {}),
               "outputs": [{"agent_id": str(agent.id), "agent_name": name, "role": agent.role, "output": answer, "tools_used": job.used}]}
@@ -879,7 +1095,7 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
 
         wait_for(db, task, UUID(merged[1]))
     db.commit()
-    if ending == "completed" and job.waits and job.used and main is not None and main.messages[1:]:
+    if ending == "completed" and job.verdict is None and job.waits and job.used and main is not None and main.messages[1:]:
         reading = asyncio.create_task(_afterwards(main, answer, bool(trigger.get("told_there"))), name=f"read over {task_id}")
         AFTER.add(reading)
         reading.add_done_callback(AFTER.discard)

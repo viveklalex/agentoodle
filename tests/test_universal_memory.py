@@ -493,6 +493,8 @@ def test_investigation_runs_read_only_through_the_guardian_and_reports_findings(
     with SessionLocal() as db:
         read = delegation.spawn(db, "architecture", "Check layering", trigger_key="arch:1")
         change = delegation.spawn(db, "testing", "Add tests", trigger_key="t:1", capability="change")
+        for i in (read, change):
+            i.scope = {**i.scope, "weighed": {"decision": "start"}}          # nothing starts before it was weighed (activities.py)
         db.commit()
         assert delegation.dispatch(db) == 2
         db.refresh(read), db.refresh(change)

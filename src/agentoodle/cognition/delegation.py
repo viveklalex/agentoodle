@@ -181,8 +181,11 @@ def dispatch(db: Session) -> int:
     free = _env("COGNITION_MAX_INVESTIGATIONS", 2) - running
     if free <= 0:
         return 0
-    waiting = sorted(db.scalars(select(Investigation).where(Investigation.status == "waiting")),
-                     key=lambda i: (-(i.scope or {}).get("priority", 3), i.created_at))
+    from agentoodle import activities
+
+    # Only what was weighed and found worth its price; the most useful first.
+    waiting = sorted((i for i in db.scalars(select(Investigation).where(Investigation.status == "waiting")) if activities.may_start(i)),
+                     key=lambda i: (activities.rank(i), -(i.scope or {}).get("priority", 3), i.created_at))
     # What the explorer asks has its own number per day (explorer.due) and does not wait behind the queue about files.
     own = [i for i in waiting if i.specialty == "explorer"]
     waiting = own + [i for i in waiting if i.specialty != "explorer"][:max(0, per_day - today)]

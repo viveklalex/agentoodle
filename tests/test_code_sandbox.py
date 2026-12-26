@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from agentoodle import folders
 from agentoodle.mcp_servers import python_sandbox
 
 
@@ -96,5 +97,5 @@ def test_only_what_changed_since_then_is_named_and_another_jobs_copies_are_left_
     since = python_sandbox._clock(tmp_path)
     for name in ("a/b/changed.txt", "a/new.txt", "outputs/_work/mine/x.txt", "outputs/_work/theirs/y.txt"):
         (tmp_path / name).write_text("2", encoding="utf-8")
-    got = python_sandbox.touched(tmp_path, since, lambda folder: folder == "outputs/_work/theirs")
+    got = folders.changed(tmp_path, since, lambda folder: folder == "outputs/_work/theirs")
     assert got == ["a/b/changed.txt", "a/new.txt", "outputs/_work/mine/x.txt"] and not [f for f in os.listdir(tmp_path) if f.startswith(".clock")]

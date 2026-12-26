@@ -144,7 +144,7 @@ def test_failed_tries_do_not_use_up_the_day(monkeypatch):
     with SessionLocal() as db:
         def add(status, n, **k):
             for i in range(n):
-                db.add(Investigation(specialty="x", title="t", objective="o", responsibilities=[], scope={}, capability="read", trigger_key=f"{status}{i}", created_by="core", depth=1,
+                db.add(Investigation(specialty="x", title="t", objective="o", responsibilities=[], scope={"weighed": {"decision": "start"}}, capability="read", trigger_key=f"{status}{i}", created_by="core", depth=1,
                                      status=status, progress=[], **k))
         add("failed", 9, proposal_id="p")
         add("waiting", 1)

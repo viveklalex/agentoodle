@@ -467,7 +467,7 @@
     const files = (entry.files || []).length ? `<div class="file-cards">${entry.files.map(fileCardHtml).join('')}</div>` : '';
     const error = graph.error ? `<div class="chat-error">${esc(graph.error)}</div>` : '';
     const runNow = job.status === 'scheduled' && !pending.length ? `<button class="small-button" data-run-job="${esc(id)}">Run now</button>` : '';
-    const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
+    const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button" data-tell-job="${esc(id)}">Add something</button><button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
     const over = FINAL.has(job.status);
     const now = !over && !pending.length && !state.live.get(id)?.items.length ? `<div class="typing" data-now><i></i><i></i><i></i><span>${esc(agents.map(node => node.activity).filter(Boolean).pop() || 'Thinking…')}</span></div>` : '';
     return `${now}<div data-live="${esc(id)}">${liveHtml(id, over)}</div>${approvalRows}${error}${draft}${result}${drawings}${files}
@@ -517,6 +517,13 @@
     root.querySelectorAll('[data-run-job]').forEach(button => button.addEventListener('click', async () => {
       button.disabled = true;
       try { await api(`/api/v1/tasks/${button.dataset.runJob}/run`, { method: 'POST' }); await pollJobs(true); }
+      catch (error) { alert(error.message); button.disabled = false; }
+    }));
+    root.querySelectorAll('[data-tell-job]').forEach(button => button.addEventListener('click', async () => {
+      const text = (prompt('What should this job know or do differently? It hears it before its next step.') || '').trim();
+      if (!text) return;
+      button.disabled = true;
+      try { await api(`/api/v1/tasks/${button.dataset.tellJob}/tell`, { method: 'POST', body: JSON.stringify({ text }) }); button.textContent = 'Told'; }
       catch (error) { alert(error.message); button.disabled = false; }
     }));
     root.querySelectorAll('[data-stop-job]').forEach(button => button.addEventListener('click', async () => {

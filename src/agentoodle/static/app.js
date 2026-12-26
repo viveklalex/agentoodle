@@ -344,6 +344,7 @@ function showRoute() {
   if (route === 'workflows') window.AgentoodleWorkflows?.refresh().catch(console.warn);
   if (route === 'approvals') window.AgentoodleApprovals?.refresh().catch(console.warn);
   if (route === 'jobs') window.AgentoodleJobs?.refresh().catch(console.warn);
+  if (route === 'activity') window.AgentoodleActivity?.refresh();
 }
 window.addEventListener('hashchange', showRoute);
 

@@ -351,9 +351,10 @@ class TaskWorker:
             await mcp_bridge.close()
 
 
-def _start_loop_watchdog(loop: asyncio.AbstractEventLoop, stall_seconds: float = 5.0) -> None:
+def _start_loop_watchdog(loop: asyncio.AbstractEventLoop, stall_seconds: float = 0.3) -> None:
     """Log what blocks the worker's event loop. A blocked loop stops the worker from claiming queued jobs (jobs waited
-    2-7 minutes in the queue): the stack of the blocking code is logged so the cause is visible, not guessed."""
+    2-7 minutes in the queue): the stack of the blocking code is logged so the cause is visible, not guessed. Until 2026-12-26 only from five seconds on: a walk through a folder
+    that held up everybody for four seconds before each program was never named. Each place is named once in ten minutes."""
     import sys
     import threading
     import time
@@ -363,22 +364,25 @@ def _start_loop_watchdog(loop: asyncio.AbstractEventLoop, stall_seconds: float =
 
     def tick():
         beat["t"] = time.monotonic()
-        loop.call_later(1.0, tick)
+        loop.call_later(0.05, tick)
 
     loop.call_soon_threadsafe(tick)
     main_id = threading.get_ident()
 
     def watch():
-        reported = 0.0
+        named: dict[str, float] = {}
         while True:
-            time.sleep(1.0)
+            time.sleep(0.1)
             lag = time.monotonic() - beat["t"]
-            if lag > stall_seconds and time.monotonic() - reported > 30:
-                reported = time.monotonic()
+            if lag > stall_seconds:
                 frame = sys._current_frames().get(main_id)
                 lines = traceback.extract_stack(frame) if frame else []       # our own code and what it called last: the library's own way down says nothing
+                own = next((f"{x.filename}:{x.name}" for x in reversed(lines) if "agentoodle" in x.filename), "")
+                if time.monotonic() - named.get(own, -600.0) < 600:
+                    continue
+                named[own] = time.monotonic()
                 stack = "".join(traceback.format_list([x for x in lines if "agentoodle" in x.filename] + lines[-1:])) or "(no frame)"
-                logger.warning("Worker event loop blocked for %.0fs; blocking code:\n%s", lag, stack)
+                logger.warning("Worker event loop blocked for %.1fs; blocking code:\n%s", lag, stack)
 
     threading.Thread(target=watch, name="loop-watchdog", daemon=True).start()
 

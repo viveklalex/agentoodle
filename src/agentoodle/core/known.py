@@ -22,10 +22,12 @@ from agentoodle.timeutil import now
 logger = logging.getLogger(__name__)
 NEAR = 5                     # so many of the closest are laid before the model at once
 _YES = {"type": "object", "properties": {"always": {"type": "boolean"}, "reason": {"type": "string"}}, "required": ["always", "reason"]}
-_WHICH = {"type": "object", "properties": {"number": {"type": "integer"}}, "required": ["number"]}
+_WHICH = {"type": "object", "properties": {"closest": {"type": "integer"}, "its_step": {"type": "string"}, "wanted_now": {"type": "string"}, "same": {"type": "boolean"}}, "required": ["closest", "its_step", "wanted_now", "same"]}
 ALWAYS = """A person asked their assistant for something, and FIRST STEP is what the assistant did first. Would exactly this step, with exactly these arguments, be the right first step whenever the person says these very words again: on another day, in a new conversation, with other files and windows there?
 It would not if an argument holds something that was only so this time (a date or a time, a number of a window, a page or a mail that was looked up, a text written for this one occasion), if the words mean something only in the conversation they stood in ("open it", "yes"), or if doing it once more could cost, lose, send or change something the person would then have twice. Answer in JSON."""
-SAME = """A person asks their assistant for something. KNOWN are earlier requests with the first step the assistant took each time. Give the number of the one whose first step, with exactly its arguments, is also the right first step for the request NOW. Slips of the pen do not matter. If anything else is wanted first (another thing, another app, another place, another time, the opposite), it is not that one. 0 if there is none. Answer in JSON."""
+# Asked only for the number, 6 of 20 alike requests were taken for the same: "Open Calculator" opened Notepad, and 18 percent of 2,540 was worked out with 2,450. Saying first what each is about: none (2026-12-26).
+SAME = """A person asks their assistant for something. KNOWN are earlier requests with the first step the assistant took each time.
+"closest": the number of the one that comes closest to the request NOW. "its_step": what exactly its first step does, with every name, number, place and address in its arguments, in a few words. "wanted_now": what exactly the person wants now, with every name, number and place they say, in a few words. "same": true only when its first step, just as it stands, is what has to be done first now. Slips of the pen and other words for the same do not matter. One other program, browser, file, folder, number, day or person, one thing more or less, another action, or a doubt: false. Answer in JSON."""
 
 
 def _key(words: str) -> str:
@@ -51,6 +53,12 @@ def _near(words: str) -> list[dict[str, Any]]:
     return out[:NEAR]
 
 
+def calls() -> list[dict[str, Any]]:
+    """The calls of all known steps."""
+    with SessionLocal() as db:
+        return [c.get("function") or {} for step in db.scalars(select(KnownStep.calls)) for c in step]
+
+
 async def meant(client: Any, model: str, words: str) -> dict[str, Any] | None:
     """The step for a request that says the same in other words. The model decides; what is only alike ("close" for "open") is not the same."""
     from agentoodle.turns import off_loop
@@ -60,8 +68,9 @@ async def meant(client: Any, model: str, words: str) -> dict[str, Any] | None:
         return None
     told = "\n".join(f"{n}. {json.dumps({'request': r['description'], 'first step': [c.get('function') for c in r['calls']]}, ensure_ascii=False)}" for n, r in enumerate(near, 1))
     reply = await client.chat(messages=[{"role": "system", "content": SAME}, {"role": "user", "content": f"KNOWN:\n{told}\n\nNOW:\n{words}"}], model=model, temperature=0.0, response_format=_WHICH, think=False)
-    number = json.loads(reply.get("content") or "{}").get("number")
-    return near[number - 1] if isinstance(number, int) and 0 < number <= len(near) else None
+    said = json.loads(reply.get("content") or "{}")
+    number = said.get("closest")
+    return near[number - 1] if said.get("same") is True and isinstance(number, int) and 0 < number <= len(near) else None
 
 
 def used(step: dict[str, Any], ok: bool) -> None:

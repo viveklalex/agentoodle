@@ -29,8 +29,9 @@ import sys
 import tempfile
 import time
 import venv
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
+
+from agentoodle import folders
 
 DEFAULT_PACKAGES = "pandas numpy openpyxl"
 OUTPUT_LIMIT = 20_000_000          # only against a program that prints without end: the platform keeps the whole and shows what the model can read
@@ -85,37 +86,6 @@ def _clock(folder: Path) -> int:
         return os.stat(mark.name).st_mtime_ns
 
 
-def touched(root: Path, since: int, leave_out=lambda folder: False) -> list[str]:
-    """The files under `root` that were made or changed since then, by their path below it. Folders are looked through side by side and each file is asked once: on a folder
-    shared with Windows every question takes milliseconds, and to compare all files before and after a program took half a minute for a sum (2026-12-26)."""
-    found: list[str] = []
-
-    def look(folder: str) -> list[str]:
-        inner = []
-        try:
-            with os.scandir(root / folder) as entries:
-                for e in entries:
-                    path = f"{folder}/{e.name}" if folder else e.name
-                    try:
-                        if e.is_dir(follow_symlinks=False):
-                            if not leave_out(path):
-                                inner.append(path)
-                        elif max((s := e.stat()).st_mtime_ns, s.st_ctime_ns) >= since:
-                            found.append(path)
-                    except OSError:                # gone meanwhile
-                        continue
-        except OSError:
-            pass
-        return inner
-
-    with ThreadPoolExecutor(16) as pool:
-        waiting = {pool.submit(look, "")}
-        while waiting:
-            done, waiting = wait(waiting, return_when=FIRST_COMPLETED)
-            waiting |= {pool.submit(look, inner) for d in done for inner in d.result()}
-    return sorted(found)
-
-
 def _clip(text: str) -> str:
     return text if len(text) <= OUTPUT_LIMIT else text[:OUTPUT_LIMIT] + f"\n…[truncated {len(text) - OUTPUT_LIMIT} characters]"
 
@@ -155,7 +125,7 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
             Path(script).unlink(missing_ok=True)
         took = time.perf_counter() - started
         # Several jobs work at once, each with copies in a folder of its own: what changed in one that this program does not name was another job's.
-        changed = touched(workspace, since, lambda folder: bool(own := re.fullmatch(r"outputs/_work/([^/]+)", folder)) and own.group(1) not in code)
+        changed = folders.changed(workspace, since, lambda folder: bool(own := re.fullmatch(r"outputs/_work/([^/]+)", folder)) and own.group(1) not in code)
         result = {"ok": exit_code == 0, "exit_code": exit_code, "stdout": _clip(str(stdout)), "stderr": _clip(str(stderr)),
                   "files_changed": changed[:100], "seconds": round(took, 2),
                   "working_directory": str(workspace)}

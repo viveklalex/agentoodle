@@ -134,3 +134,22 @@ def test_the_very_same_step_for_the_very_same_request_is_looked_at_once(monkeypa
     assert look("open it at once, please")[0] and look(args={"a": 2})[0] and len(asked) == 3
     Judge.fine = False
     assert not look("send it all")[0] and not look("send it all")[0] and len(asked) == 5
+
+
+def test_the_closest_one_is_taken_only_when_it_is_the_same(monkeypatch):
+    """"Open Calculator" had opened Notepad (2026-12-26)."""
+    import asyncio
+    import json
+
+    from agentoodle.core import known
+
+    monkeypatch.setattr(known, "_near", lambda words: [{"id": "1", "description": "Open Notepad", "calls": [{"function": {"name": "open_app", "arguments": {"name": "Notepad"}}}]}])
+
+    class Says:
+        def __init__(self, same):
+            self.same = same
+
+        async def chat(self, **_):
+            return {"content": json.dumps({"closest": 1, "its_step": "opens Notepad", "wanted_now": "opens Calculator", "same": self.same})}
+    assert asyncio.run(known.meant(Says(False), "m", "Open Calculator")) is None
+    assert asyncio.run(known.meant(Says(True), "m", "open notpad"))["id"] == "1"

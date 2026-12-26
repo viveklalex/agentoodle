@@ -49,6 +49,7 @@ ACTIONS = {
     "give_up": "Stop working on the screen, because you get nowhere there or it needs the person: {\"reason\": \"...\"}. You can then go on with other tools (files, commands), if there is another way.",
 }
 # The CUA tool each action needs; actions the agent is not permitted to use are not offered.
+OPENER = "mcp__computer_files__open_app"
 NEEDS = {"launch_app": "launch_app", "focus_window": "bring_to_front", "resize_window": "set_window_frame", "click": "click", "type": "type_text", "set": "set_value",
          "key": "press_key", "scroll": "scroll", "close_window": "hotkey", "picture": "get_desktop_state"}
 STAGE_STEPS = 24   # after so many steps the reader looks whether the agent is getting on; one that only repeats itself is stopped. There is no other end.
@@ -306,7 +307,7 @@ class DesktopLoop:
 
     def full(self, tool: str) -> str:
         """The platform's name of a tool: the driver's own tools carry its prefix, the platform's tools none."""
-        return tool if tool in self.PLATFORM_TOOLS else self.PREFIX + tool
+        return tool if tool in self.PLATFORM_TOOLS or tool == OPENER else self.PREFIX + tool
 
     async def call(self, tool: str, args: dict[str, Any]) -> Any:
         if tool == "bring_to_front" or args.get("delivery_mode") == "foreground":
@@ -602,6 +603,22 @@ class DesktopLoop:
             r = await self.call(tool, {**args, "delivery_mode": "foreground"})
         return r
 
+    async def _open_at_once(self, args: dict[str, Any]) -> Any:
+        """The platform's own opener: it knows the installed programs and hands them the address itself. The driver's way opened Brave with an empty page, and the address was
+        typed by hand for minutes (2026-12-26). None when it cannot: then the driver tries."""
+        name, urls = str(args.get("name") or ""), args.get("urls") or []
+        if args.get("additional_arguments") or len(urls) > 1 or "/" in name or "\\" in name:
+            return None
+        r = await self.call(OPENER, {"name": name, "address": "".join(urls)})
+        said = _sc(r) if isinstance(r, dict) else {}
+        if not said and isinstance(r, dict):
+            text = r["content"][0] if isinstance(r.get("content"), list) and r["content"] else r.get("content")
+            try:
+                said = json.loads(text) if isinstance(text, str) else r
+            except ValueError:
+                said = {}
+        return {"ok": True, "ready_window": said["window"]} if _ok(r) and said.get("ok") and said.get("window") else None
+
     async def launch(self, args: dict[str, Any]) -> str:
         """Open an app or web address and find the window it really opened in. The process a launch returns is often not
         the one that owns the window (browsers, store apps), so compare the window list before and after."""
@@ -609,7 +626,7 @@ class DesktopLoop:
         before = _sc(got).get("windows") or []
         old = {int(w.get("window_id") or 0): str(w.get("title") or "") for w in before}
         away = {int(w.get("window_id") or 0) for w in before if not w.get("is_on_screen", True)}
-        r = await self.call("launch_app", args)
+        r = await self._open_at_once(args) or await self.call("launch_app", args)
         if not _ok(r) and args.get("urls") and args.get("name"):
             r = await self.call("launch_app", {"urls": args["urls"]})      # "browser" is no app's name: the person's default one
         if not _ok(r):

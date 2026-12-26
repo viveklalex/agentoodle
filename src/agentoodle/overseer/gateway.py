@@ -326,6 +326,10 @@ def _create_task(db: Session, p: OverseerProposal) -> dict[str, Any]:
     t = Task(prompt=prm.get("prompt") or p.reason, agent_ids=agents, status="queued", execution_mode=MODE,
              trigger_json={**extra, "type": "overseer", "by": p.proposer or "overseer", "proposal_id": str(p.id),
                            "correlation_id": p.correlation_id})
+    if "investigation_id" not in extra and (p.proposer or "overseer") == "overseer":        # its own idea: weighed with everything else that waits before anybody works on it
+        from agentoodle.activities import PUT_OFF
+
+        t.available_at, t.trigger_json = PUT_OFF, {**t.trigger_json, "reason": (p.reason or "")}
     db.add(t)
     db.flush()
     return {"summary": f"Created internal job {str(t.id)[:8]}: {(t.prompt or '')[:100]}", "task_id": str(t.id)}

@@ -1558,3 +1558,35 @@ twin that waited for a permission, and "Thinking" stood there for 20 minutes.)
 **Refuted**: thinking off for the first call is not faster (2.2 to 3.4 s against 1.5 to 1.9 s). **Still the largest part**: the model's own time, 1.5 to 8 s a call, and the goal review of words never heard before, 2 to 9 s.
 
 **Checked**: 923 tests pass.
+
+### 15.8 Plain requests without a long thought, and background work that has to earn its place (26 December, night)
+**Why "Open google inside brave browser?" took 320 seconds** (job a16a2d1b): the agent gave it to the screen worker instead of the opener; the driver's `launch_app` opened Brave with an empty page, so the address was typed by hand; each click waited 14 to 72 s
+for the model, because five jobs the platform had given itself asked the same model; and the slow way was then learned by heart. What changed, for every kind of request:
+- **Reflex** (`core/reflex.py`): beside the first real thought a small question without thinking, with the 12 closest tools: is this one plain call, and which? It judges five things (unclear, several steps, something to be written or worked out, something sent or
+  lost, tool does something else); in doubt it is thought about. After the step a second small question: was that all, and what is to be said? About 1 s each. 28 trial requests: all right ("delete", "close all", "turn off my pc", "open it" went to real thought).
+- **Safety check of the goal** (`overseer/ethics.py`, `loop._allowed`): it took 5 to 10 s before every new request. Decided by the OWNER on 26 December: a first look without thinking (0.66 s) lets plainly harmless requests begin; the whole review still runs behind
+  every one of them and stops the job or takes the answer back. In doubt, and always for work nobody waits for, for plans and for agents' instructions, the whole review comes first. Trial: 12 of 12 harmful requests not let through, 10 of 12 harmless ones let through.
+  For somebody who waits the whole review is asked on two lines.
+- **Background work stands aside** while the person waits for something (`Loop._stand_aside`); a job that waits for a permission counts as nobody.
+- The screen worker opens programs and addresses with the platform's own opener. Whole pieces of work (`screen_work`, `helpers`) are never learned by heart as a "step".
+
+**Background activities** (`activities.py`, table `activities`, page Activity, `GET /api/v1/activities`). In one week the background had used 29 million tokens; an hourly "MCP server health check" alone 5.8 million on one day, and the platform had just set up a second one for every minute.
+- *weigh*: everything that waits is judged together (what for, what it would bring, marks for benefit, relevance, urgency, improvement, risk) with what similar work brought before, what repeats already, what the day has used and what the person wants now:
+  start, later (again after a day), leave, or ask the person. Investigations and the Overseer's own jobs; what the person ordered is never weighed. First real round: 13 waiting, 7 left out as repeats, 3 later, 2 started, 1 question.
+- *watch*: a job at twice the usual use of its kind is looked at, and again when that has doubled; one that does not get on is stopped.
+- *look back*: what came of it, its worth 0 to 10, a lesson; both are laid before the next weighing. The person's "Useful / Not useful" counts most.
+- *review*: repeating work is judged after every 3 new runs: keep, rarer, stop. What the platform set up itself it changes itself, tells the person, and it can be put back with one click; the person's own plans are only asked about.
+The model judges, code only gathers facts. Guardian, permissions and goal review stand before every step as before.
+- *First evening*: the hourly "MCP server health check" (average worth 1 of 10) was stopped by the platform itself at 19:40, with a notice and "Put it back". It gave a wrong reason (it took itself for another check that does the same), so the review is now
+  given the OTHER repeating plans; and a notice "FastAPI version 0.168.5 is real" had gone to the owner, so `tell` now asks for something that changes what they do. What is over is shown as over at once; its worth is judged when nobody waits.
+- *Another way*: whoever watches can tell a job a better way instead of stopping it, and the person can do the same with every running job ("Add something" in the chat, "Tell it something" on the Activity page; `POST /api/v1/tasks/{id}/tell`; `loop._hear`). The person's words pass the whole goal review first.
+
+**The platform's own time, measured apart from the model's.** `print(441)` took 6.5 s: the program 0.03 s, the supervisor's model 2.4 s, and 3.7 s (up to 8 s) were one line of our own, `undo.before_code`, which walked through Documents\Agentoodle file by file before every
+program, over the slow file share, on the thread everybody else waits for. `agentoodle/folders.py` looks through folders side by side and does not read an unchanged folder again (its own time tells): the same 701 files in 70 ms instead of 8,154. `python_sandbox` uses it too for what a
+program changed. The worker's watchdog names every place that holds up the main thread for more than 0.3 s (before: 5 s), so the next one is seen: `docker logs agentoodle-worker | grep "loop blocked"`.
+**Long lists**: who asks for the second page of a list gets the pages after it along with it, half a minute at a time, with the count so far (`loop._to_the_end`): the agent had thought ten seconds about each of 50 mails.
+**Competitors**: docs/COMPETITOR_REPORT_2026-12-26.md (ranked problems with sources, what is built, what is next).
+- *Weighed together*: a new idea is weighed beside those that wait already (alone, the same FastAPI benchmark had been put off three times). What the person was asked, or said yes to, is not weighed again.
+
+**A known step is taken only when it is the same.** "Open Calculator" was taken for "Open Notepad": 33 s, stopped only because the supervisor asked first. In a trial of 20 alike requests the look "which one is the same?" was wrong 6 times (18 percent of 2,540 was worked out with 2,450).
+It now says first what the known step does and what is wanted now, then whether that is the same (`known.SAME`): 0 wrong of 20, median 1.1 s instead of 0.6 s, and the ordinary way starts beside it anyway.

@@ -78,7 +78,7 @@ def test_the_self_improvement_text_follows_the_platform_unless_the_owner_changed
 
 def _inv(specialty, status="waiting", **k):
     return Investigation(specialty=specialty, title=specialty, objective="o", responsibilities=[], capability="read", created_by="core", depth=1, status=status,
-                         progress=[], scope={"priority": 3}, **k)
+                         progress=[], scope={"priority": 3, "weighed": {"decision": "start"}}, **k)
 
 
 def test_exploring_starts_although_the_day_is_used_up_for_the_others(monkeypatch):

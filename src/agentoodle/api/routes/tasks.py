@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, undefer
 
@@ -60,6 +61,26 @@ def get_task(task_id: UUID, db: Session = Depends(get_db)):
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     return task
+
+
+class Told(BaseModel):
+    text: str = Field(min_length=1)
+
+
+@router.post("/{task_id}/tell")
+def tell_task(task_id: UUID, payload: Told, db: Session = Depends(get_db)):
+    """Say something to a job while it runs: a wish, a correction, something it does not know."""
+    from agentoodle import activities
+
+    task = db.get(Task, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task.status not in {"queued", "running", "awaiting_approval", "scheduled"}:
+        raise HTTPException(status_code=409, detail="This job is over already. Ask in the chat instead.")
+    activities.tell(db, task.id, payload.text.strip())
+    record_audit(db, "task.told", "task", str(task.id))
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/{task_id}/stop", response_model=TaskRead)

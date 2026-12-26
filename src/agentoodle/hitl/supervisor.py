@@ -88,12 +88,13 @@ async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile
     job itself has made so far: all 12 steps blocked in a week were harmless looks at the job's own files (2026-12-24). What counts as risky stays the same."""
     from agentoodle import fsguard
     from agentoodle.cognition import undo
+    from agentoodle.turns import off_loop
 
     far = fsguard.out_of_reach(tool, arguments)
     as_written = AS_WRITTEN.get()
     known = as_written[1] if as_written else fsguard.HAS_NO_DISK.format(where=far) if far else _own_words(tool)
     try:
-        there = undo.before_code(tool, dict(arguments or {}))
+        there = await off_loop(undo.before_code, tool, dict(arguments or {}))
     except Exception:  # noqa: BLE001 - without the facts it judges as it always did
         logger.exception("no copies before a program")
         there = None

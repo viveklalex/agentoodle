@@ -20,7 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from agentoodle.chatcaps import images
-from agentoodle.core import agents, memory, show
+from agentoodle.core import agents, known, memory, show
 from agentoodle.orchestration import desktop_loop, shelf
 from agentoodle.tools import many, replaced, ten
 
@@ -134,6 +134,17 @@ class Hand:
         if group not in self._acts:
             self._acts[group] = ten._actions(self.groups[group])
         return self._acts[group]
+
+    def closest(self, words: str, most: int) -> list[dict[str, Any]]:
+        """The small tools whose meaning comes closest to these words, each by its own name."""
+        from agentoodle.tools import semantic
+
+        small = [{"name": ten._short(ten._fn(s)["name"]), "description": str(ten._fn(s).get("description") or ""), "spec": s} for specs in self.groups.values() for s in specs]
+        near = semantic.rank(words, small)
+        most = most if any(n for _, n in near) else len(near)  # nothing tells which are close: then all of them
+        ranked = [i["spec"] for i, _ in near]
+        usual = {self.real(c.get("name"), c.get("arguments"))[0] for c in known.calls()}      # what the person's plain requests came down to before
+        return [s for n, s in enumerate(ranked) if n < most or ten._fn(s)["name"] in usual]
 
     def find(self, arguments: dict[str, Any]) -> dict[str, Any]:
         group, rest = arguments["group"], {k: arguments.get(k) for k in ("what", "app", "start")}

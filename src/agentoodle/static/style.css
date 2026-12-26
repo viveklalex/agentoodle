@@ -1819,3 +1819,33 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 .bs-type { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: capitalize; } .bs-from { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .bs-cols { display: flex; gap: 4px; overflow: hidden; } .bs-more { padding: 4px 13px 13px; } .bs-sql { position: relative; margin-top: 7px; } .bs-sql button { position: absolute; right: 7px; top: 7px; } .bs-sql pre { margin: 0; padding: 12px 95px 12px 13px; border-radius: 10px; background: color-mix(in srgb, var(--muted) 10%, transparent); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; } .bs-sql pre b { color: var(--accent); font-weight: 600; } .bs-sql pre i { color: var(--green); font-style: normal; } .bs-made { color: var(--muted); font-size: 12px; margin: 0; }
 @media (max-width: 620px) { #ollamaBadge { max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; } }
 @media (max-width: 760px) { .bs-list summary { grid-template-columns: 52px 1fr auto; } .bs-from, .bs-cols { grid-column: 2 / 4; } .bs-open { grid-area: 1 / 3; } }
+
+/* Activity: what the platform does by itself */
+.ac-top { margin-bottom: 18px; }
+.ac-now { font-size: 17px; line-height: 1.5; color: var(--text); margin-bottom: 14px; }
+.ac-top dl { display: flex; flex-wrap: wrap; gap: 12px 40px; }
+.ac-top dt { font-size: 12.5px; color: var(--muted); }
+.ac-top dd { font-size: 15px; font-weight: 600; color: var(--text); margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.ac-section { margin-bottom: 18px; }
+.ac-item { padding: 14px 0; border-top: 1px solid var(--border); }
+.card-head + .ac-item { border-top: 0; padding-top: 0; }
+.ac-item header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.ac-item h4 { font-size: 14.5px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.ac-item footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.ac-meta { display: inline-flex; gap: 8px; font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ac-line { display: grid; grid-template-columns: 92px 1fr; gap: 10px; margin-top: 6px; font-size: 13.5px; line-height: 1.5; color: var(--text-2); max-width: 900px; }
+.ac-line b { font-weight: 500; color: var(--muted); }
+.ac-line span { overflow-wrap: anywhere; }
+.ac-dot { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--green); vertical-align: 1px; }
+.ac-dot.still { background: var(--amber); }
+.ac-worth { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 99px; background: var(--surface-2); color: var(--muted); }
+.ac-worth.high { color: var(--green); background: var(--green-soft); }
+.ac-worth.mid { color: var(--text); }
+.ac-vote { font: inherit; font-size: 12.5px; color: var(--muted); background: none; border: 1px solid var(--border-2); border-radius: 99px; padding: 4px 11px; cursor: pointer; }
+.ac-vote:hover { color: var(--text); }
+.ac-vote.on { color: var(--text); background: var(--accent-soft); border-color: transparent; }
+.ac-plans { width: 100%; font-size: 13.5px; }
+.ac-plans td { vertical-align: top; }
+.ac-plans td:first-child { min-width: 240px; max-width: 460px; }
+.ac-lessons { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.6; color: var(--text-2); }
+@media (max-width: 640px) { .ac-line { grid-template-columns: 1fr; gap: 0; } .ac-item header { flex-direction: column; gap: 4px; } }

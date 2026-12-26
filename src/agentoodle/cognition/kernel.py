@@ -26,6 +26,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from agentoodle import activities
 from agentoodle.cognition import attention, consolidation, explorer, goals, memory as mem, perception, proactive, reasoning, repo, skills, undo, vitals
 from agentoodle.cognition.models import Cursor, Episode, utcnow
 from agentoodle.timeutil import env_number as _env
@@ -199,6 +200,7 @@ class Kernel:
             report["investigations"] = {"spawned": delegation.detect(db, workspace), **delegation.monitor(db),
                                         "dispatched": delegation.dispatch(db)}
             db.commit()
+            report["activities"] = await activities.step(db)              # what waits is weighed, what runs is watched, what is over is judged
         except Exception as exc:  # noqa: BLE001
             db.rollback()                                 # never leave the session in a failed transaction
             logger.warning("delegation step failed: %s", exc)

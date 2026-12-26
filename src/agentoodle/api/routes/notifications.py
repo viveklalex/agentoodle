@@ -24,6 +24,8 @@ def _destination(r: ExecutionEvent, d: dict, ask: bool) -> str:
         return f"overseer:{d.get('thread') or 'overseer-initiated'}"          # Home → Overseer chat → Questions for you
     if r.event_type in {"approval.pending", "hitl.requested"}:
         return "#/approvals"                                                  # the approval card itself
+    if d.get("activity"):
+        return "#/activity"                                                   # what the platform does by itself
     if d.get("reminder_id"):
         return "#/schedules"                                                  # reminders live with schedules
     if r.event_type == "plan.needs_configuration" and not r.task_id:
