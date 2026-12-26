@@ -23,27 +23,6 @@ def test_a_call_without_tools_carries_no_tool_calls_but_all_of_their_results():
     assert [m["role"] for m in kept["messages"]] == ["user", "assistant", "tool"]
 
 
-class Model:
-    """Calls a tool `steps` times (each time another place, or always the same), then answers; `closing` answers without tools."""
-
-    def __init__(self, steps, same=False, closing="From what I have: 7 files."):
-        self.steps, self.same, self.closing, self.calls, self.asked = steps, same, closing, 0, []
-
-    async def chat(self, messages, model=None, tools=None, response_format=None, **_):
-        if isinstance(response_format, dict):
-            return {"content": json.dumps({"verdict": "pass", "problems": [], "fix": ""})}
-        self.asked = [m["content"] for m in messages if m["role"] == "user" and "You have taken" in str(m["content"])]
-        if not tools:
-            return {"content": self.closing}
-        if self.calls >= self.steps:
-            return {"content": "All 7 folders were read."}
-        self.calls += 1
-        return {"content": "", "tool_calls": [{"function": {"name": "look", "arguments": {"path": "x" if self.same else f"x{self.calls}"}}}]}
-
-    async def supports_vision(self, model):
-        return False
-
-
 def test_a_wrong_path_is_answered_with_where_the_thing_is(tmp_path):
     from agentoodle.mcp_servers import local_files
 

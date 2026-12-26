@@ -140,10 +140,6 @@ LAST = "Improve the platform.\n\nPREVIOUS RUN OF THIS JOB (completed, 2026-12-21
 REPORT = "Report on the last 24 hours, written for the owner of this platform, with all counts\n- Completed: 40 jobs\n- Failed: 15 jobs"
 
 
-def used(name, result):
-    return {"name": name, "arguments": {}, "result": result}
-
-
 def test_none_as_a_word_is_no_value():
     from agentoodle.tools.gateway import _without_blanks, tool_gateway
 

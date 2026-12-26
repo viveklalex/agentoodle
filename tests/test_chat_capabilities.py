@@ -41,10 +41,6 @@ def test_the_platforms_own_activity_can_be_asked_in_sql(db):
     assert not folder.exists()
 
 
-def result(columns, rows):
-    return {"columns": columns, "rows": rows, "row_count": len(rows)}
-
-
 @pytest.fixture()
 def board(db):
     source = platform_source(db)

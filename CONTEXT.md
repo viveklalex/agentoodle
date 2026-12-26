@@ -1359,7 +1359,9 @@ instead of working (trip, paper, folder); not shown, it believed there was nothi
   After the fixes above, checked by hand: the trip right in 3 of 3 runs, sales, loan and letter right, the picture arrived in Telegram, three shops with prices (Robu's came from a search copy, its page asks for a robot check). The cells of the
   comparison of table formats were not all checked.
 - **State on 26 December, 06:30:** 65 of 70 questions, 838 tests pass. Open: AGENT-0996, FULL-0491 (agents running and changing programs they made themselves), AGENT-0362 (installing packages in their own container), FULL-0013 (MCP
-  servers on the computer): each needs a yes of the owner. FULL-0451: how many mails are urgent differs from the key (4, not 3). Pushing waits for 70 of 70.
+  servers on the computer): each needs a yes of the owner. FULL-0451: how many mails are urgent differs from the key (4, not 3). Pushed to GitHub at 65 of 70 on the owner's word.
+- **The old engine is out of the Docker image too** (26 December): until then only the running containers had been brought up to date, and creating them anew from the image would have brought it back. After a change by copying, rebuild the
+  image before calling it done. Helpers that only the old tests used are deleted; `test_critic.py` is now `test_screen_procedure.py`.
 - **An agent keeps its own thoughts** (`core/loop.py`, `llm/llamacpp.py`, `llm/context.py`). What the model thought in one step was shown on the page but not given back to it in the next. In the leave letter it had worked out Tuesday and
   Wednesday, and wrote Wednesday and Thursday a step later. The thoughts now stay in the talk, in the field the provider sends them in (`reasoning_content`); `truncate_history_thinking: false` keeps the model's template from dropping them
   as soon as another message follows. In a very long talk old thoughts make room first and can be read again from the shelf. A provider that refuses the field gets the talk without it; the small local model never gets them.

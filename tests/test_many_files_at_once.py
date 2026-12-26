@@ -20,10 +20,6 @@ def folder(tmp_path, monkeypatch):
     return tmp_path
 
 
-def pairs(folder, **to):
-    return [{"path": str(folder / k), "destination": str(folder / v)} for k, v in to.items()]
-
-
 def test_a_list_is_moved_in_one_call_and_nothing_is_written_over(folder):
     (folder / "Tables").mkdir()
     (folder / "Tables" / "c.csv").write_text("older")

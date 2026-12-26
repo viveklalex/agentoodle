@@ -1,20 +1,8 @@
 """One run per item, the part of each agent, and documents to send."""
 import asyncio
-import json
 from types import SimpleNamespace
 
 import pytest
-
-
-
-class Client:
-    def __init__(self, content):
-        self.content = content
-
-    async def chat(self, *a, **k):
-        if isinstance(self.content, Exception):
-            raise self.content
-        return {"content": json.dumps(self.content)}
 
 
 @pytest.fixture

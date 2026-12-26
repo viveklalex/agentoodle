@@ -7,14 +7,6 @@ from agentoodle.jobs import service as jobs
 from agentoodle.models import AgentSchedule, Task
 
 
-def _nodes():
-    return [
-        {"key": "router", "name": "Router", "route_to": ["sql", "py"]},
-        {"key": "sql", "name": "SQL agent", "task": "SQL questions"},
-        {"key": "py", "name": "Python agent", "task": "Python questions"},
-    ]
-
-
 def test_continuous_job_restarts_after_gap():
     with SessionLocal() as db:
         job = jobs.define(db, name="watch", prompt="watch prices", kind="continuous", gap_seconds=60)

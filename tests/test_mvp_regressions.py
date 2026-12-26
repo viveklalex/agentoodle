@@ -11,12 +11,6 @@ from agentoodle.db import SessionLocal
 from agentoodle.services.agents import seed_default_agents
 
 
-def _fake_planner_chat(plan: dict):
-    async def fake_chat(messages, model=None, tools=None, temperature=0.2, response_format=None, **_):
-        return {"content": json.dumps(plan), "_telemetry": {}}
-    return fake_chat
-
-
 def test_board_falls_back_to_json_storage_when_mysql_is_unavailable(monkeypatch):
     async def mysql_decision(prompt, *, has_external_sources=False):
         return StorageDecision(backend="managed_mysql", reason="tracker", persistent=True,

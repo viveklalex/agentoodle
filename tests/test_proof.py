@@ -17,10 +17,6 @@ SEND = {"step": "Send the owner one short report", "wanted": "do_it", "kind": "d
 GOAL = "Look at the record, tell me the causes. Send the owner one short report. Do not save the file."
 
 
-def call(name, ok=True):
-    return {"name": name, "arguments": {}, "result": {"ok": ok}}
-
-
 PAGE = [{"name": "web_fetch", "arguments": {"url": "https://docs.example/3.14.html"},
          "result": {"ok": True, "text": "Template strings use t\"...\" and\nlive in string.templatelib", "links": [{"url": "https://docs.example/pep-750/"}]}}]
 

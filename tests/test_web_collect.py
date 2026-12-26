@@ -26,19 +26,6 @@ SITE = {
 }
 
 
-class Model:
-    def __init__(self):
-        self.asked = []
-
-    async def chat(self, messages, **kw):
-        user = messages[-1]["content"]
-        self.asked.append(user)
-        if "LINKS:" in user:
-            single = [int(line.split(".")[0]) for line in user.split("LINKS:\n")[1].splitlines() if "for sale" in line]
-            return {"content": json.dumps({"single": [*single, 999]})}
-        return {"content": json.dumps({n: {"is": "a pump", "place": "not said", "verdict": "other thing" if f"{n}: Broken" in user else "fits"} for n in kw["response_format"]["properties"]})}
-
-
 @pytest.fixture
 def web(monkeypatch):
     def answer(request):

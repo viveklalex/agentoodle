@@ -73,10 +73,6 @@ def test_without_that_mode_the_owner_is_asked_as_before(job):
     assert len(asked) == 1
 
 
-async def _nobody(*a, **k):
-    return None
-
-
 def test_deleting_and_commands_stay_with_the_owner(job):
     db, task_id, asked, mp = job
     says(mp, (True, "fine"))
