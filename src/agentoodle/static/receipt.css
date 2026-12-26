@@ -1,0 +1,26 @@
+/* The receipt under an answer (receipt.js). */
+.receipt { margin-top: 10px; }
+.receipt .rc-line { all: unset; box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; cursor: pointer; font-size: 12.5px; color: var(--muted); padding: 5px 0; }
+.receipt .rc-line b { color: var(--accent); font-weight: 600; }
+.receipt .rc-line:hover b { text-decoration: underline; }
+.receipt .rc-line:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.rc-body { display: grid; gap: 16px; margin-top: 6px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); animation: rc-in .16s ease-out; }
+@keyframes rc-in { from { opacity: 0; transform: translateY(-4px); } }
+.rc-body h4 { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 8px; font-size: 13px; font-weight: 650; color: var(--text); }
+.rc-body ul, .rc-body ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.rc-list li { display: flex; gap: 10px; font-size: 13.5px; line-height: 1.45; }
+.rc-list i { flex: 0 0 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; font: 700 11px/1 var(--font, sans-serif); color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.rc-list .rc-own i { color: var(--blue); background: color-mix(in srgb, var(--blue) 14%, transparent); }
+.rc-list .rc-no i { color: var(--amber); background: color-mix(in srgb, var(--amber) 16%, transparent); }
+.rc-body small, .rc-note { display: block; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.rc-note { margin: 0; } .rc-note.bad { color: var(--red); }
+.rc-changes li { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+.rc-changes code { overflow-wrap: anywhere; }
+.rc-changes small { flex: none; }
+.rc-steps { gap: 2px !important; }
+.rc-steps summary { cursor: pointer; font-size: 13px; padding: 3px 0; color: var(--text-2); overflow-wrap: anywhere; }
+.rc-steps summary b { display: inline-block; min-width: 18px; color: var(--muted); font-weight: 600; }
+.rc-steps em { color: var(--amber); font-style: normal; }
+.rc-steps pre { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 4px 0 8px; padding: 10px; border-radius: 8px; background: var(--surface-3); }
+.rc-link { all: unset; cursor: pointer; color: var(--accent); font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .rc-body { animation: none; } }

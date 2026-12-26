@@ -228,7 +228,7 @@ def test_the_reader_sees_every_window_the_agent_saw_and_its_answer():
     loop = dl.DesktopLoop(None, None, SimpleNamespace(), SimpleNamespace(id=None), chat, None, lambda *a: None, lambda *a: None)
     loop.observe, loop.seen, loop.actions = observe, {"Shop A": "Price 20,049", "Shop B": "Price 20,045"}, ["click Shop A → ok"]
     assert asyncio.run(loop.judge("two prices", "A 20,049 and B 20,045"))["done"] is True
-    assert "Price 20,049" in asked[0][0] and "A 20,049 and B 20,045" in asked[0][0] and "click Shop A" in asked[0][0] and asked[0][1] is True
+    assert "Price 20,049" in asked[0][0] and "A 20,049 and B 20,045" in asked[0][0] and "click Shop A" in asked[0][0] and [think for _, think in asked] == [False]
 
 
 def test_a_picture_of_the_screen_is_a_file_the_agent_can_name():

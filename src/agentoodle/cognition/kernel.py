@@ -295,6 +295,7 @@ class Kernel:
             report["projects_described"] = await repo.narrate(db, extract_chat, limit=2)
             report["skills_compiled"] = len(skills.compile_trusted(db))
             report["snapshots_pruned"] = undo.prune(db)
+            report["deleted_for_good"] = await undo.forget_deleted(db)
             self._mark(c, "consolidate")
         c.position = utcnow().isoformat()
         db.commit()

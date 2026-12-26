@@ -44,6 +44,18 @@ def test_the_same_words_do_the_step_before_the_model_is_asked(world):  # noqa: F
     assert got["final_output"] == "Three plans." and len(world[0]) == 1 and len(model.told) == 1 and _known() == [("what is in my plans", 1)]
 
 
+def test_the_step_that_got_there_is_kept_and_a_useless_one_that_was_known_gives_way(world):  # noqa: F811
+    _learned(world)
+    model = Model([("files", {"action": "read", "path": "C:/plans/all.txt"})], "Three plans.")
+    model.always, model.always_step = True, 2
+    _run(ask("what is in my plans", **CHATTING), model)
+    with SessionLocal() as db:
+        assert [k.calls[0]["function"]["arguments"] for k in db.scalars(select(KnownStep))] == [{"action": "read", "path": "C:/plans/all.txt"}]
+    model = Model([("files", {"action": "read", "path": "C:/plans/b.txt"})], "Three plans.")                    # nor did that one: it is thought about again from now on
+    _run(ask("what is in my plans", **CHATTING), model)
+    assert _known() == []
+
+
 def test_other_words_are_the_model_s_to_decide_and_are_known_from_then_on(world):  # noqa: F811
     _learned(world)
 

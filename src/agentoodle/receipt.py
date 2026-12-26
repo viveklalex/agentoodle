@@ -1,0 +1,108 @@
+"""What stands behind an answer: what was done, what came back, what was changed, and what each statement rests on.
+
+People are told "done" when it is not (447 complaints in one count of autumn 2026, and between 3 and 76 % of runs in a study), and no assistant shows its proof for everyday work. Everything here
+comes from the record of the steps, never from what the agent says of itself. What a statement rests on is found by the model, but it has to give the very words from the record, and
+code looks whether they stand there: words that do not are not shown as proof.
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from agentoodle.cognition import undo
+from agentoodle.models import ExecutionEvent, Task
+
+ENDS = {"tool.completed", "tool.failed"}
+_SCHEMA = {"type": "object", "properties": {"statements": {"type": "array", "items": {"type": "object", "properties": {
+    "statement": {"type": "string"}, "rests_on": {"type": "string", "enum": ["step", "question", "own_work", "nothing"]}, "step": {"type": "integer"}, "words": {"type": "string"}},
+    "required": ["statement", "rests_on", "step", "words"]}}}, "required": ["statements"]}
+PROOF = """Somebody asked an assistant for something and got ANSWER. STEPS is the record of what the assistant really did and what came back. Take the answer apart into the statements that matter to whoever asked: each fact, number, date, name, and each thing it says it did. Not greetings, offers or repetitions. For each one, in its order in the answer:
+"statement": what it says, short, in the language of the answer.
+"rests_on": "step" when what came back in a step shows it; "question" when it was said in the question; "own_work" when the assistant worked it out from such things by counting, comparing or judging, or wrote it itself as it was asked to; "nothing" when neither shows it.
+"step": the number of the step that shows it, else 0.
+"words": for a step or the question, the words that show it, copied letter for letter from there, as short as they can be. For own_work, from what it was worked out. Else empty.
+Be strict: a step that was only started, or whose result says something else, shows nothing."""
+
+
+def _text(db: Session, task_id: Any, details: dict[str, Any]) -> str:
+    from agentoodle.orchestration import shelf
+
+    return (shelf.whole(str(task_id), details["result_ref"]) if details.get("result_ref") else None) or str(details.get("result_preview") or "")
+
+
+def _steps(db: Session, task: Task) -> list[ExecutionEvent]:
+    return list(db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type.in_(ENDS)).order_by(ExecutionEvent.created_at)))
+
+
+def _addresses(value: Any) -> list[str]:
+    return re.findall(r"https?://[^\s\"'<>\\)\]}]+", json.dumps(value, ensure_ascii=False, default=str))
+
+
+def of(db: Session, task: Task) -> dict[str, Any]:
+    """The receipt. It costs nothing: all of it is written down already."""
+    from agentoodle.live import doing
+    from agentoodle.tools.gateway import _changes_things
+
+    steps = _steps(db, task)
+    changes = undo.changes_of(db, task.id)
+    last = {e.event_type: e for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type.in_({"answer.read_over", "answer.put_right", "answer.proof"}))
+                                                .order_by(ExecutionEvent.created_at))}
+    rows, looked, lasting = [], {}, []
+    for n, e in enumerate(steps, 1):
+        d = e.details or {}
+        name, args = str(d.get("tool") or ""), d.get("arguments") if isinstance(d.get("arguments"), dict) else {}
+        ok = e.event_type == "tool.completed"
+        rows.append({"n": n, "tool": name, "what": doing("tool.started", "", d), "ok": ok, "with": args, "came_back": str(d.get("result_preview") or ""), "at": e.created_at})
+        if ok:
+            looked.update(dict.fromkeys(_addresses(args)))
+            if name.startswith("int__") and _changes_things(name, args):
+                lasting.append({"n": n, "tool": name, "what": doing("tool.started", "", d), "with": args})                     # a message that is out does not come back
+    read, usage = last.get("answer.read_over"), (task.result or {}).get("usage") or {} if isinstance(task.result, dict) else {}
+    proof = last.get("answer.proof")
+    return {"task_id": str(task.id), "status": task.status, "steps": rows, "failed": sum(not r["ok"] for r in rows), "pages": list(looked), "changes": changes, "lasting": lasting,
+            "can_undo": any(c["can_undo"] for c in changes),
+            "checked": {"fine": not (read.details or {}).get("found"), "found": (read.details or {}).get("found") or "", "put_right": "answer.put_right" in last} if read is not None else None,
+            "tokens": int(usage.get("total_tokens") or 0), "seconds": round((task.finished_at - task.started_at).total_seconds(), 1) if task.finished_at and task.started_at else None,
+            "proof": (proof.details or {}).get("statements") if proof is not None else None}
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.sub(r"[*_`\\\"“”]+", "", text).casefold().split())
+
+
+async def prove(db: Session, task: Task, chat: Any = None) -> list[dict[str, Any]]:
+    """What each statement of the answer rests on. Asked for when somebody opens the receipt, and then kept."""
+    from agentoodle.services.execution_events import add_execution_event
+
+    answer = str((task.result or {}).get("final_output") or "") if isinstance(task.result, dict) else ""
+    if not answer.strip():
+        return []
+    if (kept := of(db, task)["proof"]) is not None:
+        return kept
+    if chat is None:
+        from agentoodle.llm.ollama import OllamaClient
+        from agentoodle.llm.priority import set_priority
+        from agentoodle.llm.roles import role_model
+
+        set_priority("high")                                     # somebody has opened it and looks at it
+
+        async def chat(messages: list[dict[str, Any]], schema: Any) -> dict[str, Any]:
+            return await OllamaClient().chat(messages, model=role_model("decision"), temperature=0.0, response_format=schema, think=False)
+    texts = [_text(db, task.id, e.details or {}) for e in _steps(db, task)]
+    told = "\n\n".join(f"STEP {n}: {(e.details or {}).get('tool')} {json.dumps((e.details or {}).get('arguments') or {}, ensure_ascii=False, default=str)}"
+                       f"{'' if e.event_type == 'tool.completed' else ' FAILED'}\nCAME BACK: {text}" for n, (e, text) in enumerate(zip(_steps(db, task), texts), 1))
+    reply = await chat([{"role": "system", "content": PROOF}, {"role": "user", "content": f"QUESTION:\n{task.prompt}\n\nSTEPS:\n{told or '(none)'}\n\nANSWER:\n{answer}"}], _SCHEMA)
+    out = []
+    for s in json.loads(reply.get("content") or "{}").get("statements") or []:
+        on, n, words = s.get("rests_on"), int(s.get("step") or 0), str(s.get("words") or "").strip()
+        where = texts[n - 1] if on == "step" and 0 < n <= len(texts) else task.prompt if on == "question" else ""
+        if on in {"step", "question"} and not (words and _plain(words) in _plain(where)):
+            on, n, words = "nothing", 0, ""                         # the words it gave do not stand there
+        out.append({"statement": str(s.get("statement") or ""), "rests_on": on, "step": n if on == "step" else 0, "words": words})
+    add_execution_event(db, "answer.proof", f"Looked up what {len(out)} statements rest on", task_id=task.id, details={"statements": out})
+    db.commit()
+    return out

@@ -13,7 +13,8 @@ from agentoodle.orchestration import shelf
 @pytest.fixture(autouse=True)
 def place(tmp_path, monkeypatch):
     monkeypatch.setattr(shelf, "_root", lambda: tmp_path / "results")
-    return tmp_path / "results"
+    yield tmp_path / "results"
+    shelf.written()
 
 
 LONG = "".join(f"Row {i}: pump {i} of maker M{i % 7}, {i * 3} bar\n" for i in range(30_000))            # more than a million characters
@@ -32,6 +33,7 @@ def test_a_long_result_is_kept_whole_and_every_part_can_be_reached(place):
         parts.append(got["text"])
         at = got.get("next_start")
     assert "".join(parts) == LONG
+    shelf.written()
     assert shelf.keep(LONG, job) == ref and len(list((place / job).glob("*"))) == 1                       # the same text once
     assert next((place / job).glob("*.gz")).stat().st_size < len(LONG) / 4
 
@@ -52,6 +54,7 @@ def test_old_ones_are_cleared_away(place):
     old.mkdir(parents=True)
     os.utime(old, (time.time() - 9 * 86400,) * 2)
     shelf.keep("something new", uuid4())
+    shelf.written()
     assert not old.exists()
 
 
@@ -108,3 +111,25 @@ def test_the_beginning_of_a_very_long_talk_can_be_read_again(place):
         assert "I chose number 7 because" in str(shelf.read(job, ref, find="step 1 number 7"))
     finally:
         shelf.JOB.set("")
+
+
+def test_a_long_result_can_be_read_before_the_disk_has_it_and_when_the_disk_refuses(place, monkeypatch):
+    import threading
+    from pathlib import Path
+
+    job, go = str(uuid4()), threading.Event()
+    real = Path.write_bytes
+    monkeypatch.setattr(Path, "write_bytes", lambda self, data: go.wait(20) and real(self, data))
+    ref = shelf.keep(LONG, job)                                      # comes back although nothing was written yet
+    assert shelf.whole(job, ref) == LONG and shelf.any_kept(job) and shelf.whole(str(uuid4()), ref) is None
+    go.set()
+    shelf.written()
+    assert (place / job / f"{ref}.gz").is_file() and not shelf._ON_THE_WAY and shelf.whole(job, ref) == LONG
+
+    def full(self, data):
+        raise OSError("disk full")
+    monkeypatch.setattr(Path, "write_bytes", full)
+    other = shelf.keep(LONG + "x", job)
+    shelf.written()
+    assert not (place / job / f"{other}.gz").exists() and shelf.whole(job, other) == LONG + "x"
+    shelf._ON_THE_WAY.clear()

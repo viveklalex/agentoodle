@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 FRESH = 600                  # seconds after which the list is read again, beside the work
 AGAIN = 1.0                  # seconds in which a program that is open already shows something new, if it does
+SETTLE = 0.6                # so long a program may push itself to the front after its window has come
 WINDOW = 4.0                 # seconds to wait for the window; it is told as soon as it is there
 
 _known: dict[str, dict[str, str]] = {}      # name -> what the system opens it by, and its program where there is one
@@ -76,17 +77,36 @@ def meant(name: str, known: dict[str, Any]) -> list[str]:
 
 
 def _start(app: dict[str, str] | None, address: str) -> None:
+    """An address opens in a window of its own, never as a tab in the one the person is reading: it pushed the page they were on out of sight, the chat too (2026-12-26). Every browser takes this word for it."""
     if os.name == "nt":
-        if app is None:
+        if app is None and (own := _usual_browser()):
+            subprocess.Popen([own, "--new-window", address], close_fds=True)
+        elif app is None:
             os.startfile(address)  # noqa: S606 - a web address, in the browser the person chose
         elif address:
-            subprocess.Popen([app["program"], address], close_fds=True)
+            subprocess.Popen([app["program"], "--new-window", address], close_fds=True)
         else:
             os.startfile(f"shell:AppsFolder\\{app['by']}")  # noqa: S606 - an entry of the start menu
     elif sys.platform == "darwin":
         subprocess.Popen(["open", *(["-a", app["by"]] if app else []), *([address] if address else [])])
     else:
         subprocess.Popen(["gio", "launch", app["by"], *([address] if address else [])] if app else ["xdg-open", address], start_new_session=True)
+
+
+def _usual_browser() -> str:
+    """The program of the browser the person chose for web addresses, as Windows has it written down."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice") as k:
+            kind = winreg.QueryValueEx(k, "ProgId")[0]
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"{kind}\shell\open\command") as k:
+            line = winreg.QueryValueEx(k, "")[0]
+    except OSError:
+        return ""
+    found = re.match(r'\s*"([^"]+\.exe)"|\s*(\S+\.exe)', line, re.I)
+    program = (found.group(1) or found.group(2)) if found else ""
+    return program if os.path.isfile(program) else ""
 
 
 def _desk() -> Any:
@@ -107,7 +127,7 @@ def _plain(address: str) -> str:
     return whole
 
 
-def open_app(name: str = "", address: str = "") -> dict[str, Any]:
+def open_app(name: str = "", address: str = "", in_front: bool = True) -> dict[str, Any]:
     began = time.monotonic()
     try:
         address = _plain(address)
@@ -143,15 +163,20 @@ def open_app(name: str = "", address: str = "") -> dict[str, Any]:
         shown = next((w for w in now if its(w) and (w["handle"] not in before or before[w["handle"]] and not w["minimized"] or address and w["title"] != titles.get(w["handle"])
                                                     or w["handle"] == desk.user32.GetForegroundWindow() != front)), None)
         if shown:
-            _to_front(desk, shown["handle"])
+            if in_front:
+                _to_front(desk, shown["handle"])
+            else:
+                _stay_with(desk, front, shown["handle"])
             return {**out, "window": {"window_id": shown["handle"], "title": shown["title"], "pid": shown["pid"]}, "after_ms": round((time.monotonic() - began) * 1000)}
         if time.monotonic() - started > AGAIN and any(w["handle"] in before and its(w) for w in now):
             break                                             # it was open and shows nothing new: a second window does not come any more
         time.sleep(0.02)
     there = [w for w in desk.windows() if its(w)]
     if there:                                                 # it was open already and showed nothing new
-        _to_front(desk, there[0]["handle"])
-        return {**out, "window": {"window_id": there[0]["handle"], "title": there[0]["title"], "pid": there[0]["pid"]}, "note": "It was open already; its window is in front now." if not address else "The address was handed to it; its window is in front now."}
+        if in_front:
+            _to_front(desk, there[0]["handle"])
+        return {**out, "window": {"window_id": there[0]["handle"], "title": there[0]["title"], "pid": there[0]["pid"]},
+                "note": ("The address was handed to it" if address else "It was open already") + ("; its window is in front now." if in_front else "; it was left where it is.")}
     return {**out, "note": f"It was started; no window of it was seen within {WINDOW:.0f} seconds. Some programs take longer."}
 
 
@@ -187,6 +212,15 @@ def _program_of(pid: int) -> str:
         return path.value if k.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)) else ""
     finally:
         k.CloseHandle(handle)
+
+
+def _stay_with(desk: Any, before: int, handle: int) -> None:
+    """The person goes on in the window they are in: a program that pushes itself to the front as it opens goes behind it again. If they have gone somewhere else meanwhile, that stays."""
+    until = time.monotonic() + SETTLE
+    while before and before != handle and time.monotonic() < until:
+        if desk.user32.GetForegroundWindow() == handle:
+            _to_front(desk, before)
+        time.sleep(0.02)
 
 
 def _to_front(desk: Any, handle: int) -> None:

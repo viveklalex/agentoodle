@@ -1,0 +1,55 @@
+"""The receipt under an answer: what was done, the proof for what it says, and the way back."""
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from agentoodle import receipt
+from agentoodle.cognition import undo
+from agentoodle.db import get_db
+from agentoodle.models import Task
+from agentoodle.security import require_api_key
+from agentoodle.services.audit import record_audit
+
+router = APIRouter(prefix="/api/v1/tasks", tags=["receipts"], dependencies=[Depends(require_api_key)])
+
+
+class Only(BaseModel):
+    changes: list[int] | None = None
+
+
+def _task(db: Session, task_id: UUID, over: bool = False) -> Task:
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if over and task.status in {"queued", "running", "cancel_requested"}:
+        raise HTTPException(status_code=409, detail="The job is still working. Wait until it is over, or stop it first.")
+    return task
+
+
+@router.get("/{task_id}/receipt")
+def show(task_id: UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
+    return receipt.of(db, _task(db, task_id))
+
+
+@router.post("/{task_id}/proof")
+async def prove(task_id: UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
+    try:
+        return {"statements": await receipt.prove(db, _task(db, task_id, over=True))}
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the model did not answer: the rest of the receipt stands
+        raise HTTPException(status_code=503, detail=f"The proof could not be looked up just now ({type(exc).__name__}). Try again.") from exc
+
+
+@router.post("/{task_id}/undo")
+async def take_back(task_id: UUID, body: Only, db: Session = Depends(get_db)) -> dict[str, Any]:
+    task = _task(db, task_id, over=True)
+    done = await undo.take_back(db, task.id, body.changes)
+    record_audit(db, "task.undone", "task", str(task.id), {"undone": len(done["undone"]), "failed": len(done["failed"])}, actor_type="user")
+    db.commit()
+    return done

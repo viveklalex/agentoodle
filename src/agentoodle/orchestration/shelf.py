@@ -11,14 +11,18 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import logging
 import re
 import shutil
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+logger = logging.getLogger(__name__)
 JOB: ContextVar[str] = ContextVar("shelf_job", default="")
 MOST = 20_000_000          # characters of one result
 JOB_MOST = 300_000_000     # bytes on disk for one job
@@ -26,6 +30,12 @@ DAYS = 7
 TOOL = "result_read"
 _WINDOW = 700
 _RECORDS = "RECORDS\n"
+# Written beside the work: the disk is a slow share, and everybody in the worker waited up to 1.5 s for each long result (2026-12-26). Until it is there, it is read from here; one that
+# could not be written stays here. The pool is waited for when the program ends.
+_WRITER = ThreadPoolExecutor(1, thread_name_prefix="shelf")
+_ON_THE_WAY: dict[tuple[str, str], str] = {}
+_SIZES: dict[str, int] = {}
+_LOCK = threading.Lock()
 
 
 def _root() -> Path:
@@ -54,26 +64,48 @@ def keep(text: str, job: Any = None) -> str:
     if folder is None or not text:
         return ""
     ref = "r" + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:10]
-    file = folder / f"{ref}.gz"
+    here, file = (folder.name, ref), folder / f"{ref}.gz"
     try:
-        if file.is_file():
+        if here in _ON_THE_WAY or file.is_file():
             return ref
-        if not folder.is_dir():
-            folder.mkdir(parents=True, exist_ok=True)
-            _tidy()
-        if len(text) > MOST or shutil.disk_usage(folder).free < 500_000_000 or sum(f.stat().st_size for f in folder.glob("*.gz")) > JOB_MOST:
+        if folder.name not in _SIZES:                          # the first of this job here
+            if not folder.is_dir():
+                folder.mkdir(parents=True, exist_ok=True)
+                _WRITER.submit(_tidy)
+            _SIZES[folder.name] = sum(f.stat().st_size for f in folder.glob("*.gz"))
+        if len(text) > MOST or shutil.disk_usage(folder).free < 500_000_000 or _SIZES[folder.name] > JOB_MOST:
             return ""
-        part = folder / f"{ref}.{time.monotonic_ns()}.part"
-        part.write_bytes(gzip.compress(text.encode("utf-8", "replace"), 5))
-        part.replace(file)
     except OSError:
         return ""
+    with _LOCK:
+        _ON_THE_WAY[here] = text
+    _WRITER.submit(_write, here, file, text)
     return ref
+
+
+def written() -> None:
+    """Come back when all that was kept so far stands on the disk."""
+    _WRITER.submit(lambda: None).result()
+
+
+def _write(here: tuple[str, str], file: Path, text: str) -> None:
+    try:
+        small = gzip.compress(text.encode("utf-8", "replace"), 5)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        part = file.with_name(f"{here[1]}.{time.monotonic_ns()}.part")
+        part.write_bytes(small)
+        part.replace(file)
+    except OSError:
+        logger.exception("a long result could not be written; it is kept in memory")
+        return
+    with _LOCK:
+        _SIZES[here[0]] = _SIZES.get(here[0], 0) + len(small)
+        _ON_THE_WAY.pop(here, None)
 
 
 def any_kept(job: Any) -> bool:
     folder = _folder(job)
-    return bool(folder and folder.is_dir() and next(folder.glob("*.gz"), None))
+    return bool(folder and (any(name == folder.name for name, _ in list(_ON_THE_WAY)) or folder.is_dir() and next(folder.glob("*.gz"), None)))
 
 
 def how(ref: str) -> str:
@@ -101,6 +133,8 @@ def keep_records(records: list[dict[str, Any]], job: Any = None) -> str:
 
 def _load(job: Any, ref: str) -> str | None:
     folder = _folder(job)
+    if folder is not None and (text := _ON_THE_WAY.get((folder.name, str(ref)))) is not None:
+        return text
     file = folder / f"{ref}.gz" if folder and re.fullmatch(r"r[0-9a-f]{10}", str(ref or "")) else None
     return gzip.decompress(file.read_bytes()).decode("utf-8", "replace") if file is not None and file.is_file() else None
 

@@ -118,6 +118,7 @@ def init_db() -> None:
     from agentoodle.jobs import service as _jobs  # noqa: F401  (agent groups)
     from agentoodle.llm import usage as _usage  # noqa: F401  (how much the models were asked)
     from agentoodle import activities as _activities  # noqa: F401  (what the platform does by itself)
+    from agentoodle.integrations import drops as _drops  # noqa: F401  (connections that dropped)
     from agentoodle import fsguard as _fsguard  # noqa: F401  (filesystem permission grants and decisions)
 
     if engine.dialect.name == "postgresql":

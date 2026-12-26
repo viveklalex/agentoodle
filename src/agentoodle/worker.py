@@ -193,6 +193,16 @@ class TaskWorker:
         except Exception:
             logger.exception("Integration sync failed")
 
+    async def _drops_safe(self) -> None:
+        try:
+            from agentoodle.integrations import drops
+
+            with SessionLocal() as db:
+                await drops.ask_the_quiet_ones(db)
+                drops.look(db)
+        except Exception:
+            logger.exception("Could not look at what is connected")
+
     async def _window_safe(self) -> None:
         try:
             from agentoodle.llm import window
@@ -340,6 +350,8 @@ class TaskWorker:
 
                         with SessionLocal() as db:
                             space.tell(db)
+                    if getattr(self, "_drops_task", None) is None or self._drops_task.done():
+                        self._drops_task = asyncio.create_task(self._drops_safe())
                     if getattr(self, "_window_task", None) is None or self._window_task.done():
                         self._window_task = asyncio.create_task(self._window_safe())
                     last_cleanup = loop.time()

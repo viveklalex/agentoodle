@@ -53,7 +53,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-agentoodle = ["static/*", "static/vendor/**/*", "skills_library/library/**/SKILL.md", "skills_library/catalog_list.txt"]
+agentoodle = ["static/*", "static/vendor/**/*", "skills_library/library/**/SKILL.md", "skills_library/catalog_list.txt", "whats_new.json"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

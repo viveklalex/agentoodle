@@ -29,7 +29,7 @@ from agentoodle.config import get_settings
 from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
-from agentoodle.core import MODE, agents, begin, gate, known, memory, reflex, show, talk, tools
+from agentoodle.core import MODE, agents, begin, gate, known, memory, reflex, show, table, talk, tools
 from agentoodle.db import SessionLocal, released
 from agentoodle.hitl import controller as hitl
 from agentoodle.hitl import supervisor
@@ -223,7 +223,7 @@ class Loop:
         self.seen: set[str] = set()
         self.one_step = False                              # so far there was one step, and somebody waits: perhaps that was all
         self.went_well = False                             # whether every call of the last step worked
-        self.first: list[dict[str, Any]] = []              # the calls of the first step, when they worked: what may be known by heart from now on (core/known.py)
+        self.steps: list[list[dict[str, Any]]] = []        # the calls of each step that worked: one of them may be known by heart from now on (core/known.py)
         self.browser = False
         self.heard = 0                                     # how many of the words said to this job while it runs it has taken in
         self.page: dict[str, tuple[dict[str, Any], Any, int]] = {}      # the last call of each tool with what it brought, and how many entries so far: does the next one ask for the page after it?
@@ -305,8 +305,8 @@ class Loop:
                 if calls:
                     self.messages.append({"role": "assistant", "content": reply.get("content") or "", "tool_calls": calls, **thought})
                     news = await self._do(calls)
-                    if first and self.went_well and not any(self.hand.real(c["function"]["name"], c["function"]["arguments"])[0] in WHOLE_WORK for c in calls):
-                        self.first = calls
+                    if self.went_well and not any(self.hand.real(c["function"]["name"], c["function"]["arguments"])[0] in WHOLE_WORK for c in calls):
+                        self.steps.append(calls)
                     self.one_step = first and self.job.waits and not any(m.get("images") for m in self.messages)
                     if known_one:
                         await off_loop(known.used, known_one, self.went_well)
@@ -399,6 +399,8 @@ class Loop:
         self.messages.append({"role": "assistant", "content": "", "tool_calls": step["calls"]})
         await self._do(step["calls"])
         self.one_step = self.job.waits
+        if self.went_well:
+            self.steps.append(step["calls"])
         await off_loop(known.used, step, self.went_well)
         return True
 
@@ -717,7 +719,7 @@ class Loop:
                 bare["where"] = f"{', '.join(beside.values())}: beside the platform, not on the person's computer. A message can carry it as a file and code opens it, both by this path; it need not be copied for that. Only when the person wants to keep the file itself on their computer, copy it with code into {their_folder()}."
             bare.update(saved_images=list(theirs.values()), **({"path": theirs[bare["path"]]} if bare.get("path") in theirs else {}))
         room = result_chars(self.job.model)
-        text = json.dumps(bare, ensure_ascii=False, default=str)
+        text = json.dumps(table.told(bare), ensure_ascii=False, default=str)
         self.messages.append({"role": "tool", "tool_name": called, "content": shelf.shown(text, room * 5 // 4) + await off_loop(self._about, called, name)})
         if images:
             await self._picture(name, images)
@@ -1002,10 +1004,10 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
     from agentoodle.llm.priority import llm_priority
 
     task_id = main.job.task_id
-    if main.first and main.job.remember:
+    if main.steps and main.job.remember:
         try:
             with llm_priority("low"):
-                await known.learn(main.job.client, main.job.model, main.job.goal, main.first)
+                await known.learn(main.job.client, main.job.model, main.job.goal, main.steps)
         except Exception:  # noqa: BLE001 - then it is thought about again the next time
             logger.exception("a first step was not kept")
     try:

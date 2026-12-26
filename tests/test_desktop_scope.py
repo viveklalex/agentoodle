@@ -128,8 +128,8 @@ def test_looking_at_windows_does_not_use_up_the_chances_to_finish():
 
     async def chat(messages, json_mode=False, schema=None, think=False):
         if schema is dl.READER_SCHEMA:
-            judged.append(1)
-            return {"content": json.dumps({"done": len(judged) > 1, "missing": "" if len(judged) > 1 else "not written"})}
+            judged.append(1)                                          # not done is thought through before the agent is sent back
+            return {"content": json.dumps({"done": len(judged) > 2, "missing": "" if len(judged) > 2 else "not written"})}
         return {"content": json.dumps(next(script))}
 
     async def read(images):
@@ -137,7 +137,7 @@ def test_looking_at_windows_does_not_use_up_the_chances_to_finish():
 
     loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
     out = asyncio.run(loop.run("write a note", ""))
-    assert out["verified"] is True and out["output"] == "now done" and len(judged) == 2
+    assert out["verified"] is True and out["output"] == "now done" and len(judged) == 3
 
 
 @pytest.mark.parametrize("step", [{"action": "launch_app", "args": {"name": "Notes"}}, {"name": "launch_app", "args": {"name": "Notes"}},

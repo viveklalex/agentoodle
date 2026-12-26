@@ -482,6 +482,15 @@ async def _looked_at(db: Session, task_id: Any, agent: Any, name: str, args: dic
     return supervisor.blocked(db, task_id, agent, "; ".join(e.text() for e in effs)[:300], why), False
 
 
+# Where the text lies that the call under way is about to write over; "" when there was no such file; None when nobody looked.
+KEPT: contextvars.ContextVar[str | None] = contextvars.ContextVar("kept", default=None)
+
+
+def aside(path: str) -> str:
+    """A place on the person's computer for something that is taken out of the way and not lost."""
+    return f"~/.agentoodle-undo/{_now():%Y-%m-%d/%H%M%S}-{uuid.uuid4().hex[:6]}-{ntpath.basename(path.rstrip(chr(92) + '/'))}"
+
+
 async def _copy_kept(name: str, args: dict[str, Any], effs: list[Effect]) -> tuple[bool, str]:
     """(may it go on, where the old text is). For a file on the person's computer that is written over or added to; files the platform
     reaches by itself are copied by cognition/undo.py. The computer tool makes the copy, because only it sees whether there is a file."""
@@ -492,13 +501,16 @@ async def _copy_kept(name: str, args: dict[str, Any], effs: list[Effect]) -> tup
         return True, ""                                 # the tool itself refuses to write over a file unless told to
     from agentoodle.integrations.mcp_bridge import mcp_bridge
 
-    kept = f"~/.agentoodle-undo/{_now():%Y-%m-%d/%H%M%S}-{uuid.uuid4().hex[:6]}-{ntpath.basename(host)}"
+    kept = aside(host)
     try:
         said = await mcp_bridge.call("mcp__computer_files__files", {"action": "copy", "path": host, "destination": kept})
     except Exception:  # noqa: BLE001
         return False, ""
     if isinstance(said, dict) and said.get("ok") is True:
+        KEPT.set(kept)
         return True, kept
+    none_there = isinstance(said, dict) and "No such file" in str(said.get("error") or said.get("content") or "")
+    KEPT.set("" if none_there else None)
     return isinstance(said, dict) and str(said.get("error") or "").startswith("No such file"), ""
 
 
@@ -524,10 +536,10 @@ async def replace_by_copy(args: dict[str, Any], call: Any) -> dict[str, Any]:
     there = await call(files, {"action": "list", "path": to})
     if there.get("ok") and not re.search(r"is_file\W+true", json.dumps(there, default=str)):          # a listing answers for a single file too: taken for a folder, no file was replaced any more (2026-12-26)
         return said                                    # a folder of that name holds such a file: folders are never set aside, name the file itself
-    kept = f"~/.agentoodle-undo/{_now():%Y-%m-%d/%H%M%S}-{uuid.uuid4().hex[:6]}-{ntpath.basename(to)}"
-    aside = await call(files, {"action": "move", "path": to, "destination": kept})
-    if not aside.get("ok"):
-        return {"ok": False, "error": f"{to} could not be replaced; it is unchanged. Perhaps a program has it open. {str(aside.get('error') or aside.get('content') or '')[:400]}"}
+    kept = aside(to)
+    away = await call(files, {"action": "move", "path": to, "destination": kept})
+    if not away.get("ok"):
+        return {"ok": False, "error": f"{to} could not be replaced; it is unchanged. Perhaps a program has it open. {str(away.get('error') or away.get('content') or '')[:400]}"}
     said = await call(files, plain)
     if said.get("ok"):
         return {**said, "old_file_kept_at": kept}
@@ -535,8 +547,23 @@ async def replace_by_copy(args: dict[str, Any], call: Any) -> dict[str, Any]:
     return {**said, "note": "The old file is back in its place, unchanged." if back.get("ok") else f"The old file could not be put back: it lies at {kept}. Tell the person."}
 
 
+async def delete_kept(args: dict[str, Any], call: Any) -> dict[str, Any]:
+    """Delete something on the person's computer so that it can be taken back: it is set aside. A folder that is not empty is refused as the tool itself does."""
+    files, path = "mcp__computer_files__files", str(args.get("path") or "")
+    if args.get("recursive") is not True:
+        there = await call(files, {"action": "list", "path": path})
+        if there.get("ok") and not re.search(r"is_file\W+true", json.dumps(there, default=str)):
+            return await call(files, args)                   # empty: gone, and nothing is lost; not empty: the tool says what is needed
+    kept = aside(path)
+    said = await call(files, {"action": "move", "path": path, "destination": kept})
+    if not said.get("ok"):
+        return await call(files, args) if "No such" in str(said) else {"ok": False, "error": f"{path} could not be deleted; it is unchanged. {str(said.get('error') or said.get('content') or '')}"}
+    return {"ok": True, "deleted": path, "old_file_kept_at": kept, "note": "It is gone from its place and can be taken back for 14 days; until then it still takes up its room on the disk."}
+
+
 async def enforce(db: Session, agent: Any, name: str, args: dict[str, Any] | None, task_id: Any = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """(refusal or None, arguments to use). Asks the owner and waits when the call changes something."""
+    KEPT.set(None)
     key = call_key(name, args)                              # as it was approved, word for word
     args = placed(name, dict(args or {}))
     if mode() == "off":

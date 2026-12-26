@@ -45,6 +45,14 @@ class Wishes(BaseModel):
     forget: bool = False                                      # drop what was learned from their reactions
 
 
+@router.get("/dropped")
+def dropped(db: Session = Depends(get_db)):
+    """What is connected but not reached at the moment."""
+    from agentoodle.integrations import drops
+
+    return drops.listed(db)
+
+
 @router.get("/wishes")
 def wishes(db: Session = Depends(get_db)):
     """What the watcher over the connected apps knows about what matters to the owner."""

@@ -21,9 +21,10 @@ from agentoodle.timeutil import now
 
 logger = logging.getLogger(__name__)
 NEAR = 5                     # so many of the closest are laid before the model at once
-_YES = {"type": "object", "properties": {"always": {"type": "boolean"}, "reason": {"type": "string"}}, "required": ["always", "reason"]}
+_YES = {"type": "object", "properties": {"step": {"type": "integer"}, "always": {"type": "boolean"}, "reason": {"type": "string"}}, "required": ["step", "always", "reason"]}
 _WHICH = {"type": "object", "properties": {"closest": {"type": "integer"}, "its_step": {"type": "string"}, "wanted_now": {"type": "string"}, "same": {"type": "boolean"}}, "required": ["closest", "its_step", "wanted_now", "same"]}
-ALWAYS = """A person asked their assistant for something, and FIRST STEP is what the assistant did first. Would exactly this step, with exactly these arguments, be the right first step whenever the person says these very words again: on another day, in a new conversation, with other files and windows there?
+ALWAYS = """A person asked their assistant for something, and STEPS is what the assistant did, in order. Next time the person says these very words, one of these steps is to be done at once, as the first.
+"step": the number of the one that leads straight to what was asked. A step that only looked around, prepared something or did not help the later ones is not it; often the first is the right one. "always": would exactly this step, with exactly these arguments, be right as the first step whenever the person says these very words again: on another day, in a new conversation, with other files and windows there, and with none of the other steps done before it?
 It would not if an argument holds something that was only so this time (a date or a time, a number of a window, a page or a mail that was looked up, a text written for this one occasion), if the words mean something only in the conversation they stood in ("open it", "yes"), or if doing it once more could cost, lose, send or change something the person would then have twice. Answer in JSON."""
 # Asked only for the number, 6 of 20 alike requests were taken for the same: "Open Calculator" opened Notepad, and 18 percent of 2,540 was worked out with 2,450. Saying first what each is about: none (2026-12-26).
 SAME = """A person asks their assistant for something. KNOWN are earlier requests with the first step the assistant took each time.
@@ -88,27 +89,35 @@ def used(step: dict[str, Any], ok: bool) -> None:
         db.commit()
 
 
-def _write(words: str, calls: list[dict[str, Any]], why: str) -> None:
+def _write(words: str, calls: list[dict[str, Any]] | None, why: str) -> None:
+    """One step for these words: the one that was there gives way."""
     with SessionLocal() as db:
-        if db.scalar(select(KnownStep.id).where(KnownStep.key == _key(words))) is None:
+        row = db.scalar(select(KnownStep).where(KnownStep.key == _key(words)))
+        if row is not None and row.calls == calls:
+            return
+        if row is not None:
+            db.delete(row)
+            db.flush()
+        if calls:
             db.add(KnownStep(key=_key(words), words=words, calls=calls, why=why))
-            db.commit()
+        db.commit()
 
 
-async def learn(client: Any, model: str, words: str, calls: list[dict[str, Any]]) -> bool:
-    """Keep the first step of a request that went well, if it is right whenever these words are said."""
+async def learn(client: Any, model: str, words: str, steps: list[list[dict[str, Any]]]) -> bool:
+    """Keep the step that led to what was asked, if it is right whenever these words are said. One that was known and did not get there alone is looked at again: the list of all programs, 36,000 tokens,
+    was fetched each time because it had once been the first step of a search in a browser (2026-12-26)."""
     from agentoodle.turns import off_loop
 
-    if not calls or await off_loop(by_heart, words):
+    if not steps or len(steps) == 1 and await off_loop(by_heart, words):
         return False
-    calls = [{"function": {"name": (c.get("function") or {}).get("name"), "arguments": _plain((c.get("function") or {}).get("arguments"))}} for c in calls]
-    reply = await client.chat(messages=[{"role": "system", "content": ALWAYS}, {"role": "user", "content": f"THE PERSON SAID:\n{words}\n\nFIRST STEP:\n{json.dumps([c['function'] for c in calls], ensure_ascii=False)}"}],
+    told = [[{"name": (c.get("function") or {}).get("name"), "arguments": _plain((c.get("function") or {}).get("arguments"))} for c in calls] for calls in steps]
+    reply = await client.chat(messages=[{"role": "system", "content": ALWAYS}, {"role": "user", "content": f"THE PERSON SAID:\n{words}\n\nSTEPS:\n" + "\n".join(f"{n}. {json.dumps(t, ensure_ascii=False)}" for n, t in enumerate(told, 1))}],
                               model=model, temperature=0.0, response_format=_YES, think=True)
     said = json.loads(reply.get("content") or "{}")
-    if said.get("always") is not True:
-        return False
-    await off_loop(_write, words, calls, str(said.get("reason") or ""))
-    return True
+    n, fine = said.get("step"), said.get("always") is True
+    fine = fine and isinstance(n, int) and 0 < n <= len(told)
+    await off_loop(_write, words, [{"function": c} for c in told[n - 1]] if fine else None, str(said.get("reason") or ""))
+    return fine
 
 
 def _plain(arguments: Any) -> Any:

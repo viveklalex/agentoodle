@@ -68,9 +68,9 @@ SCHEDULE = _spec("schedule", "Work that is to be done later or again and again, 
                  "- list: what is planned, and the workflows the person saved. - stop: switch off the plan with this `id`. - run: start the plan or saved workflow with this `id` now, as a job of its own.",
                  {"action": {"type": "string", "enum": ["create", "list", "stop", "run"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
                   "timezone": {"type": "string", "description": "the person's own when not given"}, "id": {"type": "string"}}, ["action"])
-SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's screen: click, type, read what it shows. When a program or a web page only has to be opened for the person, the screen tool does that at once. Say in `goal` everything that is to be done there and how one sees that it is done. "
+SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's computer: click, type, read what it shows. When a program or a web page only has to be opened for the person, also the results of a search or a video in a browser they named, the screen tool does that at once with its address. Say in `goal` everything that is to be done there and how one sees that it is done. "
                     "A program that is closed it starts, one that is minimized or behind others it brings up, so the person never has to open anything for you. It can take a picture of one program's window alone, and tells you the file and what is on it. "
-                    "It writes in windows of its own, not in what the person has open, and in the end puts everything back as it was: closes what it opened, minimizes again what was minimized. "
+                    "It works in windows of its own behind what the person is doing, who can go on meanwhile, and in the end puts everything back as it was: closes what it opened, minimizes again what was minimized. "
                     "Slower than any other way: take it when what is wanted is a program itself or its window, when there is no other way, or when the person wants it done on the screen. What another of your tools can do, such as sending a file or searching the web, is not part of the goal: do that yourself with what this brings back.", {"goal": {"type": "string"}}, ["goal"])
 
 
@@ -121,7 +121,7 @@ class Hand:
         for spec in specs:
             if _copy_of(str(ten._fn(spec).get("name")), servers):
                 continue
-            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", desktop_loop.MINIMIZE, "mcp__computer_files__past_chats"} and (g := _group(spec)):
+            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", desktop_loop.MINIMIZE, desktop_loop.BEHIND, "mcp__computer_files__past_chats"} and (g := _group(spec)):
                 self.groups.setdefault(g, []).append(spec)
         names = self._names = {ten._fn(s).get("name") for s in specs}
         self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([] if helper else [HELPERS, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]

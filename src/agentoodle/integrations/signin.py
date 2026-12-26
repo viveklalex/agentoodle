@@ -34,6 +34,9 @@ _open: dict[str, dict[str, Any]] = {}   # state -> a sign-in that was started an
 _done: dict[str, dict[str, Any]] = {}   # state -> how it ended, for the page that is waiting
 
 
+AGAIN = "Click Sign in again"                   # what only the person can mend says so with these words (drops.py)
+
+
 class SignInError(RuntimeError):
     """Said to the person as it is."""
 
@@ -347,7 +350,7 @@ def access_token(conn_id: UUID, refused: str | None = None) -> str:
                     raise
                 why = "The app ended the sign-in."
         if conn is not None:
-            conn.status, conn.last_error = "error", f"{why} Click Sign in again."
+            conn.status, conn.last_error = "error", f"{why} {AGAIN}."
             db.commit()
         raise SignInError(f"{why} The owner has to click Sign in again under Integrations.")
 

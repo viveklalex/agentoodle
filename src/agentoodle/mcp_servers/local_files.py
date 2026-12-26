@@ -672,12 +672,15 @@ def build_server():
         return {"hits": await asyncio.to_thread(cass.search, query, limit=limit, agent=agent or None, workspace=workspace or None, days=days or None, agents=agents)}
 
     @mcp.tool()
-    async def open_app(name: str = "", address: str = "") -> dict:
+    async def open_app(in_front: bool, name: str = "", address: str = "") -> dict:
         """Open a program by its name, a web address in a browser, or both, on the user's screen in one step. The `name` is the one in the start menu; an `address` without a name opens in the browser they use.
-        It starts only what is installed already, or hands the address to a browser; it installs, changes and sends nothing. It stays open, in front. Tells which window it is; if the name can mean several programs or none, which ones are installed."""
+        The address can lead straight to what is wanted: the results of a search with its words, a video, a product, a place on a map. Then nothing has to be typed or clicked there afterwards. `in_front`: true
+        only when having it open before them is itself what the person asked for ("open", "show me", "play"). Otherwise false, also when they named the browser or program to use: they go on with their own work, it opens
+        behind it, in a window of its own, and what they wanted to know you tell them.
+        It starts only what is installed already, or hands the address to a browser; it installs, changes and sends nothing. It stays open. Tells which window it is; if the name can mean several programs or none, which ones are installed."""
         from agentoodle.mcp_servers import apps
 
-        return await asyncio.to_thread(apps.open_app, name, address)
+        return await asyncio.to_thread(apps.open_app, name, address, in_front)
 
     if os.name == "nt":
         @mcp.tool()
@@ -689,6 +692,24 @@ def build_server():
             if not user32.IsWindow(hwnd):
                 return {"ok": False, "error": f"There is no window {window_id}"}
             user32.ShowWindowAsync(hwnd, 6)          # SW_MINIMIZE: the next window comes to the front, as when a person does it
+            return {"ok": True, "window_id": window_id}
+
+        @mcp.tool()
+        def show_behind(window_id: int) -> dict:
+            """For the platform itself: a window that lies in the taskbar comes back on the screen behind all others, and the keyboard stays where the person is typing."""
+            import ctypes
+            from ctypes import wintypes
+
+            class Placement(ctypes.Structure):
+                _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("show", wintypes.UINT), ("least", wintypes.POINT), ("most", wintypes.POINT), ("normal", wintypes.RECT)]
+
+            user32, hwnd, place = ctypes.windll.user32, ctypes.c_void_p(window_id), Placement(length=ctypes.sizeof(Placement))
+            if not user32.IsWindow(hwnd) or not user32.GetWindowPlacement(hwnd, ctypes.byref(place)):
+                return {"ok": False, "error": f"There is no window {window_id}"}
+            if place.flags & 2:                      # it filled the screen; this way it would come back small, and small it would stay for the person
+                return {"ok": False, "error": "It can only come back in front."}
+            user32.ShowWindow(hwnd, 4)               # SW_SHOWNOACTIVATE
+            user32.SetWindowPos(hwnd, ctypes.c_void_p(1), 0, 0, 0, 0, 0x0013)      # to the bottom; no move, no size, no focus
             return {"ok": True, "window_id": window_id}
 
     return mcp

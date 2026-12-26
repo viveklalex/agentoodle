@@ -200,6 +200,19 @@ class Snapshot(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class Undo(Base):
+    """One change a job made to a file, and how it is taken back (cognition/undo.py)."""
+    __tablename__ = "cog_undo"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(String(64), index=True)
+    did: Mapped[str] = mapped_column(String(20))                              # made, changed, moved, deleted
+    path: Mapped[str] = mapped_column(Text)
+    how: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)           # {"call": …} for the computer's files tool, {"snapshot": id}, {"aside": path}, or {} when nothing was kept
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Autonomy(Base):
     __tablename__ = "cog_autonomy"
 

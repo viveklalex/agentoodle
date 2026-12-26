@@ -606,11 +606,13 @@ class ToolGateway:
         if task_id and desktop_lease.is_desktop(name) and not await desktop_lease.acquire(task_id):
             return {"ok": False, "error": "The desktop is in use by another job and did not become free in time. "
                                           "Finish without desktop control or report that the desktop was busy."}
+        from agentoodle.cognition import undo
+        from agentoodle.turns import off_loop
+
+        copies: list[str] = []
         if name.endswith("computer_files__files") or name in {"workspace_write", "document_write"}:
             # Undo: keep a copy of what this call is about to change (cognition/undo.py); never blocks the call.
-            from agentoodle.cognition.undo import before_tool
-
-            before_tool(db, name, dict(arguments or {}), task_id)
+            copies = await off_loop(undo.before_tool, None, name, dict(arguments or {}), task_id)
         if name in mcp_bridge.external_tools and not name.startswith("__error__"):
             arguments = _desktop_normalize(name, dict(arguments or {}))
             if name.startswith("mcp__cua__"):   # drop arguments the driver does not accept (a stray field fails the whole call)
@@ -621,12 +623,21 @@ class ToolGateway:
             refused = _desktop_input_guard(agent, name, dict(arguments or {}), task_id)
             if refused:
                 return refused
+            action = str(arguments.get("action") or "").lower() if name.endswith("computer_files__files") else ""
+            program = task_id is not None and name.startswith(fsguard.SANDBOX)
             try:
+                there = await off_loop(undo.files_there) if program else set()
                 before = await self._window_titles(agent, db) if name == "mcp__cua__launch_app" else {}
                 if name.endswith("computer_files__files") and str(arguments.get("action") or "").lower() in {"copy", "cp"} and arguments.get("overwrite"):
                     result = await fsguard.replace_by_copy(arguments, lambda n, a: self._call_mcp(agent, n, a, db))
+                elif action in {"delete", "rm", "remove"} and task_id is not None and os.name != "nt" and fsguard.host_abs(str(arguments.get("path") or "")):
+                    result = await fsguard.delete_kept(arguments, lambda n, a: self._call_mcp(agent, n, a, db))
                 else:
                     result = await self._call_mcp(agent, name, dict(arguments or {}), db)
+                if program:
+                    await _way_back(undo.after_code, there, result, task_id)
+                elif action:
+                    await _way_back(undo.after_files, dict(arguments), result, fsguard.KEPT.get(), copies, task_id)
                 if isinstance(result, dict) and (where := fsguard.out_of_reach(name, arguments)):
                     result["note"] = (fsguard.HAS_NO_DISK.format(where=where) + " To change a file there: copy it to outputs/ with the files tool (mcp__computer_files__files; ask for it with request_tool if you do not hold it), work on that copy, "
                                       "look at it, and copy it back with overwrite=true (the old file is kept). The shell of the person's computer reaches the disk too, but the person has to allow every command that changes something.")
@@ -670,7 +681,10 @@ class ToolGateway:
             if name.startswith(("ai_board_", "work_memory_")) or name in {"tool_create", "notify", "reminder", "watch_records", "skill_run", "skill_save", "result_read"}:
                 internal_args["_caller_agent_id"] = str(agent.id)
                 internal_args["_caller_task_id"] = str(task_id) if task_id else None
-            return await handler(internal_args)
+            result = await handler(internal_args)
+            if name in {"workspace_write", "document_write"}:
+                await _way_back(undo.after_files, dict(arguments), result, None, copies, task_id)
+            return result
         except HTTPException:
             raise
         except Exception as exc:  # Keep tool failures isolated from the worker process.
@@ -1555,6 +1569,18 @@ def _output_dir_on_computer() -> str:
     import os
     value = os.environ.get("AGENTOODLE_OUTPUT_DIR", "").strip()
     return value.replace("\\", "/")
+
+
+async def _way_back(note: Callable[..., None], *args: Any) -> None:
+    """Write down how a change is taken back. The work is done either way."""
+    import logging
+
+    from agentoodle.turns import off_loop
+
+    try:
+        await off_loop(note, *args)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("how to take a change back could not be written down")
 
 
 def place_on_computer(rel: str) -> dict[str, str]:

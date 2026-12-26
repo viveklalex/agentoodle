@@ -1,5 +1,9 @@
 """Agentoodle: a lightweight agent operating system."""
 
+from agentoodle.versions import begin
+
+__path__ = begin(list(__path__))        # the version that is wanted: this one, or a kept one the person went back to
+
 from agentoodle.quiet import hide_console_windows
 
 hide_console_windows()

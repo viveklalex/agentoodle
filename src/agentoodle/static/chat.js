@@ -470,7 +470,7 @@
     const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button" data-tell-job="${esc(id)}">Add something</button><button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
     const over = FINAL.has(job.status);
     const now = !over && !pending.length && !state.live.get(id)?.items.length ? `<div class="typing" data-now><i></i><i></i><i></i><span>${esc(agents.map(node => node.activity).filter(Boolean).pop() || 'Thinking…')}</span></div>` : '';
-    return `${now}<div data-live="${esc(id)}">${liveHtml(id, over)}</div>${approvalRows}${error}${draft}${result}${drawings}${files}
+    return `${now}<div data-live="${esc(id)}">${liveHtml(id, over)}</div>${approvalRows}${error}${draft}${result}${drawings}${files}${over && (answer || job.status !== 'completed') ? window.AgentoodleReceipt?.html(id) || '' : ''}
       <details class="job-more" ${state.openJobs.has(id) ? 'open' : ''} data-job-more="${esc(id)}"><summary>How it was done</summary>
       <div class="chat-card-head"><span class="chat-card-icon">◈</span><div><strong>Job: ${esc(job.title || 'Workflow')}</strong>
         <small>${agents.length > 1 ? `Agentoodle and ${agents.length - 1} helper${agents.length > 2 ? 's' : ''}` : 'Done by one agent'}${scheduleNode ? ` · ⏱ ${esc(scheduleNode.cron)} ${scheduleNode.enabled ? '' : '(paused)'}` : ''}</small></div>${statusChip(job.status)}</div>
@@ -482,6 +482,7 @@
 
   function bindJobActions(root) {
     bindThink(root);
+    window.AgentoodleReceipt?.bind(root);
     root.querySelectorAll('[data-job-more]').forEach(box => box.addEventListener('toggle', () => state.openJobs[box.open ? 'add' : 'delete'](box.dataset.jobMore)));
     root.querySelectorAll('[data-view-file]').forEach(card => card.addEventListener('click', () => openFileViewer(card.dataset.viewFile)));
     root.querySelectorAll('[data-approve]').forEach(button => button.addEventListener('click', () => decide(button.dataset.approve, true, button)));

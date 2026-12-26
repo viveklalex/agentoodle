@@ -41,6 +41,7 @@ class Model:
     def __init__(self, *script):
         self.script, self.told, self.shown = list(script), [], []
         self.reader, self.read = "It fits.\nFAULTS: none", []                       # whoever reads the answer over
+        self.always_step = 1
         self.always, self.same, self.asked_known = False, 0, []                    # whether a first step may be known by heart; which known request is the same (core/known.py)
 
         self.plain, self.whole, self.asked_plain = None, "", []                    # (tool, arguments) when the request is plainly one call; what is said when one step was all (core/reflex.py)
@@ -58,7 +59,7 @@ class Model:
             return {"content": self.reader}
         if messages[0]["content"] in (known.ALWAYS, known.SAME):
             self.asked_known.append(messages[1]["content"])
-            return {"content": json.dumps({"always": self.always, "reason": "r"} if messages[0]["content"] == known.ALWAYS else {"closest": self.same, "its_step": "", "wanted_now": "", "same": self.same > 0})}
+            return {"content": json.dumps({"step": self.always_step, "always": self.always, "reason": "r"} if messages[0]["content"] == known.ALWAYS else {"closest": self.same, "its_step": "", "wanted_now": "", "same": self.same > 0})}
         self.told.append(json.loads(json.dumps(messages)))
         self.shown.append([t["function"]["name"] for t in tools or []])
         await asyncio.sleep(0)

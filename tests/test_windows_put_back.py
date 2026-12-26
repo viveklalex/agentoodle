@@ -28,6 +28,10 @@ class Desk:
             return {"ok": True, "structured_content": {"pid": 2}}
         if tool == "bring_to_front":
             self.w[wid].update(is_on_screen=True, z_index=max(w["z_index"] for w in self.w.values()) + 1)
+        if tool == "show_behind":
+            if not self.exact:
+                return {"ok": False, "error": "no such tool"}
+            self.w[wid].update(is_on_screen=True, z_index=0)
         if tool == "minimize_window":
             if not self.exact:
                 return {"ok": False, "error": "no such tool"}
@@ -41,7 +45,7 @@ class Desk:
         return {"ok": True, "structured_content": {"tree_markdown": "".join(f'- [{i}] Button "b{i}"\n' for i in range(8)), "snapshot_id": "s"}}
 
 
-def _job(desk, steps, close=True):
+def _job(desk, steps, close=True, show=False):
     script, asked = iter(steps), []
 
     async def chat(messages, json_mode=False, schema=None, think=False):
@@ -49,7 +53,7 @@ def _job(desk, steps, close=True):
             return {"content": json.dumps({"done": True, "missing": ""})}
         if schema is dl.TIDY_SCHEMA:
             asked.append(messages[-1]["content"])
-            return {"content": json.dumps({"places": [{"n": n, "why": "", "close": close} for n in (1, 2)]})}
+            return {"content": json.dumps({"places": [{"n": n, "why": "", "close": close, "show": show} for n in (1, 2)]})}
         return {"content": json.dumps(next(script))}
 
     async def read(images):
@@ -80,7 +84,7 @@ def test_a_minimized_app_is_brought_up_pictured_and_minimized_again(way, exact):
 
 def test_a_window_the_person_wants_in_front_stays_there():
     desk = Desk("minimized")
-    loop, _ = _job(desk, [{"action": "focus_window", "args": {"window": "Chat"}}, {"action": "done", "args": {"summary": "open"}}], close=False)
+    loop, _ = _job(desk, [{"action": "focus_window", "args": {"window": "Chat"}}, {"action": "done", "args": {"summary": "open"}}], close=False, show=True)
     asyncio.run(loop.run("open the chat app", ""))
     assert desk.w[2]["is_on_screen"] and desk.w[2]["z_index"] > desk.w[1]["z_index"]
 

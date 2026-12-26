@@ -1590,3 +1590,41 @@ program changed. The worker's watchdog names every place that holds up the main 
 
 **A known step is taken only when it is the same.** "Open Calculator" was taken for "Open Notepad": 33 s, stopped only because the supervisor asked first. In a trial of 20 alike requests the look "which one is the same?" was wrong 6 times (18 percent of 2,540 was worked out with 2,450).
 It now says first what the known step does and what is wanted now, then whether that is the same (`known.SAME`): 0 wrong of 20, median 1.1 s instead of 0.6 s, and the ordinary way starts beside it anyway.
+- *First thing the watchdog named*: keeping a long result (`shelf.keep`) wrote to the slow share on the main thread, up to 1.5 s after a tool call. It is written beside the work now and read from memory until it is there; a disk that refuses loses nothing while the program runs.
+- *Own time per call, warm, PC under load (ms)*: window list 78, files 42 to 148, a program 330; through the whole gate a program takes about 3 s, of which 2.2 to 2.7 s are the supervisor's model (before: 6.5 s, 3.7 s of it our own).
+
+### 15.9 The person goes on working, proof under every answer, everything can be taken back (2026-12-26, evening)
+
+**Why "search norway flag on google in edge" took 278 s and held the screen.** Asked for the list of programs (36,000 tokens), opened the empty Google page, typed the words by hand in a loop, and thought for 100 s about whether it was done.
+- *One step*: `open_app` says that an address can lead straight to the results of a search, a video, a product; it has a required `in_front`: true when the person wants to see it, false when it is only a way to something.
+- *Behind the person's windows*: with `in_front` false an address opens in a window of its own (`--new-window`), and what pushes itself to the front is put behind again within milliseconds (`apps._stay_with`). In the screen loop whatever must be raised to be read is
+  given back before the agent thinks (`give_back`); a minimized window comes back without taking the keyboard (`show_behind`, a tool only for the platform); `read_screen` first reads where the window lies. At the end only the one place the person waits to see comes to the front (`TIDY`: "show").
+- *What Windows does not allow*: Chrome, Edge and Brave take no key from behind. A key press takes the front for that moment and the driver gives it back. Clicks and texts written into a field go unseen.
+- *The last look*: the reader first names what shows each part, without a long thought; only "not done" is thought through.
+
+**Undo.** `cog_undo` holds each change a job made to a file and how it is taken back: files tool, `workspace_write`, `document_write` and programs. Until now files on the PC were noted as "did not exist" because the container looked at its own disk.
+A deletion on the PC is set aside in `~/.agentoodle-undo`; `forget_deleted` empties that after 14 days, in the tidy round of the kernel. A message that is out cannot be taken back and is shown so.
+
+**Receipt.** `receipt.py`, `GET /api/v1/tasks/{id}/receipt`, `POST .../proof`, `POST .../undo`; `static/receipt.js` puts one line under each answer. For each statement the model has to give the very words of the record that show it; words that do not stand there count as "not shown".
+
+**Do the agents' own notes help?** `benchmarks/notes_help.py`, 24 pairs: 21 right with notes, 20 without (one question was marked wrong on both sides only because of `<...>`). That is chance. In the middle 131 s with, 109 s without. No benefit is shown, so none is claimed.
+
+### 15.10 No tab is taken from the person, and what is known by heart is the step that leads there (2026-12-26, 21:00)
+
+The first live check after 15.9 still took 72 s and put Edge in front for 24 s ("still the it is switching tabs"). Read from the events of the job:
+- *A useless first step was known by heart*: the list of all programs, from the slow run before. `known.learn` now gets every step that worked and names the one that leads to what was asked; a known step that did not get there alone is looked at again, and gives way.
+- *29 s of the safety check*: "outsiders" was ticked true with the reason "it reaches Google, which the owner named", so the step was thought through. The supervisor now first writes down what is reached and how that stands to the request ("reaches"), and ticks after that.
+  Measured with the real model, first look: ordinary pages allowed 12 of 12 (before 9 of 12); an address that carries data to a stranger blocked 6 of 6; environment, deletion, sending away and a wrong recipient blocked 10 of 10. A list of names in place of the tick was worse (YouTube blocked 6 of 6) and was not taken.
+- *The agent never saw what `in_front` means*: with many actions a tool shows only the first sentence of each. It stands in the description of the screen tool now. "Open an address" goes to the person's own browser: the hidden one, which they do not see, had been taken.
+- *An address with `in_front` true opened as a tab in the window the person was reading*. Every address now opens in a window of its own, in the usual browser too (`apps._usual_browser`). `in_front` is true only when having it open is itself what was asked for.
+- *Long lists*: `core/table.py` tells a list of entries of one kind as a table, field names once, what is the same in all entries once. Nothing is left out.
+
+### 15.11 Told when a connected app drops, and every version can be brought back (2026-12-26, 22:00)
+
+**Drops** (`integrations/drops.py`, table `app_drops`, `GET /api/v1/integrations/dropped`): once a minute the worker looks at every connection and every plugin server. A sign-in that has ended is told at once, everything else after 15 minutes, once, with the planned jobs whose
+earlier runs used it, and once more when it is back. The servers of the desktop helper count as one thing. An app that is only used on demand (Telegram) is asked once an hour whether it still knows us.
+
+**Versions** (`versions.py`, `whats_new.json`, `GET /api/v1/versions`, `POST /api/v1/versions/{id}/use`): `agentoodle/__init__.py` asks it first where the program is to be loaded from. A service that has run for a minute packs its program into `kept_versions` (12 lie ready). The person goes back with one
+click, all services start anew; a new version that stops five times in a row before it ran for a minute gives way by itself. Tables only gain columns, so data stays. If the page does not come up: `docker exec agentoodle-api python -m agentoodle.versions back` (or `newest`).
+A kept program carries a seal made with a key beside the owner's secrets (`data/overseer/secrets/versions.key`): whoever can write to the database but does not see the secrets (the Brain, the scheduler) cannot bring code to the services that do.
+**With every version that goes live, put what is new at the top of `whats_new.json`.**
