@@ -16,6 +16,7 @@
     messages: [],
     sending: false,
     jobs: new Map(),        // taskId -> { graph, approvals }
+    openJobs: new Set(),    // jobs whose "How it was done" the person has opened
     jobTimer: null,
   };
 
@@ -333,7 +334,7 @@
     window.AgentoodleViz?.bind(thread, id => {
       for (const m of state.messages) {
         const p = m.payload || {};
-        const all = [p.analysis, ...(p.dashboard?.panels || [])].filter(Boolean);
+        const all = [p.analysis, ...(p.dashboard?.panels || []), ...jobIdsOf(m).flatMap(j => state.jobs.get(j)?.graph.shown || [])].filter(Boolean);
         const hit = all.find(q => String(q.id) === String(id));
         if (hit) return hit;
       }
@@ -373,21 +374,26 @@
       ? `<div class="load-more-row"><button class="small-button" data-load-more="${esc(id)}">Load more</button>
          <small>${answer.length.toLocaleString()} of ${total.toLocaleString()} characters shown</small></div>` : '';
     const result = job.status === 'completed' && answer
-      ? `<div class="job-result"><p class="job-result-label">Final output</p><div class="msg-text">${markdown(answer)}</div>${loadMore}</div>` : '';
+      ? `<div class="job-result"><div class="msg-text">${markdown(answer)}</div>${loadMore}</div>` : '';
+    const drawings = (graph.shown || []).map(card => window.AgentoodleViz?.analysisCard(card) || '').join('');
     const files = (entry.files || []).length ? `<div class="file-cards">${entry.files.map(fileCardHtml).join('')}</div>` : '';
     const error = graph.error ? `<div class="chat-error">${esc(graph.error)}</div>` : '';
     const runNow = job.status === 'scheduled' && !pending.length ? `<button class="small-button" data-run-job="${esc(id)}">Run now</button>` : '';
     const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
-    return `
+    const over = FINAL.has(job.status);
+    const now = !over && !pending.length ? `<div class="typing"><i></i><i></i><i></i><span>${esc(agents.map(node => node.activity).filter(Boolean).pop() || 'Thinking…')}</span></div>` : '';
+    return `${now}${approvalRows}${error}${result}${drawings}${files}
+      <details class="job-more" ${state.openJobs.has(id) ? 'open' : ''} data-job-more="${esc(id)}"><summary>How it was done</summary>
       <div class="chat-card-head"><span class="chat-card-icon">◈</span><div><strong>Job: ${esc(job.title || 'Workflow')}</strong>
         <small>${agents.length} agents${job.leader ? ` · led by ${esc(job.leader)}` : ''}${scheduleNode ? ` · ⏱ ${esc(scheduleNode.cron)} ${scheduleNode.enabled ? '' : '(paused)'}` : ''}</small></div>${statusChip(job.status)}</div>
       <div class="job-progress"><i style="width:${progress}%"></i></div>
       <div class="job-agents">${agentRows}</div>
-      ${approvalRows}${error}${result}${files}
-      <div class="chat-card-actions"><button class="small-button" data-open-lineage="${esc(id)}">Open in Lineage</button>${runNow}${stop}</div>`;
+      <div class="chat-card-actions"><button class="small-button" data-open-lineage="${esc(id)}">Open in Lineage</button>${runNow}</div></details>
+      ${stop ? `<div class="chat-card-actions">${stop}</div>` : ''}`;
   }
 
   function bindJobActions(root) {
+    root.querySelectorAll('[data-job-more]').forEach(box => box.addEventListener('toggle', () => state.openJobs[box.open ? 'add' : 'delete'](box.dataset.jobMore)));
     root.querySelectorAll('[data-view-file]').forEach(card => card.addEventListener('click', () => openFileViewer(card.dataset.viewFile)));
     root.querySelectorAll('[data-approve]').forEach(button => button.addEventListener('click', () => decide(button.dataset.approve, true, button)));
     root.querySelectorAll('[data-reject]').forEach(button => button.addEventListener('click', () => decide(button.dataset.reject, false, button)));
@@ -473,6 +479,7 @@
     stale.forEach(id => document.querySelectorAll(`[data-job-card="${CSS.escape(id)}"]`).forEach(card => {
       card.innerHTML = jobCardHtml(id);
       bindJobActions(card);
+      window.AgentoodleViz?.bind(card, q => (state.jobs.get(id)?.graph.shown || []).find(c => String(c.id) === String(q)) || null);
     }));
   }
 
@@ -593,25 +600,10 @@
     const placeholder = { role: 'assistant', content: '', pending: true };
     state.messages.push(placeholder);
     renderThread(true);
-    // Show what the orchestrator is doing, and the answer as it is written, while the request runs.
-    const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 60);
-    let lastShown = '';
-    const liveTimer = setInterval(async () => {
-      if (!placeholder.pending) return;
-      try {
-        const live = await api(`/api/v1/chat/progress/${encodeURIComponent(requestId)}`);
-        const key = `${live.phase}|${(live.text || '').length}`;
-        if (live.unknown || key === lastShown || !placeholder.pending) return;
-        lastShown = key;
-        placeholder.live = live;
-        renderThread();
-      } catch { /* progress is only a view */ }
-    }, 700);
     try {
       const result = await api('/api/v1/chat', { method: 'POST', body: JSON.stringify({
-        request_id: requestId,
         prompt, session_id: state.sessionId, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
-        retain_memory: true, create_workspace_if_needed: true, app_id: byId('chatBoardTarget').value || null,
+        retain_memory: true, app_id: byId('chatBoardTarget').value || null,
         attachment_ids: attachmentIds,
       }) });
       if (result.session_id) {
@@ -626,7 +618,6 @@
     } catch (error) {
       Object.assign(placeholder, { pending: false, content: '', payload: { kind: 'error', message: error.message } });
     } finally {
-      clearInterval(liveTimer);
       state.sending = false;
       byId('chatSend').disabled = false;
       renderThread(true);

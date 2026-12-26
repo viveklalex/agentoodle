@@ -12,6 +12,7 @@ def build_server():
 
     from sqlalchemy import select
 
+    from agentoodle.core import MODE
     from agentoodle.db import SessionLocal, init_db
     from agentoodle.models import Agent, Task
 
@@ -28,16 +29,14 @@ def build_server():
             ]
 
     @mcp.tool()
-    def create_task(prompt: str, agent_ids: list[str] | None = None, execution_mode: str = "sequential") -> dict:
+    def create_task(prompt: str, agent_ids: list[str] | None = None) -> dict:
         """Queue an Agentoodle task for registered agents."""
-        if execution_mode not in {"sequential", "parallel"}:
-            raise ValueError("execution_mode must be sequential or parallel")
         with SessionLocal.begin() as db:
-            ids = agent_ids or [str(a.id) for a in db.scalars(select(Agent).where(Agent.status == "active").order_by(Agent.name.asc()))]
+            ids = agent_ids or []
             for value in ids:
                 if not db.get(Agent, UUID(value)):
                     raise ValueError(f"Unknown agent id: {value}")
-            task = Task(prompt=prompt, agent_ids=ids, execution_mode=execution_mode, status="queued", trigger_json={"type": "mcp", "by": "mcp_client"})
+            task = Task(prompt=prompt, agent_ids=ids, execution_mode=MODE, status="queued", trigger_json={"type": "mcp", "by": "mcp_client"})
             db.add(task)
             db.flush()
             return {"task_id": str(task.id), "status": task.status, "agent_ids": ids}

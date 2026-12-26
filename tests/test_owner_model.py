@@ -130,8 +130,8 @@ def test_the_supervisor_never_sees_what_was_learned():
 
     from agentoodle.cognition import skills
     from agentoodle.hitl import supervisor
-    from agentoodle.orchestration import engine
-    for module in (engine, supervisor, skills):
+    from agentoodle.core import gate
+    for module in (gate, supervisor, skills):
         assert "owner_text" not in inspect.getsource(module) and "learned_text" not in inspect.getsource(module)
 
 

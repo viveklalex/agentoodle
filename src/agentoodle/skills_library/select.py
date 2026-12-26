@@ -55,7 +55,16 @@ def _vector(model_name: str | None, card: str) -> tuple[float, ...] | None:
 def read(text: str, k: int = 2) -> list[dict]:
     """The k skills closest in meaning, with their instructions."""
     every = {**library(), **added()}
-    return [{"name": n, "when_to_use": every[n].get("description") or "", "instructions": str(every[n].get("body") or "")[:4000]} for n in shortlist(text, k) or [] if n in every]
+    return [{"name": n, "when_to_use": every[n].get("description") or "", "instructions": str(every[n].get("body") or "")} for n in shortlist(text, k) or [] if n in every]
+
+
+def named(name: str) -> dict | None:
+    """The skill of this name, as `read` gives it."""
+    from agentoodle.plugins.written import _name
+
+    every = {**library(), **added()}
+    n = name if name in every else _name(name)
+    return {"name": n, "when_to_use": every[n].get("description") or "", "instructions": str(every[n].get("body") or "")} if n in every else None
 
 
 def shortlist(text: str, k: int = 10) -> list[str] | None:

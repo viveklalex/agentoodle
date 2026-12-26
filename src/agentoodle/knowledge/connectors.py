@@ -162,17 +162,19 @@ class DuckStore:
     def _sheet_as_csv(self, item: Item) -> str:
         from openpyxl import load_workbook
 
+        from agentoodle.files import sheets as workbook
+
         out = self._cache_file(item, ".csv")
         if not out.exists():
-            wb = load_workbook(item.path, read_only=True, data_only=True)
-            ws = wb[item.sheet] if item.sheet else wb.worksheets[0]
+            wb = load_workbook(item.path, read_only=True)
+            sheet = item.sheet or wb.sheetnames[0]
+            wb.close()
             with out.open("w", newline="", encoding="utf-8") as fh:
                 writer = csv.writer(fh)
-                for row in ws.iter_rows(values_only=True):
-                    if row is None or all(v is None for v in row):
+                for _, row in workbook.rows(item.path, sheet):
+                    if all(v is None for v in row):
                         continue
                     writer.writerow(["" if v is None else v for v in row])
-            wb.close()
         return str(out).replace("'", "''")
 
 

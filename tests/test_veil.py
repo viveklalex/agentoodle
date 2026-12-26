@@ -127,3 +127,15 @@ def test_the_log_and_the_memory_keep_no_password_either():
     kept = ActivityManager.redact({"tool": "files", "prompt_tokens": 12, "result_preview": json.dumps({"text": f"POSTGRES_DB=shop\nPOSTGRES_PASSWORD={word}\nPORT=80"})})
     assert word not in str(kept) and "POSTGRES_DB=shop" in kept["result_preview"] and "PORT=80" in kept["result_preview"] and kept["prompt_tokens"] == 12
     assert word not in scrub(f"POSTGRES_PASSWORD={word}") and scrub("the forgotpassword page") == "the forgotpassword page"
+
+
+def test_a_row_of_a_table_that_speaks_of_passwords_is_no_heading():
+    """A security review was read by the next model with code words in place of its findings (2026-12-26)."""
+    from agentoodle.llm.veil import Veil
+
+    sent = lambda text: Veil().hide([{"role": "user", "content": text}])[-1]["content"]  # noqa: E731
+    review = "| # | Weakness | Why |\n|---|---|---|\n| 1 | **Passwords stored with MD5** | fast |\n| 2 | Session cookie lacks Secure | plain |\n| 3 | No rate limit on /login | guesses |"
+    assert sent(review) == review
+    for table in ("| User | Password |\n|---|---|\n| asha | tiger-lily |", "|  |  |\n|---|---|\n| User | Password |\n| asha | tiger-lily |", "Logins:\n\n| User | Password |\n| asha | tiger-lily |",
+                  "| a | b |\n|---|---|\n| 1 | 2 |\n\n| User | Password |\n|---|---|\n| asha | tiger-lily |", "user,password\nasha,tiger-lily"):
+        assert "tiger-lily" not in sent(table) and "asha" in sent(table), table

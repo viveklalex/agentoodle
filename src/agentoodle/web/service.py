@@ -16,12 +16,15 @@ import json
 import os
 import re
 import time
+from io import BytesIO
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 from urllib.parse import urljoin as _join
 from urllib.robotparser import RobotFileParser
 
 import httpx
+
+from agentoodle.files import pdf
 
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/126.0 Safari/537.36")
@@ -215,7 +218,7 @@ async def _exa(client, q, n, cfg):
     r = await client.post("https://api.exa.ai/search", headers={"x-api-key": cfg["secrets"]["exa"]},
                           json={"query": q, "numResults": n, "contents": {"text": {"maxCharacters": 400}}})
     r.raise_for_status()
-    return [{"title": i.get("title"), "url": i.get("url"), "snippet": " · ".join(x for x in (i.get("publishedDate"), i.get("text")) if x)[:400]}
+    return [{"title": i.get("title"), "url": i.get("url"), "snippet": " · ".join(x for x in (i.get("publishedDate"), i.get("text")) if x)}
             for i in r.json().get("results", [])[:n]]
 
 
@@ -363,13 +366,13 @@ async def _wikipedia(client, q, n, cfg):
     if not found and isinstance(asked[0], Exception):
         raise asked[0]
     # The article on the subject itself holds the facts, whether or not its first lines repeat the question.
-    return [{"title": i["title"], "url": i["url"], "snippet": (i.get("summary") or i.get("snippet") or "")[:500],
+    return [{"title": i["title"], "url": i["url"], "snippet": (i.get("summary") or i.get("snippet") or ""),
              **({"on_subject": True} if cfg.get("subject") and k == 0 else {})} for k, i in enumerate(found)]
 
 
 async def _news(client, q, n, cfg):
     from agentoodle.web.research import news_feeds
-    return [{"title": i["title"], "url": i["url"], "snippet": " · ".join(x for x in (i.get("source"), i.get("published"), i.get("snippet")) if x)[:400]}
+    return [{"title": i["title"], "url": i["url"], "snippet": " · ".join(x for x in (i.get("source"), i.get("published"), i.get("snippet")) if x)}
             for i in (await news_feeds(q, n))[:n]]
 
 
@@ -540,7 +543,7 @@ async def wikipedia_search(query: str, max_results: int = 5) -> dict[str, Any]:
             except httpx.HTTPError:
                 pass
             out.append({"title": title, "url": f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}",
-                        "snippet": _text(hit.get("snippet", "")), "summary": summary[:1200]})
+                        "snippet": _text(hit.get("snippet", "")), "summary": summary})
     return {"ok": True, "engine": "wikipedia", "results": out}
 
 
@@ -663,7 +666,7 @@ def _page(url: str, body: str, max_chars: int | None, start: int = 0, find: str 
     for href, label in re.findall(r'<a[^>]+href="([^"#]+)"[^>]*>(.*?)</a>', body, flags=re.S | re.I):
         full = _link(url, htmllib.unescape(href))
         if full.startswith("http"):
-            links.append({"url": full, "text": _text(label)[:80]})
+            links.append({"url": full, "text": _text(label)})
     return {"url": url, "title": _text(title.group(1)) if title else url, **_part(text, max_chars, start, find), **({"data_in_source": data} if data else {}), "links": links}
 
 
@@ -677,17 +680,6 @@ async def web_fetch(url: str, max_chars: int | None = None, reader: bool = False
             return await _fetch(client, url, max_chars, reader, cfg, start, find)
     except Internal as exc:
         return {"ok": False, "error": str(exc), "url": url}
-
-
-async def whole_page(url: str) -> str:
-    """All text of a page an agent read a part of, for checks made in code. The same rules as for the agent: no inside addresses, robots.txt."""
-    cfg = load_config()
-    try:
-        async with httpx.AsyncClient(timeout=TIMEOUT, event_hooks={"request": [_outside_only(cfg)]}) as client:
-            page = await _fetch(client, url, 3_000_000, False, cfg)
-    except (Internal, httpx.HTTPError):
-        return ""
-    return str(page.get("text") or page.get("json") or "")
 
 
 async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int | None, reader: bool, cfg: dict[str, Any], start: int = 0, find: str = "") -> dict[str, Any]:
@@ -705,24 +697,28 @@ async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int | None, rea
         r = await client.get(url, headers={"User-Agent": BOT_UA}, follow_redirects=True)
     if r.status_code >= 400:
         return {"ok": False, "error": f"HTTP {r.status_code}", "url": url}
+    if r.content[:1024].lstrip().startswith(b"%PDF-"):          # by what it is, whatever it is called: its bytes used to be handed over as the text
+        try:
+            text, pages = await asyncio.to_thread(pdf.read, BytesIO(r.content))
+        except Exception as exc:  # noqa: BLE001 - a broken or locked document is said to be one
+            return {"ok": False, "error": f"This is a PDF that could not be read ({type(exc).__name__}: {str(exc)[:200]})", "url": str(r.url)}
+        return {"ok": True, "url": str(r.url), "via": "pdf", "pages": pages, **_part(text, max_chars, start, find),
+                **({} if text.strip() else {"note": "The pages of this PDF hold no text, only pictures."})}
     if "json" in r.headers.get("content-type", ""):
         return {"ok": True, "url": str(r.url), "json": r.text if max_chars is None else r.text[:max_chars], **({"truncated": True, "page_chars": len(r.text)} if max_chars and len(r.text) > max_chars else {})}
     page = _page(str(r.url).split("#")[0] + ("#" + url.split("#", 1)[1] if "#" in url else ""), r.text, max_chars, start, find)
     wanted = _terms(find)
     links = sorted(page["links"], key=lambda x: -len(wanted & _terms(f"{x['text']} {x['url']}"))) if wanted else page["links"]
-    page["links"] = links[:40]
-    if len(links) > 40:
-        page["more_links"] = f"{len(links) - 40} more links are on the page; with find the ones with these words come first"
+    page["links"] = links
     return {"ok": True, **page}
 
 
-async def web_crawl(url: str, max_pages: int = 10, same_domain: bool = True, path_contains: str | None = None,
-                    max_chars_per_page: int = 1500) -> dict[str, Any]:
+async def web_crawl(url: str, max_pages: int | None = None, same_domain: bool = True, path_contains: str | None = None) -> dict[str, Any]:
     cfg = load_config()
     start = url if "://" in (url or "") else "https://" + (url or "")
     host = urlparse(start).netloc.lower()
     saved = next((s for s in cfg["sites"] if s["host"] == host and s.get("mode") in {"crawl", "both"}), None)
-    limit = max(1, min(int(max_pages or 10), saved["max_pages"] if saved else 25))
+    limit = max_pages or (saved["max_pages"] if saved else 10)         # as many as the agent asks for; what is still open is named below
     listed, note = [], ""
     if cfg["enabled"].get("nutch") and cfg["nutch_url"] and same_domain and not path_contains:
         from agentoodle.web import nutch
@@ -749,7 +745,7 @@ async def web_crawl(url: str, max_pages: int = 10, same_domain: bool = True, pat
                 continue
             if r.status_code >= 400 or "html" not in r.headers.get("content-type", "html"):
                 continue
-            page = _page(str(r.url), r.text, max_chars_per_page)
+            page = _page(str(r.url), r.text, None)
             pages.append({k: page[k] for k in ("url", "title", "text")})
             for link in [] if listed else page["links"]:
                 target = link["url"].split("#")[0]
@@ -761,5 +757,6 @@ async def web_crawl(url: str, max_pages: int = 10, same_domain: bool = True, pat
                     queue.append(target)
             await asyncio.sleep(0.3)  # be polite
     return {"ok": True, "start": start, "pages": pages, "count": len(pages), "skipped_by_robots": skipped, "saved_site": bool(saved),
-            "engine": "nutch" if listed else "built-in", **({"note": note} if note else {})}
+            "engine": "nutch" if listed else "built-in",
+            **({"not_read_yet": [u for u in queue if u not in seen]} if queue else {}), **({"note": note} if note else {})}
 

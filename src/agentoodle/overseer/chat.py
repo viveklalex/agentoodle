@@ -51,6 +51,22 @@ _LEADS = (("to_be_done_later", "plan"), ("orders_an_investigation", "investigate
           ("asks_what_would_happen", "what_if"), ("asks_what_to_do", "advice"), ("gives_permission", "approve"), ("orders_work", "do"))
 
 
+_CLAIMS = """ANSWER was written by an assistant that was not allowed to change anything. JSON "said_done": the exact words of ANSWER, copied, that say a
+change WAS made: something saved, written, sent, deleted, installed, opened, typed or changed. What ANSWER says was refused, not done, only planned or only read is not listed. Usually []."""
+
+
+async def _claims_done(ollama: Any, model: str, answer: str) -> bool:
+    """The answer says it changed something, although nothing could be changed. Only words that really stand in it count."""
+    from agentoodle.llm.judge import ask
+
+    said = await ask(_CLAIMS, f"ANSWER:\n{answer or ''}", {"type": "object", "required": ["said_done"], "properties": {
+        "said_done": {"type": "array", "maxItems": 5, "items": {"type": "string"}}}}, client=ollama, model=model)
+    if said is None:                    # not judged: the verdict that was given stands
+        return True
+    text = " ".join((answer or "").split())
+    return any(len(q := " ".join(str(x).split())) > 5 and q in text for x in said.get("said_done") or [])
+
+
 async def _wants(text: str, before: str) -> dict[str, Any]:
     """What the message is for. Without an answer from the model it is ordinary talk: nothing is started on a guess."""
     from agentoodle.llm.judge import ask
@@ -117,11 +133,11 @@ def _records(db: Session, question: str) -> tuple[str, dict[str, Any]]:
     from agentoodle.integrations.platform.apps import overview
 
     text = "CONNECTED APPS (now):\n" + (overview(db) or "- none") + "\n\nDECISIONS (most relevant first):\n" + "\n".join(
-        f"- {d.created_at:%H:%M} [{d.id}] trigger={d.trigger}: {d.situation[:200]} → chose: {d.chosen[:150]}. Why: {d.justification[:250]}"
-        + (f" Devil's advocate: {d.devils_advocate[:150]}" if d.devils_advocate else "") for d in decisions[:8])
-    text += "\n\nRECENT EVENTS:\n" + "\n".join(f"- {e.ts:%H:%M:%S} {e.stream.upper()} {e.actor}: {e.message[:160]}" for e in reversed(events))
-    text += "\n\nJOBS NOW:\n" + "\n".join(f"- {str(t.id)[:8]} {t.status}: {t.prompt[:100]}" for t in running)
-    text += "\n\nPENDING APPROVALS:\n" + "\n".join(f"- {p.id}: {p.action} {p.target} ({p.reason[:100]})" for p in pending)
+        f"- {d.created_at:%H:%M} [{d.id}] trigger={d.trigger}: {d.situation} → chose: {d.chosen}. Why: {d.justification}"
+        + (f" Devil's advocate: {d.devils_advocate}" if d.devils_advocate else "") for d in decisions)
+    text += "\n\nRECENT EVENTS:\n" + "\n".join(f"- {e.ts:%H:%M:%S} {e.stream.upper()} {e.actor}: {e.message}" for e in reversed(events))
+    text += "\n\nJOBS NOW:\n" + "\n".join(f"- {str(t.id)[:8]} {t.status}: {t.prompt}" for t in running)
+    text += "\n\nPENDING APPROVALS:\n" + "\n".join(f"- {p.id}: {p.action} {p.target} ({p.reason})" for p in pending)
     from agentoodle.overseer.hands import reach
 
     text += "\n\nWHAT THE PLATFORM HAS AND KNOWS:\n" + reach(db, question)
@@ -160,34 +176,34 @@ def _intel_records(db: Session) -> str:
         rq = review_questions(vdb, 6)
         if rq:
             out.append("MY SELF-CHECK — facts I am no longer sure are true (asked the owner): " +
-                       " | ".join(f"“{q['statement'][:140]}” ({q['why'][:80]})" for q in rq))
+                       " | ".join(f"“{q['statement']}” ({q['why']})" for q in rq))
         cs = links(vdb, "contradiction", "open", 5)
         if cs:
             out.append("MY SELF-CHECK — contradictions found: " + " | ".join(
-                f"“{c['a']['text'][:120]}” vs “{c['b']['text'][:120]}” ({c['note'][:100]})" for c in cs))
+                f"“{c['a']['text']}” vs “{c['b']['text']}” ({c['note']})" for c in cs))
         ca = links(vdb, "causal", None, 6)
         if ca:
-            out.append("CAUSES I INFERRED: " + " | ".join(f"{c['a']['text'][:100]} → {c['b']['text'][:100]}: {c['note'][:120]} ({c['score']:.0%})" for c in ca))
+            out.append("CAUSES I INFERRED: " + " | ".join(f"{c['a']['text']} → {c['b']['text']}: {c['note']} ({c['score']:.0%})" for c in ca))
         wl = links(vdb, "world_link", None, 5)
         if wl:
-            out.append("NEWS LINKED TO THE OWNER: " + " | ".join(x["note"][:220] for x in wl))
+            out.append("NEWS LINKED TO THE OWNER: " + " | ".join(x["note"] for x in wl))
         pr = predictions(vdb, 12)
         if pr:
-            out.append("MY FORECASTS: " + " | ".join(f"“{x['statement'][:120]}” {x['probability']:.0%} → {x['status']}"
-                                                    + (f" ({x['resolution'][:80]})" if x["resolution"] else f" (check by {x['resolve_by'][:10]})") for x in pr))
+            out.append("MY FORECASTS: " + " | ".join(f"“{x['statement']}” {x['probability']:.0%} → {x['status']}"
+                                                    + (f" ({x['resolution']})" if x["resolution"] else f" (check by {x['resolve_by'][:10]})") for x in pr))
         out.append("MY CALIBRATION: " + calibration(vdb)["summary"])
         cal = state_get(vdb, "calendar_events", []) or []
         if cal:
-            out.append("OWNER'S CALENDAR (next): " + " | ".join(f"{e['summary'][:60]} {e['start'][:16]}" for e in cal[:8]))
+            out.append("OWNER'S CALENDAR (next): " + " | ".join(f"{e['summary']} {e['start'][:16]}" for e in cal))
     act = plans.plans(db, include_done=False)
     if act:
-        out.append("ACTIVE PLANS: " + " | ".join(f"{p_['goal'][:100]}: " + ", ".join(f"{s_['title'][:50]} [{s_['status']}, {s_['when'][:10]}]"
-                                                                                     for s_ in p_['steps']) for p_ in act[:5]))
+        out.append("ACTIVE PLANS: " + " | ".join(f"{p_['goal']}: " + ", ".join(f"{s_['title']} [{s_['status']}, {s_['when'][:10]}]"
+                                                                                     for s_ in p_['steps']) for p_ in act))
     lr = learning.report(db)
     if lr["kinds"]:
         out.append("WHAT WORKS FOR WHICH TASKS: " + " | ".join(
             f"{k['kind']}: {k['runs']} runs, {k['success_rate']:.0%} ok" + (f", best agent {k['agents'][0]['name']}" if k["agents"] else "")
-            for k in lr["kinds"][:6]))
+            for k in lr["kinds"]))
     return "\n".join(out)
 
 
@@ -225,7 +241,7 @@ async def _meant(question: str, reply: str) -> str:
     from agentoodle.llm.judge import ask
 
     kinds = ["proceed", "decline", "choice", "other"]
-    said = await ask(_REPLY, f"QUESTION: {question[:1500]}\n\nREPLY: {reply[:1000]}", {
+    said = await ask(_REPLY, f"QUESTION: {question}\n\nREPLY: {reply}", {
         "type": "object", "required": ["means"], "properties": {"means": {"type": "string", "enum": kinds}}}, max_tokens=40) or {}
     return said.get("means") if said.get("means") in kinds else "other"
 
@@ -417,7 +433,6 @@ async def answer(db: Session, text: str, thread: str = "main", reply_to: str | N
             reply = (await OllamaClient().chat(msgs, model=get_overseer_settings().model, max_tokens=700)).get("content") or ""
     except Exception as exc:  # noqa: BLE001
         reply = f"I couldn't reach the reasoning model ({exc}). Here are the raw records:\n\n{records[:3000]}"
-    from agentoodle.orchestration.reviewer import _claims_done
     if not started and await _claims_done(OllamaClient(), get_overseer_settings().model, reply):
         reply += ("\n\n(Correction: I have not performed any action from this chat. Actions only happen through the "
                   "Guardian, and external ones only after you press an approval card.)")

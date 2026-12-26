@@ -61,25 +61,6 @@ def test_a_column_is_what_the_model_read_not_what_its_name_sounds_like():
     assert ontology.concept_for({"name": "cust_name", "distinct": 5}, "text", "Order")[0] == "Customer Name"
 
 
-def test_a_dashboard_asks_what_the_request_names_and_works_without_the_model(db, monkeypatch):
-    from agentoodle.knowledge import analysis
-    from agentoodle.llm import judge
-
-    monkeypatch.setattr(analysis, "engine", engine_that_says(tables=[0], answer_from="rows", parts=[]))
-
-    async def says(*a, **k):
-        return {"questions": ["a?", "b?", "a?", "c?"]}
-
-    async def silent(*a, **k):
-        return None
-
-    monkeypatch.setattr(judge, "ask", says)
-    assert asyncio.run(analysis.dashboard_questions(db, "orders dashboard"))[0] == ["a?", "b?", "c?"]
-    monkeypatch.setattr(judge, "ask", silent)
-    qs, focus = asyncio.run(analysis.dashboard_questions(db, "orders dashboard"))
-    assert focus == "orders" and qs[0] == "What is the number of rows in orders?"
-
-
 def test_a_document_answer_that_says_not_there_is_asked_once_more():
     replies = [{"sentence": "", "in_passages": False, "answer": "Dazu steht nichts da."}, {"sentence": "Kohlefilter alle 6 Monate tauschen.", "in_passages": True, "answer": "Alle 6 Monate [1]."}]
 

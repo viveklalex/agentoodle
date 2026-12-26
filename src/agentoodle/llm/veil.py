@@ -75,14 +75,18 @@ def _spans(text: str) -> tuple[tuple[int, int], ...]:
 def _columns(text: str) -> list[tuple[int, int]]:
     """The cells under a heading like "password" in a table (a browser's exported passwords, a Markdown table)."""
     out, start, column = [], 0, None
+    filled = False                          # a row of this | table was already there: what comes now is content and no heading. "Passwords stored with MD5" in a list of
+    #                                         weaknesses had hidden every cell below it (2026-12-26)
     for end, after in [*((m.start(), m.end()) for m in _LINES.finditer(text)), (len(text), len(text))]:
         line, at, start = text[start:end], start, after
+        inner, was_filled = line.strip().startswith("|"), filled
+        filled = inner and (filled or re.search(r"[^\W_]", line) is not None)
         mark = column[0] if column else next((c for c in "\t|;," if c in line), "") if _COLUMN.search(line) else ""
         if not mark:
             continue
         cells = next(csv.reader([line.replace('\\"', '"')], delimiter=mark), [])
         names = [c.strip(" *\"'") for c in cells]
-        if head := [i for i, c in enumerate(names) if _COLUMN.fullmatch(c)]:
+        if not (inner and was_filled) and (head := [i for i, c in enumerate(names) if _COLUMN.fullmatch(c)]):
             column = (mark, len(cells), head)
         elif column and len(cells) == column[1]:
             where = at

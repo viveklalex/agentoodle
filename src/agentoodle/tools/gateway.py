@@ -191,11 +191,7 @@ class ToolGateway:
             "work_memory_search": self._work_memory_search,
             "work_memory_record": self._work_memory_record,
             "tool_create": self._tool_create,
-            "request_tool": self._request_tool,
-            "job_create": self._job_create,
             "job_status": self._job_status,
-            "agent_stop": self._agent_stop,
-            "agent_message": self._agent_message,
             "skill_search": self._skill_search,
             "skill_run": self._skill_run,
             "skill_save": self._skill_save,
@@ -205,7 +201,6 @@ class ToolGateway:
             "web": self._web,
             "capability_search": self._capability_search,
             "capability_install": self._capability_install,
-            "web_collect": self._web_collect,
             "knowledge_query": self._knowledge_query,
             "knowledge_catalog": self._knowledge_catalog,
         }
@@ -226,6 +221,13 @@ class ToolGateway:
                                                                     "limit": {"type": "integer"}, "start": {"type": "integer", "description": "skip that many results"}}},
                 },
             },
+            "job_status": {"type": "function", "function": {
+                "name": "job_status",
+                "description": "With job_id: status and, when finished, the result of that job. Without job_id: the record of the "
+                               "last hours, counted: jobs by outcome, which failed or were partly done and why, which tools kept failing.",
+                "parameters": {"type": "object", "properties": {
+                    "job_id": {"type": "string", "description": "a number you have seen; leave it out to see what happened lately"},
+                    "hours": {"type": "integer", "description": "how far back without job_id, normally 24"}}}}},
             "tool_create": {
                 "type": "function", "function": {
                     "name": "tool_create",
@@ -253,21 +255,19 @@ class ToolGateway:
             },
             "web": {"type": "function", "function": {
                 "name": "web",
-                "description": ("The web, in one tool. action 'research' (default): search the web, read every result page "
-                                "in parallel (a real browser for pages that block plain fetching) and return numbered sources "
-                                "with excerpts to cite. 'news': choose this for anything current — news, latest or recent "
-                                "events, what happened today/this week, live scores, today's prices — it adds news feeds and "
-                                "sorts newest first. 'search': results with what the search service says of each page. 'fetch': read one URL, all of it. Many pages build "
-                                "themselves with scripts: when something that should be there is not (a price, a list, a table), fetch it again with look=true: "
-                                "a real browser opens it, scrolls to its end, and you also get a picture of it. To click or type on it take the browser. 'crawl': read up to max_pages pages of "
-                                "one site. 'wikipedia': look something up in Wikipedia. Answer only from what it returns and cite [n] sources."),
+                "description": ("The internet. Choose an action:\n"
+                                "- search: pages for a query, each with a long excerpt of what it says; often that is already the answer. Put the year or date into the query when it has to be new.\n"
+                                "- fetch: one page or document (PDF too) at its address, all of it. Many pages build themselves with scripts: when something that should be there is not (a price, "
+                                "a list, a table), fetch it again with look=true: a real browser opens it, scrolls to its end, and you also get a picture of it. To click or type on it take the browser.\n"
+                                "- crawl: many pages of one site. - wikipedia: look something up in Wikipedia.\n"
+                                "Say in your answer which pages your facts are from."),
                 "parameters": {"type": "object", "properties": {
-                    "action": {"type": "string", "enum": ["research", "news", "search", "fetch", "crawl", "wikipedia"]},
+                    "action": {"type": "string", "enum": ["search", "fetch", "crawl", "wikipedia"]},
                     "query": {"type": "string"}, "url": {"type": "string"},
-                    "find": {"type": "string", "description": "with fetch: words you look for on the page"},
+                    "find": {"type": "string", "description": "with fetch: only the places with these words, from a very long page"},
                     "look": {"type": "boolean", "description": "with fetch: open it in the real browser and see it"},
                     "start": {"type": "integer", "description": "with fetch: read on from here (next_start of the last call)"},
-                    "max_items": {"type": "integer", "description": "how many sources (default 10, up to 25)"},
+                    "max_items": {"type": "integer", "description": "how many results (10 when not given)"},
                     "site": {"type": "string", "description": "optional domain to restrict to"},
                     "saved_sites_only": {"type": "boolean", "description": "with search: only the websites saved in Web search settings"},
                     "path_contains": {"type": "string", "description": "with crawl: only follow links containing this text"},
@@ -305,7 +305,7 @@ class ToolGateway:
                     "instructions": {"type": "string", "description": "the steps, in Markdown"}}, "required": ["name", "when_to_use", "instructions"]}}},
             "skill_run": {"type": "function", "function": {
                 "name": "skill_run",
-                "description": "Run a compiled skill (id from skill_search) with its parameters. Each step uses your own "
+                "description": "Use a skill. A compiled one (id from skill_search) runs with its parameters; one in words (its name) gives you its steps to do. Each step uses your own "
                                "tool permissions; it stops at the first failed step so you can continue yourself.",
                 "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "params": {"type": "object"}},
                                "required": ["id", "params"]}}},
@@ -322,14 +322,6 @@ class ToolGateway:
                 "parameters": {"type": "object", "properties": {"query": {"type": "string"},
                                                                 "limit": {"type": "integer", "minimum": 1, "maximum": 25}},
                                "required": ["query"]}}},
-            "job_create": {"type": "function", "function": {
-                "name": "job_create",
-                "description": "Start a sub-job: a separate team of agents works on a goal you describe, in parallel with "
-                               "you. Use it for a large independent part of your work (e.g. research 5 competitors at "
-                               "once). Its agents can only use tools you have. Returns job_id; check it with job_status.",
-                "parameters": {"type": "object", "properties": {
-                    "goal": {"type": "string", "description": "complete, self-contained goal for the sub-job"}},
-                    "required": ["goal"]}}},
             "result_read": {"type": "function", "function": {
                 "name": "result_read",
                 "description": "Look into a long result of this job that you were shown only a part of. Its ref stands where it was cut. With find you get the places where the words stand, "
@@ -341,38 +333,6 @@ class ToolGateway:
                     "take": {"type": "string", "description": "to compare or add up over all of them: the words that stand right next to the number, as written there, for example \"Price of the pump:\". "
                              "Code takes that number out of every result (or line) and gives lowest, highest, sum, average and how many. With find only of those where these words stand"},
                     "start": {"type": "integer", "description": "position to read from; of many results: the number to go on from"}}, "required": ["ref"]}}},
-            "agent_message": {"type": "function", "function": {
-                "name": "agent_message",
-                "description": "Write to another agent of this job (its name stands under YOUR TEAM): ask it for what is missing or unclear in what it gave you, answer its question, or tell it "
-                               "what changes its part. A finished agent answers at once from its work; a working one before its next step.",
-                "parameters": {"type": "object", "properties": {
-                    "to": {"type": "string", "description": "the agent's name"},
-                    "text": {"type": "string", "description": "all it needs to understand you; it does not see your work"},
-                    "question": {"type": "boolean", "description": "true when you need an answer"}}, "required": ["to", "text"]}}},
-            "agent_stop": {"type": "function", "function": {
-                "name": "agent_stop",
-                "description": "Stop one of YOUR OWN child agents (or theirs) that is misbehaving, going outside its task "
-                               "or doing something unethical: it and its children are paused and lose all access. You "
-                               "cannot stop agents that are not below you. Say why.",
-                "parameters": {"type": "object", "properties": {
-                    "agent_name": {"type": "string"}, "reason": {"type": "string"}}, "required": ["agent_name", "reason"]}}},
-            "job_status": {"type": "function", "function": {
-                "name": "job_status",
-                "description": "With job_id: status and, when finished, the result of that job. Without job_id: the record of the "
-                               "last hours, counted: jobs by outcome, which failed or were partly done and why, which tools kept failing.",
-                "parameters": {"type": "object", "properties": {
-                    "job_id": {"type": "string", "description": "a number you have seen; leave it out to see what happened lately"},
-                    "hours": {"type": "integer", "description": "how far back without job_id, normally 24"}}}}},
-            "request_tool": {"type": "function", "function": {
-                "name": "request_tool",
-                "description": "Ask for a tool you were not given, in the middle of your work. Describe the capability you "
-                               "need in words (need), or give an exact tool name from an earlier request_tool answer "
-                               "(tool) together with why. Without 'tool' you get the closest matching tools; with it the "
-                               "person is asked to approve, and once approved you can call it right away.",
-                "parameters": {"type": "object", "properties": {
-                    "need": {"type": "string", "description": "what you need to do, e.g. 'read the text of a PDF file'"},
-                    "tool": {"type": "string", "description": "exact tool name to request (from a previous answer)"},
-                    "reason": {"type": "string", "description": "why this job needs it"}}}}},
             "capability_search": {"type": "function", "function": {
                 "name": "capability_search",
                 "description": "Find what can do a job (apps, libraries, models, integrations) in Agentoodle's capability catalog and whether each is installed here, can be installed, needs an account, a paid plan, a GPU, or is not available on this OS. Use it before saying something is impossible, and before installing.",
@@ -382,16 +342,6 @@ class ToolGateway:
                 "name": "capability_install",
                 "description": "Install a capability from the catalog (id from capability_search) and wait until it is verified. The person approves every install. Python libraries go into the Python sandbox; apps go onto the computer.",
                 "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}},
-            "web_collect": {"type": "function", "function": {
-                "name": "web_collect",
-                "description": "Collect many single things of one kind from the web (job postings, articles, products, events, papers), each read on its own page: title, link, date, "
-                               "facts and text. It searches, opens the lists it finds, follows the links to the single pages, and keeps only recent ones when within_hours is given. "
-                               "The tool for 'find all ... from the last day/week'. One call takes two to three minutes, searches in several ways by itself and is enough. Every item it gives was opened and dated.",
-                "parameters": {"type": "object", "properties": {
-                    "wanted": {"type": "string", "description": "what single things, on what subject, where: the words of your task, nothing left out or made narrower ('in India or remote' stays 'or')"},
-                    "queries": {"type": "array", "items": {"type": "string"}, "description": "3 to 6 different web searches that lead there: other names, places, key words"},
-                    "urls": {"type": "array", "items": {"type": "string"}, "description": "optional pages to start from as well, when the person named some"},
-                    "within_hours": {"type": "number", "description": "only things dated within the last N hours, e.g. 24"}}, "required": ["wanted", "queries"]}}},
             "workspace_query": {"type": "function", "function": {
                 "name": "workspace_query",
                 "description": "Calculate with SQL (DuckDB, SELECT only) over table files: CSV, TSV, Excel, JSON, Parquet, uploads included. Sums, averages, shares, groups, joins between files, dates, rankings. "
@@ -586,9 +536,9 @@ class ToolGateway:
         return _without_blanks(arguments, self._parameters(name))
 
     def available_for(self, agent: Agent) -> list[dict[str, Any]]:
-        from agentoodle.permission_manager import in_sight
+        from agentoodle.permission_manager import BASELINE_TOOLS
 
-        allowed = {item["name"] for item in self.catalog()} if agent.is_system else set(agent.allowed_tools or []) | in_sight(agent)
+        allowed = {item["name"] for item in self.catalog()} if agent.is_system else set(agent.allowed_tools or []) | BASELINE_TOOLS
         local = [self._schemas[name] for name in allowed if name in self._schemas and name in self._handlers]
         external = [
             item["schema"] for name, item in mcp_bridge.external_tools.items()
@@ -614,11 +564,6 @@ class ToolGateway:
 
         if why := taint.carries_out(db, task_id, name, arguments):
             return {"ok": False, "blocked_by": "injection_protection", "error": why}
-        if name == "web_collect":                       # what the person wrote, not only what the agent made of it
-            from agentoodle.models import Task
-
-            task = db.get(Task, task_id) if task_id else None
-            arguments = {**arguments, "asked_for": (task.prompt or "") if task else "", "job": str(task_id or "")}
         result = await self._execute_inner(db, agent, name, arguments, task_id)
         taint.remember(db, task_id, name, arguments, result)
         return result
@@ -689,7 +634,7 @@ class ToolGateway:
                 if name == "mcp__cua__launch_app":
                     result = await self._launch_and_wait(agent, dict(arguments or {}), result, db, before)
             except Exception as exc:
-                return {"ok": False, "error": str(exc)[:1000], "tool": name}
+                return {"ok": False, "error": str(exc), "tool": name}
             _desktop_input_seen(agent, name, dict(arguments or {}), result, task_id)
             return result
         if name.startswith("int__"):
@@ -700,7 +645,7 @@ class ToolGateway:
                 return await run_tool(db, agent, name, args, task_id)
             except Exception as exc:
                 db.rollback()
-                return {"ok": False, "error": str(exc)[:1000], "tool": name}
+                return {"ok": False, "error": str(exc), "tool": name}
         if name.startswith("custom__"):
             item = self.custom_tools.get(name)
             if not item:
@@ -714,7 +659,7 @@ class ToolGateway:
             try:
                 return await asyncio.to_thread(run_custom, item["code"], args, int(item.get("timeout") or 60))
             except Exception as exc:
-                return {"ok": False, "error": str(exc)[:1000], "tool": name}
+                return {"ok": False, "error": str(exc), "tool": name}
         handler = self._handlers.get(name)
         if not handler and (down := mcp_bridge.offline([name])):
             return {"ok": False, "tool": name, "error": f"'{down[0]}' is not connected at the moment, so this tool cannot be used right now. It exists and is being reconnected: "
@@ -723,14 +668,14 @@ class ToolGateway:
             raise HTTPException(status_code=404, detail=f"Tool '{name}' is not registered")
         try:
             internal_args = dict(arguments)
-            if name.startswith(("ai_board_", "work_memory_")) or name in {"tool_create", "notify", "reminder", "skill_run", "skill_save", "job_create", "job_status", "agent_stop", "agent_message", "result_read"}:
+            if name.startswith(("ai_board_", "work_memory_")) or name in {"tool_create", "notify", "reminder", "skill_run", "skill_save", "result_read"}:
                 internal_args["_caller_agent_id"] = str(agent.id)
                 internal_args["_caller_task_id"] = str(task_id) if task_id else None
             return await handler(internal_args)
         except HTTPException:
             raise
         except Exception as exc:  # Keep tool failures isolated from the worker process.
-            return {"ok": False, "error": str(exc)[:1000], "tool": name}
+            return {"ok": False, "error": str(exc), "tool": name}
 
     # ------------------------------------------------------------------
     # Desktop: open an app reliably, then wait until its window can take input
@@ -878,6 +823,12 @@ class ToolGateway:
                 result = await mcp_bridge.call(name, arguments)
         else:
             result = await mcp_bridge.call(name, arguments)
+        if server == "cua" and remote == "list_apps" and result.get("ok") and (result.get("structured_content") or {}).get("apps") == []:
+            # The driver at times lists nothing, not even what is running: the person heard that no Excel is installed (2026-12-26). It was a look that failed.
+            result = await mcp_bridge.call(name, arguments)
+            if result.get("ok") and (result.get("structured_content") or {}).get("apps") == []:
+                result = {"ok": False, "error": "The list of programs could not be read just now (it came back empty twice, though some program always runs). This says nothing about what is installed: "
+                                                "ask again in a moment, or open the program by its name."}
         if server == "playwright" and remote in CHANGES_THE_PAGE and result.get("ok"):       # what the page shows now comes with the answer
             snapshot_tool = "mcp__playwright__browser_snapshot"
             if snapshot_tool in mcp_bridge.external_tools and permission_engine.can_use_tool(agent, snapshot_tool, db=db, arguments={}):
@@ -932,7 +883,7 @@ class ToolGateway:
 
         from agentoodle.services.execution_events import add_execution_event
 
-        message = str(args.get("message") or "").strip()[:900]
+        message = str(args.get("message") or "").strip()
         if not message:
             return {"ok": False, "error": "message is required"}
         title = str(args.get("title") or "Agentoodle").strip()[:80]
@@ -1055,21 +1006,22 @@ class ToolGateway:
         from agentoodle.web import research as rs
         from agentoodle.web import service as web
 
-        action = str(args.get("action") or "").lower() or ("fetch" if args.get("url") and not args.get("query") else "research")
+        action = str(args.get("action") or "").lower() or ("fetch" if args.get("url") and not args.get("query") else "search")
         query, url = str(args.get("query") or ""), str(args.get("url") or "")
         n = int(args.get("max_items") or 10)
-        if action in {"research", "news"}:
-            if not query and url:
-                action = "fetch"
-            else:
-                return await rs.research(query, n, news=action == "news", site=args.get("site"))   # the model's choice
+        if action in {"research", "news"}:                    # they opened every page found before anybody had asked for it: 36 to 69 s for what a search says in 3 (2026-12-26)
+            action = "search" if query or not url else "fetch"
         if action == "search":
-            return await web.web_search(query, max_results=min(max(n, 5), 20), site=args.get("site"), saved_sites_only=bool(args.get("saved_sites_only")))
+            return await web.web_search(query, max_results=max(n, 5), site=args.get("site"), saved_sites_only=bool(args.get("saved_sites_only")))
         if action == "wikipedia":
             return await web.wikipedia_search(query, min(n, 10))
         if action == "fetch" or url and action == "find":
             if args.get("look") is True:
-                return await rs.look(url)
+                seen = await rs.look(url)
+                if str(seen.get("text") or "").strip():
+                    return seen
+                read = await web.web_fetch(url, None, find=str(args.get("find") or ""))       # a document or a drawing has no text for a browser; the file itself may have
+                return {**read, **{k: v for k, v in seen.items() if k not in {"ok", "text", "error", "title", "via"} and v}} if read.get("ok") else seen
             page = await web.web_fetch(url, int(args.get("max_chars") or 0) or None, start=int(args.get("start") or 0), find=str(args.get("find") or ""))
             if (not page.get("ok") or (len(str(page.get("text") or "")) < 400 and not page.get("page_chars"))) and url:
                 text = await rs.browser_text(url)
@@ -1077,8 +1029,15 @@ class ToolGateway:
                     return {"ok": True, "url": url, "via": "browser", "text": text}
             return page
         if action == "crawl":
-            return await web.web_crawl(url, int(args.get("max_pages") or 10), path_contains=args.get("path_contains"))
-        return {"ok": False, "error": f"Unknown action '{action}'. Use research, news, search, fetch, crawl or wikipedia."}
+            return await web.web_crawl(url, int(args.get("max_pages") or 0) or None, path_contains=args.get("path_contains"))
+        return {"ok": False, "error": f"Unknown action '{action}'. Use search, fetch, crawl or wikipedia."}
+
+    async def _job_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.db import SessionLocal
+        from agentoodle.jobs.service import job_status
+
+        with SessionLocal() as db:
+            return job_status(db, str(args.get("job_id") or ""), int(args.get("hours") or 24))
 
     async def _skill_search(self, args: dict[str, Any]) -> dict[str, Any]:
         from agentoodle.cognition import skills
@@ -1099,7 +1058,11 @@ class ToolGateway:
 
         from agentoodle.cognition import skills
         from agentoodle.models import Agent as AgentRow
+        from agentoodle.skills_library.select import named
 
+        # A skill in words is not a program: an agent that had just written one was told that there is no such skill (2026-12-26).
+        if to_follow := await asyncio.to_thread(named, str(args.get("id") or "").strip()):
+            return {"ok": True, "to_follow": to_follow, "note": "This skill is a way of working, in words: nothing has been run yet. Do its steps now with your own tools."}
         with SessionLocal() as db:
             agent = db.get(AgentRow, UUID(str(args.get("_caller_agent_id")))) if args.get("_caller_agent_id") else None
             if agent is None:
@@ -1129,20 +1092,6 @@ class ToolGateway:
 
         return await asyncio.to_thread(run)
 
-    async def _job_create(self, args: dict[str, Any]) -> dict[str, Any]:
-        from agentoodle.db import SessionLocal
-        from uuid import UUID
-
-        from agentoodle.jobs.service import create_subjob
-
-        goal = str(args.get("goal") or "").strip()
-        if len(goal) < 10:
-            return {"ok": False, "error": "Describe the sub-job's goal in a full sentence."}
-        with SessionLocal() as db:
-            agent = db.get(Agent, UUID(str(args.get("_caller_agent_id")))) if args.get("_caller_agent_id") else None
-            if agent is None:
-                return {"ok": False, "error": "Only an agent inside a job can start a sub-job."}
-            return await create_subjob(db, agent=agent, parent_task_id=args.get("_caller_task_id"), goal=goal)
 
     async def _result_read(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID
@@ -1156,55 +1105,9 @@ class ToolGateway:
             room = result_chars(getattr(agent, "model_name", None)) * 4 // 5
         return await asyncio.to_thread(shelf.read, args.get("_caller_task_id"), str(args.get("ref") or ""), str(args.get("find") or ""), args.get("start") or 0, room, str(args.get("who") or ""), str(args.get("take") or ""))
 
-    async def _agent_message(self, args: dict[str, Any]) -> dict[str, Any]:
-        from agentoodle.communication import mail
-        from agentoodle.db import SessionLocal
 
-        return await mail.send(SessionLocal, args.get("_caller_task_id"), args.get("_caller_agent_id"), str(args.get("to") or ""), str(args.get("text") or ""),
-                               bool(args.get("question", str(args.get("text") or "").rstrip().endswith("?"))))
 
-    async def _agent_stop(self, args: dict[str, Any]) -> dict[str, Any]:
-        from uuid import UUID
 
-        from sqlalchemy import select as _select
-
-        from agentoodle.access.service import stop_agent
-        from agentoodle.db import SessionLocal
-
-        with SessionLocal() as db:
-            caller = db.get(Agent, UUID(str(args.get("_caller_agent_id")))) if args.get("_caller_agent_id") else None
-            target = db.scalar(_select(Agent).where(Agent.name == str(args.get("agent_name") or "")))
-            if caller is None or target is None:
-                return {"ok": False, "error": "Unknown agent."}
-            cur, below = target, False
-            for _ in range(10):                      # only an ancestor (or the orchestrator) may stop an agent
-                if cur.parent_agent_id is None:
-                    break
-                if cur.parent_agent_id == caller.id:
-                    below = True
-                    break
-                cur = db.get(Agent, cur.parent_agent_id)
-                if cur is None:
-                    break
-            if not (below or caller.is_system):
-                return {"ok": False, "error": f"{target.name} is not one of your child agents; you cannot stop it."}
-            out = stop_agent(db, target.id, by=f"agent:{caller.name}", reason=str(args.get("reason") or ""))
-            db.commit()
-            return {"ok": True, **out}
-
-    async def _job_status(self, args: dict[str, Any]) -> dict[str, Any]:
-        from agentoodle.db import SessionLocal
-        from agentoodle.jobs.service import job_status
-
-        with SessionLocal() as db:
-            return job_status(db, str(args.get("job_id") or ""), int(args.get("hours") or 24))
-
-    async def _request_tool(self, args: dict[str, Any]) -> dict[str, Any]:
-        """Outside an agent run there is nobody to approve: just list the closest tools (the engine handles grants)."""
-        from agentoodle.tools.semantic import closest
-
-        return {"ok": True, "matches": closest(str(args.get("need") or args.get("tool") or ""), self.catalog(), limit=8),
-                "note": "Approval of a requested tool is only possible inside a running job."}
 
     async def _capability_search(self, args: dict[str, Any]) -> dict[str, Any]:
         import asyncio
@@ -1269,16 +1172,10 @@ class ToolGateway:
             if job.get("state") in {"succeeded", "failed"}:
                 caps._cache["at"] = 0.0
                 return {"ok": job["state"] == "succeeded", "id": cap_id, "state": job["state"],
-                        "log_tail": str(job.get("log") or "")[-1500:]}
+                        "log_tail": str(job.get("log") or "")}
             await asyncio.sleep(5)
         return {"ok": False, "id": cap_id, "error": "The install is still running after 20 minutes; check MCP & tools → Capabilities."}
 
-    async def _web_collect(self, args: dict[str, Any]) -> dict[str, Any]:
-        from agentoodle.web.collect import collect
-
-        some = lambda v: [v] if isinstance(v, str) else list(v or [])  # noqa: E731
-        return await collect(str(args.get("wanted") or ""), some(args.get("queries")), some(args.get("urls")), args.get("within_hours"),
-                             asked_for=str(args.get("asked_for") or ""), job=str(args.get("job") or ""))
 
     async def _knowledge_query(self, args: dict[str, Any]) -> dict[str, Any]:
         import asyncio as _asyncio
@@ -1294,7 +1191,7 @@ class ToolGateway:
             out = serialize(await engine.ask(db, question, asked_by="agent"))
         result = out["result"] or {}
         return {"ok": out["status"] in {"answered", "empty"}, "status": out["status"], "answer": out["answer"], "sql": out["sql"],
-                "columns": result.get("columns"), "rows": (result.get("rows") or [])[:50], "row_count": result.get("row_count"),
+                "columns": result.get("columns"), "rows": result.get("rows") or [], "row_count": result.get("row_count"),
                 "chart": result.get("chart"), "evidence": out["evidence"], "query_id": out["id"]}
 
     async def _knowledge_catalog(self, _: dict[str, Any]) -> dict[str, Any]:
@@ -1304,9 +1201,9 @@ class ToolGateway:
 
         with SessionLocal() as db:
             datasets = [{"name": d.name, **({"ask_with": "a query on this connected database"} if d.kind == "db_table" else {}), "kind": d.kind, "file": d.path, "rows": d.row_count, "entity": d.entity,
-                         "columns": [f"{c['name']} ({c.get('semantic') or c.get('type')})" + (f": {c['holds']}" if c.get("holds") else "") for c in (d.columns or [])][:40]}
+                         "columns": [f"{c['name']} ({c.get('semantic') or c.get('type')})" + (f": {c['holds']}" if c.get("holds") else "") for c in (d.columns or [])]}
                         for d in db.scalars(_select(KnowledgeDataset).where(KnowledgeDataset.status == "ready"))]
-            concepts = [c.name for c in db.scalars(_select(OntologyConcept))][:200]
+            concepts = [c.name for c in db.scalars(_select(OntologyConcept))]
         return {"ok": True, "datasets": datasets, "concepts": concepts}
 
     async def _time_now(self, _: dict[str, Any]) -> dict[str, Any]:
@@ -1328,7 +1225,7 @@ class ToolGateway:
         if not directory.exists() or not directory.is_dir():
             raise ValueError("Workspace directory does not exist")
         items = [{"name": p.name, "type": "directory" if p.is_dir() else "file"} for p in sorted(directory.iterdir())]
-        return {"ok": True, "items": items[:200]}
+        return {"ok": True, "items": items}
 
     async def _workspace_query(self, args: dict[str, Any]) -> dict[str, Any]:
         import asyncio as _asyncio
@@ -1337,7 +1234,7 @@ class ToolGateway:
         from agentoodle.knowledge.connectors import TABLE_EXT
 
         raw = args.get("paths") or []
-        files = [self._safe_path(str(p)) for p in ([raw] if isinstance(raw, str) else raw)][:8]
+        files = [self._safe_path(str(p)) for p in ([raw] if isinstance(raw, str) else raw)]
         for f in files:
             if not f.is_file():
                 raise ValueError(f"File not found: {f.name}")
@@ -1357,10 +1254,11 @@ class ToolGateway:
                 if not sql:
                     return {"ok": True, "tables": t.schema()}
                 try:
-                    out = t.query(sql, limit=200)
+                    out = t.query(sql, limit=5000)
                 except Exception as exc:  # noqa: BLE001 - the database's own words let the agent repair the query
-                    return {"ok": False, "error": str(exc)[:600], "tables": t.schema()}
-                return {"ok": True, "columns": out["columns"], "rows": out["rows"], "row_count": out["row_count"]}
+                    return {"ok": False, "error": str(exc), "tables": t.schema()}
+                return {"ok": True, "columns": out["columns"], "rows": out["rows"], "row_count": out["row_count"],
+                        **({"more": "The table has more rows than these. The database can count, sum and sort all of them; or read on with ORDER BY and OFFSET."} if out.get("truncated") else {})}
 
         return await _asyncio.to_thread(work)
 
@@ -1500,7 +1398,7 @@ class ToolGateway:
             if not source or source.kind != "workspace" or source.status != "active":
                 raise ValueError("Approved active workspace dataset not found")
             dataset = workspace_manager.get_dataset_for_source(db, source)
-            rows = workspace_manager.list_records(db, dataset, int(args.get("limit") or 200))
+            rows = workspace_manager.list_records(db, dataset, int(args.get("limit") or 0) or None)
             return {"ok": True, "source_id": str(source.id), "records": [{"id": str(row.id), **(row.data_json or {})} for row in rows]}
 
     async def _workspace_record_upsert(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -1571,18 +1469,17 @@ class ToolGateway:
             app = db.get(GeneratedApp, UUID(str(args.get("app_id", ""))))
             if not app:
                 raise ValueError("AI Board not found")
-            rows = app_storage_manager.list_records(db, app, int(args.get("limit") or 200))
+            rows = app_storage_manager.list_records(db, app, int(args.get("limit") or 0) or None)
             return {"ok": True, "app_id": str(app.id), "records": rows, "count": len(rows)}
 
     async def _app_record_upsert(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID
-        from sqlalchemy import select
         from agentoodle.apps.storage import app_storage_manager
         app_id = UUID(str(args.get("app_id", "")))
         batch = args.get("records")
         if isinstance(batch, list) and batch:
             results = []
-            for item in batch[:100]:
+            for item in batch:
                 if not isinstance(item, dict) or not item:
                     continue
                 field = str(args.get("match_field") or "")
@@ -1593,10 +1490,10 @@ class ToolGateway:
                     out = await self._app_record_upsert(one)
                     results.append(out["status"])
                 except Exception as exc:  # one bad row must not lose the rest
-                    results.append(f"error: {str(exc)[:120]}")
+                    results.append(f"error: {exc}")
             return {"ok": any(r in {"created", "updated"} for r in results), "app_id": str(app_id),
                     "created": results.count("created"), "updated": results.count("updated"),
-                    "errors": [r for r in results if r.startswith("error")][:5]}
+                    "errors": [r for r in results if r.startswith("error")]}
         data = args.get("data")
         if not isinstance(data, dict) or not data:
             raise ValueError("data must be a non-empty object (or pass records: [...])")
@@ -1607,7 +1504,7 @@ class ToolGateway:
             match_field = str(args.get("match_field") or "")
             match_value = args.get("match_value")
             if match_field and match_value is not None:
-                rows = app_storage_manager.list_records(db, app, 500)
+                rows = app_storage_manager.list_records(db, app, None)
                 existing = next((row for row in rows if str(row.get(match_field, "")).casefold() == str(match_value).casefold()), None)
                 if existing:
                     record = app_storage_manager.update_record(db, app, str(existing["id"]), data)
@@ -1703,7 +1600,9 @@ def what_is_written(name: str, args: dict[str, Any]) -> tuple[str, str]:
     if name != "document_write":
         return raw, str(args.get("content", ""))
     title = str(args.get("title") or "Document").strip()[:160]
-    stem = re.sub(r"[^A-Za-z0-9 _-]+", "", title).strip().replace(" ", "_")[:80] or "document"
+    # The name it was given, in any language; only what no disk takes goes. With other letters dropped the agent named a file to the person that was not there (2026-12-26).
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", title)
+    stem = re.sub(r"\s+", " ", stem).strip(" .") or "document"
     if not raw:
         raw = f"outputs/{stem}.md"
     elif not re.search(r"\.[A-Za-z0-9]{1,5}$", raw):

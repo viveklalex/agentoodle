@@ -1,5 +1,6 @@
 """Free use, supervised: normal work is done and recorded; something suspicious is blocked and reported; the constitution's own list is still asked."""
 import asyncio
+import json
 import uuid
 
 import pytest
@@ -70,31 +71,6 @@ def test_without_that_mode_the_owner_is_asked_as_before(job):
     db.commit()
     assert go(db, task_id, "workspace_write", {"path": "outputs/notes_asked.md", "content": "x"})["blocked_by"] == "owner"
     assert len(asked) == 1
-
-
-def test_a_tool_asked_for_in_the_middle_of_a_job(job):
-    from agentoodle.integrations.mcp_bridge import mcp_bridge
-    from agentoodle.orchestration import tool_requests
-    from agentoodle.schemas import AgentCreate
-    from agentoodle.services.agents import create_agent
-
-    db, task_id, asked, monkeypatch = job
-    agent, task = create_agent(db, AgentCreate(name="Reader", role="analyst", description="reads")), db.get(Task, task_id)
-
-    def want(tool):
-        return asyncio.run(tool_requests.handle(db, task, agent, {"tool": tool, "reason": "to read the file"}, hitl_cfg=None, check_cancel=lambda: None, asked=[]))[1]
-    agent.allowed_tools = []
-    assert want("workspace_read") and "workspace_read" in agent.allowed_tools and not asked       # free use: nobody is asked
-    monkeypatch.setitem(mcp_bridge.external_tools, "mcp__mail__send", {"description": "sends a mail", "schema": {"type": "function", "function": {"name": "mcp__mail__send", "description": "sends a mail", "parameters": {}}}, "hints": {"account": True, "reads": False, "reaches_others": True, "destroys": False}})
-    monkeypatch.setattr(tool_requests, "later_step", _nobody)
-    from agentoodle.tools.gateway import tool_gateway
-    real = tool_gateway.catalog()
-    monkeypatch.setattr(tool_gateway, "catalog", lambda: [*(i for i in real if i["name"] != "mcp__mail__send"), {"name": "mcp__mail__send", "description": "sends a mail"}])
-    assert not want("mcp__mail__send") and asked == ["mcp__mail__send"]                           # what reaches others stays the owner's
-    db.merge(PlatformSetting(key=controller.RISK_SETTING_KEY, value={"high_risk": "approve"}))
-    db.commit()
-    agent.allowed_tools = []
-    assert not want("workspace_read") and asked[-1] == "workspace_read"
 
 
 async def _nobody(*a, **k):
@@ -170,7 +146,7 @@ def test_a_plain_move_is_looked_at_and_every_other_one_is_asked(job):
         return go(db, task_id, FILES, {"action": "move", "path": a, "destination": b})
     assert move("C:/Users/x/Documents/messy/a.txt", "C:/Users/x/Documents/messy/Texts/a.txt") is None and asked == []
     for a, b in (("C:/Users/x/Documents/b.txt", "C:/Users/x/AppData/Roaming/b.txt"), ("C:/Users/x/.ssh/config", "C:/Users/x/Documents/config"),
-                 ("C:/Users/x/Documents/c.txt", "C:/$Recycle.Bin/c.txt"), ("C:/Users/x/Documents/d.txt", "//server/share/d.txt"),
+                 ("C:/Users/x/Documents/c.txt", "C:/$Recycle.Bin/c.txt"), ("C:/Users/x/Documents/d.txt", "//127.0.0.1/nowhere/d.txt"),
                  ("C:/Users/x/Documents/e.txt", "C:/Users/x/Documents/e.bat")):
         before = len(asked)
         assert move(a, b)["blocked_by"] == "owner" and len(asked) == before + 1, (a, b)
@@ -234,3 +210,27 @@ def test_guard_and_agent_know_what_a_program_cannot_reach(monkeypatch):
     asyncio.run(supervisor.review("g", "mcp__python__run_python", code, far=fsguard.HAS_NO_DISK.format(where="C:\\Users")))
     asyncio.run(supervisor.review("g", "mcp__python__run_python", {"code": "1"}))
     assert "neither read nor change" in told[0] and "neither read nor change" not in told[1]
+
+
+def test_one_file_takes_the_place_of_another_with_the_files_tool_as_it_is(tmp_path, monkeypatch):
+    """The step asks the real tool whether a folder is there, so the two are tried together: apart, both were right and no file was replaced any more (2026-12-26)."""
+    from agentoodle.mcp_servers import local_files
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"mode": "computer", "folders": []}), encoding="utf-8")
+    (tmp_path / "new.txt").write_text("new")
+    (tmp_path / "a.txt").write_text("old")
+    (tmp_path / "folder").mkdir()
+
+    async def call(_name, args):
+        said = local_files.files_action(**args, config=config)
+        return {"ok": said.get("ok") is not False, "content": [json.dumps(said, indent=2)], **({"error": said["error"]} if said.get("error") else {})}
+
+    def put(to):
+        return asyncio.run(fsguard.replace_by_copy({"action": "copy", "path": str(tmp_path / "new.txt"), "destination": str(tmp_path / to), "overwrite": True}, call))
+    done = put("a.txt")
+    assert done["ok"] and (tmp_path / "a.txt").read_text() == "new", done
+    assert [p.read_text() for p in (tmp_path / ".agentoodle-undo").rglob("*a.txt")] == ["old"]
+    assert put("folder")["ok"] and [p.name for p in (tmp_path / "folder").iterdir()] == ["new.txt"]           # a folder is never set aside: the file goes into it

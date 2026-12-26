@@ -360,7 +360,7 @@ async def extract(db: Session, conn: IntegrationConnection, *, limit: int = 30, 
     from agentoodle.llm import judge
 
     # Every entry of every app comes here by itself, so what is no knowledge is left out first: a false "your account is locked" is not a fact.
-    kinds = await judge.which(*_WORTH_KEEPING, [f"{i.author or 'unknown'}: {i.text[:600]}" for i in items])
+    kinds = await judge.which(*_WORTH_KEEPING, [f"{i.author or 'unknown'}: {i.text}" for i in items])
     if None in kinds:
         return {"ok": False, "error": "The model gave no answer; the entries wait.", "processed": 0}
     for item, kind in zip(items, kinds):
@@ -372,7 +372,7 @@ async def extract(db: Session, conn: IntegrationConnection, *, limit: int = 30, 
     total_entities = total_facts = 0
     for start in range(0, len(items), batch):
         chunk = items[start:start + batch]
-        numbered = "\n".join(f"[{i + 1}] ({item.container_name or item.container_id or conn.name}) {item.author}: {item.text[:600]}" for i, item in enumerate(chunk))
+        numbered = "\n".join(f"[{i + 1}] ({item.container_name or item.container_id or conn.name}) {item.author}: {item.text}" for i, item in enumerate(chunk))
         with span("integration.extract", **{"agentoodle.namespace": conn.namespace, "agentoodle.items": len(chunk)}):
             started = datetime.now()
             try:
@@ -445,15 +445,33 @@ async def extract(db: Session, conn: IntegrationConnection, *, limit: int = 30, 
 
 
 # ----------------------------------------------------------------------------- search / send
-def search(db: Session, conn: IntegrationConnection, query: str = "", chat: str | None = None, limit: int = 20) -> dict[str, Any]:
+def _moment(said: Any) -> datetime | None:
+    """A time as an agent writes it; without an offset it is the time where the person is."""
+    from zoneinfo import ZoneInfo
+
+    from agentoodle.whereabouts import zone
+
+    if not str(said or "").strip():
+        return None
+    at = datetime.fromisoformat(str(said).strip().replace("/", "-"))
+    return at if at.tzinfo else at.replace(tzinfo=ZoneInfo(zone()))
+
+
+def search(db: Session, conn: IntegrationConnection, query: str = "", chat: str | None = None, limit: int = 20, since: Any = None, until: Any = None) -> dict[str, Any]:
     stmt = select(IntegrationItem).where(IntegrationItem.connection_id == conn.id)
-    words = [w for w in re.split(r"\W+", query or "") if len(w) > 2][:6]
+    begins, ends = _moment(since), _moment(until)
+    if begins:
+        stmt = stmt.where(IntegrationItem.occurred_at >= begins)
+    if ends:
+        stmt = stmt.where(IntegrationItem.occurred_at < ends)
+    words = [w for w in re.split(r"\W+", query or "") if len(w) > 2]
     if words:
         stmt = stmt.where(or_(*[IntegrationItem.text.ilike(f"%{w}%") for w in words],
                               *[IntegrationItem.author.ilike(f"%{w}%") for w in words]))
     if chat:
         stmt = stmt.where(or_(IntegrationItem.container_id == str(chat), IntegrationItem.container_name.ilike(f"%{chat}%")))
-    items = list(db.scalars(stmt.order_by(IntegrationItem.occurred_at.desc().nulls_last()).limit(max(1, min(limit, 100)))))
+    matching = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    items = list(db.scalars(stmt.order_by(IntegrationItem.occurred_at.desc().nulls_last()).limit(max(1, limit))))
     knowledge = []
     if words:
         nodes = db.scalars(select(MemoryNode).where(MemoryNode.namespace == conn.namespace, MemoryNode.node_type == "entity",
@@ -466,8 +484,9 @@ def search(db: Session, conn: IntegrationConnection, query: str = "", chat: str 
                     facts.append(f"{node.label} {edge.relationship} {target.label} (source {edge.metadata_json.get('external_id', '')})")
             knowledge.append({"entity": node.label, "type": (node.content or {}).get("type"),
                               "mentions": (node.provenance or {}).get("mentions"), "facts": facts})
-    return {"namespace": conn.namespace, "count": len(items), "messages": [{
-        "id": i.external_id, "chat": i.container_name, "chat_id": i.container_id, "from": i.author, "text": i.text[:1000],
+    looked = {"any_of_these_words": words, "since": begins.isoformat() if begins else None, "until": ends.isoformat() if ends else None}
+    return {"namespace": conn.namespace, "searched_for": looked, "count": len(items), "matching": matching, **({"more": "Not all that match are here: ask with a higher limit."} if matching > len(items) else {}), "messages": [{
+        "id": i.external_id, "chat": i.container_name, "chat_id": i.container_id, "from": i.author, "text": i.text,
         "direction": i.direction, "at": i.occurred_at.isoformat() if i.occurred_at else None} for i in items],
         "knowledge": knowledge}
 
@@ -477,6 +496,16 @@ def chats(db: Session, conn: IntegrationConnection) -> list[dict[str, Any]]:
                       .where(IntegrationItem.connection_id == conn.id)
                       .group_by(IntegrationItem.container_id, IntegrationItem.container_name)).all()
     return [{"chat_id": r[0], "name": r[1], "messages": r[2], "last_at": r[3].isoformat() if r[3] else None} for r in rows]
+
+
+def _messages(text: str, most: int = 4096) -> list[str]:
+    """Telegram takes 4096 characters in one message: a longer text goes out whole in several, each ending at the end of a line where there is one."""
+    parts = []
+    while len(text) > most:
+        end = text.rfind("\n", 1, most) + 1 or most
+        parts.append(text[:end])
+        text = text[end:]
+    return [*parts, text] if text.strip() or not parts else parts
 
 
 async def send(db: Session, conn: IntegrationConnection, chat_id: str, text: str, *, actor_type: str = "user",
@@ -489,8 +518,8 @@ async def send(db: Session, conn: IntegrationConnection, chat_id: str, text: str
     if not chat_id:
         return {"ok": False, "error": "No chat id given and nobody has messaged the bot yet: send /start to the bot first, or pass chat_id from list_chats"}
     try:
-        result = await _api(db, conn, "sendMessage", {"chat_id": chat_id, "text": str(text)[:4096]},
-                            actor_type=actor_type, actor=actor, agent_id=agent_id, task_id=task_id)
+        for part in _messages(str(text)):
+            result = await _api(db, conn, "sendMessage", {"chat_id": chat_id, "text": part}, actor_type=actor_type, actor=actor, agent_id=agent_id, task_id=task_id)
     except TelegramError as exc:
         db.commit()
         return {"ok": False, "error": str(exc)}
@@ -498,7 +527,7 @@ async def send(db: Session, conn: IntegrationConnection, chat_id: str, text: str
     db.add(IntegrationItem(connection_id=conn.id, namespace=conn.namespace,
                            external_id=f"{chat.get('id')}:{result.get('message_id')}", item_type="message",
                            container_id=str(chat.get("id")), container_name=chat_name(chat), author=f"@{conn.account.get('username')}",
-                           text=str(text)[:4096], direction="out", occurred_at=now(),
+                           text=str(text), direction="out", occurred_at=now(),
                            raw={"message_id": result.get("message_id"), "sent_by": actor}, extracted_at=now()))
     log_activity(db, conn, "send", f"chat {chat_id}", actor_type=actor_type, actor=actor, agent_id=agent_id, task_id=task_id,
                  details={"chat_id": chat_id, "message_id": result.get("message_id"), "chars": len(str(text))},
@@ -527,8 +556,13 @@ async def send_file(db: Session, conn: IntegrationConnection, path: str, chat_id
 
     from agentoodle.config import get_settings
 
+    from agentoodle.tools.gateway import ComputerPath, _map_computer_path
+
     root = get_settings().workspace_dir.resolve()
-    raw = Path(str(path or "").strip())
+    try:                                                      # agents know the person's folder by its name on the computer
+        raw = Path(_map_computer_path(path))
+    except ComputerPath:
+        return {"ok": False, "error": f"{path} lies on the person's computer, outside the Agentoodle folder: copy it into that folder with the files tool and send the copy"}
     target = (raw if raw.is_absolute() else root / raw).resolve()
     if not str(path or "").strip() or not target.is_relative_to(root):
         return {"ok": False, "error": "path must be a file inside the Agentoodle workspace (e.g. screenshots/screen-….png)"}
@@ -589,7 +623,7 @@ def tool_schemas(conn: IntegrationConnection) -> dict[str, dict[str, Any]]:
     if len(actions_of(conn)) < len(TOOL_ACTIONS):
         about = {"search_messages": (f"Search the copy on this computer of what is new in the person's {conn.name} (subject or title, sender, time, preview). Fast, and nothing is asked of the "
                                      f"app. For a full text, or for anything older, use the app's own tools (mcp__{ns}__...).",
-                                     {"query": {"type": "string", "description": "words to look for; empty = the newest"}, "limit": {"type": "integer"}, "refresh": {"type": "boolean"}}),
+                                     {"query": {"type": "string", "description": "plain words to look for (not the app's own search language); empty = the newest"}, "since": {"type": "string", "description": "from this time on, like 2026-12-24 or 2026-12-24T18:30"}, "until": {"type": "string", "description": "before this time"}, "limit": {"type": "integer"}, "refresh": {"type": "boolean"}}),
                  "sync_now": (f"Look once for what is new in the person's {conn.name}. It is looked at by itself every few minutes, so this is needed only when the last minutes matter.", {})}
         return {f"{TOOL_PREFIX}{ns}__{a}": {"type": "function", "function": {"name": f"{TOOL_PREFIX}{ns}__{a}", "description": said,
                                                                              "parameters": {"type": "object", "properties": takes, "required": []}}} for a, (said, takes) in about.items()}
@@ -600,6 +634,7 @@ def tool_schemas(conn: IntegrationConnection) -> dict[str, dict[str, Any]]:
                            "Returns messages with their source ids. Set refresh=true to fetch new messages from Telegram first.",
             "parameters": {"type": "object", "properties": {
                 "query": {"type": "string", "description": "words to look for; empty = latest messages"},
+                "since": {"type": "string", "description": "from this time on, like 2026-12-24 or 2026-12-24T18:30"}, "until": {"type": "string", "description": "before this time"}, 
                 "chat": {"type": "string", "description": "optional chat name or id"},
                 "limit": {"type": "integer"}, "refresh": {"type": "boolean"}}, "required": []}}},
         f"{TOOL_PREFIX}{ns}__list_chats": {"type": "function", "function": {
@@ -707,6 +742,16 @@ def sync_grant_from_tool_approval(db: Session, agent: Agent, tool_name: str, act
         ensure_memory_permission(db, namespace, agent, p, actor)
 
 
+def _given_with_the_work(db: Session, agent: Agent, name: str) -> None:
+    """The platform's own agent holds the connected chat as the agents made for a job did before it: by the same policy, noted in the same place. It had none, and a picture the person
+    asked for on Telegram was refused (2026-12-26). What the person set or took away themself stays as it is, and whether a message may go out is asked before this, for each one."""
+    namespace = parse_tool(name)[0]
+    rows = list(db.scalars(select(MemoryPermission).where(MemoryPermission.namespace == namespace, MemoryPermission.agent_id == agent.id)))
+    if agent.is_system and all(r.status == "active" and str(r.granted_by).startswith("policy:") for r in rows):
+        sync_grant_from_tool_approval(db, agent, name, "policy:auto-grant")
+        db.commit()
+
+
 async def run_tool(db: Session, agent: Agent, name: str, arguments: dict[str, Any], task_id: UUID | None) -> dict[str, Any]:
     parsed = parse_tool(name)
     if not parsed:
@@ -715,6 +760,8 @@ async def run_tool(db: Session, agent: Agent, name: str, arguments: dict[str, An
     conn = db.scalar(select(IntegrationConnection).where(IntegrationConnection.namespace == namespace))
     if not conn or conn.status == "disconnected":
         return {"ok": False, "error": f"Integration {namespace} is not connected"}
+    if not has_memory_permission(db, agent, namespace, TOOL_ACTIONS[action]):
+        _given_with_the_work(db, agent, name)
     if not has_memory_permission(db, agent, namespace, TOOL_ACTIONS[action]):
         log_activity(db, conn, "denied", name, status="denied", actor_type="agent", actor=agent.name, agent_id=agent.id, task_id=task_id,
                      message=f"{agent.name} was denied {TOOL_ACTIONS[action]} access to {namespace}")
@@ -725,7 +772,10 @@ async def run_tool(db: Session, agent: Agent, name: str, arguments: dict[str, An
         if action == "sync_now":
             return result
     if action == "search_messages":
-        found = search(db, conn, str(arguments.get("query") or ""), arguments.get("chat"), int(arguments.get("limit") or 20))
+        try:
+            found = search(db, conn, str(arguments.get("query") or ""), arguments.get("chat"), int(arguments.get("limit") or 20), arguments.get("since"), arguments.get("until"))
+        except ValueError as exc:
+            return {"ok": False, "error": f"{exc}. since and until are times like 2026-12-24 or 2026-12-24T18:30."}
         log_activity(db, conn, "search", f"{namespace} items", actor_type="agent", actor=agent.name, agent_id=agent.id, task_id=task_id,
                      details={"query": str(arguments.get("query") or "")[:120], "results": found["count"],
                               "source_ids": [m["id"] for m in found["messages"]][:20]},

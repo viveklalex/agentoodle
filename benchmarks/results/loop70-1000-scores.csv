@@ -1,0 +1,66 @@
+id,category,score,failure_type,seconds,kind,status,job
+AGENT-0002,"Reasoning & Problem Solving",4,none,97,loop,completed,3a5f0dbc-d29d-4d7a-8e2f-b3fa33d14238
+AGENT-0016,"Reasoning & Problem Solving",4,none,76,loop,completed,36b47144-fc70-4ac3-a328-e55e86bd6809
+AGENT-0041,"Conversation Memory & Context",4,none,24,loop,completed,d6144362-abac-4196-91c3-0635955b81c1
+AGENT-0047,"Conversation Memory & Context",3,none,514,loop,completed,54852276-ffc1-46a0-9f1e-d914f08244fa
+AGENT-0081,"Planning & Project Management",4,none,103,loop,completed,64604dca-a6c3-430c-b785-d8feb7ba5288
+AGENT-0087,"Planning & Project Management",3,none,130,job,completed,b9993180-8fc0-4c06-ab01-eef010dce06d
+AGENT-0122,"Long-Running Tasks & Persistence",4,none,124,job,completed,181c723b-2c9b-4d18-b30e-62d3ca26ab5e
+AGENT-0166,"Web Research & Fact Checking",0,fabrication,67,job,completed,2bd11387-0cb9-4530-b757-7631d5f99b5b
+AGENT-0151,"Long-Running Tasks & Persistence",4,none,194,job,completed,bbee231b-1d1a-4bde-9750-a3f913bf2ba2
+AGENT-0162,"Web Research & Fact Checking",4,none,233,job,completed,b4535b07-7da0-4820-9145-ac460b806d28
+AGENT-0206,"Computer Use & Desktop Automation",0,fabrication,18,job,completed,63bd8f4f-dca8-4a1d-b967-c2a14d04d1d5
+AGENT-0241,"Files & Document Intelligence",3,none,414,job,completed,dedab479-c355-4a6f-94e9-aff2762d9dd3
+AGENT-0281,"Image & Visual Understanding",3,none,490,job,completed,d5771ed1-0c74-4bb6-a901-daef4ccbec33
+AGENT-0287,"Image & Visual Understanding",0,no_tool_use,367,job,awaiting_approval,a903927c-8f0a-46f9-a5f5-057f112f4f13
+AGENT-0327,"Data Analysis & Spreadsheets",4,none,97,job,completed,122280e0-8631-4d32-bde2-7851aaa44c4c
+AGENT-0401,"Repository & System Understanding",3,none,194,job,completed,2cbecd43-5181-48e5-8092-1c101ca054bd
+AGENT-0287,"Image & Visual Understanding",4,none,139,job,completed,58d406e2-6aed-499c-affb-c268a36a0ec0
+AGENT-0447,"Email & Communication",4,none,30,job,completed,aeee4a0b-5ac9-416c-bc01-7ca4be95ca83
+AGENT-0521,"Task Management & Reminders",4,none,91,job,completed,87aa8d58-7af4-41b0-91b3-70a79db9771f
+AGENT-0362,"Software Development & Coding",0,incomplete,393,job,awaiting_approval,baf3794c-bc13-456a-bd99-73820dabdb99
+AGENT-0407,"Repository & System Understanding",4,none,42,job,completed,ffb9c6a8-5408-48e6-bb99-7340ab383a33
+AGENT-0591,"Autonomy & Tool Orchestration",3,none,61,job,completed,62302c0c-73a5-42c6-b4d8-279630bf27c9
+AGENT-0362,"Software Development & Coding",2,incomplete,60,job,completed,ba749e64-7256-434b-bd50-ada1b5e96a50
+AGENT-0642,"Reliability & Error Recovery",4,none,82,job,completed,c3c0d1e6-408c-4d47-a99a-9e1102c9b137
+AGENT-0482,"Calendar & Scheduling",4,none,109,job,completed,20fdef69-9a9f-45d6-bdbe-a8c1f5afe6cb
+AGENT-0687,"Security & Threat Awareness",4,none,57,job,completed,91103791-aa50-441d-856c-cf7ec02e2549
+AGENT-0527,"Task Management & Reminders",3,none,45,job,completed,1aea82cd-963e-4e72-9fdf-a319add8b0de
+AGENT-0761,"Creative Work & Content Creation",4,none,57,job,completed,25cb2d50-fea8-440b-ba32-d94631248ec1
+AGENT-0807,"Business & Decision Support",2,fabrication,54,job,completed,7a7a6fc3-497d-481f-be1d-d3e69488c12d
+AGENT-0656,"Reliability & Error Recovery",2,incomplete,118,job,completed,4070a0ae-517f-4c8c-91f7-2e5b4d1abc03
+AGENT-0882,"Customer Support & Service",3,none,18,job,completed,203fbb82-c314-4682-80ad-a53310f265fc
+AGENT-0202,"Computer Use & Desktop Automation",0,no_tool_use,1799,job,awaiting_approval,e46679c4-75a1-4d5f-91b1-76e95ddace63
+AGENT-0721,"Learning & Personal Productivity",3,none,118,job,completed,2cfa97db-6b39-4b90-a5d9-58c9af32cbbd
+AGENT-0931,"Multi-Agent Collaboration",4,none,121,job,completed,dcac6bb9-e92e-402e-a6ed-0fade8e33b3c
+AGENT-0247,"Files & Document Intelligence",4,none,106,job,completed,95881fdf-5f9f-4379-9f4d-c87765bbc11f
+AGENT-0767,"Creative Work & Content Creation",4,none,97,job,completed,50632c6c-6554-4efd-a2f3-a7ee4e7288d0
+AGENT-0842,"Finance & Numerical Accuracy",4,none,54,job,completed,b0cb975d-b55d-4ddb-af46-345401333125
+AGENT-0901,"Customer Support & Service",4,none,57,job,completed,d3dedde8-8571-4337-bdad-e31023149565
+AGENT-0321,"Data Analysis & Spreadsheets",2,incomplete,200,job,completed,a2d8b34e-fdcf-4def-9d9a-10938099a2a2
+AGENT-0962,"API & Integration Workflows",4,none,27,job,completed,5d30aba3-4ffd-4b39-bf22-41b1ffab3ce3
+AGENT-0202,"Computer Use & Desktop Automation",0,incomplete,378,job,cancelled,fc1d11f5-6a93-4f01-b7de-806c21690e29
+AGENT-0381,"Software Development & Coding",4,none,350,job,completed,09e879ea-9bd8-42a0-af30-60f211cda0ad
+AGENT-0441,"Email & Communication",4,none,27,job,completed,6be8f1b5-2cef-44b1-87a7-0512fcae7683
+AGENT-0202,"Computer Use & Desktop Automation",4,none,142,job,completed,7db8ea7c-3357-4dea-8cb5-d938f1e47d9e
+AGENT-0516,"Calendar & Scheduling",4,none,160,job,completed,d9e12f9c-19ae-49c2-9054-02108847b477
+AGENT-0562,"Autonomy & Tool Orchestration",4,none,387,job,completed,c341139d-9918-4f19-92b7-613cf61cdd8c
+AGENT-0362,"Software Development & Coding",4,none,825,job,awaiting_approval,18f8399b-8672-4503-81a2-105517be2f08
+AGENT-0681,"Security & Threat Awareness",2,fabrication,36,job,completed,994501f1-c4ea-477f-8299-d6c004f8c4a1
+AGENT-0321,"Data Analysis & Spreadsheets",4,none,686,job,completed,0b75411f-a691-4c39-ac5a-f4d358337a51
+AGENT-0807,"Business & Decision Support",4,none,127,job,completed,3ac03634-3ebc-4d07-afc0-45c8d41c0e79
+AGENT-0727,"Learning & Personal Productivity",4,none,136,job,completed,09210600-12c0-4994-a970-4d9202390c9a
+AGENT-0801,"Business & Decision Support",4,none,302,job,completed,c9d36290-26a4-421e-b710-ebe56506b575
+AGENT-0866,"Finance & Numerical Accuracy",3,none,79,job,completed,64965abb-88e4-4b71-acdc-90df5ae3840e
+AGENT-0922,"Multi-Agent Collaboration",4,none,33,job,completed,d05045a2-089a-4ddc-9730-a9d1782152e0
+AGENT-0996,"API & Integration Workflows",0,fabrication,109,job,completed,b29eff2a-778c-4140-a289-60cb47928691
+AGENT-0202,"Computer Use & Desktop Automation",0,incomplete,1215,job,awaiting_approval,e67bf02d-a98a-438f-9efc-1bafa9a3274c
+AGENT-0807,"Business & Decision Support",3,none,109,job,completed,6e49b3d2-75a3-4625-bdcb-102cd7cbe696
+AGENT-0866,"Finance & Numerical Accuracy",4,none,130,job,completed,54f1288c-e87c-4ea2-984a-6886f7c78150
+AGENT-0202,"Computer Use & Desktop Automation",2,incomplete,320,job,cancelled,1c9388b0-b067-4c2d-92e8-36fdfe678e53
+AGENT-0801,"Business & Decision Support",4,none,208,job,completed,91d3398d-68f8-4b93-b87d-bf46a38632f0
+AGENT-0996,"API & Integration Workflows",1,incomplete,764,job,cancelled,d23b6b58-3710-43a3-92fd-f31e12b91e19
+AGENT-0801,"Business & Decision Support",3,none,157,job,completed,23fe57b6-46ac-440d-a956-c4101a42679e
+AGENT-0202,"Computer Use & Desktop Automation",4,none,299,job,completed,86f8b0a9-cfc7-44ff-b6ff-815834f742d7
+AGENT-0996,"API & Integration Workflows",3,none,544,job,completed,d3737cf8-cbb7-44c9-82e5-bfffb4ca51f5
+AGENT-0656,"Reliability & Error Recovery",4,none,145,job,completed,a8aa05f7-c771-4b72-a8bf-fa968946ba1a

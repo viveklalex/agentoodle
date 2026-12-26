@@ -7,7 +7,6 @@ from agentoodle import fsguard
 from agentoodle.db import SessionLocal
 from agentoodle.hitl.controller import Decision
 from agentoodle.fsguard import FsDecision
-from agentoodle.orchestration import reviewer
 
 
 def test_desktop_refusal_is_scoped_to_its_job():
@@ -42,16 +41,8 @@ def test_withdrawn_or_timed_out_is_not_a_person_deciding():
     assert not Decision(status="timed_out", extra={"decided_by": "timeout"}).by_person
 
 
-def test_every_part_refused_means_blocked():
-    refused = {"verdict": "pass", "parts": [{"part": "open Notepad", "status": "cannot_be_done"},
-                                            {"part": "type the line", "status": "cannot_be_done"}]}
-    assert reviewer.refused_parts(refused) == ["open Notepad", "type the line"]
-    mixed = {"verdict": "pass", "parts": [{"part": "a", "status": "done"}, {"part": "b", "status": "cannot_be_done"}]}
-    assert reviewer.refused_parts(mixed) == [] and reviewer.refused_parts({"parts": []}) == []
-
-
 def test_a_job_stopped_by_the_overseer_is_never_shown_as_the_person_stopping_it():
-    from agentoodle.orchestration.engine import stop_reason
+    from agentoodle.core.loop import stop_reason
 
     assert stop_reason("merged into 3eb0e41c by overseer").startswith("stopped by the Overseer")
     assert stop_reason("paused by overseer").startswith("stopped by the Overseer")

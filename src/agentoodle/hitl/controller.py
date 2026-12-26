@@ -17,6 +17,7 @@ import asyncio
 import contextvars
 import fnmatch
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -75,6 +76,16 @@ class PauseClock:
 
     def elapsed(self) -> float:
         return self.total + (time.monotonic() - self.since if self.since is not None else 0.0)
+
+
+# Jobs of this worker that wait for a person. They do nothing meanwhile, so they take no place from the others (two of them held up the line, 2026-12-26).
+WAITING: Counter[UUID] = Counter()
+# Told what is about to be put to the person; what it answers goes back to the agent first, "" means ask.
+FIRST: contextvars.ContextVar[Callable[[dict[str, Any]], str] | None] = contextvars.ContextVar("hitl_first", default=None)
+
+
+class NotAskedYet(Exception):
+    """The person was not asked: the agent hears first that this would wait for them, and decides."""
 
 
 HITL_PAUSE: contextvars.ContextVar[PauseClock | None] = contextvars.ContextVar("hitl_pause", default=None)
@@ -238,7 +249,7 @@ def save_hitl_config(db: Session, agent_id: UUID, data: dict[str, Any]) -> Agent
         raise ValueError(f"on_timeout must be one of {', '.join(TIMEOUT_ACTIONS)}")
     cfg.on_timeout = on_timeout
     cfg.allow_modify = bool(data.get("allow_modify", True))
-    cfg.instructions = str(data.get("instructions") or "")[:2000]
+    cfg.instructions = str(data.get("instructions") or "")
     db.add(cfg)
     db.flush()
     return cfg
@@ -413,15 +424,19 @@ async def request_and_wait(*, task_id: UUID, agent: Agent, kind: str, resource: 
                            payload: dict[str, Any], cfg: AgentHitlConfig | None,
                            check_cancel: Callable[[], None] | None = None, poll_seconds: float = 1.5) -> Decision:
     """Create a HITL request for this execution and wait (pausing the node clock) until a person decides."""
+    if (first := FIRST.get()) and (said := first(payload)):
+        raise NotAskedYet(said)
     on_timeout = cfg.on_timeout if cfg else "reject"
     node_key = (agent.metadata_json or {}).get("agent_key")
     clock = HITL_PAUSE.get()
     if clock:
         clock.start()
+    WAITING[task_id] += 1
     try:
         request_id = await _ask(task_id, agent, kind, resource, description, payload, cfg, on_timeout, node_key, check_cancel, poll_seconds)
         decision = await _answer(request_id, check_cancel, poll_seconds)
     finally:
+        WAITING[task_id] -= 1
         if clock:
             clock.stop()
     with SessionLocal() as db:

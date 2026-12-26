@@ -64,3 +64,22 @@ def test_a_program_without_its_action_is_known_by_its_argument(tmp_path, monkeyp
     specs = [{"type": "function", "function": {"name": f"mcp__python__{t.name}", "description": t.description, "parameters": t.inputSchema}} for t in listed]
     for argument, tool in (("code", "run_python"), ("javascript", "run_javascript")):
         assert ten.real("code", {argument: "1"}, specs) == (f"mcp__python__{tool}", {argument: "1"}, "")
+
+
+def test_running_the_persons_program_leaves_no_cache_files_behind(tmp_path, monkeypatch):
+    monkeypatch.setattr(python_sandbox, "ensure_sandbox", lambda root, packages: Path(sys.executable))
+    (tmp_path / "part.py").write_text("x = 1\n")
+    server = python_sandbox.build_server(tmp_path, tmp_path / "box", "")
+    said = asyncio.run(server.call_tool("run_python", {"code": "import subprocess, sys\nprint(subprocess.run([sys.executable, '-c', 'import part; print(part.x)'], capture_output=True, text=True).stdout)"}))
+    assert "1" in str(said) and not (tmp_path / "__pycache__").exists()
+
+
+def test_the_copies_of_another_job_are_not_told_as_made_by_this_program(tmp_path, monkeypatch):
+    monkeypatch.setattr(python_sandbox, "ensure_sandbox", lambda root, packages: Path(sys.executable))
+    for job in ("aaa111", "bbb222"):
+        (tmp_path / "outputs/_work" / job).mkdir(parents=True)
+    server = python_sandbox.build_server(tmp_path, tmp_path / "box", "")
+    code = "import os\nopen('outputs/_work/aaa111/mine.txt', 'w').write('x')\nopen(os.path.join('outputs/_work', 'bbb' + '222', 'theirs.txt'), 'w').write('x')"
+    found = asyncio.run(server.call_tool("run_python", {"code": code}))
+    said = json.loads((found[0] if isinstance(found, tuple) else found)[0].text)
+    assert [c.replace("\\", "/") for c in said["files_changed"]] == ["outputs/_work/aaa111/mine.txt"]

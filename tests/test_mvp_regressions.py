@@ -2,16 +2,12 @@
 import asyncio
 import json
 
-from sqlalchemy import select
 
 from agentoodle.apps.service import app_creation_service
 from agentoodle.apps.storage import StorageDecision, app_storage_manager, storage_planner
 from agentoodle.apps.workspace import workspace_manager
 from agentoodle.apps.generator import app_generator
 from agentoodle.db import SessionLocal
-from agentoodle.models import Task
-from agentoodle.planning.prompt_planner import prompt_planner
-from agentoodle.planning.service import plan_submission_service
 from agentoodle.services.agents import seed_default_agents
 
 
@@ -19,26 +15,6 @@ def _fake_planner_chat(plan: dict):
     async def fake_chat(messages, model=None, tools=None, temperature=0.2, response_format=None, **_):
         return {"content": json.dumps(plan), "_telemetry": {}}
     return fake_chat
-
-
-def test_submitted_plan_persists_agent_ids_for_execution(monkeypatch):
-    """Every workflow failed with 'Planned agent X is not assigned' because the
-    agent_id mapping was written by in-place JSON mutation and never saved."""
-    plan = {
-        "summary": "Write a note",
-        "agents": [{"key": "writer", "name": "Note Writer", "role": "reporter",
-                    "system_prompt": "Write a concise note for the user.", "description": "Do it", "tools": [], "depends_on": []}],
-    }
-    monkeypatch.setattr(prompt_planner.ollama, "chat", _fake_planner_chat(plan))
-    with SessionLocal() as db:
-        seed_default_agents(db)
-        task = asyncio.run(plan_submission_service.submit(db, "Write a short note", run_now=True))
-        task_id = task.id
-    with SessionLocal() as fresh:
-        stored = fresh.get(Task, task_id)
-        node = stored.plan_json["agents"][0]
-        assert node["agent_id"] == stored.agent_ids[0]
-        assert stored.plan_json["agent_id_map"] == {"writer": stored.agent_ids[0]}
 
 
 def test_board_falls_back_to_json_storage_when_mysql_is_unavailable(monkeypatch):
@@ -127,27 +103,6 @@ def test_text_tool_calls_are_recovered():
     assert OllamaClient.parse_text_tool_calls('{"name": "rm_rf", "arguments": {}}', names) == []
 
 
-def test_reminder_schedule_creates_notify_reminder_not_agent_job(monkeypatch):
-    """Bug #1: 'drink water every 5 minutes' became a recurring agent job. A schedule of kind=reminder must create a
-    notify-only reminder (fired by the scheduler without agents or a model) and no agents."""
-    from agentoodle.models import AgentSchedule
-    plan = {
-        "summary": "Drink water reminder", "run_now": False, "final_output": "", "unmet_requirements": [],
-        "schedule": {"kind": "reminder", "message": "Drink water", "cron_expression": "*/5 * * * *",
-                     "timezone": "Asia/Kolkata", "description": "Every 5 minutes"},
-        "agents": [{"key": "reminder", "name": "Reminder", "role": "reporter", "system_prompt": "Remind the person to drink water.", "description": "Do it", "tools": [], "depends_on": []}],
-    }
-    monkeypatch.setattr(prompt_planner.ollama, "chat", _fake_planner_chat(plan))
-    with SessionLocal() as db:
-        seed_default_agents(db)
-        task = asyncio.run(plan_submission_service.submit(db, "remind me to drink water every 5 minutes"))
-        assert task.status == "completed"
-        assert task.result["reminder"]["ok"]
-        assert task.agent_ids == []
-        schedules = list(db.scalars(select(AgentSchedule)))
-        assert all(s.execution_mode == "notify" for s in schedules) and schedules
-
-
 def test_memory_relevance_needs_several_shared_words_and_purge_removes_expired():
     """One common word must not make a memory 'relevant'; expired memories are deleted."""
     from datetime import datetime, timedelta, timezone
@@ -165,12 +120,14 @@ def test_memory_relevance_needs_several_shared_words_and_purge_removes_expired()
         assert purge_expired(db) == 1
 
 
-def test_what_a_person_asked_for_is_taken_before_the_platforms_own_work():
+def test_what_a_person_asked_for_is_taken_before_the_platforms_own_work(monkeypatch):
     from datetime import datetime, timedelta, timezone
 
     from agentoodle.models import Task
     from agentoodle.worker import TaskWorker
+    from agentoodle import capacity
 
+    monkeypatch.setattr(capacity, "parallel", lambda: 6)
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
         db.query(Task).filter(Task.status == "queued").update({"status": "cancelled"})
@@ -186,20 +143,23 @@ def test_what_a_person_asked_for_is_taken_before_the_platforms_own_work():
     assert [TaskWorker().claim_one() for _ in range(3)] == order
 
 
-def test_the_platforms_own_work_never_takes_the_last_place():
+def test_the_platforms_own_work_never_takes_the_places_of_a_person(monkeypatch):
     from datetime import datetime, timedelta, timezone
 
     from agentoodle.models import Task
-    from agentoodle.worker import CONCURRENCY, TaskWorker
+    from agentoodle import capacity
+    from agentoodle.worker import TaskWorker
+
+    monkeypatch.setattr(capacity, "parallel", lambda: 6)
 
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
         db.query(Task).filter(Task.status.in_(["queued", "running"])).update({"status": "cancelled"})
-        kinds = [{"type": "overseer"}, {"type": "schedule", "investigation_id": "x"}, {"type": "schedule", "read_only": True}] * CONCURRENCY
+        kinds = [{"type": "overseer"}, {"type": "schedule", "investigation_id": "x"}, {"type": "schedule", "read_only": True}] * 2
         db.add_all([Task(prompt=f"own {i}", status="queued", trigger_json=k, available_at=now, created_at=now - timedelta(hours=3)) for i, k in enumerate(kinds)])
         db.commit()
-    taken = [TaskWorker().claim_one() for _ in range(CONCURRENCY)]
-    assert sum(t is not None for t in taken) == CONCURRENCY - 1                     # the last one stays free ...
+    taken = [TaskWorker().claim_one() for _ in range(6)]
+    assert sum(t is not None for t in taken) == 3                                   # the others stay free ...
     with SessionLocal() as db:
         mine = Task(prompt="mine", status="queued", trigger_json=None, available_at=now)
         db.add(mine)

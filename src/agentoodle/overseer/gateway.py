@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.core import MODE
 from agentoodle.models import Agent, ExecutionCheckpoint, Task
 from agentoodle.overseer import killswitch, trust
 from agentoodle.overseer.audit import audit
@@ -319,7 +320,7 @@ def _create_task(db: Session, p: OverseerProposal) -> dict[str, Any]:
     if any((r.trigger_json or {}).get("type") == "overseer" and (r.prompt or "").strip().lower() == prompt.lower()
            for r in db.scalars(select(Task).where(Task.created_at > since))):
         return {"summary": "Skipped: the same job already ran in the last 24 hours.", "skipped": True}
-    t = Task(prompt=prm.get("prompt") or p.reason, agent_ids=agents, status="queued",
+    t = Task(prompt=prm.get("prompt") or p.reason, agent_ids=agents, status="queued", execution_mode=MODE,
              trigger_json={**extra, "type": "overseer", "by": p.proposer or "overseer", "proposal_id": str(p.id),
                            "correlation_id": p.correlation_id})
     db.add(t)
@@ -337,7 +338,7 @@ def _create_monitor(db: Session, p: OverseerProposal) -> dict[str, Any]:
     if orch is None:
         raise ValueError("no active agent to run the workflow")
     sch = AgentSchedule(name=str(prm.get("name") or p.reason)[:140], cron_expression=str(prm.get("cron") or "0 */6 * * *"),
-                        prompt=str(prm.get("prompt") or p.reason), agent_ids=[str(orch.id)], execution_mode="sequential",
+                        prompt=str(prm.get("prompt") or p.reason), agent_ids=[str(orch.id)], execution_mode=MODE,
                         next_run_at=_now(), plan_json={"cognition": {**(prm.get("context") or {}), "read_only": True}})
     _advance(sch)
     db.add(sch)

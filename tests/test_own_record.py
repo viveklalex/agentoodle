@@ -101,19 +101,16 @@ def test_the_thinking_budget_follows_where_the_model_runs(monkeypatch):
     assert kernel.Kernel._share() == 44
 
 
-def test_a_message_to_the_owner_needs_no_approval_but_cannot_flood_them():
+def test_messages_to_the_owner_cannot_flood_them():
     import asyncio
 
     from agentoodle.models import Agent
-    from agentoodle.orchestration import tool_requests
     from agentoodle.tools import gateway
 
     with SessionLocal() as db:
         agent, task = Agent(name="Reporter", role="r", allowed_tools=[]), Task(prompt="p", status="running")
         db.add_all([agent, task])
         db.commit()
-        got, granted = asyncio.run(tool_requests.handle(db, task, agent, {"tool": "notify", "reason": "one report"}, hitl_cfg=None, check_cancel=lambda: None, asked=[]))
-        assert granted and got["granted"] and "notify" in agent.allowed_tools
         ids = {"_caller_task_id": str(task.id), "_caller_agent_id": str(agent.id)}
     sent = [asyncio.run(gateway.tool_gateway._notify({"message": f"m{n}", **ids})) for n in range(gateway.NOTIFY_PER_JOB + 2)]
     assert [s["ok"] for s in sent] == [True] * gateway.NOTIFY_PER_JOB + [False, False] and "final answer" in sent[-1]["error"]
@@ -139,49 +136,6 @@ def test_a_search_that_finds_nothing_is_asked_again_with_fewer_words(monkeypatch
     assert web._broader("Docker") == [] and web._broader("pgvector index speed") == ["pgvector index"]
 
 
-def test_the_same_long_result_under_another_address_is_noticed():
-    from agentoodle.orchestration.engine import _same_result
-
-    page = {"ok": True, "text": "release notes " * 200}
-    before = [{"name": "web_fetch", "result": {**page, "url": "https://a.test/p#1"}}, {"name": "web_fetch", "result": {"ok": True, "text": "other " * 300}}]
-    assert _same_result("web_fetch", {**page, "url": "https://a.test/p#2"}, before) == [1]
-    assert _same_result("web_search", page, before) == [] and _same_result("notify", {"ok": True}, [{"name": "notify", "result": {"ok": True}}]) == []
-    assert _same_result("mcp__cua__get_window_state", page, [{"name": "mcp__cua__get_window_state", "result": page}]) == []      # looked at again after an action
-
-
-def test_an_agent_that_circles_hears_its_task_again():
-    from agentoodle.orchestration.engine import _circling
-
-    used = [{"name": "web_search", "arguments": {"query": q}} for q in
-            ("docker compose security risk", "docker-compose security risks exposed ports", "biggest docker compose security risk volumes")]
-    again = _circling("web_search", {"query": "docker compose security risk services ports"}, used, "Review the last day and send one report")
-    assert not again                                          # "services" is new
-    again = _circling("web_search", {"query": "docker compose security risk exposed ports volumes"}, used, "Review the last day and send one report")
-    assert "Review the last day" in again and "3 times" in again
-    tools = [{"name": "web", "arguments": {"query": f"{t} static analysis Python technical debt"}} for t in ("Pylint", "Ruff", "Flake8")]
-    assert not _circling("web", {"query": "CodeQL static analysis Python technical debt"}, tools, "g")
-    assert not _circling("web_search", {"query": "docker compose security risk"}, used[:2], "g")
-    assert not _circling("web_search", {"query": "worker lease expired retry"}, used, "g")
-    assert not _circling("files", {"path": "a"}, used, "g")
-
-
-def test_what_somebody_asks_for_is_no_fact_about_them():
-    import asyncio
-    import json
-
-    from agentoodle.agents.fundamentals import extract_profile
-
-    async def chat(messages, schema):
-        if "asks" in schema["properties"]:
-            say = lambda words, kind: {"words": words, "about": "the writer", "kind": kind, "value": words, "holds": "always"}  # noqa: E731
-            return {"content": json.dumps({"asks": ["which ports are open", "answer me in bullet points always"], "said": [
-                say("which ports are open", "fact"), say("I am vegetarian", "fact"), say("answer me in bullet points always", "preference")]})}
-        return {"content": json.dumps({"who": "the writer", "says": "yes"})}
-
-    got = asyncio.run(extract_profile("Tell me which ports are open. I am vegetarian. Answer me in bullet points always.", chat))
-    assert got == {"facts": ["I am vegetarian", "Prefers answer me in bullet points always"]}
-
-
 LAST = "Improve the platform.\n\nPREVIOUS RUN OF THIS JOB (completed, 2026-12-21):\n- **Completed**: 40 jobs\n- **Failed**: 15 jobs\nBuild on it."
 REPORT = "Report on the last 24 hours, written for the owner of this platform, with all counts\n- Completed: 40 jobs\n- Failed: 15 jobs"
 
@@ -197,15 +151,6 @@ def test_none_as_a_word_is_no_value():
     assert "job_id" in p["properties"] and _without_blanks({"job_id": "None", "hours": 24}, p) == {"hours": 24}
     q = {"properties": {"query": {}, "level": {"enum": ["none", "high"]}}, "required": ["query"]}
     assert _without_blanks({"query": "None", "level": "none", "extra": "null"}, q) == {"query": "None", "level": "none", "extra": "null"}
-
-
-def test_the_reviewer_sees_the_last_call_of_a_long_job():
-    from agentoodle.orchestration import reviewer
-
-    calls = [used("web_search", {"ok": True, "results": ["x" * 3000]}) for _ in range(38)] + [used("notify", {"ok": True, "delivered": "bell"})]
-    seen = reviewer.evidence(calls)
-    assert len(seen) < 9200 and "39. notify" in seen and "1. web_search" in seen
-    assert "results" in reviewer.evidence(calls[:2]) and len(reviewer.evidence(calls[:2])) > 1700      # a short job keeps its full view
 
 
 def test_the_same_message_goes_out_once_and_a_corrected_one_again():
@@ -247,5 +192,3 @@ def test_the_self_improvement_job_never_waits_for_a_permission():
         db.delete(task)
         db.delete(job)
         db.commit()
-
-

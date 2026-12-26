@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
+from agentoodle.core import MODE
 from agentoodle.models import Agent, AgentSchedule
 from agentoodle.schemas import ScheduleCreate, ScheduleRead
 from agentoodle.security import require_api_key
@@ -44,7 +45,7 @@ def create_schedule(payload: ScheduleCreate, db: Session = Depends(get_db)):
         timezone=payload.timezone,
         prompt=payload.prompt,
         agent_ids=ids,
-        execution_mode=payload.execution_mode,
+        execution_mode=MODE,
         retain_memory=payload.retain_memory,
         next_run_at=_next_run(payload.cron_expression, payload.timezone),
         enabled=True,

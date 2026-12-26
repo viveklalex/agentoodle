@@ -18,7 +18,7 @@ TEN: dict[str, str] = {
     "code": "Calculate, work with tables and data, write a program and run it. What no other tool can do is done by a program you write",
     "browser": "A real web browser of its own: open a page, click, type, fill in forms, take a picture of it. After each step you get the page as it is now. A page that asks whether you are a robot has said no: leave it alone and go another way. The person's own browser, with what they are signed in to, is on their screen",
     "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start a program, click, type, the clipboard. A browser opens an address as a tab among the person's own pages: ask it for a window of its own, with its start option for that. What you opened only to get something done you close again when you are done, never anything of the person",
-    "terminal": "Run a command in the shell of the person's computer. For files, the screen and the clipboard there are tools of their own",
+    "terminal": "Run a command in the shell of the person's computer. What does more than look there waits until the person has said yes. What does not need their computer is done with code; for files, the screen and the clipboard there are tools of their own",
     "apps": "The person's connected accounts and apps, and their boards and records",
     "memory": "What was learned and done before: look it up, open it and follow its links, write down what later work needs, put right or forget what is wrong, read on in a long result that was cut",
     "message": "Tell the person something, or remind them at a time",
@@ -26,13 +26,14 @@ TEN: dict[str, str] = {
 }
 # By where a tool comes from; one of the platform's own is listed by name. Whatever is connected later is an app, what an agent wrote itself is code.
 _SERVERS = {"computer_files": "files", "python": "code", "playwright": "browser", "cua": "screen", "terminal": "terminal"}
-_OWN = {"web": "web", "web_collect": "web", "workspace_list": "files", "workspace_read": "files", "workspace_write": "files", "document_write": "files",
+_OWN = {"web": "web", "workspace_list": "files", "workspace_read": "files", "workspace_write": "files", "document_write": "files",
         "workspace_query": "code", "knowledge_query": "code", "knowledge_catalog": "code", "database_query": "code", "time_now": "code",
-        "work_memory_search": "memory", "work_memory_record": "memory", "world_recall": "memory", "history_search": "memory", "result_read": "memory",
+        "work_memory_search": "memory", "work_memory_record": "memory", "world_recall": "memory", "history_search": "memory", "result_read": "memory", "job_status": "memory",
         "notify": "message", "reminder": "message",
-        "job_create": "team", "job_status": "team", "agent_stop": "team", "agent_message": "team", "skill_search": "team", "skill_run": "team", "skill_save": "team", "tool_create": "team",
-        "request_tool": "team", "capability_search": "team", "capability_install": "team"}
-MANY = 12              # more actions than this: their arguments are told when one is chosen, not all beforehand
+        "skill_search": "team", "skill_run": "team", "skill_save": "team", "tool_create": "team",
+        "capability_search": "team", "capability_install": "team"}
+MANY = 12              # more actions than this, or actions that need long explanations: how one is used is told when it is chosen, not all beforehand
+LONG = 6000            # characters
 
 
 def of(name: str) -> str:
@@ -114,6 +115,16 @@ def _first(text: Any, chars: int) -> str:
     return text if len(text) <= chars else text[:chars].rsplit(" ", 1)[0] + "…"
 
 
+def long_told(specs: list[dict[str, Any]]) -> bool:
+    return len(specs) > MANY or len(specs) > 1 and sum(len(json.dumps(_fn(s))) for s in specs) > LONG
+
+
+def how(spec: dict[str, Any]) -> str:
+    """All that is to be known about one action, for whoever chose it."""
+    fn = _fn(spec)
+    return f"{' '.join(str(fn.get('description') or '').split())} It takes: {json.dumps(fn.get('parameters') or {}, ensure_ascii=False)}"
+
+
 def groups(specs: list[dict[str, Any]] | None) -> dict[str, list[dict[str, Any]]]:
     found: dict[str, list[dict[str, Any]]] = {}
     for spec in specs or []:
@@ -132,7 +143,7 @@ def _one(name: str, specs: list[dict[str, Any]]) -> dict[str, Any]:
         return {"type": "function", "function": {"name": name, "description": fn.get("description") or TEN[name], "parameters": fn.get("parameters") or {"type": "object", "properties": {}}}}
     actions = _actions(specs)
     by_name = {_fn(s)["name"]: _fn(s) for s in specs}
-    many = len(by_name) > MANY
+    many = long_told(specs)
     lines, said = [], set()
     for shown_as, (tool, own) in actions.items():
         fn = by_name[tool]
@@ -197,15 +208,16 @@ def real(name: Any, arguments: Any, specs: list[dict[str, Any]] | None) -> tuple
     else:
         said = str(arguments.get("action") or "")
         return name, arguments, (f"{name} has no action \"{said}\" for you now. It has: {', '.join(actions)}. For anything else use another tool of yours or ask with request_tool."
-                                 if said else f"{name} needs an action, one of: {', '.join(actions)}.")
-    shape = next(_fn(s) for s in have if _fn(s)["name"] == tool).get("parameters") or {}
+                                 if said else needs_action(name, given, have))
+    spec = next(s for s in have if _fn(s)["name"] == tool)
+    shape = _fn(spec).get("parameters") or {}
     takes = shape.get("properties") or {}
     if takes and not shape.get("additionalProperties"):
         given = {k: v for k, v in given.items() if k in takes}
     if own is not None:
         given["action"] = own
     missing = [k for k in shape.get("required") or [] if k not in given]
-    return tool, given, f"{name}, action {action or tool}, needs {', '.join(missing)}. It takes: {json.dumps(takes, ensure_ascii=False)[:2500]}" if missing else ""
+    return tool, given, f"{name}, action {action or tool}, needs {', '.join(missing)}. {how(spec)}" if missing else ""
 
 
 def _which(said: str, actions: dict[str, tuple[str, str | None]]) -> str:
@@ -237,8 +249,20 @@ def _with_action(said: str, arguments: dict[str, Any]) -> dict[str, Any]:
     return {**arguments, "action": said} if "action" not in arguments else {"action": said, "arguments": arguments}
 
 
-def _only_one_for(given: dict[str, Any], have: list[dict[str, Any]]) -> str:
-    """The one small tool that takes all these arguments and has all it needs, or ""."""
-    fits = [s for s in have if given and set(given) <= set((_fn(s).get("parameters") or {}).get("properties") or {})
+def fitting(given: dict[str, Any], have: list[dict[str, Any]]) -> list[str]:
+    """The small tools that take all these arguments and have all they need."""
+    return [_fn(s)["name"] for s in have if given and set(given) <= set((_fn(s).get("parameters") or {}).get("properties") or {})
             and set((_fn(s).get("parameters") or {}).get("required") or []) <= set(given)]
-    return _fn(fits[0])["name"] if len(fits) == 1 else ""
+
+
+def needs_action(name: str, given: dict[str, Any], have: list[dict[str, Any]]) -> str:
+    """What a call without its action is told: which actions these arguments are for, or all there are."""
+    actions, fits = _actions(have), fitting(given, have)
+    could = [a for a, (tool, _) in actions.items() if tool in fits]
+    return f"{name} needs an action. " + (f"With these arguments it can be {' or '.join(could)}: make the same call again with it." if could else f"It has: {', '.join(actions)}.")
+
+
+def _only_one_for(given: dict[str, Any], have: list[dict[str, Any]]) -> str:
+    """The one small tool these arguments are for, or ""."""
+    fits = fitting(given, have)
+    return fits[0] if len(fits) == 1 else ""

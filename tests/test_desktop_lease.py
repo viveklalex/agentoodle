@@ -1,4 +1,3 @@
-import json
 import asyncio
 
 from agentoodle.orchestration import desktop_lease as dl
@@ -20,20 +19,3 @@ def test_one_job_on_the_desktop_at_a_time(monkeypatch):
 
     asyncio.run(run())
     assert dl.is_desktop("mcp__cua__click") and not dl.is_desktop("mcp__computer_files__files")
-
-
-def test_critic_accepts_an_honest_report_of_an_owner_refusal():
-    from agentoodle.orchestration import reviewer
-
-    class Model:
-        async def chat(self, messages, **k):
-            shown = messages[-1]["content"]
-            return {"content": json.dumps({"problems": ["the file was not created"] if "have created the file" in shown else [], "fix": "", "refused": "declined" in shown})}
-
-    used = [{"name": "workspace_write", "arguments": {"path": "C:/x.txt"},
-             "result": {"ok": False, "blocked_by": "owner", "final": True, "error": "The owner did not permit this."}}]
-    ok = asyncio.run(reviewer.review(Model(), "Create C:/x.txt", "I could not create the file: you declined the permission.", used))
-    assert ok["verdict"] == "pass"
-    lie = asyncio.run(reviewer.review(Model(), "Create C:/x.txt", "I have created the file C:/x.txt.", used))
-    assert lie["verdict"] == "revise"
-    assert "REFUSED BY THE OWNER" in reviewer.evidence(used)

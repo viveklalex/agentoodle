@@ -252,7 +252,7 @@ def get_delivery(task_id: UUID, db: Session = Depends(get_db)):
 
 
 class FollowUp(BaseModel):
-    prompt: str = Field(min_length=1, max_length=8000)
+    prompt: str = Field(min_length=1)
 
 
 @router.post("/{task_id}/followup")

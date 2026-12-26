@@ -11,6 +11,7 @@ from agentoodle.scheduling.cron import trigger as cron_trigger
 from sqlalchemy import select
 
 from agentoodle.config import get_settings
+from agentoodle.core import MODE
 from agentoodle.db import SessionLocal, init_db
 from agentoodle.models import AgentSchedule, Task
 from agentoodle.scheduling.natural_language import ONCE
@@ -67,12 +68,11 @@ def poll_due_schedules() -> int:
                 continue
             plan = schedule.plan_json
             cog = plan.get("cognition") if isinstance(plan, dict) and set(plan) == {"cognition"} else None
-            from agentoodle.jobs.service import job_facts, reads_only, runner_for
-            run_agents, run_mode = runner_for(db, schedule)
+            from agentoodle.jobs.service import job_facts, reads_only
             scheduled_task = Task(
                     prompt=schedule.prompt + job_facts(db, schedule),
-                    execution_mode=run_mode,
-                    agent_ids=run_agents,
+                    execution_mode=MODE,
+                    agent_ids=list(schedule.agent_ids or []),
                     retain_memory=schedule.retain_memory,
                     status="queued",
                     schedule_id=schedule.id,

@@ -26,6 +26,7 @@ from agentoodle.timeutil import aware as _aware, now as _now
 logger = logging.getLogger("agentoodle.overseer.telegram")
 KEY = "owner_channel"
 MAX_TEXT = 3900
+PAGE_LOOKS = timedelta(seconds=10)        # the chat page asks every three seconds how far its job is
 
 
 def cfg(conn) -> dict[str, Any]:
@@ -157,22 +158,28 @@ def pending_outbound(db: Session, conn) -> tuple[list[dict[str, Any]], dict[str,
         if f"p:{p.id}" in sent:
             continue
         out.append({"id": f"p:{p.id}", "text": f"🔐 Approval needed (class {p.permission_class or '?'}, risk {p.risk or '?'})\n"
-                                               f"{p.action}: {p.target}\n\n{(p.reason or '')[:1500]}",
+                                               f"{p.action}: {p.target}\n\n{p.reason or ''}",
                     "buttons": [("✅ Approve", f"a:{p.id}:1"), ("❌ Reject", f"a:{p.id}:0")]})
     for r in db.scalars(select(ApprovalRequest).where(ApprovalRequest.status == "pending").limit(20)):
         if f"h:{r.id}" in sent:
             continue
         out.append({"id": f"h:{r.id}", "text": f"🔐 {r.requested_by or 'An agent'} asks permission\n{r.resource_name}\n\n"
-                                               f"{(r.description or '')[:1800]}",
+                                               f"{r.description or ''}",
                     "buttons": [("✅ Approve", f"h:{r.id}:1"), ("❌ Reject", f"h:{r.id}:0")]})
     if c.get("events", "all") == "all":
         # 3. jobs that finished
         t = _since(c, "task_at")
         tasks = list(db.scalars(select(Task).where(Task.finished_at.is_not(None), Task.finished_at > t)
                                 .order_by(Task.finished_at).limit(10)))
-        for task in tasks:
+        for n, task in enumerate(tasks):
+            begun = task.trigger_json or {}
+            if begun.get("session_id") and not begun.get("read") and _aware(task.finished_at) > _now() - PAGE_LOOKS:      # whoever has the chat open is about to see it there
+                tasks = tasks[:n]
+                break
             icon = "✅" if task.status == "completed" else "⚠️"
-            answer = str((task.result or {}).get("final_output") or task.error or "")[:700]
+            if begun.get("told_there") or begun.get("read"):            # answered where it was asked
+                continue
+            answer = str((task.result or {}).get("final_output") or task.error or "")
             out.append({"text": f"{icon} Job {task.status}: {task.prompt[:200]}\n\n{answer}", "upto": {"task_at": _aware(task.finished_at).isoformat()}})
         if tasks:
             cur["task_at"] = _aware(tasks[-1].finished_at).isoformat()
@@ -181,8 +188,8 @@ def pending_outbound(db: Session, conn) -> tuple[list[dict[str, Any]], dict[str,
         invs = list(db.scalars(select(Investigation).where(Investigation.finished_at.is_not(None), Investigation.finished_at > t)
                                .order_by(Investigation.finished_at).limit(10)))
         for inv in invs:
-            finds = "\n".join(f"• {f.get('title')}" for f in (inv.findings or [])[:6] if isinstance(f, dict))
-            out.append({"text": f"🔎 Investigation {inv.status}: {inv.title}\n{(inv.outcome or '')[:400]}\n{finds}", "upto": {"inv_at": _aware(inv.finished_at).isoformat()}})
+            finds = "\n".join(f"• {f.get('title')}" for f in inv.findings or [] if isinstance(f, dict))
+            out.append({"text": f"🔎 Investigation {inv.status}: {inv.title}\n{inv.outcome or ''}\n{finds}", "upto": {"inv_at": _aware(inv.finished_at).isoformat()}})
         if invs:
             cur["inv_at"] = _aware(invs[-1].finished_at).isoformat()
     return out, cur

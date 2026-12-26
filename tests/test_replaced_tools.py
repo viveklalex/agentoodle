@@ -11,7 +11,7 @@ from agentoodle.tools.gateway import _given_up, tool_gateway
 def test_the_second_ways_are_not_offered_any_more_and_their_work_is_done_by_a_tool_that_is():
     offered = {t["name"] for t in tool_gateway.catalog()}
     assert not offered & {*replaced.REPLACED, *replaced.SAME_WORK}
-    assert {"web", "web_collect", "workspace_read", "workspace_list", "workspace_write"} <= offered
+    assert {"web", "workspace_read", "workspace_list", "workspace_write"} <= offered
     actions = tool_gateway._parameters("web")["properties"]["action"]["enum"]
     assert all(comes["action"] in actions for tool, comes, _ in replaced.REPLACED.values() if tool == "web")
 

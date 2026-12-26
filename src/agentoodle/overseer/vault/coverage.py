@@ -433,7 +433,7 @@ async def coverage(db: Session) -> dict[str, Any]:
     if pkey and proposals is None:
         r = await _llm(PROPOSE, json.dumps({"existing_areas": names, "groups": [g.get("name") for g in data["groups"]],
                                             "facts": [{"id": n, "fact": decrypt(db, m.statement_enc)}
-                                                      for n, m in enumerate(usable_unplaced[:40])]}, ensure_ascii=False),
+                                                      for n, m in enumerate(usable_unplaced)]}, ensure_ascii=False),
                        max_tokens=900) or {}
         proposals = [{"name": str(p.get("name") or "")[:80], "about": str(p.get("about") or "")[:300],
                       "group": str(p.get("group") or "Discovered")[:80], "ask": str(p.get("ask") or "")[:300],

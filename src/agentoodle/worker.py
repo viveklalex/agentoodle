@@ -12,12 +12,12 @@ from uuid import UUID
 from sqlalchemy import and_, delete, func, not_, or_, select
 
 from agentoodle.config import get_settings
+from agentoodle.core.loop import execute
 from agentoodle.db import SessionLocal, init_db
 from agentoodle.models import ExecutionCheckpoint, ExecutionEvent, MemoryNode, Task
 from agentoodle.hitl.controller import withdraw_questions
 from agentoodle.services.execution_events import add_execution_event
 from agentoodle.orchestration import working_state
-from agentoodle.orchestration.engine import orchestrator
 from agentoodle.services.agents import seed_default_agents
 from agentoodle.tools.gateway import tool_gateway
 from agentoodle.integrations.mcp_bridge import mcp_bridge
@@ -29,7 +29,14 @@ from agentoodle.observability import configure_logging, configure_tracing  # noq
 configure_logging("worker")
 configure_tracing(service="agentoodle-worker")
 logger = logging.getLogger("agentoodle.worker")
-CONCURRENCY = max(1, int(os.environ.get("WORKER_CONCURRENCY", "3")))
+
+
+def places() -> int:
+    """How many jobs may work at the same time: as many as the computer and the model can carry just now. A message in the chat is a job too, and with a fixed
+    three it stood in line behind long ones (2026-12-26)."""
+    from agentoodle import capacity
+
+    return max(2, capacity.parallel())
 
 
 class TaskWorker:
@@ -55,6 +62,15 @@ class TaskWorker:
                 task.status, task.locked_by, task.locked_at = "queued", None, None
                 task.attempts, task.available_at = max(0, task.attempts - 1), datetime.now(timezone.utc)
                 add_execution_event(db, "task.handed_back", "The platform is restarting; this job goes on from its last finished step", task_id=task.id)
+
+    def take_up_again(self) -> int:
+        """Jobs that still stand under this worker's name when it starts were left by the process before it, which ended without handing them back (it was busy, or was
+        killed): next in line at once. They used to lie until their lease ran out (2026-12-26). A job that makes its worker die still uses up its tries."""
+        with SessionLocal.begin() as db:
+            left = list(db.scalars(select(Task).where(Task.status == "running", Task.locked_by == self.worker_id, Task.id.not_in(self.holding))))
+            for task in left:
+                task.locked_at = datetime.now(timezone.utc) - timedelta(seconds=self.settings.task_lock_timeout_seconds + 1)
+        return len(left)
 
     def claim_one(self) -> UUID | None:
         now = datetime.now(timezone.utc)
@@ -90,14 +106,14 @@ class TaskWorker:
                     stale.status = "failed"
                     stale.finished_at = now
                     stale.error = stale.error or "Worker lease expired; retry limit exhausted"
-            # One place always stays free for a person: after a start three investigations of the platform itself held all of them, and the
+            # Half of the places stay free for a person: after a start three investigations of the platform itself held all of them, and the
             # job the owner waited for stood in line behind them (2026-12-24).
             own = or_(func.coalesce(Task.trigger_json["type"].as_string(), "") == "overseer", Task.trigger_json["investigation_id"].as_string().is_not(None),
                       func.coalesce(Task.trigger_json["read_only"].as_boolean(), False))        # only what the platform starts for itself is marked so
             busy = db.scalar(select(func.count()).select_from(Task).where(Task.status == "running", own)) or 0
             stmt = (
                 select(Task)
-                .where(Task.status == "queued", Task.available_at <= now, *([not_(own)] if busy >= max(1, CONCURRENCY - 1) else []))
+                .where(Task.status == "queued", Task.available_at <= now, *([not_(own)] if busy >= max(1, places() // 2) else []))
                 # What a person asked for goes first; the platform's own work waits behind it, for an hour at most.
                 .order_by(and_(own, Task.created_at > now - timedelta(hours=1)).asc(),
                           Task.created_at.asc())
@@ -121,6 +137,13 @@ class TaskWorker:
         taken = select(func.max(ExecutionEvent.created_at)).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "task.claimed")
         return bool(db.scalar(select(ExecutionCheckpoint.id).where(ExecutionCheckpoint.task_id == task_id, ExecutionCheckpoint.state == "succeeded",
                                                                    ExecutionCheckpoint.finished_at > taken.scalar_subquery()).limit(1)))
+
+    @staticmethod
+    def _waiting() -> int:
+        """How many of the jobs only wait for a person."""
+        from agentoodle.hitl.controller import WAITING
+
+        return sum(n > 0 for n in WAITING.values())
 
     async def _keep_task_lease(self, task_id: UUID) -> None:
         """Refresh the PostgreSQL worker lease while a long Ollama run is active."""
@@ -206,7 +229,7 @@ class TaskWorker:
                     from agentoodle.observability import span
 
                     with span("job.run", **{"agentoodle.task_id": str(task_id), "agentoodle.trigger": (task.trigger_json or {}).get("type")}):
-                        await orchestrator.execute_task(db, task)
+                        await execute(db, task)
                 logger.info("Completed task %s", task_id)
             except asyncio.CancelledError:
                 if not self.stopping:
@@ -261,6 +284,7 @@ class TaskWorker:
         with SessionLocal() as db:
             seed_default_agents(db)
             seed_skills(db)
+        self.take_up_again()
         try:
             loaded = await tool_gateway.refresh_external_tools()
             logger.info("Loaded %s external MCP tool(s)", loaded)
@@ -276,7 +300,6 @@ class TaskWorker:
         _start_loop_watchdog(loop)
         # Several jobs at once: a job waiting for the owner (an approval, a reply) must not stall the whole queue.
         # Desktop control stays one job at a time (orchestration/desktop_lease.py).
-        concurrency = CONCURRENCY
         for sig in (signal.SIGTERM, signal.SIGINT):
             with contextlib.suppress(NotImplementedError):          # Windows has no such handlers; there a lease that runs out does it
                 loop.add_signal_handler(sig, self.stop)
@@ -284,7 +307,7 @@ class TaskWorker:
             while not self.stopping:
                 self.running = {t for t in self.running if not t.done()}
                 found = False
-                if len(self.running) < concurrency:
+                if len(self.running) - self._waiting() < places():
                     claimed = self.claim_one()
                     if claimed:
                         self.running.add(asyncio.create_task(self.run_claimed(claimed)))

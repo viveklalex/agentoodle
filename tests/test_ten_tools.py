@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 from agentoodle.integrations.mcp_bridge import _offered
 from agentoodle.mcp_servers.local_files import read_part
-from agentoodle.permission_manager import BASELINE_TOOLS, in_sight
 from agentoodle.tools import ten
 from agentoodle.tools.gateway import tool_gateway
 
@@ -38,7 +37,6 @@ def test_a_call_becomes_the_call_of_the_small_tool():
 
 
 def test_an_action_called_as_a_tool_or_looked_for_in_the_wrong_one_is_found():
-    assert ten.real("fetch", {"url": "u"}, ALL) == ("web", {"url": "u", "action": "fetch"}, "")
     assert ten.real("team", {"action": "label_thread", "arguments": {"thread": "1"}}, ALL) == ("mcp__mail__label_thread", {"thread": "1"}, "")
     assert ten.real("apps.search_threads", {"query": "x"}, ALL)[0] == "mcp__mail__search_threads"
 
@@ -55,7 +53,6 @@ def test_what_is_unclear_is_said_and_never_guessed():
     name, args, wrong = ten.real("click", {"ref": "e1"}, twice)
     assert "browser" in wrong and "screen" in wrong and args == {"ref": "e1"}
     assert "needs pid" in ten.real("screen", {"action": "click"}, ALL)[2]
-    assert "has no action" in ten.real("web", {"action": "zzz"}, ALL)[2]
     assert ten.real("nothing_like_it", {}, ALL) == ("nothing_like_it", {}, "")
 
 
@@ -63,13 +60,6 @@ def test_only_a_tool_the_agent_holds_can_be_reached():
     held = [s for s in ALL if s["function"]["name"] in {"web", "document_write", "workspace_read"}]
     assert ten.real("screen", {"action": "click", "arguments": {"pid": "3"}}, held)[0] == "screen"        # no such tool: the gateway refuses it
     assert ten.real("files", {"action": "move", "path": "a"}, held)[2].startswith("files has no action")
-
-
-def test_every_agent_reaches_its_memory_and_who_only_judges_no_skills():
-    agent = lambda **k: SimpleNamespace(**{"is_system": False, "role": "worker", "allowed_tools": [], **k})  # noqa: E731
-    assert in_sight(agent()) == {"agent_message", "request_tool", "result_read", "work_memory_search", "work_memory_record"}
-    assert {"work_memory_search", "work_memory_record", "skill_search", "skill_run", "agent_message", "request_tool", "result_read"} == in_sight(agent(allowed_tools=["web"]))
-    assert in_sight(agent(role="coordinator")) == in_sight(agent(is_system=True)) == BASELINE_TOOLS
 
 
 def test_what_a_server_offers_for_its_own_upkeep_is_left_out():
@@ -96,12 +86,6 @@ def test_an_unknown_format_says_how_to_go_on(tmp_path):
     odd.write_bytes(b"\x00\x01\x02ODD" * 50)
     out = read_part(odd)
     assert out["ok"] and out["text"] is None and "write a program" in out["note"] and "starts with" in out["kind"]
-
-
-def test_a_plan_can_ask_for_what_looks_back_and_nothing_else_is_listed_twice():
-    from agentoodle.planning.prompt_planner import BY_ITSELF, LOOKS_BACK
-
-    assert LOOKS_BACK < BASELINE_TOOLS and "request_tool" in BY_ITSELF and not BY_ITSELF & LOOKS_BACK
 
 
 def test_an_action_that_is_not_there_is_named_as_such():

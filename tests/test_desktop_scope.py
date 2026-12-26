@@ -207,7 +207,7 @@ def test_the_plan_format_is_made_from_the_action_list():
         assert set(steps) == set(actions) and {"element", "text"} <= set(steps["type"]) and not steps["read_screen"]
     kinds = {s["properties"]["action"]["enum"][0]: s["properties"]["args"]["properties"]
              for s in dl.plan_schema(dl.ACTIONS)["properties"]["actions"]["items"]["anyOf"]}
-    assert kinds["type"] == {"text": {"type": "string"}, "element": {"type": "integer"}}
+    assert kinds["type"] == {"text": {"type": "string"}, "element": {"type": "integer"}, "at_cursor": {"type": "boolean"}}
     assert kinds["launch_app"]["urls"]["type"] == "array" and kinds["wait"]["seconds"]["type"] == "integer"
 
 

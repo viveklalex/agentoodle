@@ -1,4 +1,5 @@
 """Every call of every agent thinks: by itself in a free answer, before the answer when the answer has a fixed form."""
+import asyncio
 import json
 
 import pytest
@@ -74,3 +75,39 @@ def test_the_window_is_used():
     small = [{"type": "function", "function": {"name": "a", "description": "x" * 640}}]
     assert reserve(65536, 2048, small) < 2400 and reserve(65536, 2048, None, True) == 16384      # small tools take little room; a thought has its own
     assert reserve(8192, 2048, small * 100) == 2048 + int(8192 * 0.35)
+
+
+def test_an_agent_keeps_what_it_thought_in_its_earlier_steps():
+    from types import SimpleNamespace as N
+
+    import httpx
+
+    from agentoodle.llm import llamacpp
+    from agentoodle.llm.context import fit
+
+    target = N(provider="nvidia", ctx=65536, extra={}, model="m", url=lambda p: "http://m/" + p, headers=lambda: {})
+    talk = [{"role": "user", "content": "A letter for the 5th."},
+            {"role": "assistant", "content": "", "thinking": "The 5th is a Tuesday.", "tool_calls": [{"function": {"name": "look", "arguments": {}}}]},
+            {"role": "tool", "tool_name": "look", "content": "nothing"}, {"role": "user", "content": "Go on."}]
+    ask = {"model": "m", "messages": talk, "think": True, "options": {}, "tools": [{"type": "function", "function": {"name": "look", "description": "d", "parameters": {}}}]}
+    body = llamacpp.to_openai(ask, target)
+    assert body["messages"][1]["reasoning_content"] == "The 5th is a Tuesday." and body["chat_template_kwargs"]["truncate_history_thinking"] is False
+    without = llamacpp.to_openai({**ask, "think": False}, target)
+    assert "reasoning_content" not in json.dumps(without) and "truncate_history_thinking" not in without["chat_template_kwargs"]
+    assert "Tuesday" in json.dumps(llamacpp.to_openai({**ask, "tools": None}, target))                       # also when it writes its answer without tools
+
+    seen = []
+
+    def server(request: httpx.Request) -> httpx.Response:                                                    # a provider that refuses the field
+        seen.append("reasoning_content" in request.content.decode())
+        return httpx.Response(400, json={"error": "unknown field"}) if seen[-1] else httpx.Response(200, json={"choices": [{"message": {"content": "done"}, "finish_reason": "stop"}]})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+            return await llamacpp.request(client, "", ask, target=target)
+    assert asyncio.run(go())["message"]["content"] == "done" and seen == [True, False]
+
+    long = [talk[0], *[m for n in range(8) for m in ({**talk[1], "thinking": f"thought {n} " + "x" * 4000}, {**talk[2], "content": f"result {n} " + "y" * 900})]]
+    kept = fit(long, 9000, 1024, local=False)                                                                # old thoughts make room, no result does
+    assert [m["content"] for m in kept if m["role"] == "tool"] == [m["content"] for m in long if m["role"] == "tool"]
+    assert "made room" in kept[1]["thinking"] and kept[-2]["thinking"] == long[-2]["thinking"]

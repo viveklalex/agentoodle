@@ -174,10 +174,10 @@ class WorkspaceManager:
         db.flush()
         return record
 
-    def list_records(self, db: Session, dataset: WorkspaceDataset, limit: int = 500) -> list[WorkspaceRecord]:
+    def list_records(self, db: Session, dataset: WorkspaceDataset, limit: int | None = 500) -> list[WorkspaceRecord]:
         return list(db.scalars(select(WorkspaceRecord).where(WorkspaceRecord.dataset_id == dataset.id,
                                                               WorkspaceRecord.status == "active")
-                               .order_by(WorkspaceRecord.updated_at.desc()).limit(min(max(limit, 1), 500))))
+                               .order_by(WorkspaceRecord.updated_at.desc()).limit(limit)))
 
     def query(self, db: Session, source: DataSource, query: dict[str, Any]) -> list[dict[str, Any]]:
         """Query a managed dataset without silently under-counting large imports.

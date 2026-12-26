@@ -12,7 +12,6 @@ from agentoodle.whereabouts import zone
 LifecycleType = Literal[
     "permanent", "persistent", "session", "task", "ephemeral", "scheduled", "event_driven"
 ]
-ExecutionMode = Literal["sequential", "parallel", "dag"]
 MemoryType = Literal["stm", "wm", "ltm", "shared"]
 
 
@@ -72,7 +71,6 @@ class ApprovalDecision(BaseModel):
 class TaskCreate(BaseModel):
     prompt: str = Field(min_length=1, max_length=20000)
     agent_ids: list[uuid.UUID] = Field(default_factory=list)
-    execution_mode: ExecutionMode = "sequential"
     retain_memory: bool = False
     max_attempts: int = Field(default=3, ge=1, le=10)
 
@@ -132,7 +130,6 @@ class ScheduleCreate(BaseModel):
     timezone: str = "UTC"
     prompt: str = Field(min_length=1, max_length=20000)
     agent_ids: list[uuid.UUID] = Field(default_factory=list)
-    execution_mode: ExecutionMode = "sequential"
     retain_memory: bool = False
 
 
@@ -226,7 +223,7 @@ class FilesystemSourceCreate(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=20000)
+    prompt: str = Field(min_length=1)
     source_ids: list[uuid.UUID] = Field(default_factory=list, max_length=12)
     timezone: str = Field(default_factory=zone)
     retain_memory: bool = True
@@ -235,7 +232,9 @@ class ChatRequest(BaseModel):
     session_id: uuid.UUID | None = None
     attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
     # Extra context the orchestrator sees but the thread does not show (e.g. a delivered job's output for a follow-up).
-    context: str | None = Field(default=None, max_length=12000)
+    context: str | None = None
+    # The caller has no page that follows the job: the reply comes when it is done.
+    wait: bool = False
     # Lets the chat page poll /chat/progress/{request_id} for the answer as it is written.
     request_id: str | None = Field(default=None, max_length=64)
 

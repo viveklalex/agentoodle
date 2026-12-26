@@ -130,23 +130,3 @@ def test_the_tool_does_all_of_it():
     assert made["id"] in json.dumps(run("work_memory_search", query="axolotl"))
     assert run("work_memory_record", id=made["id"], forget=True, why="test")["ok"]
     assert made["id"] not in json.dumps(run("work_memory_search", query="axolotl"))
-
-
-def test_the_run_of_a_job_is_read_whole_and_only_the_longest_give_way(monkeypatch, tmp_path):
-    from agentoodle.orchestration import engine, shelf
-    from agentoodle.overseer import playbook
-    from agentoodle.services.execution_events import add_execution_event
-
-    monkeypatch.setattr(shelf, "_root", lambda: tmp_path)
-    with SessionLocal() as db:
-        job = Task(prompt="read all of it", agent_ids=[])
-        db.add(job)
-        db.flush()
-        add_execution_event(db, "tool.completed", "x", task_id=job.id, details={"tool": "web", "ok": True, "arguments": {"q": 1}, **engine._logged({"ok": True, "text": "y" * 9000 + "LAST WORD"}, job.id)})
-        add_execution_event(db, "llm.response", "x", task_id=job.id, details=engine._said_whole("said " * 900 + "LAST SAID", "short thought", job.id))
-        db.flush()
-        run, _ = playbook.run_of(db, job)
-        assert "LAST WORD" in run and "LAST SAID" in run
-        less, _ = playbook.run_of(db, job, 3000)
-        assert len(less) < 3200 and "short thought" in less and playbook._CUT in less
-        db.rollback()

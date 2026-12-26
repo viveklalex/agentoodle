@@ -1,10 +1,4 @@
 """What the agents read beside the person's words: help, never a demand."""
-from agentoodle.planning import brief
-
-
-def test_the_agents_get_it_as_help():
-    assert brief.for_agents({"brief": {"text": "Know this."}}) == brief.HEAD + "Know this." and "own words come first" in brief.HEAD
-    assert brief.for_agents({}) == brief.for_agents(None) == ""
 
 
 def test_everybody_is_told_what_is_connected(monkeypatch):

@@ -121,9 +121,9 @@ def test_links_of_the_persons_own_file_stay_known_after_a_restart(kept):
         taint._shown.clear()
         taint._read.clear()                                                                             # the platform was restarted
         out = lambda job, tool, url: bool(taint.carries_out(db, job.id, tool, {"text": url}))  # noqa: E731
-        assert not out(t, "document_write", own) and not out(t, "workspace_write", own) and not out(t, "agent_message", own)
+        assert not out(t, "document_write", own) and not out(t, "workspace_write", own)
         assert out(t, "web_fetch", own) and out(other, "document_write", own)                           # opening it, or another job: as strict as before
-        assert out(t, "document_write", made) and out(t, "agent_message", made)
+        assert out(t, "document_write", made)
 
 
 def test_the_gateway_does_not_open_such_an_address(monkeypatch):

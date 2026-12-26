@@ -121,7 +121,7 @@ class Brain:
 
     # ------------------------------------------------------------------ situation
     def situation(self, db: Session, f: detectors.Finding) -> str:
-        parts = [f"FINDING ({f.detector}, severity {f.severity}): {f.summary}", f"DATA: {json.dumps(f.data, default=str)[:1500]}"]
+        parts = [f"FINDING ({f.detector}, severity {f.severity}): {f.summary}", f"DATA: {json.dumps(f.data, default=str)}"]
         agent_ids = set(f.data.get("agent_ids") or []) | ({f.subject_id} if f.subject_type == "agent" else set())
         for aid in list(agent_ids)[:5]:
             try:

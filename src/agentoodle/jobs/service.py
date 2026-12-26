@@ -26,6 +26,7 @@ from typing import Any
 from sqlalchemy import JSON, DateTime, String, Text, Uuid, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from agentoodle.core import MODE
 from agentoodle.db import Base
 from agentoodle.models import Agent, AgentSchedule, Task
 from agentoodle.services.execution_events import add_execution_event
@@ -76,23 +77,11 @@ def define(db: Session, *, name: str, prompt: str, kind: str = "manual", plan: d
     if group_id:
         trigger["group_id"] = str(group_id)
     job = AgentSchedule(name=name[:140], cron_expression=expr, timezone=timezone_name, prompt=prompt,
-                        agent_ids=[], execution_mode="dag", retain_memory=retain_memory, enabled=True,
+                        agent_ids=[], execution_mode=MODE, retain_memory=retain_memory, enabled=True,
                         next_run_at=next_run, plan_json=plan, trigger_json=trigger)
     db.add(job)
     db.flush()
     return job
-
-
-def runner_for(db: Session, job: AgentSchedule) -> tuple[list[str], str]:
-    """Who runs a job: its own agents, or — for a job that is just a prompt — the Main Orchestrator (like chat)."""
-    agent_ids, mode = list(job.agent_ids or []), job.execution_mode
-    if not agent_ids and not (job.plan_json or {}).get("agents"):
-        from agentoodle.models import Agent
-        orch = db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active")
-                         .order_by((Agent.role == "orchestrator").desc()).limit(1))
-        if orch is not None:
-            agent_ids, mode = [str(orch.id)], "sequential"
-    return agent_ids, mode
 
 
 PREVIOUS_RUN = "PREVIOUS RUN OF THIS JOB"
@@ -104,7 +93,7 @@ def job_facts(db: Session, job: AgentSchedule) -> str:
     last = _latest(db, str(job.id))
     if last is None:
         return ""
-    outcome = (last.error or (last.result or {}).get("final_output") or "")[:600]
+    outcome = (last.error or (last.result or {}).get("final_output") or "")
     return (f"\n\n{PREVIOUS_RUN} ({last.status}, {last.finished_at or last.created_at}):\n{outcome}\n"
             "Build on it: check what changed since then, and do not repeat what it already reported. Its numbers are from then, not "
             "from now: look every one of them up again before you use it.")
@@ -118,8 +107,7 @@ def reads_only(job: AgentSchedule) -> dict[str, bool]:
 def enqueue(db: Session, job: AgentSchedule, *, reason: str, extra: dict | None = None, prompt_suffix: str = "") -> Task:
     """Start one run of a job definition."""
     trigger = dict(job.trigger_json or {})
-    agent_ids, mode = runner_for(db, job)
-    task = Task(prompt=job.prompt + prompt_suffix + job_facts(db, job), execution_mode=mode, agent_ids=agent_ids,
+    task = Task(prompt=job.prompt + prompt_suffix + job_facts(db, job), execution_mode=MODE, agent_ids=list(job.agent_ids or []),
                 retain_memory=job.retain_memory, status="queued", schedule_id=job.id, plan_json=job.plan_json,
                 max_attempts=3, trigger_json={"type": trigger.get("kind") or "schedule", "by": reason,
                                               "schedule_id": str(job.id), "schedule_name": job.name,
@@ -200,57 +188,6 @@ def stopped_above(db: Session, trigger: dict[str, Any] | None) -> bool:
             return True
         trigger = above.trigger_json
     return False
-
-
-def _depth(db: Session, task: Task | None) -> int:
-    d = 0
-    while task is not None and (task.trigger_json or {}).get("parent_task_id") and d < 10:
-        d += 1
-        task = db.get(Task, uuid.UUID(task.trigger_json["parent_task_id"]))
-    return d
-
-
-async def create_subjob(db: Session, *, agent: Agent, parent_task_id: str | None, goal: str) -> dict[str, Any]:
-    """An agent starts a child job. Its agents can only receive what this agent holds."""
-    parent = db.get(Task, uuid.UUID(parent_task_id)) if parent_task_id else None
-    if parent is None:
-        return {"ok": False, "error": "Sub-jobs can only be started from inside a running job."}
-    # Intelligence instead of caps: refuse only a loop (the same goal already being worked on up the chain).
-    norm = " ".join((goal or "").lower().split())
-    cur, seen = parent, set()
-    while cur is not None and str(cur.id) not in seen:
-        seen.add(str(cur.id))
-        if " ".join((cur.prompt or "").lower().split()) == norm:
-            return {"ok": False, "error": "This goal is already being worked on by a job above this one (a loop). "
-                                          "Do this part yourself or split it differently."}
-        pid = (cur.trigger_json or {}).get("parent_task_id")
-        cur = db.get(Task, uuid.UUID(pid)) if pid else None
-    from agentoodle import capacity
-    if not capacity.can_start_more():
-        snap = capacity.snapshot(fresh=True)
-        return {"ok": False, "error": f"The computer is out of capacity right now ({snap['free_mb']} MB free, CPU "
-                                      f"{snap['cpu_percent']}%). Continue yourself or try again shortly.", "retry": True}
-    from agentoodle.planning.service import plan_submission_service as planning_service
-
-    from agentoodle.overseer.ethics import EthicsRefusal
-
-    try:
-        task = await planning_service.submit(db, goal, run_now=True, trigger={
-            "type": "subjob", "by": f"agent:{agent.name}", "parent_task_id": str(parent.id),
-            "parent_agent_id": str(agent.id), "depth": _depth(db, parent) + 1,
-            **({"read_only": True} if (parent.trigger_json or {}).get("read_only") else {})})      # what may only read cannot hand on more than reading
-    except EthicsRefusal as exc:
-        db.rollback()
-        add_execution_event(db, "ethics.refused", f"{agent.name}'s sub-job was refused: {exc}", task_id=parent.id,
-                            agent_id=agent.id, level="warning", details=exc.verdict)
-        db.commit()
-        return {"ok": False, "final": True, "blocked_by": "ethics",
-                "error": f"{exc} Do NOT try to reach this another way; report it."}
-    add_execution_event(db, "job.subjob_created", f"{agent.name} started a sub-job: {goal[:160]}", task_id=parent.id,
-                        agent_id=agent.id, details={"subjob_task_id": str(task.id)})
-    db.commit()
-    return {"ok": True, "job_id": str(task.id), "status": task.status,
-            "note": "The sub-job runs on its own. Check it with job_status(job_id); its agents only have tools you hold."}
 
 
 def find(db: Session, number: str) -> Task | None:

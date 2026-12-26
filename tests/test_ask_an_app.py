@@ -144,3 +144,30 @@ def test_what_the_platform_copied_itself_is_read_as_the_owner(app, monkeypatch):
 
 def test_a_question_about_the_connection_opens_nothing(app):
     assert run(Model(yes(app, about_the_link=True))) is None and not app.made
+
+
+def test_the_copy_is_searched_by_time_and_says_what_it_searched_and_how_much_there_is(monkeypatch):
+    from datetime import datetime
+
+    from agentoodle import whereabouts
+    from agentoodle.integrations.platform import service
+    from agentoodle.models import IntegrationItem
+
+    monkeypatch.setattr(whereabouts, "zone", lambda: "Asia/Kolkata")
+    space = f"mail_{uuid4().hex[:6]}"
+    with SessionLocal() as db:
+        conn = IntegrationConnection(provider="telegram", name="Mail", namespace=space, account={}, status="connected", created_by="t", config={})
+        db.add(conn)
+        db.flush()
+        for day in range(20, 26):
+            db.add(IntegrationItem(connection_id=conn.id, namespace=space, external_id=str(day), item_type="message", container_id="c", container_name="c", author="A",
+                                   text=f"seen 2026 {'long ' * 400}end{day}", direction="in", occurred_at=datetime.fromisoformat(f"2026-12-{day}T00:30+05:30")))
+        db.commit()
+        found = service.search(db, conn, since="2026-12-24")                      # the person's day, not that of UTC
+        assert {m["id"] for m in found["messages"]} == {"24", "25"} and all("end2" in m["text"] for m in found["messages"])
+        assert {m["id"] for m in service.search(db, conn, since="2026-12-21", until="2026-12-23T00:00")["messages"]} == {"21", "22"}
+        few = service.search(db, conn, limit=2)
+        assert few["matching"] == 6 and few["count"] == 2 and "higher limit" in few["more"]
+        assert service.search(db, conn, "a b seven words are more than six of them end20")["searched_for"]["any_of_these_words"][-1] == "end20"
+        with pytest.raises(ValueError):
+            service.search(db, conn, since="last week")

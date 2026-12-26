@@ -9,17 +9,7 @@ from sqlalchemy.orm import Session
 from agentoodle.models import Agent, AgentPermission
 
 
-BASELINE_TOOLS = frozenset({"work_memory_search", "work_memory_record", "tool_create", "request_tool", "skill_search", "skill_run", "skill_save", "history_search", "world_recall", "job_create", "job_status", "agent_stop", "agent_message", "result_read"})
-
-
-def in_sight(agent: Agent) -> frozenset[str]:
-    """Which of them an agent is shown. Who leads others needs them all. Who works with tools can also look into the memory and the skills, write down what
-    later work needs, and ask for a tool it lacks; what fits its task is given to it beforehand, without a call. Who was given no tool compares, judges or
-    writes from what is in front of it: it has its memory and its colleagues, and no skills lead it away. (The owner, 2026-12-25: every agent reaches its memory.)"""
-    if agent.is_system or agent.role == "coordinator":
-        return BASELINE_TOOLS
-    talk = frozenset({"agent_message", "request_tool", "result_read", "work_memory_search", "work_memory_record"})
-    return talk | {"skill_search", "skill_run"} if agent.allowed_tools else talk
+BASELINE_TOOLS = frozenset({"work_memory_search", "work_memory_record", "tool_create", "skill_search", "skill_run", "skill_save", "history_search", "world_recall", "job_status", "result_read"})
 
 
 class PermissionManager:

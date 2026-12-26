@@ -14,7 +14,9 @@ Standard library only. Writes benchmarks/results/run1000-state.json, run1000.log
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
+import os
 import re
 import subprocess
 import time
@@ -46,6 +48,30 @@ def call(api: str, path: str, body: dict | None = None, timeout: float = 60):
                                  headers={"Content-Type": "application/json"}, method="POST" if body is not None else "GET")
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8") or "null")
+
+
+def load_state() -> dict:
+    return json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
+
+
+def remember(qid: str, entry: dict) -> None:
+    """Into the file as it is now: several runs can work on one set of questions, and each used to write its own old copy over the others' scores (2026-12-26)."""
+    lock = STATE.with_suffix(".lock")
+    for _ in range(200):
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
+            break
+        except OSError:
+            time.sleep(0.05)
+    try:
+        state = load_state()
+        state.setdefault("started", datetime.now(timezone.utc).isoformat())
+        state.setdefault("done", {})[qid] = entry
+        new = STATE.with_suffix(".new")
+        new.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        os.replace(new, STATE)
+    finally:
+        lock.unlink(missing_ok=True)
 
 
 def wait_for_api(api: str) -> None:
@@ -114,24 +140,33 @@ def wait_job(api: str, job: str, approval_wait_min: float, max_min: float = 60, 
             if waiting_since == time.time() or int(time.time() - waiting_since) % 300 < 10:
                 log(f"  waiting for YOUR approval in the UI ({len(pending)} pending) — never auto-approved")
             if time.time() - waiting_since > approval_wait_min * 60:
+                call(api, f"/api/v1/tasks/{job}/stop", {})                 # nobody will answer: its question goes away with it
                 return {**task, "status": "awaiting_approval"}
-        time.sleep(10)
+        time.sleep(3)
     return {"status": "timeout"}
 
 
 APPROVALS: list[dict] = []
 
 
+def key_text() -> str:
+    """The answer key. It is kept packed: it lay readable among the person's documents, and an agent that looked around there opened it (2026-12-26)."""
+    packed = KEY.with_name(KEY.name + ".gz")
+    if packed.exists():
+        return gzip.decompress(packed.read_bytes()).decode("utf-8")
+    return KEY.read_text(encoding="utf-8") if KEY.exists() else ""
+
+
 def key_for(folder: str | None, qid: str = "") -> str:
     """The answer-key lines that mention this scenario folder's files (best effort)."""
-    if qid and KEY.exists():  # 500-suite keys are one line per question id
-        hit = [l for l in KEY.read_text(encoding="utf-8").splitlines() if l.startswith(qid + " ")]
+    if qid and key_text():  # 500-suite keys are one line per question id
+        hit = [l for l in key_text().splitlines() if l.startswith(qid + " ")]
         if hit:
             return hit[0]
-    if not folder or not KEY.exists():
+    if not folder or not key_text():
         return ""
     name = folder.split("/")[-1]                              # its own lines only: another folder's planted facts made right answers look incomplete
-    return "\n".join(l for l in KEY.read_text(encoding="utf-8").splitlines() if name in l.lower() or folder in l.lower())
+    return "\n".join(l for l in key_text().splitlines() if name in l.lower() or folder in l.lower())
 
 
 def file_text(p: Path) -> tuple[int, str]:
@@ -166,12 +201,21 @@ def material(folder: str | None) -> str:
 
 def made(text: str) -> str:
     """The files the reply or the agents name, as they lie on the computer. A report that was there had been graded 0 as invented, because only the task's own folder was shown (2026-12-25)."""
-    out = []
+    out, seen = [], []
     for name in dict.fromkeys(re.findall(r"""[A-Za-z]:[\\/][^\n"'`<>|*?:]+?\.\w{1,5}\b""", text)):
         p = Path(name.replace("\\\\", "\\"))
-        if p.is_file() and FIXTURES not in p.parents:
+        if p.is_file() and FIXTURES not in p.parents and p not in seen:
+            seen.append(p)
             size, text_of = file_text(p)
             out.append(f"[{p.as_posix()}, {size} bytes, saved {datetime.fromtimestamp(p.stat().st_mtime):%d %B %Y %H:%M:%S}]\n{text_of or '(not text)'}")
+    for name in dict.fromkeys(re.findall(r"""[A-Za-z]:[\\/][^\n"'`<>|*?:,;]+""", text)):       # folders too: three that had been made were graded as invented (2026-12-26)
+        name = name.replace("\\\\", "\\")
+        while " " in name and not Path(name).is_dir():         # the sentence goes on behind the path
+            name = name.rsplit(" ", 1)[0]
+        p = Path(name.rstrip("\\/. "))
+        if p.is_dir() and p not in seen and len(p.parts) > 3 and FIXTURES not in p.parents and p != FIXTURES:
+            seen.append(p)
+            out.append(f"[the folder {p.as_posix()} is there and holds: " + (", ".join(f"{x.name}{'/' if x.is_dir() else ''}" for x in sorted(p.iterdir())[:200]) or "nothing") + "]")
     return "\n\n".join(out)
 
 
@@ -196,7 +240,7 @@ def judge(q: dict, folder: str | None, reply: str, job: dict, looked: str = "", 
               f"JOB STATUS: {job.get('status')} {job.get('error') or ''}\nAGENT WORK:\n{outputs or '(no job: the assistant answered in the chat. It looked with its own tools: ' + (looked or 'nothing') + ')'}")
     schema = {"type": "object", "properties": {"reasons": {"type": "string"}, "failure_type": {"type": "string"}, "score": {"type": "integer"}}, "required": ["reasons", "failure_type", "score"]}
     try:
-        done = subprocess.run(["docker", "exec", "-i", "agentoodle-api", "python", "-c", (HERE / "judge_in_container.py").read_text(encoding="utf-8")], input=json.dumps([JUDGE, prompt, schema, reply + "\n" + files]), capture_output=True, text=True, encoding="utf-8", timeout=900)
+        done = subprocess.run(["docker", "exec", "-i", "agentoodle-api", "python", "-c", (HERE / "judge_in_container.py").read_text(encoding="utf-8")], input=json.dumps([JUDGE, prompt, schema, reply + "\n" + files, job.get("id")]), capture_output=True, text=True, encoding="utf-8", timeout=900)
         if "VERDICT" not in done.stdout:
             raise RuntimeError(f"exit {done.returncode}: {done.stderr[-400:]}")
         data = json.loads(done.stdout.split("VERDICT", 1)[1])
@@ -213,9 +257,11 @@ def main() -> None:
     ap.add_argument("--stop-below", type=int, default=0, help="stop at the first score below this (0 = never stop)")
     ap.add_argument("--from", dest="start", default=None)
     ap.add_argument("--only", nargs="*")
+    ap.add_argument("--lane", default="1/1", help="with several runs at the same time: which of them this is, e.g. 2/3")
     ap.add_argument("--ids-file", default=None, help="run only the ids in this selection file (e.g. benchmarks/selected_150.json)")
     ap.add_argument("--limit", type=int, default=0, help="run at most N questions this time")
     ap.add_argument("--suite", choices=["1000", "500"], default="1000", help="500 = full-capability suite (make_suite_500.py)")
+    ap.add_argument("--name", default="run", help="how the files with the scores begin: a run of its own keeps scores of its own")
     args = ap.parse_args()
     global FIXTURES, KEY, STATE, LOG, SCORES
     bench_file = "ai_agent_capability_benchmark_1000.json"
@@ -230,26 +276,25 @@ def main() -> None:
         selected = set(sel.get(f"suite_{args.suite}_ids") or [])
         tag = f"run{Path(args.ids_file).stem.replace('selected_', '')}-{args.suite}"
         STATE, LOG, SCORES = RESULTS / f"{tag}-state.json", RESULTS / f"{tag}.log", RESULTS / f"{tag}-scores.csv"
+    if args.name != "run":
+        STATE, LOG, SCORES = (p.with_name(p.name.replace("run", args.name, 1)) for p in (STATE, LOG, SCORES))
     RESULTS.mkdir(parents=True, exist_ok=True)
     bench = json.loads((ROOT / bench_file).read_text(encoding="utf-8"))
     manifest = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf-8"))["questions"]
-    state = json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
-    state.setdefault("started", datetime.now(timezone.utc).isoformat())
-    state.setdefault("done", {})
+    lane, lanes = (int(n) for n in args.lane.split("/"))
     wait_for_api(args.api)
     started_at = args.start is None
     ran = 0
-    for q in bench["questions"]:
+    mine = [q for q in bench["questions"] if (not args.only or q["id"] in args.only) and (not selected or q["id"] in selected)]
+    for n, q in enumerate(mine):
         qid = q["id"]
-        if args.only and qid not in args.only:
-            continue
-        if selected and qid not in selected:
+        if n % lanes != lane - 1:
             continue
         if not started_at:
             started_at = qid == args.start
             if not started_at:
                 continue
-        if qid in state["done"] and not (args.only or qid == args.start):
+        if qid in load_state().get("done", {}) and not (args.only or qid == args.start):
             continue
         if args.limit and ran >= args.limit:
             break
@@ -262,8 +307,7 @@ def main() -> None:
             reply = call(args.api, "/api/v1/chat", {"prompt": prompt, "timezone": "Asia/Kolkata", "retain_memory": False}, timeout=1800)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             log(f"  chat call failed: {exc}")
-            state["done"][qid] = {"score": 0, "failure_type": "platform_error", "reasons": str(exc)[:300]}
-            STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
+            remember(qid, {"score": 0, "failure_type": "platform_error", "reasons": str(exc)[:300]})
             if args.stop_below:
                 log("STOP: platform error — fix, then rerun with --from " + qid)
                 return
@@ -276,9 +320,8 @@ def main() -> None:
         shown = str(reply.get("message") or "") + ("\n\n" + str((job.get("result") or {}).get("final_output") or "") if task_id else "")
         secs = round(time.time() - t0)
         verdict = judge(q, rel, shown, job, str((reply.get("decision") or {}).get("reason") or ""), t0)
-        state["done"][qid] = {"began": t0, "kind": reply.get("kind"), "job": task_id, "status": job.get("status"), "seconds": secs,
-                              "session_id": reply.get("session_id"), **verdict, "looked": str((reply.get("decision") or {}).get("reason") or ""), "answer": shown}
-        STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        remember(qid, {"began": t0, "kind": reply.get("kind"), "job": task_id, "status": job.get("status"), "seconds": secs,
+                       "session_id": reply.get("session_id"), **verdict, "looked": str((reply.get("decision") or {}).get("reason") or ""), "answer": shown})
         new = not SCORES.exists()
         with SCORES.open("a", encoding="utf-8") as f:
             if new:
@@ -289,7 +332,7 @@ def main() -> None:
         if args.stop_below and 0 <= verdict["score"] < args.stop_below:
             log(f"STOP at {qid}: score {verdict['score']} < {args.stop_below}. Fix the root cause, then: --from {qid}")
             return
-    scores = [v["score"] for v in state["done"].values() if v.get("score", -1) >= 0]
+    scores = [v["score"] for v in load_state().get("done", {}).values() if v.get("score", -1) >= 0]
     if scores:
         log(f"progress: {len(scores)} judged, average {sum(scores) / len(scores):.2f}/4 = {25 * sum(scores) / len(scores):.1f}/100")
 

@@ -16,15 +16,6 @@
         `<p class="muted small">API process ${s.process?.rss_mb} MB · ${s.process?.threads} threads · OpenTelemetry ${t.enabled ? `on${t.otlp_endpoint ? ` → ${esc(t.otlp_endpoint)}` : ' (set OTEL_EXPORTER_OTLP_ENDPOINT to export)'}` : 'off'}</p>`;
     } catch { /* overview keeps showing the last values */ }
   }
-  byId('decisionTestBtn').addEventListener('click', async () => {
-    const prompt = byId('decisionTestPrompt').value.trim();
-    if (!prompt) return;
-    byId('decisionTestOut').innerHTML = '<p class="muted">Deciding…</p>';
-    try {
-      const d = await api('/api/v1/settings/decision-model/test', { method: 'POST', body: JSON.stringify({ prompt }) });
-      byId('decisionTestOut').innerHTML = `<div class="decision-badge open"><b>${esc(d.intent.replace(/_/g, ' + '))}</b> · ${esc(d.model)} · ${Math.round(d.latency_ms)} ms<p>${esc(d.reason)}</p></div>`;
-    } catch (error) { byId('decisionTestOut').innerHTML = `<p class="widget-error">${esc(error.message)}</p>`; }
-  });
   const LONG = new Set(['about', 'goals', 'preferences', 'working_style', 'people', 'skills']);
   const HINT = { about: 'A few lines about you — what you do, what matters to you', organization: 'Your company, team or household',
     goals: 'What you are working towards right now', people: 'People agents should know: family, team, clients (names and roles)',

@@ -99,17 +99,3 @@ def test_a_stored_vector_is_read_once_and_compares_the_same():
     assert first == again and set(first) == {"a", "b"} and asked == [sorted(rows), ["none"]]
     assert all(abs(first[k] - embeddings.cosine(q, rows[k])) < 1e-6 for k in first)
     assert embeddings.cosine([1.0], [1.0, 2.0]) == 0.0 and embeddings.cosine([0.0], [1.0]) == 0.0
-
-
-def test_the_time_limit_of_a_step_does_not_take_its_agent_out_of_the_turns():
-    from types import SimpleNamespace
-
-    from agentoodle.orchestration import execution_manager as em
-
-    async def run_once(node, *_):
-        _busy(0.03)
-        return node
-
-    manager = next(c for c in vars(em).values() if isinstance(c, type) and hasattr(c, "_run_with_deadline"))
-    late, got = asyncio.run(_longest_wait([turns.fair(manager._run_with_deadline(SimpleNamespace(run_once=run_once), n, {}, [], None, 60)) for n in range(25)]))
-    assert got == list(range(25)) and late < 0.4                # all in one go would be 0.75 s

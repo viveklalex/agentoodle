@@ -71,12 +71,12 @@ def as_text(ctx: dict[str, Any], budget: int | None = 3500) -> str:
         for m in p.get("modules") or []:
             lines.append(f"Module {m['name']}: {str(m.get('L1') or '')}")
     for k in ctx.get("known") or []:
-        lines.append(f"- {k['kind']} {k['name']}: " + "; ".join(k["facts"][:4]))
+        lines.append(f"- {k['kind']} {k['name']}: " + "; ".join(k["facts"]))
     if ctx.get("history"):
         lines.append("Earlier coding-agent sessions on this:")
-        lines += [f"- [{h['agent']} {str(h['when'])[:10]}] {h['text']}" for h in ctx["history"][:4]]
+        lines += [f"- [{h['agent']} {str(h['when'])[:10]}] {h['text']}" for h in ctx["history"]]
     for e in ctx.get("errors") or []:
-        lines.append(f"Seen before: {e['error']} — resolved by: {'; '.join(map(str, e['solutions']))[:300] or 'unknown'}")
+        lines.append(f"Seen before: {e['error']} — resolved by: {'; '.join(map(str, e['solutions'])) or 'unknown'}")
     for f in ctx.get("findings") or []:
         lines.append(f"Open finding: {f}")
     return "\n".join(lines) if budget is None else "\n".join(lines)[:budget]

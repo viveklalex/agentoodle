@@ -500,7 +500,12 @@ class OllamaClient:
         return None
 
     async def read_images(self, images: list[str], hint: str = "") -> str | None:
-        """OCR + short description of screenshots by the vision model, for a main model without vision."""
+        """What pictures show, told by the model that sees; while none can be reached, the words in them with their places (llm/ocr.py)."""
+        from agentoodle.llm import ocr
+
+        return await self._seen(images, hint) or await ocr.words(images) or None
+
+    async def _seen(self, images: list[str], hint: str) -> str | None:
         model = await self.vision_model()
         if not model:
             return None

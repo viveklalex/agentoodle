@@ -529,7 +529,8 @@ async def replace_by_copy(args: dict[str, Any], call: Any) -> dict[str, Any]:
     said = await call(files, plain)
     if not to or args.get("pairs") or (isinstance(said, dict) and said.get("ok")) or "already exists" not in str(said):
         return said
-    if (await call(files, {"action": "list", "path": to})).get("ok"):
+    there = await call(files, {"action": "list", "path": to})
+    if there.get("ok") and not re.search(r"is_file\W+true", json.dumps(there, default=str)):          # a listing answers for a single file too: taken for a folder, no file was replaced any more (2026-12-26)
         return said                                    # a folder of that name holds such a file: folders are never set aside, name the file itself
     kept = f"~/.agentoodle-undo/{_now():%Y-%m-%d/%H%M%S}-{uuid.uuid4().hex[:6]}-{ntpath.basename(to)}"
     aside = await call(files, {"action": "move", "path": to, "destination": kept})

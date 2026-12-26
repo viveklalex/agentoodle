@@ -25,6 +25,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.core import MODE
 from agentoodle.cognition import delegation, memory as mem
 from agentoodle.cognition.models import Episode, InterestStat, Investigation, Suggestion, utcnow
 from agentoodle.timeutil import env_number as _env
@@ -105,19 +106,19 @@ def signals(db: Session) -> list[str]:
         out.append(f"Files worked on in {folder}: " + ", ".join(n for n, _ in names.most_common(6)))
     asked: list[str] = []
     for m in db.scalars(select(ChatMessage).where(ChatMessage.role == "user", ChatMessage.remembered(), ChatMessage.created_at > now - timedelta(days=4)).order_by(ChatMessage.created_at.desc()).limit(80)):
-        text = " ".join((m.content or "").split())[:200]
+        text = " ".join((m.content or "").split())
         if len(text) > 25 and not any(_same(text, a) for a in asked):
             asked.append(text)
-    out += [f"They asked: {t}" for t in asked[:8]]
+    out += [f"They asked: {t}" for t in asked]
     for t in db.scalars(select(Task).where(Task.created_at > now - timedelta(days=4), Task.schedule_id.is_not(None)).order_by(Task.created_at.desc()).limit(30)):
-        line = "Runs regularly for them: " + " ".join((t.prompt or "").split())[:140]
+        line = "Runs regularly for them: " + " ".join((t.prompt or "").split())
         if (t.trigger_json or {}).get("type") != "overseer" and not (t.prompt or "").startswith(upkeep) and line not in out:
             out.append(line)
     # Only news that was judged to touch their work (overseer/significance.py): the rest says nothing about this person.
     news = [str((e.data or {}).get("title") or "") for e in db.scalars(select(OverseerEvent).where(
         OverseerEvent.kind == "news.touches", OverseerEvent.ts > now - timedelta(days=2)).order_by(OverseerEvent.ts.desc()).limit(10))]
-    out += [f"In the news: {t[:140]}" for t in list(dict.fromkeys(filter(None, news)))[:5]]
-    return [scrub(s)[:400] for s in out][:26]
+    out += [f"In the news: {t}" for t in list(dict.fromkeys(filter(None, news)))]
+    return [scrub(s) for s in out]
 
 
 def _private_names() -> set[str]:
@@ -201,7 +202,7 @@ async def _propose(doing: list[tuple[str, str]], now: list[str], earlier: list[s
                    rejected: list[str], chat) -> tuple[tuple[str, str, dict, str] | None, str]:
     """(question, area, all that was proposed, signal) for the best question that is new and may be asked in public, or why there is none."""
     r = await chat("decision", [{"role": "system", "content": _ASK}, {"role": "user", "content": json.dumps(
-        {"DOING": [f"{n}. {d}" for n, (d, _) in enumerate(doing)], "DONE": [e[:140] for e in earlier[:25]], **judged, "REJECTED": rejected}, ensure_ascii=False)}], _SCHEMA)
+        {"DOING": [f"{n}. {d}" for n, (d, _) in enumerate(doing)], "DONE": earlier, **judged, "REJECTED": rejected}, ensure_ascii=False)}], _SCHEMA)
     try:
         proposed = json.loads(r.get("content") or "{}").get("questions") or []
     except json.JSONDecodeError:
@@ -286,7 +287,7 @@ def keep(db: Session, area: str) -> str:
     name, n = f"{area[:1].upper()}{area[1:]} Watcher", 2
     while db.scalar(select(Agent.id).where(Agent.name == name)):
         name, n = f"{area[:1].upper()}{area[1:]} Watcher {n}", n + 1
-    known = "\n".join(f"- {i.objective} {(i.outcome or '')[:200]}" for i in past[:8])
+    known = "\n".join(f"- {i.objective} {i.outcome or ''}" for i in past)
     agent = create_agent(db, AgentCreate(name=name, role="researcher", description=f"Follows {area} and reports only what is new.", lifecycle_type="persistent",
                                          system_prompt=f"You follow the field “{area}” for one person. Find what is new since last time on public web pages, open and read "
                                                        "them, and report only what is concrete and would change what this person does, each with the address of the page. "
@@ -303,7 +304,7 @@ def keep(db: Session, area: str) -> str:
                         trigger_key=f"keep:{kind_of(area)}", created_by="owner", depth=1, status="running", progress=[])
     db.add(inv)
     db.flush()
-    sch = AgentSchedule(name=name[:140], cron_expression=inv.recurring, prompt=delegation.prompt_for(inv), agent_ids=[str(agent.id)], execution_mode="sequential",
+    sch = AgentSchedule(name=name[:140], cron_expression=inv.recurring, prompt=delegation.prompt_for(inv), agent_ids=[str(agent.id)], execution_mode=MODE,
                         next_run_at=utcnow(), plan_json={"cognition": {"investigation_id": str(inv.id), "read_only": True}})
     _advance(sch)
     db.add(sch)

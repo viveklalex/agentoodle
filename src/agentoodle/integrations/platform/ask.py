@@ -64,7 +64,7 @@ async def _read(db: Session, reader: Agent | None, name: str, args: dict[str, An
         found = {"ok": True, "chats": service.chats(db, conn)}
     else:
         new = await service.sync(db, conn, actor_type="user", actor="owner")
-        found = {"ok": True, **service.search(db, conn, str(args.get("query") or ""), args.get("chat"), int(args.get("limit") or 20)),
+        found = {"ok": True, **service.search(db, conn, str(args.get("query") or ""), args.get("chat"), int(args.get("limit") or 20), args.get("since"), args.get("until")),
                  **({} if new.get("ok") else {"note": f"The newest may be missing, the app did not answer: {str(new.get('error') or '')[:150]}"})}
     service.log_activity(db, conn, "search", space, actor_type="user", actor="owner", message=f"The owner asked about {conn.name}")
     db.commit()

@@ -50,10 +50,6 @@ def put_config(payload: WebConfigIn, db: Session = Depends(get_db)):
 
 @router.post("/test")
 async def test(payload: WebTestIn):
-    if payload.kind == "collect":
-        from agentoodle.web.collect import collect
-
-        return await collect(payload.query, None, None, 24 * 7, 10)
     if payload.kind == "wikipedia":
         return await web.wikipedia_search(payload.query, 5)
     if payload.kind == "fetch":

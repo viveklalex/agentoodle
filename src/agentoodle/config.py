@@ -53,9 +53,6 @@ class Settings(BaseSettings):
     # Computer files (mcp__computer_files__*): read/write files on the computer. Scope (whole computer or chosen folders)
     # is set in MCP & tools; switch the server off there to remove file access entirely.
     computer_files: bool = True
-    # Independent critic checks of every agent answer against its tool evidence (0 = off). Each round can send the
-    # agent back to fix its work.
-    critic_rounds: int = 2
     # Model for the critic (empty = the agent's own model). A different model gives a more independent check.
     critic_model: str = ""
     # Fallback only: Agentoodle's own minimal computer server (screenshots, apps, mouse, keyboard). Off by default.
@@ -69,17 +66,8 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = 2.0
     scheduler_poll_seconds: float = 5.0
     task_lock_timeout_seconds: int = 300  # 5 missed 60 s heartbeats = the worker is gone
-    max_tool_rounds: int = 4                 # after so many steps the agent is asked whether it has enough; it goes on for as long as it learns something new
     max_parallel_agents: int = 0          # 0 = decided live from free memory, CPU and the model queue
-    # Agent Execution Manager: per-agent retries, timeout and fallback model (a node may override each).
-    agent_max_attempts: int = 2
-    agent_retry_backoff_seconds: float = 3.0
-    agent_timeout_seconds: int = 900
     fallback_model: str = ""
-    max_planned_agents: int = 12
-    # Imported workflow definitions (JSON, from the UI or CLI) skip the LLM planner and may be larger.
-    max_imported_agents: int = 250
-    max_agent_delegation_depth: int = 3
     default_timezone: str = ""      # empty: found out by itself (whereabouts.py)
     plan_model: str | None = None
     external_database_url: str | None = None

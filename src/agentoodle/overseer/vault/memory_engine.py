@@ -233,7 +233,7 @@ async def _plan_placements(db: Session, facts: list[dict[str, Any]]) -> None:
     ref = {f"D{i + 1}": d for i, d in enumerate(doms)}
     payload = {"existing_domains": [{"id": k, "name": decrypt(db, d.name_enc), "description": decrypt(db, d.description_enc) or ""}
                                     for k, d in ref.items()],
-               "facts": [{"fact": i + 1, "statement": str(f["statement"])[:300]} for i, f in enumerate(facts)]}
+               "facts": [{"fact": i + 1, "statement": str(f["statement"])} for i, f in enumerate(facts)]}
     r = await _llm(PLACE, json.dumps(payload), max_tokens=2500, think=True) or {}
     for pl in r.get("placements") or []:
         if not isinstance(pl, dict):
@@ -562,7 +562,7 @@ async def _judge_merges(db: Session) -> list[dict[str, Any]]:
         return []
     ref = {f"D{i + 1}": d for i, d in enumerate(doms)}
     payload = [{"id": k, "name": decrypt(db, d.name_enc), "description": decrypt(db, d.description_enc) or "",
-                "sample_facts": [decrypt(db, m.statement_enc)[:160] for m in _members(db, d)[:4]]} for k, d in ref.items()]
+                "sample_facts": [decrypt(db, m.statement_enc) for m in _members(db, d)[:4]]} for k, d in ref.items()]
     r = await _llm(CONSOLIDATE_DOMAINS, json.dumps({"domains": payload}), max_tokens=700) or {}
     out = []
     for g in r.get("merge") or []:

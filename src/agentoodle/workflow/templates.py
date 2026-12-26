@@ -13,9 +13,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import flag_modified
 
-from agentoodle.models import Agent, AgentSchedule, ApprovalRequest, Task, WorkflowTemplate
+from agentoodle.models import AgentSchedule, Task, WorkflowTemplate
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
 
@@ -31,17 +30,13 @@ def validate_cron(expr: str, tz: str) -> str:
     return expr
 
 
-def check_definition(definition: dict[str, Any], tz: str) -> dict[str, Any]:
-    from agentoodle.planning.prompt_planner import definition_to_plan
+def check_definition(definition: dict[str, Any]) -> dict[str, Any]:
+    from agentoodle.core import begin
 
-    if not definition or not definition.get("agents"):
-        raise HTTPException(400, "A designed workflow needs at least one agent")
     try:
-        return definition_to_plan(definition, tz, True)
+        return begin.check(definition)
     except ValueError as exc:
         raise HTTPException(400, f"Workflow definition is invalid: {exc}") from None
-    except Exception as exc:  # pydantic ValidationError and friends
-        raise HTTPException(400, f"Workflow definition is invalid: {str(exc)[:600]}") from None
 
 
 def summary(db: Session, wf: WorkflowTemplate) -> dict[str, Any]:
@@ -61,81 +56,29 @@ def summary(db: Session, wf: WorkflowTemplate) -> dict[str, Any]:
     }
 
 
-def _agent_key(agent: Agent | None) -> str | None:
-    return (agent.metadata_json or {}).get("agent_key") if agent else None
+def run(db: Session, wf: WorkflowTemplate, actor: str = "user", trigger_type: str = "workflow", schedule: dict[str, Any] | None = None) -> Task | AgentSchedule:
+    """Carry it out now, or, with `schedule`, plan it for its times."""
+    from agentoodle.core import MODE, begin
+    from agentoodle.scheduling.natural_language import natural_language_scheduler
 
-
-def auto_approve_known(db: Session, wf: WorkflowTemplate, task: Task) -> int:
-    """Re-approve tools a person already approved for the same agent of this workflow."""
-    from agentoodle.approvals.manager import approval_manager
-
-    if not wf.auto_approve_known_tools or not wf.approved_tools:
-        return 0
-    count = 0
-    pending = list(db.scalars(select(ApprovalRequest).where(ApprovalRequest.task_id == task.id,
-                                                            ApprovalRequest.status == "pending",
-                                                            ApprovalRequest.request_type == "tool_access")))
-    for request in pending:
-        key = _agent_key(db.get(Agent, request.agent_id))
-        if key and request.resource_name in set((wf.approved_tools or {}).get(key, [])):
-            approval_manager.decide(db, request.id, True, actor=f"workflow:{wf.name}"[:120],
-                                    reason="Approved by a person on an earlier run of this saved workflow")
-            count += 1
-    return count
-
-
-def remember_approval(db: Session, request: ApprovalRequest) -> None:
-    """Called when a person approves tool access: remember it on the saved workflow the job came from."""
-    task = db.get(Task, request.task_id) if request.task_id else None
-    wid = ((task.trigger_json or {}) if task else {}).get("workflow_id")
-    if not wid or str(request.decided_by or "").startswith("workflow:"):
-        return
-    try:
-        import uuid
-        wf = db.get(WorkflowTemplate, uuid.UUID(str(wid)))
-    except ValueError:
-        return
-    key = _agent_key(db.get(Agent, request.agent_id))
-    if not wf or not key:
-        return
-    tools = dict(wf.approved_tools or {})
-    tools[key] = sorted(set(tools.get(key, [])) | {request.resource_name})
-    wf.approved_tools = tools
-    flag_modified(wf, "approved_tools")
-
-
-async def run(db: Session, wf: WorkflowTemplate, actor: str = "user", trigger_type: str = "workflow",
-              schedule: dict[str, Any] | None = None) -> Task:
-    from agentoodle.planning.service import plan_submission_service
-
-    trigger = {"type": trigger_type, "by": actor, "workflow_id": str(wf.id), "workflow_name": wf.name,
-               "client": "saved-workflow"}
     prompt = (wf.objective or wf.description or wf.name).strip()
-    if wf.mode == "designed":
-        definition = dict(wf.definition or {})
-        definition["summary"] = definition.get("summary") or wf.name
-        if schedule:
-            definition["schedule"] = schedule
-        task = await plan_submission_service.submit(db, prompt or wf.name, timezone_name=wf.timezone,
-                                                    run_now=not schedule, trigger=trigger, definition=definition)
-    else:
-        if not prompt:
-            raise HTTPException(400, "This workflow has no objective for the planner")
-        task = await plan_submission_service.submit(db, prompt, timezone_name=wf.timezone, run_now=not schedule,
-                                                    trigger=trigger, schedule_override=schedule)
-    wf = db.get(WorkflowTemplate, wf.id)
-    approved = auto_approve_known(db, wf, task)
+    drawn = check_definition({**(wf.definition or {}), "summary": (wf.definition or {}).get("summary") or wf.name}) if wf.mode == "designed" else None
+    if schedule:
+        made = AgentSchedule(name=wf.name[:140], cron_expression=schedule["cron_expression"], timezone=schedule["timezone"], prompt=prompt, agent_ids=[], execution_mode=MODE, retain_memory=True,
+                             enabled=True, next_run_at=natural_language_scheduler.next_run(schedule["cron_expression"], schedule["timezone"], None), plan_json=drawn)
+        db.add(made)
+        db.flush()
+        wf.schedule_id = made.id
+        record_audit(db, "schedule.created", "schedule", str(made.id), {"workflow": wf.name, "by": actor})
+        db.commit()
+        return made
+    task = begin.job(db, prompt, timezone=wf.timezone, laid_out=drawn, trigger={"type": trigger_type, "by": actor, "workflow_id": str(wf.id), "workflow_name": wf.name, "client": "saved-workflow"})
     wf.run_count += 1
     wf.last_run_at = datetime.now(timezone.utc)
     wf.last_task_id = task.id
-    if schedule:
-        wf.schedule_id = task.schedule_id
-    add_execution_event(db, "workflow.template.run", f"Started from saved workflow “{wf.name}”", task_id=task.id,
-                        details={"workflow_id": str(wf.id), "mode": wf.mode, "auto_approved": approved, "scheduled": bool(schedule)})
-    record_audit(db, "workflow.run", "workflow", str(wf.id), {"task_id": str(task.id), "auto_approved": approved,
-                                                             "scheduled": bool(schedule), "by": actor})
+    add_execution_event(db, "workflow.template.run", f"Started from saved workflow “{wf.name}”", task_id=task.id, details={"workflow_id": str(wf.id), "mode": wf.mode})
+    record_audit(db, "workflow.run", "workflow", str(wf.id), {"task_id": str(task.id), "by": actor})
     db.commit()
-    db.refresh(task)
     return task
 
 

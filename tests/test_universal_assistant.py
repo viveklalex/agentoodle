@@ -1,14 +1,11 @@
 """Chat facts, profile memory, capability catalog, the single files tool and honest job status."""
 from __future__ import annotations
 
-import asyncio
-import json
 
 from agentoodle.capabilities import installer
 from agentoodle.capabilities.registry import BY_ID, CATALOG
 from agentoodle.db import SessionLocal
 from agentoodle.llm import facts
-from agentoodle.orchestration.execution_manager import tools_failure
 
 
 def test_the_time_comes_from_the_clock_and_what_there_is_from_the_catalog():
@@ -16,39 +13,6 @@ def test_the_time_comes_from_the_clock_and_what_there_is_from_the_catalog():
     with SessionLocal() as db:
         assert "ClickUp" in facts.in_catalog("ClickUp", db) and "Catalog" in facts.in_catalog("ClickUp", db)
         assert "not in the catalog" in facts.in_catalog("Zorblat", db)
-
-
-def test_profile_learns_what_the_user_says():
-    from agentoodle.agents.fundamentals import fundamentals, load_profile
-    from agentoodle.agents.fundamentals import extract_profile, save_profile
-
-    def model_says(*said, says="yes"):
-        async def chat(messages, schema):
-            if "said" in schema["properties"]:
-                return {"content": json.dumps({"said": list(said)})}
-            return {"content": json.dumps({"who": "the writer", "says": says})}
-        return chat
-
-    def note(words, kind, value, about="the writer", holds="always"):
-        return {"words": words, "about": about, "kind": kind, "value": value, "holds": holds}
-
-    def learned(text, *said, **k):
-        return asyncio.run(extract_profile(text, model_says(*said, **k)))
-
-    with SessionLocal() as db:
-        patch = learned("my name is Vivek", note("my name is Vivek", "name", "Vivek"))
-        assert patch == {"name": "Vivek"}
-        # A passing state, a name given to a thing, what the message does not say, and what a second look denies: nothing is saved.
-        assert learned("I'm a little tired.", note("I'm a little tired", "fact", "tired", holds="now")) == {}
-        assert learned("Create a board called Shop earnings", note("called Shop earnings", "name", "Shop earnings", "a thing or a task")) == {}
-        assert learned("What is the newest Python?", note("newest Python is 3.13", "fact", "Python 3.13 is the newest")) == {}
-        assert learned("Ravi lives in Berlin", note("lives in Berlin", "location", "Berlin"), says="no") == {}
-        save_profile(db, patch)
-        db.commit()
-        profile = load_profile(db)
-        assert profile["name"] == "Vivek"
-        text = fundamentals(db, None, "Asia/Kolkata")
-    assert "Vivek" in text and "Now:" in text and "capability_search" in text
 
 
 def test_capability_catalog_levels_and_resolution():
@@ -74,33 +38,6 @@ def test_single_files_tool(tmp_path, monkeypatch):
     assert "Unknown action" in lf.files_action("fly", config=cfg)["error"]
 
 
-def test_job_fails_honestly_when_every_tool_failed(monkeypatch):
-    from agentoodle.llm import judge
-
-    holds = {"holds": "only the failure"}
-
-    async def ask(*a, **k):
-        return holds
-
-    monkeypatch.setattr(judge, "ask", ask)
-    used = [{"name": "mcp__filesystem__list_directory", "result": {"ok": False, "error": "ENOENT: no such file"}}]
-    assert "ENOENT" in asyncio.run(tools_failure(used, "The folder stayed closed to me."))
-    assert asyncio.run(tools_failure([{"name": "x", "result": {"ok": True}}], "I was unable to ...")) is None
-    holds = {"holds": "a result"}
-    assert asyncio.run(tools_failure(used, "Here is the summary of the folder.")) is None
-
-
-def test_only_words_that_stand_in_the_answer_count_as_a_claim():
-    from agentoodle.orchestration.reviewer import _claims_done
-
-    class Model:
-        async def chat(self, *a, **k):
-            return {"content": json.dumps({"said_done": ["I saved the file"]})}
-
-    assert asyncio.run(_claims_done(Model(), "m", "Done. I saved the file to the desktop."))
-    assert not asyncio.run(_claims_done(Model(), "m", "You refused, so nothing was written."))
-
-
 def test_dockerfile_base_python_matches_the_catalog():
     import re
     from pathlib import Path
@@ -117,7 +54,7 @@ def test_agents_are_told_where_files_go(monkeypatch):
 
     monkeypatch.setenv("AGENTOODLE_OUTPUT_DIR", "C:/Users/me/Documents/Agentoodle")
     text = outputs_text()
-    assert "C:/Users/me/Documents/Agentoodle" in text and "outputs/" in text
+    assert "C:/Users/me/Documents/Agentoodle" in text and "outputs/" not in text      # one name for one folder
 
 
 def test_everything_lands_in_shared_memory_and_is_recalled_by_relevance():

@@ -63,11 +63,13 @@ def _delimited(data: bytes, delimiter: str) -> dict[str, Any]:
 def _xlsx(data: bytes) -> dict[str, Any]:
     from openpyxl import load_workbook
 
-    wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    from agentoodle.files import sheets as workbook
+
+    wb = load_workbook(io.BytesIO(data), read_only=True)
     sheets = []
     for ws in wb.worksheets[:10]:
         rows = []
-        for i, row in enumerate(ws.iter_rows(values_only=True)):
+        for i, (_, row) in enumerate(workbook.rows(io.BytesIO(data), ws.title)):
             if i > 5:
                 break
             rows.append([("" if v is None else str(v)) for v in row][:30])

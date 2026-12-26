@@ -380,20 +380,20 @@ class AppStorageManager:
                 return source
         raise AppStorageError("This AI Board does not own a managed application data store.")
 
-    def list_records(self, db: Session, app: GeneratedApp, limit: int = 200) -> list[dict[str, Any]]:
+    def list_records(self, db: Session, app: GeneratedApp, limit: int | None = 200) -> list[dict[str, Any]]:
+        """The newest first; None = every one of them."""
         source = self._source_for_app(db, app)
-        limit = min(max(int(limit), 1), 500)
         if source.kind == "json_file":
             path = self._json_file(source)
             lock = self._path_lock(str(path))
             with lock:
                 rows = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
-            return rows[-limit:][::-1]
+            return (rows[-limit:] if limit else rows)[::-1]
         if source.kind == "mysql":
             engine = self.connectors._engine(source)
             try:
                 with engine.connect() as connection:
-                    rows = connection.execute(text(f"SELECT * FROM `records` ORDER BY `updated_at` DESC LIMIT :limit"), {"limit": limit}).mappings()
+                    rows = connection.execute(text("SELECT * FROM `records` ORDER BY `updated_at` DESC" + (" LIMIT :limit" if limit else "")), {"limit": limit} if limit else {}).mappings()
                     return [dict(row) for row in rows]
             finally:
                 engine.dispose()

@@ -61,3 +61,37 @@ def test_send_message_defaults_to_last_chat(monkeypatch):
     assert out["ok"] and sent == {"method": "sendMessage", "chat_id": "42", "text": "Agentoodle is connected."}
     assert "chat_id" not in service.tool_schemas(SimpleNamespace(namespace="telegram_001", name="b", account={}, config={}))[
         "int__telegram_001__send_message"]["function"]["parameters"]["required"]
+
+
+def test_the_platforms_agent_may_use_the_chat_unless_the_person_took_it_away():
+    with SessionLocal() as db:
+        name = service.TOOL_PREFIX + "telegram_001__send_file"
+        main = Agent(name="Main for this test", role="orchestrator", system_prompt="x", is_system=True)
+        other = Agent(name="Somebody's own agent", role="specialist", system_prompt="x")
+        denied = Agent(name="Main without the chat", role="orchestrator", system_prompt="x", is_system=True)
+        reader = Agent(name="Main that may only read", role="orchestrator", system_prompt="x", is_system=True)
+        db.add_all([main, other, denied, reader])
+        db.flush()
+        db.add(MemoryPermission(namespace="telegram_001", agent_id=denied.id, permission="write", granted_by="policy:auto-grant", status="revoked"))
+        db.add(MemoryPermission(namespace="telegram_001", agent_id=reader.id, permission="read", granted_by="owner", status="active"))
+        db.commit()
+        for agent in (main, other, denied, reader):
+            service._given_with_the_work(db, agent, name)
+        assert [service.has_memory_permission(db, a, "telegram_001", "write") for a in (main, other, denied, reader)] == [True, False, False, False]
+
+
+def test_a_file_is_sent_by_the_name_the_person_knows(monkeypatch, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from agentoodle import config
+
+    (tmp_path / "outputs").mkdir()
+    (tmp_path / "outputs" / "plan.pdf").write_bytes(b"x")
+    monkeypatch.setenv("AGENTOODLE_OUTPUT_DIR", "C:/Users/me/Documents/Agentoodle")
+    monkeypatch.setattr(config, "get_settings", lambda: SimpleNamespace(workspace_dir=tmp_path))
+    monkeypatch.setattr("agentoodle.tools.gateway.get_settings", lambda: SimpleNamespace(workspace_dir=tmp_path))
+    monkeypatch.setattr(service, "default_chat", lambda db, conn: "")                 # found: the next thing asked is the chat
+    send = lambda p: asyncio.run(service.send_file(None, None, p))["error"]
+    assert send("C:/Users/me/Documents/Agentoodle/plan.pdf").startswith("No chat id")
+    assert "outside the Agentoodle folder" in send("C:/Users/me/secret.txt")

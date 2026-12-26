@@ -49,7 +49,7 @@ def _validate(db: Session, payload: WorkflowIn, current: WorkflowTemplate | None
     if clash and (current is None or clash.id != current.id):
         raise HTTPException(409, f"A workflow named “{payload.name}” already exists")
     if payload.mode == "designed":
-        templates.check_definition(payload.definition, payload.timezone)
+        templates.check_definition(payload.definition)
     elif not payload.objective.strip():
         raise HTTPException(400, "Describe the objective; the planner designs the agents at run time")
 
@@ -109,20 +109,20 @@ def delete_workflow(wid: UUID, db: Session = Depends(get_db)):
 
 
 @router.post("/{wid}/run", status_code=202)
-async def run_workflow(wid: UUID, db: Session = Depends(get_db)):
+def run_workflow(wid: UUID, db: Session = Depends(get_db)):
     wf = _get(db, wid)
-    task = await templates.run(db, wf, actor="user", trigger_type="workflow")
+    task = templates.run(db, wf, actor="user", trigger_type="workflow")
     return {"task_id": str(task.id), "status": task.status}
 
 
 @router.post("/{wid}/schedule")
-async def schedule_workflow(wid: UUID, payload: ScheduleIn, db: Session = Depends(get_db)):
+def schedule_workflow(wid: UUID, payload: ScheduleIn, db: Session = Depends(get_db)):
     wf = _get(db, wid)
     spec = templates.set_schedule(db, wf, payload.cron_expression, payload.timezone, payload.enabled)
     if not spec:
         return {"ok": True, "enabled": False}
-    task = await templates.run(db, wf, actor="user", trigger_type="workflow", schedule=spec)
-    return {"ok": True, "enabled": True, "task_id": str(task.id), "status": task.status, "cron_expression": spec["cron_expression"]}
+    made = templates.run(db, wf, actor="user", trigger_type="workflow", schedule=spec)
+    return {"ok": True, "enabled": True, "schedule_id": str(made.id), "next_run_at": made.next_run_at, "cron_expression": spec["cron_expression"]}
 
 
 @router.post("/{wid}/duplicate", status_code=201)

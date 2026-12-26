@@ -20,8 +20,8 @@ def _seed(db):
     db.flush()
     plan = {"job": {"title": "Market report"}, "agent_id_map": {"find": str(finder.id), "write": str(writer.id)},
             "agents": [{"key": "find", "name": "Finder", "role": "researcher"}, {"key": "write", "name": "Writer", "role": "reporter", "depends_on": ["find"]}]}
-    good = Task(prompt="report", agent_ids=[str(finder.id)], status="completed", plan_json=plan, started_at=NOW - timedelta(minutes=9), finished_at=NOW - timedelta(minutes=1))
-    bad = Task(prompt="broken", agent_ids=[], status="failed", plan_json={"agents": []})
+    good = Task(prompt="report", execution_mode="dag", agent_ids=[str(finder.id)], status="completed", plan_json=plan, started_at=NOW - timedelta(minutes=9), finished_at=NOW - timedelta(minutes=1))
+    bad = Task(prompt="broken", execution_mode="dag", agent_ids=[], status="failed", plan_json={"agents": []})
     db.add_all([good, bad])
     db.flush()
 

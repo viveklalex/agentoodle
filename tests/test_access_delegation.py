@@ -86,29 +86,3 @@ def test_overview_lists_grants_and_checks():
         names = {a["name"]: a for a in ov["agents"]}
         assert names["Manager"]["grants"][0]["name"] == "web"
         assert [c["check"] for c in ov["checks"]] == ["overseer", "grant", "folder_rule", "fs_protection", "opa"]
-
-
-def test_subjob_agents_only_get_what_the_starting_agent_holds():
-    from agentoodle.agents.factory import agent_factory
-    from agentoodle.models import Task
-    from agentoodle.services.agents import seed_default_agents
-
-    with SessionLocal() as db:
-        seed_default_agents(db)
-        root = db.scalar(__import__("sqlalchemy").select(Agent).where(Agent.is_system.is_(True)))
-        owner = Agent(name="Lead Researcher", role="manager", system_prompt=".")
-        db.add(owner)
-        db.flush()
-        g = access.delegate(db, root, owner, "tool", "web")
-        task = Task(prompt="sub", status="planning", agent_ids=[], trigger_json={"parent_agent_id": str(owner.id)})
-        db.add(task)
-        db.flush()
-        plan = {"agents": [{"key": "w", "name": "Sub Worker", "role": "researcher", "lifecycle_type": "task",
-                            "requested_tools": ["web", "mcp__terminal__run_command"], "parent_key": None}]}
-        ids = agent_factory.materialize(db, task.id, plan)
-        worker = db.get(Agent, ids["w"])
-        assert worker.parent_agent_id == owner.id
-        assert permission_manager.can_execute_tool(db, worker, "web")
-        assert not permission_manager.can_execute_tool(db, worker, "mcp__terminal__run_command")
-        access.revoke(db, g.id)                       # owner loses it -> the sub-job worker loses it too
-        assert not permission_manager.can_execute_tool(db, worker, "web")

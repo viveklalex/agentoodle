@@ -24,7 +24,7 @@ def char_cap() -> int:
 
 def _size(m: dict[str, Any]) -> int:
     # Counted the way the gateway counts it (JSON-escaped), so quotes, newlines and non-ASCII text are not undercounted.
-    return len(json.dumps(str(m.get("content") or ""))) + 40 * len(m.get("tool_calls") or []) + 20
+    return len(json.dumps(str(m.get("content") or ""))) + len(json.dumps(str(m.get("thinking") or ""))) + 40 * len(m.get("tool_calls") or []) + 20
 
 
 def window(model: str | None) -> tuple[int, bool]:
@@ -56,8 +56,13 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
     first_user = next((i for i, m in enumerate(messages) if m.get("role") == "user"), None)
     pinned = {i for i, m in enumerate(messages) if m.get("role") == "system"} | ({first_user} if first_user is not None else set())
     out = [dict(m) for m in messages]
-    # 1) shorten old tool results / long middle messages, oldest first, keeping the last 4 untouched
+    # 0) old thoughts make room before anything that was found or done; the way to the whole stays
     recent = set(range(max(0, len(out) - 4), len(out)))
+    for m in (m for i, m in enumerate(out) if i not in recent and len(str(m.get("thinking") or "")) > 600):
+        if sum(_size(x) for x in out) <= budget:
+            return out
+        m["thinking"] = _put_away(str(m["thinking"]))
+    # 1) shorten old tool results / long middle messages, oldest first, keeping the last 4 untouched
     for i, m in enumerate(out):
         if sum(_size(x) for x in out) <= budget:
             return out
@@ -94,12 +99,15 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
         from agentoodle.orchestration import shelf
 
         # Not only results: what was said and done early in a very long talk can be read again too.
-        ref = shelf.keep("\n\n".join(f"{m.get('role')}: {m.get('content') or ''}" + "".join(
+        ref = shelf.keep("\n\n".join(f"{m.get('role')}: " + (f"(thought) {m['thinking']}\n" if m.get("thinking") else "") + str(m.get("content") or "") + "".join(
             f"\ncalled {json.dumps(c.get('function') or {}, ensure_ascii=False)}" for c in m.get("tool_calls") or []) for m in gone))
         back = f"\n[{shelf.how(ref)}]" if ref else ""
         out.insert(min(at, len(out)), {"role": "user", "content": f"[Work so far, condensed ({dropped} earlier messages) so "
                                                                       "this job can keep going without limit. The original "
                                                                       f"instruction above still applies.]\n{gist}"[:min(1500, budget // 6)] + back})
+    for m in out:                                   # what is left is recent: its thoughts go before its results
+        if sum(_size(x) for x in out) > budget and len(str(m.get("thinking") or "")) > 600:
+            m["thinking"] = _put_away(str(m["thinking"]))
     # 3) recent turns too (a few huge tool results, e.g. a full app list): middle-cut the largest non-pinned ones
     for i in sorted((i for i in range(len(out)) if i not in pinned), key=lambda i: -_size(out[i])):
         over = sum(_size(x) for x in out) - budget
@@ -116,6 +124,13 @@ def fit(messages: list[dict[str, Any]], max_tokens: int, reserve_tokens: int = 1
         keep = max(800, len(c) - (sum(_size(x) for x in out) - budget))
         fu["content"] = shorten_middle(c, keep)
     return out
+
+
+def _put_away(thought: str) -> str:
+    from agentoodle.orchestration import shelf
+
+    ref = shelf.keep(thought)
+    return f"[An earlier thought of {len(thought)} characters made room{'. ' + shelf.how(ref) if ref else ''}]"
 
 
 def _whole(message: dict[str, Any], text: str) -> str:

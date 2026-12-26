@@ -5,7 +5,7 @@ domain: agentoodle
 title: Job search
 description: Find current job openings that match role, location and level, with links.
 capabilities: []
-preferred_tools: [web_collect, web, document_write]
+preferred_tools: [web, document_write]
 fallback_tools: []
 triggers: [job, jobs, hiring, openings, vacancy]
 ---
@@ -21,11 +21,11 @@ Find current job openings that match role, location and level, with links.
 - Applying to jobs on their behalf — that is their action.
 
 ## Tools and dependencies
-- Preferred: `web_collect`, `web`, `document_write`
+- Preferred: `web`, `document_write`
 
 ## Steps
 1. Confirm role, location, experience, remote/onsite.
-2. web_collect with several search wordings and within_hours for fresh ones; read a posting whole with web (fetch) when its text is cut.
+2. Search with several wordings, open the lists found and every posting that may fit, and check its date on the page itself.
 3. Filter out wrong locations/levels; dedupe.
 4. Table: title, company, location, posted date, link; save if asked.
 

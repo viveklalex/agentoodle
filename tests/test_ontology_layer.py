@@ -162,45 +162,6 @@ def test_files_and_json_fill_the_same_graph_and_a_lost_store_is_loaded_again(tmp
         db.commit()
 
 
-def test_the_answer_goes_on_with_the_board_that_was_asked_for(shop, monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from agentoodle.api.routes import chat as route
-    from agentoodle.main import app
-
-    ran = []
-
-    async def run(payload, db, **k):
-        ran.append((payload.prompt, payload.app_id, k))
-        return {"kind": "answer", "message": "ok"} if len(ran) > 1 else route.ask_about_board(meaning.NeedsAnswer("Shop has no “country”. What should I do?", ["Use city (customers)", meaning.LEAVE], "country", "", {}), payload.prompt)
-
-    async def none(*a, **k):
-        return None
-
-    from agentoodle import chatcaps
-    from agentoodle.llm.decider import Decision
-
-    async def board(*a, **k):
-        return Decision(intent="board", reason="", reply="", model="t", source="t")
-
-    monkeypatch.setattr(route, "_run_request", run)
-    monkeypatch.setattr(route, "decide_intent", board)
-    from types import SimpleNamespace
-
-    async def understood(*a, **k):
-        return SimpleNamespace(full_text="")
-
-    monkeypatch.setattr(chatcaps, "understand", understood)
-    monkeypatch.setattr(chatcaps, "run", none)
-    client = TestClient(app)
-    first = client.post("/api/v1/chat", json={"prompt": "Create a board: revenue per country"}).json()
-    assert "choose" in first, first
-    assert first["choose"]["goes_on"] == {"board": None, "schedule": False}
-    client.post("/api/v1/chat", json={"prompt": "Use city (customers)", "session_id": first["session_id"]})
-    prompt, board_id, how = ran[1]
-    assert board_id is None and how["board_override"] is True and prompt.startswith("Create a board: revenue per country") and prompt.endswith("Use city (customers)")
-
-
 def test_a_period_is_cut_by_the_unit_it_is_named_after_and_left_out_means_left_out():
     from agentoodle.apps.generator import _CUT
 

@@ -18,6 +18,7 @@ import asyncio
 import itertools
 import json
 import logging
+import os
 import re
 from typing import Any, Awaitable, Callable
 
@@ -25,14 +26,16 @@ logger = logging.getLogger(__name__)
 CUA = "mcp__cua__"
 # The action vocabulary is generic computer use. Each maps to one CUA tool; the engine fills in the current window.
 ACTIONS = {
-    "launch_app": "Open an app, or open web addresses in a browser: {\"name\": \"<app name>\", \"urls\": [optional list], \"arguments\": [optional start options of that "
+    "launch_app": "Open an app, a file, or web addresses in a browser: {\"name\": \"<app name, or the full path of a file: it opens in its program>\", \"urls\": [optional list], \"arguments\": [optional start options of that "
                   "program, as in its command line]}. This is how to get a window of your own to work in, also when the app is already running. A browser opens \"urls\" as "
                   "tabs among the person's own pages: ask it for a window of its own instead, with its start option for a new window and the address behind it in \"arguments\". Every call opens one more window on the person's screen: "
                   "for the next page go on in the window you have (its address field: key l with ctrl, type the address, return).",
     "focus_window": "Make a listed window the current one (restores it if minimized): {\"window\": \"W<number> from the window list, or its exact title\"}",
-    "click": "Click a control of the current window: {\"element\": <row number N shown as [N] in the controls list>}",
+    "resize_window": "Give the current window another size, so that more of what is in it is drawn: {\"width\": <pixels>, \"height\": <pixels>}, or {} for the whole screen",
+    "click": "Click a control of the current window: {\"element\": <row number N shown as [N] in the controls list>}. Where no row stands for it, but the screen reading told its place in the picture: {\"x\": <pixels from the left>, \"y\": <pixels from the top>}",
     "type": "Write text into one field or document of the current window: {\"text\": \"...\", \"element\": <row number N of the "
-            "Edit or Document to write in>}. It is added to what is already there.",
+            "Edit or Document to write in>}. It is added to what is already there. With \"at_cursor\": true instead of a row it is typed as a person types on the keyboard, where the cursor is: \\t in the text is the Tab key "
+            "and \\n the Return key, so a whole row of a table or form goes in one step. Put the cursor there first (keys, or a click on the place), and see that it is there.",
     "set": "Make a field, cell, slider or choice of the current window hold exactly this, in place of what it holds now: {\"value\": \"...\", \"element\": <row number N>}. "
            "Surer than type where something is to be corrected or a single value filled in; not every control takes it, and then the result says so.",
     "key": "Press one key in the current window: {\"key\": \"return|tab|escape|up|down|...\", \"modifiers\": [optional ctrl/shift/alt]}",
@@ -45,7 +48,7 @@ ACTIONS = {
     "give_up": "Stop working on the screen, because you get nowhere there or it needs the person: {\"reason\": \"...\"}. You can then go on with other tools (files, commands), if there is another way.",
 }
 # The CUA tool each action needs; actions the agent is not permitted to use are not offered.
-NEEDS = {"launch_app": "launch_app", "focus_window": "bring_to_front", "click": "click", "type": "type_text", "set": "set_value",
+NEEDS = {"launch_app": "launch_app", "focus_window": "bring_to_front", "resize_window": "set_window_frame", "click": "click", "type": "type_text", "set": "set_value",
          "key": "press_key", "scroll": "scroll", "close_window": "hotkey", "picture": "get_desktop_state"}
 STAGE_STEPS = 24   # after so many steps the reader looks whether the agent is getting on; one that only repeats itself is stopped. There is no other end.
 WRITABLE = {"Edit", "Document", "ComboBox"}
@@ -247,6 +250,9 @@ class DesktopLoop:
         self.confirmed: list[str] = []
         self.actions: list[str] = []          # what the agent did, with the outcome the loop confirmed
         self.last_text = ""                   # title + controls of the current window from the latest observation
+        self.size: dict[str, Any] = {}        # of the whole screen
+        self.text_sig = ""                    # the same without the picture
+        self.pictured = 0                     # the window whose picture was read in the last look: only in that one a place in the picture can be clicked
         self.last_sig = ""                    # fingerprint of that window state, to see whether an action changed it
         self.vision_cache: tuple[str, str] = ("", "")   # (window fingerprint, vision reading): reuse while unchanged
         self.apps: list[str] = []             # apps touched, so the learned procedure is found per app
@@ -262,8 +268,15 @@ class DesktopLoop:
         used = [{**u, "result": {"ok": _ok(u.get("result")), "text": _short(u.get("result"), 300)}} for u in self.used]
         return {"loop": self.KIND, "used": used, **{k: plain(getattr(self, k)) for k in self.KEEP}, **where}
 
+    # Whose window is whose holds for the whole job. An agent opened Excel in one piece of work on the screen; in the next it stood among the person's own windows,
+    # and nothing could be done in it (2026-12-26).
+    WHOSE = ("numbers", "theirs", "own_place", "before", "opened")
+
+    def windows_known(self) -> dict[str, Any]:
+        return {} if self.theirs is None else {k: v for k, v in self.state().items() if k in self.WHOSE}
+
     def restore(self, kept: dict[str, Any]) -> None:
-        self.used = list(kept["used"])
+        self.used = list(kept.get("used") or [])
         for k in self.KEEP:
             setattr(self, k, kept.get(k, getattr(self, k)))
         self.numbers, self.own_place, self.opened = ({int(i): v for i, v in d.items()} for d in (self.numbers, self.own_place, self.opened))
@@ -302,8 +315,10 @@ class DesktopLoop:
     # ------------------------------------------------------------------ observe
     async def observe(self) -> str:
         got = await self.call("list_windows", {})
+        known = {int(w.get("window_id") or 0) for w in self.windows or []}
         self.windows = [w for w in (_sc(got).get("windows") or []) if w.get("title")]
         ids = [int(w.get("window_id") or 0) for w in self.windows]
+        moved = self._in_front(known)
         for i in ids:
             self.numbers.setdefault(i, len(self.numbers))
         if self.theirs is None:
@@ -322,6 +337,8 @@ class DesktopLoop:
             lines.append("Text confirmed on screen when it was typed: " + "; ".join(f'"{t}"' for t in self.confirmed))
         if self.closed:
             lines.append("Windows closed during this task: " + ", ".join(f'"{t}"' for t in self.closed))
+        if moved:
+            lines.append(moved)
         if self.current:   # its title now: another tab or document may be showing since the last look
             fresh = next((w for i, w in zip(ids, self.windows) if i == int(self.current.get("window_id") or -1)), None)
             if fresh:
@@ -355,22 +372,31 @@ class DesktopLoop:
             self.seen[str(self.current.get("title"))] = tree        # what the task's own windows showed, for the report
         import hashlib as _h
         sig = _h.sha1(re.sub(r"\[\d+\]", "", raw).encode("utf-8", "ignore")).hexdigest()
-        self.last_sig = sig
+        self.last_sig = self.text_sig = sig
+        self.pictured = 0
         app = str(self.current.get("app_name") or self.current.get("app") or "").strip()
         if app and app not in self.apps:
             self.apps.append(app)
         lines.append(f"Current window: \"{sc.get('window_title') or self.current.get('title')}\" (pid {pid}).")
+        # Excel had opened as small as it was once left, 183 by 39 pixels: no cell was drawn, so none was told, and an agent typed over a record unseen (2026-12-26).
+        frame, full = next((w.get("bounds") for i, w in zip(ids, self.windows) if i == wid), None) or {}, await self.screen()
+        if frame.get("width") and full.get("width"):
+            lines.append(f"It is {frame['width']} by {frame.get('height')} pixels on a screen of {full['width']} by {full.get('height')}. A program draws and tells only what has room in its window.")
         lines.append("Controls (click by row number [N]):\n" + (tree or "  (none exposed)"))
-        again, self.look = self.look == sig, None    # asked to look again, and in front it still says the same
+        again, self.look = self.look == self.text_sig, None    # asked to look again, and in front it still says the same
         if len(self.rows) < 6 or again:              # the app exposes almost nothing as text: look at the picture
-            if self.vision_cache[0] == sig and self.vision_cache[1] and not again:
-                # Same window state as the last vision reading: reuse it (vision is the slowest step on this machine).
-                lines.append("Screen reading (vision, untrusted; window unchanged since it was read): " + self.vision_cache[1])
-                return "\n".join(lines)
             shot = await self.call("get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": True,
                                                         "include_accessibility_tree": False, "max_image_dimension": 1400})
             images = [i.get("data") for i in ((shot or {}).get("images") or []) if isinstance(i, dict) and i.get("data")] \
                 if isinstance(shot, dict) else []
+            if images:
+                # What such a window shows stands only in its picture. Told by its text alone it always looked "unchanged": an agent typed into Excel for 16 minutes
+                # and was shown the first picture every time (2026-12-26).
+                sig = self.last_sig = _h.sha1((sig + "".join(images)).encode("utf-8", "ignore")).hexdigest()
+                self.pictured = wid
+            if self.vision_cache[0] == sig and self.vision_cache[1]:       # the very same picture: read already (reading is the slowest step on this machine)
+                lines.append("Screen reading (vision, untrusted; window unchanged since it was read): " + self.vision_cache[1])
+                return "\n".join(lines)
             reading = (await self.read_images(images)) if images else None
             if reading:
                 self.vision_cache = (sig, reading)
@@ -381,10 +407,32 @@ class DesktopLoop:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ act
+    async def screen(self) -> dict[str, Any]:
+        if not self.size:
+            self.size = {k: v for k, v in _sc(await self.call("get_screen_size", {})).items() if k in {"width", "height"}}
+        return self.size
+
+    def _in_front(self, known: set[int]) -> str:
+        """A dialog that opened is where the keyboard goes now, and when it is gone the window behind it is the place again. An agent typed at the sheet behind Excel's "Go To",
+        and after that kept reading the dialog, which had closed long ago (2026-12-26)."""
+        cur, pid = self.current or {}, (self.current or {}).get("pid")
+        here = [w for w in self.windows if cur and w.get("pid") == pid and (int(w.get("window_id") or 0) not in (self.theirs or set()) or int(w.get("window_id") or 0) in self.own_place)]
+        gone = bool(cur) and bool(self.windows) and not any(int(w.get("window_id") or 0) == int(cur.get("window_id") or 0) for w in self.windows)
+        new = [w for w in here if known and int(w.get("window_id") or 0) not in known]
+        to = new[0] if len(new) == 1 else here[0] if gone and len(here) == 1 else None
+        if to and int(to.get("window_id") or 0) != int(cur.get("window_id") or 0):
+            self.current = {"pid": pid, "window_id": to.get("window_id"), "title": to.get("title"), "app_name": to.get("app_name") or to.get("app")}
+            return (f"The window \"{cur.get('title')}\" is closed. You are in \"{to.get('title')}\" of the same program again." if gone else
+                    f"A new window of this program opened in front: \"{to.get('title')}\". It is the current window now, and what you type goes into it.")
+        if gone:
+            self.current = None
+            return f"The window \"{cur.get('title')}\" is closed. Choose the window you need with focus_window."
+        return ""
+
     async def act(self, action: str, a: dict[str, Any]) -> str:
         cur = self.current or {}
         pid, wid = cur.get("pid"), cur.get("window_id")
-        need_window = action in {"click", "type", "set", "key", "scroll", "close_window", "read_screen"}
+        need_window = action in {"click", "type", "set", "key", "scroll", "close_window", "read_screen", "resize_window"}
         if need_window and not cur:
             return "No current window: use launch_app or focus_window first."
         self.note_place(action)
@@ -422,7 +470,16 @@ class DesktopLoop:
                             "app_name": w.get("app_name") or w.get("app")}
             await self.bring_up(w)
             return await self.confirm_window("switched windows")
-        if action in {"click", "set"}:
+        if action == "resize_window":
+            full = await self.screen()
+            size = {k: int(a.get(k) or full.get(k) or 0) for k in ("width", "height")}
+            if not all(size.values()):
+                return "The size of the screen could not be read: give width and height."
+            return _short(await self.call("set_window_frame", {"pid": pid, "window_id": wid, "x": 0, "y": 0, **size}))
+        spot = action == "click" and a.get("element") is None and a.get("x") is not None and a.get("y") is not None
+        if spot and self.pictured != int(wid or 0):
+            return "Nothing was clicked: this window tells its controls, so click one of the rows. A place in the picture counts only right after its picture was read (read_screen)."
+        if action in {"click", "set"} and not spot:
             n = str(a.get("element", "")).strip("[] ")
             if n in self.areas:
                 return (f"[{n}] is a whole area ({self.labels.get(n, 'container')}), not a control — clicking it does "
@@ -433,17 +490,23 @@ class DesktopLoop:
         target = ""
         if action == "type":
             target = str(a.get("element") if a.get("element") is not None else "").strip("[] ")
-            if target not in self.writable and len(self.writable) == 1:      # only one place takes text: that is the one meant
+            keyboard = a.get("at_cursor") is True         # the cells of a sheet are no field to write in: text sent to one of them ended behind what another held (2026-12-26)
+            if target not in self.writable and len(self.writable) == 1 and not keyboard:      # only one place takes text: that is the one meant
                 target = next(iter(self.writable))
-            if self.writable and target not in self.writable:
+            if self.writable and target not in self.writable and not keyboard:
                 return ("Nothing was typed: say which row to write in (\"element\"). Rows that take text: "
-                        + "; ".join(f"[{n}] {self.labels.get(n, role)}" for n, role in self.writable.items()))
+                        + "; ".join(f"[{n}] {self.labels.get(n, role)}" for n, role in self.writable.items()) + ". Or \"at_cursor\": true, where the cursor is.")
+            target = "" if keyboard else target
             a = {**a, "element": target}
         if action in self.CHANGES and int(wid or 0) in (self.theirs or set()):
             ok, why = await self.may_change(action, a)
             if not ok:
                 return (f"NOT DONE: this window was open before the task and is the person's own ({why}). Use your own place: "
                         "open a window of your own with launch_app.")
+        if spot:
+            r = await self.input("click", {"pid": pid, "window_id": wid, "x": float(a["x"]), "y": float(a["y"])})
+            self.used[-1]["label"] = f"the place {a['x']},{a['y']}"
+            return _short(r)
         if action == "click":
             r = await self.input("click", {"element_token": f"{self.snapshot}:{n}"})
             self.used[-1]["label"] = self.labels.get(n, f"row {n}")
@@ -456,21 +519,25 @@ class DesktopLoop:
             return _short(r)
         if action == "type":
             text = str(a.get("text") or "")
+            parts = self._parts(text)
+            seen_before = self.last_text or (await self.text_now() if len(parts) > 1 else "")
             before = self._count_in(self.last_text, text) if self.last_text else await self.text_count(text)
             r = await (self.input("type_text", {"pid": pid, "window_id": wid, "text": text, "element_token": f"{self.snapshot}:{target}"})
-                       if target else self.call("type_text", {"pid": pid, "window_id": wid, "text": text, "delivery_mode": "foreground"}))
+                       if target else self.front("type_text", {"pid": pid, "window_id": wid, "text": text, "delivery_mode": "foreground"}))
             if not _ok(r):
                 return _short(r)
             self.wrote.add(int(wid or 0))
             if _sc(r).get("effect") == "confirmed":       # the driver read the text back from that exact element
                 self.confirmed.append(text[:120])
                 return f"CONFIRMED: \"{text[:80]}\" was written into {self.labels.get(target, 'the field')} of window \"{cur.get('title')}\" and read back."
+            if len(parts) > 1 and keyboard:
+                return f"Typed {len(text)} characters ({_short(r)}). " + await self.confirm_parts(text, parts, seen_before)
             return f"Typed {len(text)} characters ({_short(r)}). " + await self.confirm_text(text, before)
         if action == "key":
             args = {"pid": pid, "window_id": wid, "key": str(a.get("key") or ""), "delivery_mode": "foreground"}
             if a.get("modifiers"):
                 args["modifiers"] = [str(m) for m in a["modifiers"]]
-            return _short(await self.call("press_key", args))
+            return _short(await self.front("press_key", args))
         if action == "scroll":
             return _short(await self.call("scroll", {"pid": pid, "window_id": wid, "direction": str(a.get("direction") or "down"),
                                                      "amount": int(a.get("amount") or 3), "delivery_mode": "foreground"}))
@@ -499,6 +566,15 @@ class DesktopLoop:
             return "waited"
         return ""
 
+    async def front(self, tool: str, args: dict[str, Any]) -> Any:
+        """Input as from the person's keyboard. Windows sometimes does not let a window come forward in time; the driver then says that nothing was sent, so it is safe to bring it up and send it again."""
+        r = await self.call(tool, args)
+        if not _ok(r) and re.search(r"foreground_unavailable.*no input was sent", json.dumps(r, default=str), re.S):
+            await self.call("bring_to_front", {"pid": args.get("pid"), "window_id": args.get("window_id")})
+            await asyncio.sleep(0.5)
+            r = await self.call(tool, args)
+        return r
+
     async def input(self, tool: str, args: dict[str, Any]) -> Any:
         """Input to one exact element, in the background. The screen is taken over only when the driver says that this app
         ignores background input."""
@@ -521,14 +597,17 @@ class DesktopLoop:
         ready = (r.get("ready_window") if isinstance(r, dict) else None) or {}
         pages = [*(args.get("urls") or []), *(x for x in args.get("additional_arguments") or [] if re.match(r"https?://", x))]
         hosts = [re.sub(r"^https?://(www\.)?", "", u).split("/")[0].lower() for u in pages]
+        path = str(args.get("name") or "").replace("\\", "/")
+        document = os.path.splitext(path.rsplit("/", 1)[-1])[0].lower() if "/" in path and not path.lower().endswith((".exe", ".lnk", ".com")) else ""      # a program shows it in the empty window it has open, or in a new one
         restored = False
         for _ in range(28):
             got = await self.call("list_windows", {})
             now = [w for w in (_sc(got).get("windows") or []) if w.get("title")]
             fresh = [w for w in now if int(w.get("window_id") or 0) not in old]
-            changed = [w for w in now if old.get(int(w.get("window_id") or 0), w.get("title")) != w.get("title")] if hosts else []
+            changed = [w for w in now if old.get(int(w.get("window_id") or 0), w.get("title")) != w.get("title")] if hosts or document else []
             same = [w for w in now if ready and int(w.get("window_id") or 0) == int(ready.get("window_id") or -1)]
-            for w in fresh + changed + same:
+            showing = [w for w in now if document and document in str(w.get("title") or "").lower()]
+            for w in [x for x in fresh + changed if x in showing] + showing if document else fresh + changed + same:
                 wid = int(w.get("window_id") or 0)
                 if w in same and not restored:      # an address opened in a window that was minimized: nothing is drawn there until it is on screen
                     restored = await self.bring_up(w)
@@ -538,11 +617,11 @@ class DesktopLoop:
                     if not any(h in str(page.get("tree_markdown") or "").lower() for h in hosts):
                         continue
                 self.current = {"pid": w.get("pid"), "window_id": wid, "title": w.get("title"), "app_name": w.get("app_name") or w.get("app")}
-                if hosts:
-                    self.own_place[wid] = str(w.get("title") or "")     # the tab it opened is the job's own place
+                if hosts or document and w in fresh + changed:
+                    self.own_place[wid] = str(w.get("title") or "")     # the tab or document it opened is the job's own place
                 if wid not in old:
                     self.opened[wid] = ""
-                elif hosts and self.opened.get(wid) != "":
+                elif (hosts or w in changed) and self.opened.get(wid) != "":
                     self.opened[wid] = str(w.get("title") or "")
                 return await self.confirm_window(f"{', '.join(pages) or args.get('name')} is open")
             await asyncio.sleep(0.4)
@@ -691,16 +770,32 @@ class DesktopLoop:
         needle = re.sub(r"\s+", " ", text.strip().lower())[:60]
         return re.sub(r"\s+", " ", hay.lower()).count(needle) if needle else 0
 
+    @staticmethod
+    def _parts(text: str) -> list[str]:
+        """What stands in different places after typing: the pieces between Tab and Return."""
+        return [p.strip() for p in re.split(r"[\t\r\n]+", text) if len(p.strip()) > 2]
+
+    async def text_now(self) -> str:
+        """The current window's title and controls, as text."""
+        cur = self.current or {}
+        if not cur:
+            return ""
+        sc = _sc(await self.call("get_window_state", {"pid": cur.get("pid"), "window_id": cur.get("window_id"), "include_screenshot": False, "max_elements": 2500}))
+        return str(sc.get("window_title") or "") + "\n" + str(sc.get("tree_markdown") or "")
+
     async def text_count(self, text: str) -> int:
         """How many times the text already appears in the current window's title and controls."""
-        cur = self.current or {}
-        needle = re.sub(r"\s+", " ", text.strip().lower())[:60]
-        if not needle or not cur:
-            return 0
-        state = await self.call("get_window_state", {"pid": cur.get("pid"), "window_id": cur.get("window_id"),
-                                                     "include_screenshot": False, "max_elements": 2500})
-        sc = _sc(state)
-        return re.sub(r"\s+", " ", (str(sc.get("window_title") or "") + "\n" + str(sc.get("tree_markdown") or "")).lower()).count(needle)
+        return self._count_in(await self.text_now(), text) if text.strip() and self.current else 0
+
+    async def confirm_parts(self, text: str, parts: list[str], before: str) -> str:
+        """A row typed with Tab in between stands in several cells: each piece is looked for by itself."""
+        await asyncio.sleep(1)
+        now = await self.text_now()
+        missing = [p for p in parts if self._count_in(now, p) <= self._count_in(before, p)]
+        if not missing:
+            self.confirmed.append(text.strip()[:120])
+            return "CONFIRMED: every piece of it now appears in the window. Whether each stands in the right place you see in the next observation."
+        return f"NOT CONFIRMED: not seen in the window: {'; '.join(missing)}. It may have gone elsewhere or be out of view; look before you type anything again."
 
     async def confirm_text(self, text: str, before: int = 0) -> str:
         """Confirm typed text where it is now (window title, controls, then the screen), so the evidence is recorded
@@ -818,8 +913,8 @@ class DesktopLoop:
                 self.pending_check = None
             if queue:                                   # planned already: the screen was just read again, no model call needed
                 choice = queue.pop(0)
-                if (self.current or {}).get("window_id") != planned_in and "element" in (choice.get("args") or {}):
-                    choice = {**choice, "args": {k: v for k, v in choice["args"].items() if k != "element"}}
+                if (self.current or {}).get("window_id") != planned_in and {"element", "x"} & set(choice.get("args") or {}):
+                    choice = {**choice, "args": {k: v for k, v in choice["args"].items() if k not in {"element", "x", "y"}}}
                     if choice["action"] != "type":
                         queue, note = [], (note + "\nYour plan stopped here, because row numbers belong to the window they were read in. These steps of it were NOT done: "
                                            + "; ".join(f"{x['action']} {json.dumps(x.get('args') or {}, ensure_ascii=False)}" for x in [choice, *queue]) + ". Look at the screen and decide again.")
@@ -875,7 +970,7 @@ class DesktopLoop:
                 note = "\nNo window is selected, so there is nothing to read. Use launch_app to open what you need, or focus_window."
                 continue
             if action == "read_screen":
-                cur, self.look = self.current or {}, self.last_sig
+                cur, self.look = self.current or {}, self.text_sig
                 if self.KIND == "desktop":
                     await self.call("bring_to_front", {"pid": cur.get("pid"), "window_id": cur.get("window_id")})
                     await asyncio.sleep(1)              # a page that was covered is drawn only now

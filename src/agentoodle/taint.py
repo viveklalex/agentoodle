@@ -33,7 +33,7 @@ _DEST = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://[^\s\"'<>]+|\+?\d[\d \-]{6
 _shown: dict[str, set[str]] = {}          # root job -> addresses its pages showed (the record keeps only the start of a result)
 _read: dict[str, set[str]] = {}           # root job -> addresses that stood whole in the person's own files and memory it read
 # These calls put a text down on this computer, or before another agent of the job; nothing is opened by them.
-KEEPS = ("document_write", "workspace_write", "*memory_record*", "agent_message")
+KEEPS = ("document_write", "workspace_write", "*memory_record*")
 # These read what was there before the job. Not a program that ran: its output may be an address an agent put together with it.
 READS_OWN = ("workspace_read", "document_read", "*memory_search*", "knowledge_query", "knowledge_search", "mcp__computer_files__files")
 KEPT_DAYS, KEPT_OF_ONE = 30, 60           # shown addresses stay known for other jobs; of one result the first ones, so a page full of links does not fill the disk

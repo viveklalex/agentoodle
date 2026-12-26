@@ -323,7 +323,7 @@ INTEGRATIONS: list[dict[str, Any]] = [
         ("tasks", "Task management (ClickUp, Todoist, Jira, Linear)", "task management, project management, clickup, jira, todo", "Tasks and projects.", "MCP & tools → Catalog"),
         ("crm", "CRM / ERP (HubSpot, Salesforce, Odoo)", "crm, sales management, erp, marketing automation", "Customers and deals.", "MCP & tools → Catalog"),
         ("shopping", "Shopping and booking", "shopping research, booking, reservations, travel apis, e-commerce", "Search products and bookings (you complete purchases).", "MCP & tools → Catalog"),
-        ("jobs", "Job platforms", "job search, job platform", "Job listings.", "built in: web_collect"),
+        ("jobs", "Job platforms", "job search, job platform", "Job listings.", "built in: web"),
     ]
 ]
 

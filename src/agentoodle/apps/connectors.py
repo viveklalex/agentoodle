@@ -268,12 +268,13 @@ class DataConnectorManager:
             if suffix == ".xlsx":
                 try:
                     from openpyxl import load_workbook
+
+                    from agentoodle.files import sheets
                 except ImportError as exc:
                     raise DataSourceError("Install the openpyxl dependency to upload XLSX workbooks.") from exc
-                workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+                workbook = load_workbook(io.BytesIO(content), read_only=True)
                 try:
-                    sheet = workbook.active
-                    values = sheet.iter_rows(values_only=True)
+                    values = (row for _, row in sheets.rows(io.BytesIO(content), workbook.active.title))
                     headers = list(next(values, ()))
                     columns = self._unique_headers(headers)
                     rows = []

@@ -2,7 +2,7 @@ from asyncio import run
 from uuid import UUID
 from sqlalchemy import select
 
-from agentoodle.apps.connectors import DataConnectorManager, DataSourceError
+from agentoodle.apps.connectors import DataConnectorManager
 from agentoodle.apps.generator import AppGenerator
 from agentoodle.apps.renderer import AppRenderer
 from agentoodle.apps.workspace import workspace_manager

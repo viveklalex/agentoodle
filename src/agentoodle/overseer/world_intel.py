@@ -195,10 +195,9 @@ async def _digest(db: Session, vdb: Session) -> dict[str, Any]:
     if not items:
         vdb.commit()
         return {"facts": [], "impacts": [], "note": "No world items in the last day."}
-    # Kept small on purpose: one local model serves everything, on an ordinary PC.
-    payload = {"items": [{"id": n, "src": w.source, "title": (w.title or "")[:160], "level": (w.data or {}).get("level"),
+    payload = {"items": [{"id": n, "src": w.source, "title": (w.title or ""), "level": (w.data or {}).get("level"),
                           "area": (w.data or {}).get("area")} for n, w in enumerate(items)],
-               "existing_world_facts": [{"subject": f.subject, "statement": decrypt(vdb, f.statement_enc)[:200]} for f in active][:25],
+               "existing_world_facts": [{"subject": f.subject, "statement": decrypt(vdb, f.statement_enc)} for f in active],
                "what_i_know_about_the_owner": _owner_facts(vdb)}
     r = await _llm(DIGEST, json.dumps(payload, ensure_ascii=False), max_tokens=2200) or {}
     if not r:

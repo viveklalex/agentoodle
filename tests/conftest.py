@@ -27,6 +27,7 @@ import pytest
 from agentoodle.db import Base, engine
 from agentoodle import models  # noqa: F401
 from agentoodle import fsguard as _fsguard  # noqa: F401
+from agentoodle.overseer import models as _overseer_models  # noqa: F401
 from agentoodle.jobs import service as _jobs  # noqa: F401
 from agentoodle.cognition import models as _cog_models  # noqa: F401
 

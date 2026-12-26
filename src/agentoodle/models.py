@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, Uuid, func
@@ -63,7 +63,7 @@ class Task(Base, TimestampMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     prompt: Mapped[str] = mapped_column(Text)
-    execution_mode: Mapped[str] = mapped_column(String(24), default="sequential")
+    execution_mode: Mapped[str] = mapped_column(String(24), default="loop")
     agent_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     retain_memory: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(24), default="queued", index=True)
@@ -152,7 +152,7 @@ class AgentSchedule(Base, TimestampMixin):
     timezone: Mapped[str] = mapped_column(String(80), default="UTC")
     prompt: Mapped[str] = mapped_column(Text)
     agent_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
-    execution_mode: Mapped[str] = mapped_column(String(24), default="sequential")
+    execution_mode: Mapped[str] = mapped_column(String(24), default="loop")
     retain_memory: Mapped[bool] = mapped_column(Boolean, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

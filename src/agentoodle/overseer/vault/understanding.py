@@ -36,7 +36,7 @@ async def recommend(question: str = "What should I work on today?") -> dict[str,
         mems = service.search(vdb, question, purpose="owner asked: " + question[:150], who="overseer",
                               categories=["goals", "projects", "decisions", "preferences", "productivity"], permission="analyse", limit=12)
     with SessionLocal() as db:
-        jobs = [{"id": str(t.id)[:8], "status": t.status, "prompt": t.prompt[:120]}
+        jobs = [{"id": str(t.id)[:8], "status": t.status, "prompt": t.prompt}
                 for t in db.scalars(select(Task).where(Task.status.in_(["running", "queued", "blocked", "awaiting_approval"])).limit(20))]
     records = {"memories": mems, "agent_work": jobs}
     try:

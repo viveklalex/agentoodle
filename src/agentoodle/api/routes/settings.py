@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.config import get_settings
 from agentoodle.db import get_db
-from agentoodle.llm.decider import configured_decision_model, decide_intent
+from agentoodle.llm.decider import configured_decision_model
 from agentoodle.models import PlatformSetting
 from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
@@ -20,8 +20,6 @@ class DecisionModelUpdate(BaseModel):
     model: str | None = None  # empty/None = fall back to DECISION_MODEL / OLLAMA_MODEL
 
 
-class DecisionTest(BaseModel):
-    prompt: str
 
 
 async def _installed_models() -> list[dict]:
@@ -60,8 +58,3 @@ async def set_decision_model(payload: DecisionModelUpdate, db: Session = Depends
     db.commit()
     return {"decision_model": configured_decision_model(db)}
 
-
-@router.post("/decision-model/test")
-async def test_decision(payload: DecisionTest, db: Session = Depends(get_db)):
-    decision = await decide_intent(payload.prompt, [], "test", {}, db=db)
-    return decision.as_dict()

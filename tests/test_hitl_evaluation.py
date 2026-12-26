@@ -8,7 +8,6 @@ from agentoodle.db import SessionLocal
 from agentoodle.hitl import controller as hitl
 from agentoodle.hitl.evaluation import evaluate, extract_json
 from agentoodle.models import Agent, ApprovalHistory, ApprovalRequest, OutputEvaluation, Task
-from agentoodle.orchestration.execution_manager import AgentExecutionManager, classify
 
 JOBS = [
     {"title": "Data Engineer", "company": "A", "country": "Germany", "salary": 72000, "match_score": 88, "link": "https://a.example/1"},
@@ -95,7 +94,13 @@ def test_request_waits_for_a_person_and_applies_modification():
         waiter = hitl.request_and_wait(task_id=task.id, agent=agent, kind="hitl_tool", resource="send_email",
                                        description="send", payload={"tool": "send_email", "arguments": {"to": "a@x"}},
                                        cfg=cfg, poll_seconds=0.05)
-        decision, _ = await asyncio.gather(waiter, _decide_soon("modify", {"to": "b@x"}))
+        from agentoodle.worker import TaskWorker
+
+        async def in_between():
+            await asyncio.sleep(0.02)
+            assert TaskWorker._waiting() == 1            # a job that waits for a person takes no place from the others
+        decision, _, _ = await asyncio.gather(waiter, _decide_soon("modify", {"to": "b@x"}), in_between())
+        assert TaskWorker._waiting() == 0
         return decision
 
     decision = asyncio.run(scenario())
@@ -183,35 +188,6 @@ def test_a_person_who_does_not_answer_is_waited_for_less_long():
         assert hitl.withdraw_questions(db, task.id, "the job ended", waited_for_only=True) == 1        # a proposed tool is still to be decided
         db.commit()
         assert hitl.withdraw_questions(db, task.id, "the job was stopped") == 1
-
-
-def test_timeout_applies_on_timeout_action():
-    agent, task, cfg = _agent_and_task()
-    cfg.timeout_seconds = 0  # already overdue
-    decision = asyncio.run(hitl.request_and_wait(task_id=task.id, agent=agent, kind="hitl_final", resource="out",
-                                                 description="final", payload={"output": "x"}, cfg=cfg, poll_seconds=0.05))
-    assert decision.status == "timed_out" and not decision.proceed
-    assert classify(hitl.HumanRejected("rejected")) == "fatal"
-
-
-def test_waiting_for_a_human_pauses_the_node_timeout():
-    task = Task(prompt="t", status="running", agent_ids=[])
-
-    async def slow_but_mostly_waiting(node, deps, missing, model):
-        clock = hitl.HITL_PAUSE.get()
-        clock.start()
-        await asyncio.sleep(0.6)  # human review time: not counted
-        clock.stop()
-        await asyncio.sleep(0.1)
-        return {"output": "ok"}
-
-    with SessionLocal() as db:
-        db.add(task)
-        db.commit()
-        manager = AgentExecutionManager(db, task, [{"key": "a", "name": "A", "depends_on": []}],
-                                        slow_but_mostly_waiting, lambda: None, max_parallel=1)
-        result = asyncio.run(manager._run_with_deadline({"key": "a"}, {}, [], None, 0.4))
-    assert result["output"] == "ok"
 
 
 def test_evaluate_output_records_evaluation_row():

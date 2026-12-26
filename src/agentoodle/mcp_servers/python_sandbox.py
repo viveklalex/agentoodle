@@ -87,6 +87,7 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
     workspace.mkdir(parents=True, exist_ok=True)
     python = ensure_sandbox(sandbox_root.resolve(), packages)
     env = scrubbed_env(sandbox_root.resolve())
+    env["PYTHONDONTWRITEBYTECODE"] = "1"          # a test run in a copy of the person's folder left its cache files, and they were put back beside their own
     server = FastMCP("python")
 
     node = shutil.which("node")
@@ -114,6 +115,8 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
             Path(script).unlink(missing_ok=True)
         changed = sorted(str(p.relative_to(workspace)) for p in workspace.rglob("*")
                          if p.is_file() and before.get(p) != p.stat().st_mtime)
+        # Several jobs work at once, each with copies in a folder of its own: what changed in one that this program does not name was another job's.
+        changed = [c for c in changed if not (own := re.match(r"outputs[\\/]_work[\\/]([^\\/]+)", c)) or own.group(1) in code]
         result = {"ok": exit_code == 0, "exit_code": exit_code, "stdout": _clip(str(stdout)), "stderr": _clip(str(stderr)),
                   "files_changed": changed[:100], "seconds": round(time.perf_counter() - started, 2),
                   "working_directory": str(workspace)}
@@ -132,7 +135,7 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
         inside = [c.replace("\\", "/") for c in changed if not c.replace("\\", "/").startswith("outputs/")]
         if inside:
             # "Saved" was reported for a table that lay in the agents' own folder, where the person cannot see it (2026-12-25).
-            result["only_in_the_agents_workspace"] = {"files": inside, "note": "The person cannot see these. What is meant for them has to be in outputs/."}
+            result["only_in_the_agents_workspace"] = {"files": inside, "note": "The person cannot see these. What is meant for them has to be in " + (host or "outputs/") + "."}
         return result
 
     @server.tool()

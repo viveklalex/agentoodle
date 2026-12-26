@@ -410,7 +410,7 @@ class QueryEngine:
         rows = result.get("rows") or []
         if not rows:
             return "The query ran but returned no rows — the data does not contain matching records."
-        preview = [dict(zip(result["columns"], r)) for r in rows[:30]]
+        preview = [dict(zip(result["columns"], r)) for r in rows]
         simple = self._simple_summary(result, sql)
         if simple:
             return simple
@@ -534,7 +534,7 @@ class QueryEngine:
         """An answer from the passages with the sentence it rests on. Small models sometimes say "not there" although it is: then they are asked once more."""
         from agentoodle.llm.judge import ask
 
-        context = "\n\n".join(f"[{i + 1}] {p['text'][:1200]}" for i, p in enumerate(passages[:4]))
+        context = "\n\n".join(f"[{i + 1}] {p['text']}" for i, p in enumerate(passages))
         schema = {"type": "object", "required": ["sentence", "in_passages", "answer"], "properties": {
             "sentence": {"type": "string"}, "in_passages": {"type": "boolean"}, "answer": {"type": "string"}}}
         rules = ("Answer QUESTION from the numbered PASSAGES only. JSON \"sentence\": the sentence of the PASSAGES that answers it, copied; \"in_passages\": whether they hold "
@@ -577,7 +577,7 @@ class QueryEngine:
                          '"one": one number, one list, one table, also with several columns, groups, filters or a trend over time of the same figure. '
                          '"several": different figures or lists that cannot stand in the same table (a total AND a ranking). '
                          'JSON "questions": when several, each as a complete question that can be understood alone, in the words of QUESTION; else [].',
-                         f"QUESTION: {question[:1500]}", {"type": "object", "required": ["results", "questions"], "properties": {
+                         f"QUESTION: {question}", {"type": "object", "required": ["results", "questions"], "properties": {
                              "results": {"type": "string", "enum": ["one", "several"]}, "questions": {"type": "array", "maxItems": 4, "items": {"type": "string"}}}},
                          client=self.ollama, max_tokens=250) or {}
         parts = [p.strip() for p in said.get("questions") or [] if len(str(p).split()) > 2]
@@ -621,9 +621,9 @@ class QueryEngine:
         if not tables:
             return {}
         near = {r["dataset"].id: r["score"] for r in self.understand(db, question)["tables"]}
-        tables = sorted(tables, key=lambda t: -near.get(t.id, 0))[:40]
-        listed = "\n".join(f"{i}. {t.name} ({t.entity or 'record'}): {', '.join(str(c['name']) for c in (t.columns or [])[:16])}"[:320] for i, t in enumerate(tables))
-        said = await ask(_READ, f"DATA:\n{listed}\n\nQUESTION: {question[:1500]}", _READ_SCHEMA, client=self.ollama, max_tokens=300) or {}
+        tables = sorted(tables, key=lambda t: -near.get(t.id, 0))
+        listed = "\n".join(f"{i}. {t.name} ({t.entity or 'record'}): {', '.join(str(c['name']) for c in (t.columns or []))}" for i, t in enumerate(tables))
+        said = await ask(_READ, f"DATA:\n{listed}\n\nQUESTION: {question}", _READ_SCHEMA, client=self.ollama, max_tokens=300) or {}
         picked = [tables[n].name for n in dict.fromkeys(said.get("tables") or []) if isinstance(n, int) and 0 <= n < len(tables)]
         names = [p["words"].strip() for p in said.get("parts") or [] if isinstance(p, dict) and p.get("is") == "proper_name" and len(str(p.get("words") or "").strip()) > 1]
         names = list(dict.fromkeys(n for n in names if n.lower() in question.lower()))

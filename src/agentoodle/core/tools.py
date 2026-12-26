@@ -1,0 +1,424 @@
+"""The general tools that are always in an agent's hand. Nothing has to be asked for or handed out beforehand: whatever the platform can reach stands here.
+
+web, files, browser, terminal, apps, data, message and skills are the platform's own small tools, shown as one tool with actions (tools/ten.py). What the loop
+itself brings: notes, code that works on the person's files, memory, helpers, schedule, and the work on the person's screen.
+"""
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import ntpath
+import os
+import re
+import shutil
+import time
+from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from agentoodle.chatcaps import images
+from agentoodle.core import agents, memory, show
+from agentoodle.orchestration import desktop_loop, shelf
+from agentoodle.tools import replaced, ten
+
+FILES, PYTHON, JAVASCRIPT = "mcp__computer_files__files", "mcp__python__run_python", "mcp__python__run_javascript"
+SKILLS = {"skill_search", "skill_run", "skill_save", "tool_create", "capability_search", "capability_install"}
+DATA = {"knowledge_query", "knowledge_catalog", "workspace_query", "database_query", "workspace_datasets_list", "workspace_records_list", "workspace_record_upsert", "workspace_record_delete"}
+# Done by the loop itself, or only of use to the old engine.
+OWN = {"job_status", "work_memory_search", "work_memory_record", "world_recall", "history_search", "time_now",
+       PYTHON, JAVASCRIPT, "mcp__python__analyze_table", "mcp__python__installed_packages"}
+SAID = {
+    "data": "Tables and records of the platform: data sources that were connected or uploaded, and records agents keep",
+    "skills": "Ways of working and programs that were kept from earlier work: find one, use it, keep a new one that will be of use again; add a program or package that is missing (the person is asked)",
+}
+
+
+def _spec(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": {"type": "object", "properties": properties, "required": required}}}
+
+
+def _told(spec: dict[str, Any]) -> dict[str, Any]:
+    fn = spec["function"]
+    return {**spec, "function": {**fn, "description": fn["description"].replace("{there}", _there())}}
+
+
+NOTES = _spec("notes", "Your plan and what you found out so far, for yourself. Worth it when a task has several parts: write the parts down, and write the notes anew as you get on. "
+              "Each call replaces what stood there; it stays in front of you when the talk grows long.", {"text": {"type": "string"}}, ["text"])
+CODE = _spec("code", "Write a program and run it: to calculate, to work with tables, documents and data in any format, for anything no other tool does. {there}It opens the folder where things made for the person are kept by its full path; what is meant for them goes there. Print every value you will need.\n"
+             "The program does not see the rest of the person's disk by itself. A file whose full path stands in the program is brought here and opened by the very same path, and what the program "
+             "changed or made there is put in its place (the earlier version is kept). Name under `files` what the program cannot name itself: a folder, or files whose names it puts together. This holds for the text you give here, not for programs that lie in files "
+             "and are started from it: in a program you save, write paths from the place of the program itself, then it runs here and on their computer alike.",
+             {"program": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}, "description": "full paths on the person's computer"},
+              "language": {"type": "string", "enum": ["python", "javascript"]}, "timeout_seconds": {"type": "integer", "description": "60 when not given, at most 600"}}, ["program"])
+HELPERS = _spec("helpers", "Give parts of the work to helpers. Each is an agent like you with the same tools and a fresh head: it knows only what you write to it, works by itself, and its report comes back to "
+                "you here; all of them work at the same time. Worth it when several things can be looked up or done independently of one another (one helper for each), or when something important that "
+                "is finished should be looked at by somebody who did not make it. Not worth it for a single thing, or for steps that build on one another: do those yourself.",
+                {"tasks": {"type": "array", "items": {"type": "object", "properties": {
+                    "name": {"type": "string", "description": "a short name for this helper"},
+                    "task": {"type": "string", "description": "everything it needs: the aim, what is known already, the exact paths and addresses, what it must not do, and what its report has to contain"},
+                    "agent": {"type": "string", "description": "only when one of the agents the person keeps is to do it: its name"}},
+                    "required": ["name", "task"]}}}, ["tasks"])
+SCHEDULE = _spec("schedule", "Work that is to be done later or again and again, by an agent like you that starts at that time. For a plain reminder take the reminder of the tool message instead. Choose an action:\n"
+                 "- create: `task` is what is to be done each time, complete in itself; when: `cron` (minute hour day month weekday) for repeated work, or `at` (2026-12-31T18:00) for once.\n"
+                 "- list: what is planned, and the workflows the person saved. - stop: switch off the plan with this `id`. - run: start the plan or saved workflow with this `id` now, as a job of its own.",
+                 {"action": {"type": "string", "enum": ["create", "list", "stop", "run"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
+                  "timezone": {"type": "string", "description": "the person's own when not given"}, "id": {"type": "string"}}, ["action"])
+SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's screen: open it, click, type, read what it shows. Say in `goal` everything that is to be done there and how one sees that it is done. "
+                    "It works in windows of its own, leaves the person's alone, closes what it opened, and reports what happened. The slowest way to anything: take it when there is no other, or when the "
+                    "person wants it done on the screen.", {"goal": {"type": "string"}}, ["goal"])
+
+
+def _group(spec: dict[str, Any]) -> str:
+    name = ten._fn(spec).get("name") or ""
+    if name in OWN or desktop_loop.acts(name) and not desktop_loop_looks(name):
+        return ""
+    if name in SKILLS or name.startswith("custom__"):
+        return "skills"
+    return "data" if name in DATA else ten.of(name)
+
+
+def desktop_loop_looks(name: str) -> bool:
+    """Screen calls that only look, beside those the desktop loop itself counts as looking. To click and type is the work of screen_work, which keeps to its own windows."""
+    return name[len(desktop_loop.CUA):] in {"zoom", "get_screen_size", "clipboard_read", "get_cursor_position"}
+
+
+def _copy_of(name: str, servers: set[str]) -> bool:
+    """The search in the platform's own copy of an app whose own tools are here too. With both in hand the copy was asked in the app's search language, understood
+    single words of it, and its wrong answer was taken for the truth (2026-12-26). The copy goes on serving to notice what is new."""
+    return name.startswith("int__") and name.split("__")[1] in servers
+
+
+@lru_cache(maxsize=2)
+def _programs(hour: int) -> tuple[str, ...]:
+    """The programs of the catalogue that are there; looked for once an hour, since one may be added meanwhile."""
+    from agentoodle.capabilities import registry
+
+    return tuple(sorted({b for e in registry.CATALOG for b in e["check"]["bins"] if shutil.which(b)}))
+
+
+def _there() -> str:
+    """What stands ready where code runs, read from the place itself. An agent that did not know went looking for a text recogniser on the person's computer, and that waits for the person (2026-12-26)."""
+    place = Path(os.environ.get("PYTHON_SANDBOX_DIR") or "./.python-sandbox")
+    packages = sorted({" ".join(p.parent.name.removesuffix(".dist-info").split("-")[:2]).replace("_", "-") for lib in ("lib/python*", "Lib") for p in place.glob(f"{lib}/site-packages/*.dist-info/REQUESTED")}, key=str.lower)
+    programs = _programs(int(time.time() // 3600))
+    return (f"Python with {', '.join(packages)} (a newer version can do more than you know of: dir() and help() tell). Word, Excel and PowerPoint files are written with the functions of such a package: inner XML put together by hand is read by the package again, but Word and Excel often call the file damaged. " if packages else "") + (f"A program can also start these, by subprocess: {', '.join(programs)}. " if programs else "")
+
+
+class Hand:
+    """What one agent holds: the tools as the model sees them, and which small tool a call means."""
+
+    def __init__(self, specs: list[dict[str, Any]], helper: bool = False) -> None:
+        self.groups: dict[str, list[dict[str, Any]]] = {}
+        self.kept_results = next((s for s in specs if ten._fn(s).get("name") == shelf.TOOL), None)
+        servers = {str(ten._fn(s).get("name")).split("__")[1] for s in specs if str(ten._fn(s).get("name")).startswith("mcp__")}
+        for spec in specs:
+            if _copy_of(str(ten._fn(spec).get("name")), servers):
+                continue
+            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") != desktop_loop.CUA + "kill_app" and (g := _group(spec)):
+                self.groups.setdefault(g, []).append(spec)
+        names = self._names = {ten._fn(s).get("name") for s in specs}
+        self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([] if helper else [HELPERS, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]
+        self._shown = [*self.own, *(self._one(g, s) for g, s in self.groups.items())]
+
+    @staticmethod
+    def _one(group: str, specs: list[dict[str, Any]]) -> dict[str, Any]:
+        made = ten._one(group if group in ten.TEN else "team", specs)
+        fn = made["function"]
+        if group in SAID:
+            words = fn["description"]
+            fn = {**fn, "name": group, "description": SAID[group] + (words[len(ten.TEN["team"]):] if words.startswith(ten.TEN["team"]) else ". " + words)}
+        return {"type": "function", "function": {**fn, "name": group}}
+
+    def can(self) -> dict[str, list[str]]:
+        """Each tool in this hand with the small ones behind it, for an agent that is to have some of them too."""
+        return {**({"code": [n for n in (PYTHON, JAVASCRIPT) if n in self._names]} if PYTHON in self._names else {}), **{g: [ten._fn(s)["name"] for s in specs] for g, specs in self.groups.items()}}
+
+    def shown(self, job: Any) -> list[dict[str, Any]]:
+        return [*self._shown, *([self.kept_results] if self.kept_results and shelf.any_kept(job) else [])]
+
+    def real(self, name: str, arguments: Any) -> tuple[str, dict[str, Any], str]:
+        """(the tool that does it, its arguments, what is wrong with the call or "")"""
+        name = str(name or "").split(".")[-1]
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments or "{}")
+            except json.JSONDecodeError:
+                return name, {}, "The arguments were no valid JSON. Make the call again."
+        arguments = arguments if isinstance(arguments, dict) else {}
+        name, arguments = replaced.call(name, arguments)       # a tool by the name it had before, which is also what models like to call it
+        for spec in [*self.own, *([self.kept_results] if self.kept_results else [])]:
+            fn = ten._fn(spec)
+            if fn["name"] == name:
+                missing = [k for k in fn["parameters"].get("required") or [] if arguments.get(k) in (None, "", [])]
+                return name, arguments, f"{name} needs {', '.join(missing)}." if missing else ""
+        if name in self.groups:
+            tool, args, wrong = ten.real(name, arguments, self.groups[name]) if name in ten.TEN else self._in(name, arguments)
+            return tool, args, wrong or self._left_out(tool, args)
+        for specs in self.groups.values():                     # a small tool called by its own name
+            if any(ten._fn(s).get("name") == name for s in specs):
+                return name, arguments, self._left_out(name, arguments)
+        there = [g for g, specs in self.groups.items() if len(specs) > 1 or ten._inner(specs[0]) if name in ten._actions(specs)]
+        if len(there) == 1:                                    # an action called as if it were the tool
+            return self.real(there[0], ten._with_action(name, arguments))
+        return name, arguments, f"There is no tool {name}. You have: {', '.join(ten._fn(s)['name'] for s in self._shown)}."
+
+    def _left_out(self, tool: str, arguments: dict[str, Any]) -> str:
+        """A call without what the action cannot do without is answered with how the action is used."""
+        spec = next((s for specs in self.groups.values() for s in specs if ten._fn(s).get("name") == tool), None)
+        needs = ((ten._fn(spec).get("parameters") or {}).get("required") or []) if spec else []
+        missing = [k for k in needs if k not in arguments]
+        return f"{ten._short(tool)} needs {', '.join(missing)}. {ten.how(spec)}" if missing else ""
+
+    def _in(self, group: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+        specs = self.groups[group]
+        if len(specs) == 1:
+            return ten._fn(specs[0])["name"], arguments, ""
+        actions, given = ten._actions(specs), dict(arguments)
+        action, inside = str(given.pop("action", "") or ""), given.pop("arguments", None)
+        given = {**given, **(inside if isinstance(inside, dict) else {})}
+        action = ten._which(action, actions)
+        fits = [] if action or arguments.get("action") else ten.fitting(given, specs)
+        if len(fits) == 1:
+            return fits[0], given, ""                         # the action was left out, and there is only one these arguments are for
+        if not action:
+            return group, arguments, ten.needs_action(group, given, specs)
+        tool, own = actions[action]
+        return tool, {**given, **({"action": own} if own is not None else {})}, ""
+
+
+# ------------------------------------------------------------------------------------------------------------ code on the person's files
+def _variants(path: str) -> list[str]:
+    """How one path can stand in a program: as it is, with doubled backslashes, with slashes."""
+    return sorted({path, path.replace("\\", "\\\\"), path.replace("\\", "/"), path.replace("/", "\\"), path.replace("/", "\\\\")}, key=len, reverse=True)
+
+
+WORK = "outputs/_work"                  # an ordinary folder: a hidden one is not among the files that are free to use, and every copy into it was looked at like a stranger (2026-12-26)
+BESIDE = ("It runs beside the platform, not on the person's computer. Each file under `files` is brought to it as a copy that it opens by the same path; what it changes there goes back to its place, "
+          "and the earlier version is kept, so that can be undone. The folder {folder} it opens itself: that is where agents put what they make for the person. It reaches nothing else on the person's disk.")
+
+
+def _named(program: str, script: bool) -> tuple[list[str], list[str]]:
+    """The full paths that stand in a program as texts: (whole ones, folders of names it puts together). An agent that had written a program into the person's folder
+    ran it by its path and forgot to name it under `files`; it was not found, and the agent went to the terminal, which needs the owner (2026-12-26)."""
+    full = lambda t: isinstance(t, str) and re.match(r"[A-Za-z]:[\\/][^\r\n\"*?<>|]+$", t)  # noqa: E731
+    whole, begun = [], []
+    try:
+        tree = ast.parse(program if not script else "")
+    except (SyntaxError, ValueError):
+        return [], []                                          # the program runner says what is wrong with it
+    if script:
+        said = [t.replace("\\\\", "\\") for q in re.findall(r"""\"([^\"\n]+)\"|'([^'\n]+)'|`([^`\n$]+)`""", program) for t in q]
+        whole = [t for t in said if full(t)]
+    pieces = {id(v) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for v in n.values}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and full(n.value):
+            (begun if id(n) in pieces else whole).append(ntpath.dirname(n.value) if id(n) in pieces else n.value)
+    return list(dict.fromkeys(whole)), list(dict.fromkeys(begun))
+
+
+def _moved(program: str, path: str, to: str) -> str:
+    """The program with this path of the person's computer, and what it writes behind it, as the place where it is for the program."""
+    for v in _variants(path.rstrip("\\/")):
+        sep = "/" if "\\" not in v else "\\\\" if "\\\\" in v else "\\"
+        behind = rf"(?P<rest>(?:{re.escape(sep)}[^\\/\"'\n]+)*)(?![\w-])"
+        program = re.sub(re.escape(v) + behind, lambda m, s=sep: to + m["rest"].replace(s, "/"), program, flags=re.I)
+    return program
+
+
+def _as_theirs(said: Any, places: dict[str, str]) -> Any:
+    """What the program reported, with the names the person's computer has for these places."""
+    if isinstance(said, dict):
+        return {k: _as_theirs(v, places) for k, v in said.items()}
+    if isinstance(said, list):
+        return [_as_theirs(v, places) for v in said]
+    if isinstance(said, str):
+        for place, path in places.items():
+            said = said.replace(place, path)
+    return said
+
+
+async def run_code(args: dict[str, Any], call, workspace: Path) -> dict[str, Any]:
+    """Run a program. The person's files it names are copied beside it, stand there under the path the program uses, and go back when it changed them. Each of these
+    steps is an ordinary call through the gate: `call(tool, arguments)`."""
+    program, paths = str(args.get("program") or ""), [str(p).strip() for p in args.get("files") or [] if str(p).strip()]
+    script = str(args.get("language") or "").startswith("java")
+    place = f"{WORK}/{uuid4().hex[:10]}"
+    here: dict[str, str] = {}                                  # path on the person's computer -> where it is for the program
+    new: list[str] = []                                        # those of them that are not there yet
+    folders: dict[str, int] = {}
+
+    def beside(path: str) -> str:                              # what lies in one folder there lies in one folder here: a saved program finds the file next to it
+        path = path.replace("\\", "/").rstrip("/")
+        return f"{place}/{folders.setdefault(ntpath.dirname(path).lower(), len(folders))}/{ntpath.basename(path) or 'files'}"
+
+    from agentoodle.agents.fundamentals import their_folder
+
+    theirs, ours = their_folder().replace("\\", "/").rstrip("/"), (workspace.resolve() / "outputs").as_posix()      # one folder with two names: the agent only ever sees the person's
+    inside = lambda p: (p.replace("\\", "/").lower().rstrip("/") + "/").startswith((theirs.lower() + "/", "outputs/"))  # noqa: E731
+    try:
+        for path in paths:
+            if inside(path):
+                continue                                       # the program opens that folder anyway
+            local = beside(path)
+            said = await call(FILES, {"action": "copy", "path": path, "destination": local})
+            if not said.get("ok"):
+                return {"ok": False, "not_run": True, "error": f"{path} could not be brought here, so the program was not run: {str(said.get('error') or said.get('content') or said)}",
+                        **({"blocked_by": said["blocked_by"], "final": True} if said.get("blocked_by") else {})}
+            here[path] = local
+        whole, begun = _named(program, script)
+        known = lambda p: inside(p) or any((p.replace("\\", "/").lower() + "/").startswith(h.replace("\\", "/").rstrip("/").lower() + "/") for h in here)  # noqa: E731
+        for path in [p for p in dict.fromkeys([*whole, *begun]) if not known(p)]:
+            there = _opened(await call(FILES, {"action": "list", "path": path}))
+            if there.get("ok") and not there.get("is_file"):
+                return {"ok": False, "not_run": True, "error": f"The program uses the folder {path} on the person's computer. Name under `files` what it needs of it (the folder itself, or single "
+                        "files in it); then it is brought here and the program opens it by the same path."}
+            if path not in whole:
+                continue
+            local = beside(path)
+            said = await call(FILES, {"action": "copy", "path": path, "destination": local})
+            if said.get("blocked_by"):
+                return {"ok": False, "not_run": True, "blocked_by": said["blocked_by"], "final": True, "error": f"{path} could not be brought here: {said.get('error')}"}
+            if not said.get("ok"):
+                (workspace / local).parent.mkdir(parents=True, exist_ok=True)      # not there yet: the program is about to make it
+                new.append(path)
+            here[path] = local
+        for path, local in sorted(here.items(), key=lambda x: -len(x[0])):
+            program = _moved(program, path, (workspace.resolve() / local).as_posix())
+        program = _moved(program, theirs, ours)
+        before = {p: await asyncio.to_thread(_marks, workspace / local) for p, local in here.items()}      # a whole project takes seconds, and everybody else would wait
+        result = await call(JAVASCRIPT if script else PYTHON, {"javascript" if script else "code": program, **({"timeout_seconds": args["timeout_seconds"]} if args.get("timeout_seconds") else {})},
+                            as_written=({"program": str(args.get("program") or ""), **({"files": paths} if paths else {})}, BESIDE.format(folder=theirs), [p for p in here if p not in new], new))
+        result = _as_theirs(_opened(result), {**{(workspace.resolve() / local).as_posix(): path for path, local in here.items()}, **{local: path for path, local in here.items()}, ours: theirs})
+        back, failed = [], []
+        for path, local in here.items():
+            sep = "\\" if "\\" in path else "/"
+            for inner in _changed(before[path], await asyncio.to_thread(_marks, workspace / local)):
+                target = path if inner == "" else path.rstrip("\\/") + sep + inner.replace("/", sep)
+                said = await call(FILES, {"action": "copy", "path": local if inner == "" else f"{local}/{inner}", "destination": target, "overwrite": True})
+                (back if said.get("ok") else failed).append(target if said.get("ok") else {"file": target, "why": str(said.get("error") or said.get("content") or said)})
+        for key in ("files_changed", "saved_on_your_computer"):                                    # the copies beside the program are nobody's business
+            if isinstance(result.get(key), list):
+                result[key] = [f for f in result[key] if f"{WORK}/" not in str(f).replace("\\", "/") and "/_work/" not in str(f).replace("\\", "/")]
+                if not result[key]:
+                    result.pop(key)
+        if back:
+            result["changed_in_its_place"] = back
+            if made := [p for p in back if p in new]:
+                result["made_new"] = made
+        if failed:
+            result.update(ok=False, not_put_back=failed, error="The program ran, but what it changed could not be put back in its place; the person's file is as it was.")
+        looked_at = {**{p: workspace / local for p, local in here.items()}, **{p: Path(_moved(p.replace("\\", "/"), theirs, ours)) for p in [*paths, *whole] if inside(p)}}
+        if empty := await asyncio.to_thread(_formulas_without_result, looked_at):
+            result["formulas_without_saved_result"] = {"files": empty, "note": "These cells hold a formula, but the workbook was never calculated and saved, so a program that reads only values gets them as "
+                                                       "empty. They are not missing: read the formulas, and work them out where you need the numbers."}
+        if script is False and result.get("missing_module"):
+            result["how_to_fix"] = "Do it with another package that is there, or add this one with the tool skills, action capability_install (the person is asked)."
+        return result
+    finally:
+        await asyncio.to_thread(shutil.rmtree, workspace / place, ignore_errors=True)
+
+
+def _formulas_without_result(files: dict[str, Path]) -> dict[str, dict[str, int]]:
+    """The workbooks a program worked with whose formulas nobody has calculated yet: file -> sheet -> number of such cells."""
+    from agentoodle.files import sheets
+
+    found = {}
+    for path, place in files.items():
+        for f in [place] if place.is_file() else [p for p in place.rglob("*") if p.is_file()] if place.is_dir() else []:
+            if f.suffix.lower() not in {".xlsx", ".xlsm"} or f.name.startswith("~$"):
+                continue
+            try:
+                if there := sheets.without_result(f):
+                    found[path if f == place else path.rstrip("\\/") + "/" + f.relative_to(place).as_posix()] = there
+            except Exception:  # noqa: BLE001, S112 - not a workbook after all: nothing to say about it
+                continue
+    return found
+
+
+def _opened(result: Any) -> dict[str, Any]:
+    """The answer of the program runner comes as JSON in a text; the model gets it as it is meant."""
+    if not isinstance(result, dict):
+        return {"ok": True, "output": result}
+    content = result.get("content")
+    text = content if isinstance(content, str) else content[0] if isinstance(content, list) and len(content) == 1 and isinstance(content[0], str) else None
+    if text is None:
+        return dict(result)
+    try:
+        inside = json.loads(text)
+    except ValueError:
+        return dict(result)
+    return {**{k: v for k, v in result.items() if k not in {"content", "structured_content", "tool", "server"}}, **inside} if isinstance(inside, dict) else dict(result)
+
+
+def _marks(place: Path) -> dict[str, tuple[int, int]]:
+    """Every file there with its age and size; a single file stands under the empty name."""
+    if place.is_file():
+        return {"": (place.stat().st_mtime_ns, place.stat().st_size)}
+    return {p.relative_to(place).as_posix(): (p.stat().st_mtime_ns, p.stat().st_size) for p in place.rglob("*") if p.is_file()} if place.is_dir() else {}
+
+
+def _changed(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    return [name for name, mark in after.items() if before.get(name) != mark]
+
+
+# ------------------------------------------------------------------------------------------------------------ schedules
+def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool) -> dict[str, Any]:
+    from uuid import UUID
+
+    from sqlalchemy import select
+
+    from agentoodle.core import MODE
+    from agentoodle.jobs.service import enqueue
+    from agentoodle.models import AgentSchedule, WorkflowTemplate
+    from agentoodle.scheduling.natural_language import ONCE, natural_language_scheduler
+    from agentoodle.scheduling.reminders import _local, replace_same
+    from agentoodle.whereabouts import zone
+    from agentoodle.workflow import templates
+
+    action = str(args.get("action") or "")
+    if action == "list":
+        rows = db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True)).order_by(AgentSchedule.next_run_at))
+        return {"ok": True, "now": datetime.now(timezone.utc).isoformat(timespec="minutes"), "planned": [
+            {"id": str(s.id), "name": s.name, "task": s.prompt, "cron": s.cron_expression, "next": _local(s.next_run_at, s.timezone or zone()) if s.next_run_at else None} for s in rows],
+                "saved_workflows": [{"id": str(w.id), "name": w.name, "what": w.description or w.objective} for w in templates.saved(db)]}
+    if action == "stop":
+        try:
+            row = db.get(AgentSchedule, UUID(str(args.get("id"))))
+        except ValueError:
+            row = None
+        if row is None:
+            return {"ok": False, "error": "There is no plan with this id; list shows them all."}
+        row.enabled = False
+        db.commit()
+        return {"ok": True, "stopped": row.name}
+    if action == "run":
+        try:
+            number = UUID(str(args.get("id")))
+        except ValueError:
+            number = None
+        flow, plan = (db.get(WorkflowTemplate, number), db.get(AgentSchedule, number)) if number else (None, None)
+        if flow is None and plan is None:
+            return {"ok": False, "error": "There is no plan or saved workflow with this id; list shows them all."}
+        by = f"agent:{agent.name}"
+        job = templates.run(db, flow, actor=by) if flow is not None else enqueue(db, plan, reason=by)
+        db.commit()
+        return {"ok": True, "started": (flow or plan).name, "job": str(job.id), "note": "It works by itself and reports to the person; memory, action jobs, shows how far it is."}
+    if action != "create":
+        return {"ok": False, "error": "action is one of: create, list, stop, run."}
+    task, cron, at, tz = str(args.get("task") or "").strip(), str(args.get("cron") or "").strip(), str(args.get("at") or "").strip(), str(args.get("timezone") or "").strip() or zone()
+    if not task or not (cron or at):
+        return {"ok": False, "error": "create needs task, and cron or at."}
+    try:
+        due = natural_language_scheduler.next_run(cron or ONCE, tz, at or None)
+    except Exception as exc:  # noqa: BLE001 - a time nobody can read is told to the agent
+        return {"ok": False, "error": f"This time cannot be read: {exc}"}
+    row = AgentSchedule(name=str(args.get("name") or task)[:140], cron_expression=cron or ONCE, timezone=tz, prompt=task, agent_ids=[str(agent.id)], execution_mode=MODE,
+                        retain_memory=retain, enabled=True, next_run_at=due)
+    db.add(row)
+    db.flush()
+    instead = replace_same(db, row)
+    db.commit()
+    return {"ok": True, "id": str(row.id), "name": row.name, "first_time": _local(due, tz), "timezone": tz, "repeats": cron or "once", **({"takes_the_place_of": instead} if instead else {})}

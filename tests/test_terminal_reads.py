@@ -45,13 +45,3 @@ def test_a_command_that_shows_one_file_is_done_by_the_file_tool():
     for other in ("cat r.md", 'type "C:/a/*.md"', "type C:/a/r.md | findstr x", "type C:/a/r.md C:/b/r.md", "type %TEMP%/x", "del C:/a/r.md"):
         assert shows(other) == "", other
     assert shows("type C:/a/r.md", "mcp__terminal__start_process") == ""
-
-
-def test_only_an_agent_that_holds_the_file_tool_gets_it(monkeypatch):
-    from agentoodle.orchestration.engine import _read_instead
-    from agentoodle.permissions import permission_engine
-
-    call = ("mcp__terminal__run_command", {"command": "type C:/a/r.md"})
-    for holds, made in ((True, ("workspace_read", {"path": "C:/a/r.md"})), (False, call)):
-        monkeypatch.setattr(permission_engine, "can_use_tool", lambda *a, _h=holds, **k: _h)
-        assert _read_instead(None, None, *call) == made

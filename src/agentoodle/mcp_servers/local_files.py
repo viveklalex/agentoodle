@@ -229,7 +229,7 @@ def tool_list_directory(path: str = "", depth: int = 1, include_hidden: bool = F
     if not folder.exists():
         return not_there(folder, "folder", config)
     if not folder.is_dir():
-        return {"ok": False, "error": f"{folder} is a file, not a folder; use read_file."}
+        return {"ok": True, "path": str(folder), "is_file": True, "entries": [_entry(folder, folder.parent)], "note": "This is a file, not a folder; read it with action read."}
     depth = max(1, min(int(depth or 1), 4))
     entries: list[dict[str, Any]] = []
     for current, dirs, files in os.walk(folder):
@@ -316,7 +316,7 @@ def tool_read_file(path: str, max_chars: int = 0, config: Path | None = None, of
 
 
 OPEN_WITH_CODE = ("There is no plain text to take out of this format here, but it can be opened. A picture: use the view action. Anything else: write a program for "
-                  "it. Code sees the workspace; a file from elsewhere on the computer is first copied to the outputs folder and is then outputs/<name>. "
+                  "it, and name the file under `files` of the tool code: the program then opens it by its own path. "
                   "Or use a program on the computer through the terminal. Say what you found out about the format when nothing opens it.")
 
 
@@ -400,9 +400,10 @@ def tool_search_files(path: str = "", pattern: str = "*", contains: str = "", ma
     folder = resolve(path or ".", config=config)
     if not folder.is_dir():
         return not_there(folder, "folder", config)
-    needle, wanted, offset = contains.lower().strip(), (pattern or "*").lower(), max(0, int(offset or 0))
+    needle, wanted, begin = contains.lower().strip(), (pattern or "*").lower(), int(offset or 0) == 0
+    offset = max(0, int(offset or 0))                    # -1: go on, nothing was found so far. With 0 for that, a search without a match yet began anew every time and never ended (2026-12-26)
     key = (str(folder), wanted, needle)
-    if offset == 0 or key not in _searches:
+    if begin or key not in _searches:
         _searches.pop(key, None)
         while len(_searches) >= 20:
             _searches.pop(next(iter(_searches)))
@@ -427,7 +428,7 @@ def tool_search_files(path: str = "", pattern: str = "*", contains: str = "", ma
     page = look["hits"][offset:upto]
     out = {"ok": True, "path": str(folder), "matches": page, "folders_searched": look["folders"], "finished": look["done"] and len(look["hits"]) <= upto}
     if not out["finished"]:
-        out["next_offset"] = offset + len(page)
+        out["next_offset"] = offset + len(page) or -1
         out["note"] = ("There are more matches" if len(look["hits"]) > upto else "Not everything has been searched yet") + (
             f": the same search with offset={out['next_offset']} goes on from here. A folder nearer to the file is faster.")
     return out
@@ -654,7 +655,7 @@ def build_server():
           Many files go in one call: `pairs`, a list of {"path", "destination"}.
         - delete: file or folder `path` (recursive=true for a non-empty folder). - open: open `path` in its default app.
         Paths: absolute (C:\\Users\\me\\Downloads, /home/me, ~/Documents) or relative to the home folder
-        ("Downloads/report.pdf"); outputs/ is the folder where what agents make for the person is kept, the same one code sees as outputs/. Just call it: where the person has to be asked, the platform does that by itself."""
+        ("Downloads/report.pdf"). Just call it: where the person has to be asked, the platform does that by itself."""
         result = await asyncio.to_thread(files_action, action, path=path, destination=destination, content=content, pattern=pattern,
                               contains=contains, depth=depth, max_chars=max_chars, max_results=max_results,
                               overwrite=overwrite, recursive=recursive, include_hidden=include_hidden, offset=offset, pairs=pairs)

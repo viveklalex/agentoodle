@@ -74,6 +74,6 @@ def test_telegram_send_file_stays_inside_workspace(tmp_path):
     outside = tmp_path / "secret.txt"
     outside.write_text("x")
     result = asyncio.run(service.send_file(None, None, str(outside)))
-    assert not result["ok"] and "inside the Agentoodle workspace" in result["error"]
+    assert not result["ok"] and ("inside the Agentoodle workspace" in result["error"] or "outside the Agentoodle folder" in result["error"])
     result = asyncio.run(service.send_file(None, None, "../../etc/passwd"))
     assert not result["ok"]

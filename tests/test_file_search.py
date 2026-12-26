@@ -29,3 +29,22 @@ def test_it_tells_what_it_has_and_goes_on_from_there(tmp_path, monkeypatch):
     monkeypatch.setattr(local_files, "LOOK", 0.0)                      # no time at all: it says so instead of keeping silent
     late = local_files.tool_search_files(str(tmp_path), "*.md")
     assert late["ok"] and not late["finished"] and "Not everything" in late["note"]
+
+
+def test_a_search_that_found_nothing_yet_goes_on_and_does_not_begin_again(tmp_path, monkeypatch):
+    """Told to go on with offset 0, which means a new search, an agent looked through the same first folders seven times (2026-12-26)."""
+    for n in range(30):
+        (tmp_path / f"d{n:02}").mkdir()
+    (tmp_path / "d29" / "deep").mkdir()
+    (tmp_path / "d29" / "deep" / "todo.db").write_text("x")
+    real = local_files.time.monotonic
+    steps = iter(range(10 ** 6))
+    monkeypatch.setattr(local_files, "LOOK", 5)
+    monkeypatch.setattr(local_files.time, "monotonic", lambda: next(steps))
+    said, looked = local_files.tool_search_files(str(tmp_path), "todo.db"), []
+    while not said["finished"] and not said["matches"]:
+        looked.append(said["folders_searched"])
+        assert said["next_offset"] == -1 and len(looked) < 50
+        said = local_files.tool_search_files(str(tmp_path), "todo.db", offset=said["next_offset"])
+    monkeypatch.setattr(local_files.time, "monotonic", real)
+    assert looked == sorted(set(looked)) and [m["name"].replace("\\", "/") for m in said["matches"]] == ["d29/deep/todo.db"]

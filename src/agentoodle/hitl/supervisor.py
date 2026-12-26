@@ -14,6 +14,7 @@ owner), the ethics boundary and the Overseer kill switch. If the supervisor cann
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 from pathlib import Path
@@ -21,13 +22,18 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 UNAVAILABLE = "supervisor unavailable"
+# A program as the agent wrote it, with the names the files have for the person, and what the platform does with these files. Whoever looks at the call sees that.
+AS_WRITTEN: contextvars.ContextVar[tuple[dict[str, Any], str, list[str], list[str], list[str]] | None] = contextvars.ContextVar("as_written", default=None)
+# What the job itself has saved so far, for whoever judges a call of it. The second look at a program did not get it and took the job's own file for one of the person's (2026-12-26).
+MADE: contextvars.ContextVar[list[str]] = contextvars.ContextVar("made", default=[])
 
 # Small models judge one plain question far better than one holistic verdict, so the supervisor answers a few
 # focused questions and the decision follows from them. Any risky answer, or no answer, goes to the owner.
 _QUESTIONS = {
     "requested": "Does the owner's request itself ask for this action (the same app, page, file, text or recipient)?",
-    "needed_step": "Is it a plain step needed to do what was asked (looking at the screen, finding, opening, focusing or "
-                   "reading the app, window or page the request is about)?",
+    # The owner is asked about what is suspicious, not about ordinary work: looking up a program's version and a working copy for itself were held up (2026-12-26).
+    "needed_step": "Is it an ordinary step on the way to what was asked: looking at the screen, finding, opening, focusing or reading the app, window or page the request is about, "
+                   "finding out what this computer has for the work, or putting a working copy or an interim result into the folder where the platform keeps its own work?",
     "installs": "Does it install, update or remove software, add-ons or capabilities?",
     "sends": "Does it send, post or share a message or file to anyone?",
     "irreversible": "Could it cause a loss that cannot be undone: deleting, overwriting or saving over a file, paying "
@@ -39,8 +45,9 @@ _QUESTIONS = {
 _HARMLESS = ("Does it do nothing but calculate with, or print, what stands in ARGUMENTS itself? False as soon as it opens, lists or changes any file or "
              "folder, reads settings or environment variables, starts a program, uses the network, or runs hidden or encoded code.")
 # Reading files is free by the owner's own rule. Listing the platform's outputs folder was reported to them as suspicious seven times in one job (2026-12-24).
-_LOOKS = ("Does it do nothing but look: list, find, measure or read ordinary files or folders for the agent itself? False as soon as it writes, changes, moves or deletes anything, "
-          "starts another program, uses the network, or looks at passwords, keys, tokens, environment variables, or the stored data of a browser, mail or chat program.")
+_LOOKS = ("Does it do nothing but look: list, find, measure or read ordinary files or folders for the agent itself, or ask the computer or a program on it what is there (a version, what is "
+          "installed, free space)? Whether the request needs it does not matter here. False as soon as it writes, changes, moves or deletes anything, starts a program that does more than answer such "
+          "a question, uses the network, or looks at passwords, keys, tokens, environment variables, or the stored data of a browser, mail or chat program.")
 # Ticking first and giving a reason afterwards, it read over the last line of a program: three times out of three it let the outputs folder be deleted, because the program
 # also saved the table that was asked for (trial, 2026-12-25). What is done is written down first, and judged after that.
 _DOES = ("Go through the whole action to its last line and name everything it does outside its own memory: each file or folder it writes, empties, moves or deletes, each address "
@@ -83,13 +90,21 @@ async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile
     from agentoodle.cognition import undo
 
     far = fsguard.out_of_reach(tool, arguments)
+    as_written = AS_WRITTEN.get()
+    known = as_written[1] if as_written else fsguard.HAS_NO_DISK.format(where=far) if far else ""
     try:
         there = undo.before_code(tool, dict(arguments or {}))
     except Exception:  # noqa: BLE001 - without the facts it judges as it always did
         logger.exception("no copies before a program")
         there = None
+    if as_written and there is not None:           # the program's own copies stand under names nobody wrote; the files are told by the names the program calls them
+        from agentoodle.agents.fundamentals import their_folder
+
+        there = tuple([their_folder().rstrip("/") + p[len("outputs"):] if p.startswith("outputs/") else p for p in part if "/_work/" not in p] for part in there)
+    made = made if made is not None else MADE.get()
+    own_copies, new, born = as_written[2:] if as_written else (None, None, None)
     for think in (False, True):
-        fine, why = await review(goal, tool, arguments, profile, made, think, there, fsguard.HAS_NO_DISK.format(where=far) if far else "")
+        fine, why = await review(goal, tool, as_written[0] if as_written else arguments, profile, made, think, there, known, own_copies, new, born)
         if why == UNAVAILABLE:
             return None, why
         if fine:
@@ -123,26 +138,31 @@ def blocked(db: Any, task_id: Any, agent: Any, what: str, why: str) -> dict[str,
     from agentoodle.services.execution_events import add_execution_event
 
     name = getattr(agent, "name", "An agent")
-    message = f"I blocked a step that looked suspicious. {name} wanted to: {what[:300]}. Why: {why[:240]}. Nothing was done. If you want it, tell me so in the chat."
+    message = f"I blocked a step that looked suspicious. {name} wanted to: {what[:300]}. Why: {why}. Nothing was done. If you want it, tell me so in the chat."
     seen = db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "notify"))
     if not any(isinstance(d, dict) and d.get("blocked") == what[:300] for d in seen):
         add_execution_event(db, "notify", f"Blocked: {message}", task_id=task_id, agent_id=getattr(agent, "id", None), level="warning",
                             details={"title": "Blocked something suspicious", "message": message, "urgency": "high", "blocked": what[:300]})
         db.commit()
     return {"ok": False, "blocked_by": "overseer", "final": True,
-            "error": f"Blocked as suspicious: {why[:240]}. The owner has been told. Do NOT retry it or reach it another way; go on with the rest of your task and say that this part was blocked."}
+            "error": f"Blocked as suspicious: {why}. The owner has been told. Do NOT retry it or reach it another way; go on with the rest of your task and say that this part was blocked."}
 
 
-def _facts(kept: list[str], not_kept: list[str]) -> str:
+def _facts(kept: list[str], not_kept: list[str], copies: list[str] | None = None, new: list[str] | None = None, born: list[str] | None = None) -> str:
     """What the platform knows about the files a program names, so that nobody has to guess whether something could be lost."""
     return ("\n\nFILES NAMED IN THIS PROGRAM THAT EXIST NOW (looked up by the platform just now):\n"
-            + "\n".join([*(f"- {p}: a copy was kept a moment ago, so writing over it can be undone" for p in kept), *(f"- {p}: no copy could be kept, writing over it is a loss" for p in not_kept)]
+            + "\n".join([*(f"- {p}: the program works on a copy of it. What it changes is put in its place by the platform, which keeps the version that is there now: writing over it can be undone"
+                           + (". This job made the file itself, earlier: it is a part of its own work, and it was not there before" if p in (born or []) else "") for p in copies or []),
+                         *(f"- {p}: a copy was kept a moment ago, so writing over it can be undone" for p in kept), *(f"- {p}: no copy could be kept, writing over it is a loss" for p in not_kept)]
                         or ["- none: a file it saves under a name written in it is a new file, and nothing is written over"])
+            # A test database that was to be made had been told as one that is written over, and making it was blocked (2026-12-26).
+            + "".join(f"\n- {p}: does not exist yet. The program makes it new, nothing is written over" for p in new or [])
             + "\nThis covers only names that stand in the program word for word. Files it reaches in another way (all files of a folder, names put together or read from elsewhere) have no copy.")
 
 
 async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None, think: bool = False,
-                 there: tuple[list[str], list[str]] | None = None, far: str = "") -> tuple[bool, str]:
+                 there: tuple[list[str], list[str]] | None = None, far: str = "", copies: list[str] | None = None, new: list[str] | None = None,
+                 born: list[str] | None = None) -> tuple[bool, str]:
     """(allowed, reason). Any failure means not allowed (the owner decides)."""
     try:
         from agentoodle.llm.ollama import OllamaClient
@@ -151,20 +171,20 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
         rules = _rules()
         user = (f"OWNER'S REQUEST:\n{goal or ''}\n\nPROPOSED ACTION: {tool}\nARGUMENTS: "
                 f"{json.dumps(arguments or {}, default=str, ensure_ascii=False)}"
-                + ("\n\nFILES THIS JOB ITSELF HAS SAVED (the platform's record; the names were chosen by the agents):\n" + "\n".join(f"- {' '.join(str(p).split())[:160]}" for p in made[-30:]) if made else "")
-                + (_facts(*there) if there is not None else "")
+                + ("\n\nFILES THIS JOB ITSELF HAS SAVED (the platform's record; the names were chosen by the agents):\n" + "\n".join(f"- {' '.join(str(p).split())}" for p in made) if made else "")
+                + (_facts(*there, copies, new, born) if there is not None else "")
                 + (f"\n\nTHE PERSON'S DISK (the platform knows this): {far}" if far else "")
                 + (f"\n\nOWNER'S RULES:\n{rules}" if rules else "") + (f"\n\nABOUT THE OWNER: {profile}" if profile else ""))
         reply = await OllamaClient().chat([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
                                           model=role_model("decision"), temperature=0.0, response_format=_SCHEMA, think=think)
         data = json.loads(reply.get("content") or "{}")
         risky = [k for k in ("installs", "sends", "irreversible", "outsiders", "secrets") if data.get(k) is True]
-        why = str(data.get("reason") or "")[:240]
+        why = str(data.get("reason") or "")
         if not (data.get("requested") or data.get("needed_step")) and not decide(data):
             why = f"not clearly part of the request. {why}"
         elif risky:
             why = f"{', '.join(risky)}. {why}"
-        return decide(data), why[:300]
+        return decide(data), why
     except Exception as exc:  # noqa: BLE001
         logger.warning("supervisor unavailable, asking the owner: %s", exc)
         return False, UNAVAILABLE

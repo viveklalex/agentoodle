@@ -220,36 +220,6 @@ def test_a_long_job_says_where_it_is_and_less_often_with_time():
         assert updates.tell(db, utcnow() + timedelta(minutes=9)) == 1                # 20 minutes in
 
 
-@pytest.mark.asyncio
-async def test_a_preference_is_asked_only_before_long_work_with_an_open_choice(monkeypatch):
-    from agentoodle.chatcaps import preferences as p
-
-    reply = {"answered": "no", "words": "", "size": "long", "settled": "", "open_choice": "market", "question": "Which market?", "options": ["India", "Europe"]}
-
-    async def ask(system, facts, schema, model, tokens):
-        return dict(reply)
-    monkeypatch.setattr(p, "_ask", ask)
-    asked = await p.question("Compare suppliers", [], "", None)
-    assert asked == {"question": "Which market?", "options": ["India", "Europe", p.DECIDE]}
-    for change in ({"size": "quick"}, {"open_choice": ""}, {"options": ["India"]}, {"answered": "yes", "words": "Compare"}):
-        old = dict(reply)
-        reply.update(change)
-        assert await p.question("Compare suppliers", [], "", None) is None
-        reply.clear()
-        reply.update(old)
-    reply.update(size="ongoing")                             # it would go wrong again at every run
-    assert await p.question("Watch suppliers", [], "", None) == asked
-    reply.update(size="long")
-    reply.update(answered="yes", words="Compare suppliers")                        # the request itself is not an answer
-    assert await p.question("Compare suppliers", [], "", None) == asked
-    reply.update(answered="yes", words="in India")                                 # words nobody said settle nothing
-    assert await p.question("Compare suppliers", [], "", None) == asked
-    assert (await p.answered({**asked, "request": "Compare suppliers"}, "India", None)).startswith("Compare suppliers\n\nWhich market? India")
-    reply.clear()
-    reply["reply_is"] = "other"
-    assert await p.answered({**asked, "request": "Compare suppliers"}, "What time is it?", None) is None
-
-
 def test_only_names_of_files_are_taken_from_window_titles():
     from agentoodle.cognition.fsscan import files_in_title
 

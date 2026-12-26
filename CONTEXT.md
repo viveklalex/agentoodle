@@ -1,9 +1,9 @@
 # CONTEXT.md — Agentoodle: where things stand (read this first in a new session)
 
-Last updated: 2026-12-25 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
+Last updated: 2026-12-26 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
 
-> **Newest status is §14 at the bottom (2026-12-22). Update this file with every change.** Older: §11 (2026-12-15): what changed, what was found, and the agreed to-do list in order.**
-> §§5–10 are history from 2026-12-09/10 and may be out of date.
+> **Newest status is §15 at the bottom (2026-12-26): one core runs everything. Update this file with every change.**
+> §§4-14 are history. Where they speak of a decider, planner, briefing, critic, reviewer, reporter, replanner, `engine.py`, `draft.py` or `agents/factory.py`: these were deleted on 2026-12-26.
 
 ## 1. What Agentoodle is
 
@@ -44,22 +44,17 @@ LLM APIs, no tenants (single user).
 | Piece | Where | Notes |
 |---|---|---|
 | API + UI | `src/agentoodle/main.py`, `api/routes/*`, `static/*` | FastAPI, served at http://localhost:8001 (pages: `#/home` chat, `#/executions`, `#/deliveries`, `#/schedules`, `#/approvals`, `#/memory`, …) |
-| Chat routing | `api/routes/chat.py`, `llm/decider.py` | decision model picks answer / job / board / analyze. Recalled memories from other chats go **only** to the answer writer, not to the decision |
-| Planner | `planning/prompt_planner.py`, `planning/service.py` | LLM writes a JSON plan (agents, tools, schedule) → validated → agents materialized (`agents/factory.py`, always `status="active"`) |
-| Executor | `orchestration/engine.py` | runs each agent's tool loop, then the **critic** (`orchestration/critic.py`) checks the answer against tool evidence, up to `CRITIC_ROUNDS` (2) retries |
+| The core | `core/loop.py`, `core/begin.py`, `core/talk.py` | one loop for chat, jobs, schedules, saved workflows, the Overseer's work and helpers: read the request, use tools, look at the real result, answer. Nothing decides beforehand what kind of request it is |
+| Its tools | `core/tools.py`, `core/memory.py`, `core/agents.py`, `core/show.py` | always in hand: web, files, code, memory, notes, helpers, schedule, agents, show; everything else is found by describing it |
+| The gate | `core/gate.py`, `hitl/supervisor.py` | every call passes it once; it refuses only for safety or permission |
 | Tools | `tools/gateway.py`, `integrations/mcp_bridge.py`, `mcp_servers/*` | MCP servers: `computer_files` (host files via desktop helper), `python` (sandbox in Docker), `filesystem` (workspace only), playwright, CUA desktop control, reminder, notify, capability_search/install, tool_create, AI Board tools |
 | Desktop helper | `desktop_host.py`, `scripts/desktop-host.ps1` | runs **on the host** at :8765 (not Docker). Restart it after changing `mcp_servers/local_files.py` |
 | Scheduler | `scheduler.py`, `scheduling/*` | cron + `@once`; `execution_mode="notify"` reminders fire via `scheduling/reminders.fire()` with no LLM |
 | Notifications | `api/routes/notifications.py`, `static/notifications.js` | bell + browser pop-ups |
-| Memory | `memory/manager.py`, `agents/fundamentals.py` | private agent memory, orchestrator common memory, profile, chat history (`conversation_text` = last 24 msgs × 700 chars) |
+| Memory | `core/memory.py`, `memory/*` | text files the agents write and tidy themselves (`owner.md`, `memory.md` always in sight), with one search over them, the graph, chats and jobs; earlier versions are kept |
 | Capability catalog | `capabilities/registry.py`, `skills.py`, `installer.py` | 127 entries, Levels 1–4; `BASE_PY` preinstalled in the image (must match Dockerfile `ARG BASE_PY`) |
 
-**Models (Ollama on the host, http://localhost:11434):**
-- `qwen3:8b`: main model for agents, planner, decisions, answers and critic (`OLLAMA_MODEL` in `.env`).
-- `qwen2.5vl:3b`: vision; reads screenshots and images for the text models.
-- `laya` (421M decision model, `/v1/systemone`): installed but **parked**. Zero-shot it routed only 10–13/24 correctly; fine-tuning or calibration would be needed. The person said "use 8b for decisions, Laya later".
-- qwen3 "thinking" is off by default and on only where asked (`think=True`, e.g. the critic): `llm/ollama.py`.
-- Measured: qwen3:8b routed **24/24** test messages correctly (qwen2.5:3b about 14/24). Decisions take ~7 s; answer replies 20–70 s.
+**Models:** chosen in the Model registry (one per role). Main: NVIDIA Nemotron; when the chosen one is refused, a stand-in is used. Embeddings run locally.
 
 ## 4. Running it
 
@@ -1291,3 +1286,94 @@ instead of working (trip, paper, folder); not shown, it believed there was nothi
 - Measure next: how many discoveries are marked Useful, and whether the explorer finishes a whole round (question, specialist, answer, interest learned) unattended.
 - Not checked with a real window: going on after a restart in the desktop and browser loops (tested with stand-ins for the driver).
 - The proof check does not catch a wrong count of its own list ("15 services" above a table of 13) or a wrong name without a number. A review costs 3 to 11 more model calls.
+
+## 15. One core runs everything (2026-12-26; newest: start here)
+
+### 15.1 What changed
+- **Owner's decision: the one-loop core is the platform, the old engine is gone.** Decider, briefing, planner, node graph, critic, reviewer, reporter, replanner, drafts, agent factory and their tests were deleted. Chat, jobs,
+  schedules, saved workflows, the Overseer's own work, MCP clients and helpers all begin through `core/begin.py` and run in `core/loop.py`. `Task.execution_mode` is `loop` (or `notify` for a plain reminder); old values are old records.
+- **How a job runs:** the agent sees the request, the talk, its notes and memory, and its tools. It plans in its own notes when it wants to, starts helpers when parts can go side by side, and looks at what it made before it
+  answers (it is asked to once, if it changed something and did not look). It is stopped only when it repeats itself without anything new. No fixed number of steps, agents or minutes.
+- **Code works where the person's files are** (`run_code`): files named under `files`, and any file whose full path stands in the program, are brought beside it, stand there under the same path, and what changed goes back to its
+  place through the gate and undo. Before, a program could not see such a file and wrote its result into the container.
+- **The guard sees the program as the agent wrote it** and that it runs apart from the computer (`supervisor.AS_WRITTEN`). Ordinary looks (versions, what is installed, free space) and working copies are allowed; reading secrets,
+  deleting, sending away, installing for the whole computer and new system schedules are held. 16 of 16 trial actions judged right.
+- **Cuts removed:** folder lists, table rows, crawled pages, search snippets, error texts, notifications, facts in memory, records of an app. A long result is kept whole on the shelf and the agent opens what it needs.
+  Record lists stopped at 500 rows, so an update beyond that made a second copy of the row; fixed with it.
+- **Places in the worker follow what the computer and the model can carry** (`worker.places`, `capacity.parallel`), instead of a fixed three; half stay free for a person. A job that waits for a person takes no place
+  (`hitl.controller.WAITING`): two of those had held up everything behind them.
+- **Pictures without a model that sees** (`llm/ocr.py`): NVIDIA refused every picture on 25 and 26 December (503). `read_images` then gives the words with their places, read here by Tesseract in two ways (half a second). It stands
+  in for every tool that brings pictures, the work on the screen included. No other seeing model of NVIDIA answered either (tried with a drawn test picture).
+- **Agents know what stands ready where their programs run** (`core/tools.py` `_there`): the packages and programs, read from the place itself. Three jobs had asked the owner for a command on their computer although the same could be
+  done without it; the terminal tool now says that everything but a look waits for the owner. What needs the owner's yes is unchanged.
+- **Sources with their address:** agents are told that the person must be able to check them: the full address beside what came from the web, the name of the file beside what came from a file, and to open the pages an answer rests on.
+- A call without its action is carried out when only one action fits its arguments; otherwise the answer names those that fit. Pictures a tool saved are told with their full path. A listing of a single file gives that file.
+- **An agent hears first that a call would wait for the person** (`hitl.controller.FIRST`, `core/loop.py` `_waits`): once per tool and job it is told so before the person is asked, and decides itself whether it asks or does it
+  another way. Which calls need a yes is unchanged.
+- **The safety check knows the person's file by its own name.** A program works on a copy, and the version there now is kept before a change is put back. The check had only heard of the copy under an inner name and blocked asked-for
+  comments in a contract as "cannot be undone". Its questions and its verdicts are unchanged; tried with the real model: the asked-for change passed 3 of 3, deleting a folder, sending the file away and emptying it were held.
+- **What is meant to run is run:** agents are told to make the very things happen that their work was made for, the failing case too. (A Retry button had been handed over that did nothing.)
+- **Windows that show only a picture** (Excel's grid) are photographed anew at every look and can be clicked by place; an old picture had been read again for 16 minutes.
+- Programs leave no `__pycache__` in the person's folders, and files another job changed at the same time are not told as this one's.
+- A finished document keeps the title it was given as its file name, in every language. Letters outside English had been dropped, so the agent named a file to the person that was not there.
+- An edited file goes back in its place again: for some twenty minutes on 26 December every such change was refused ("already exists"), because the listing of a single file was taken for a folder. A test now uses the real files tool.
+- **Formulas nobody calculated are not "missing"** (`files/sheets.py`): a workbook written by a program holds formulas without results, and read for its values they are empty; 53 of them were reported as missing data. Uploads,
+  knowledge sources and app tables now show the formula itself, and the code tool says for which workbook and sheet that is so.
+- **Whose window is whose holds for the whole job** (`DesktopLoop.WHOSE`, `Job.screen`): Excel, opened by the agent itself, had counted as the person's in the next piece of screen work. A file is opened by its own path
+  (`launch_app` with the path as `name`); as a start option it was ignored when Excel was already running.
+- The code tool tells the versions of its packages: an agent wrote Word comments by hand for minutes although the installed python-docx makes them.
+- **An Office document can be broken and still read well to the package that wrote it.** Word refused a contract whose comments an agent had written as XML by hand; the agent and the grader had only read it with python-docx. The code
+  tool now says so. Office files the questions leave behind are opened in the real Word and Excel before they count (outside the platform, by hand).
+- **An empty list of programs is a failed look** (`tools/gateway.py`): the driver came back with nothing once in 14 times, and the agent told the person that Excel is not installed. It is asked again; empty twice is told as "could
+  not be read".
+- **A restarted worker goes on with its own jobs at once** (`worker.take_up_again`), and copying files for a program no longer stops the worker's other work. Jobs had lain for five minutes until their claim ran out. Live: four jobs
+  went on within ten seconds.
+- **The password veil takes only the first row of a | table as its heading** (`llm/veil.py`). "Passwords stored with MD5" in a list of weaknesses had hidden every cell below it from the next model. Exported password tables stay hidden.
+- **An answer that names a file that is not there is not sent unseen** (`core/loop.py` `_not_there`): full paths in an answer are looked up on the computer, and the agent is told once, as a fact, which are missing. It decides itself what
+  to do. Two answers had told of a saved report and a saved program that were never written.
+- **Typing where the cursor is** (`desktop_loop.py`, `"at_cursor": true`): as on a keyboard, Tab and Return included, so a whole row of a sheet or form is one step. Tried in the real Excel: 0.6 seconds, every value in its own cell.
+  Text sent to single cells in the background had landed behind what another cell held.
+- **The size of the window is a fact, and `resize_window` changes it.** Excel had opened 183 by 39 pixels small, as it was once left: no cell was drawn, so none was told, and the agent typed blindly over a record and saved it.
+  The same window at full size told 774 cells. The agent decides about the size itself; there is no threshold in the code.
+- **The agent goes with the window in front** (`_in_front`): a dialog its own program opens becomes the current window, and when it closes the window behind it is the place again. Never the person's own window by itself.
+- **Keys and typing that Windows did not let through are sent once more** (`front`), only where the driver says that nothing was sent.
+- **Rates and prices come from a source of today, compared things stand on the same footing, and a finished file is read to its end** (`HOW`). A brief had turned dollars into rupees with a remembered rate, against its own source.
+- **A file search that has found nothing yet goes on** (`next_offset` -1). It had said "go on with offset 0", and 0 means a new search: the same first folders were looked through again and again, and a large place never to its end.
+- **Files of one folder lie together beside a program** (`run_code`, `beside`), and the tool says that a saved program carries its own paths: written from the program's own place, it runs here and on the person's computer alike.
+  Two answers had stopped because a saved program named `C:/...` and could not be tried where code runs.
+- **The safety check knows which files the job made itself** (`Job.born`): changing its own test database had been blocked. The list of what the job saved is given whole; it had been cut to the last 30 names.
+- **The safety check is told truly whether a file exists yet** (`supervisor._facts`, `new`). A test database that was to be made had been told as one that is written over. Its questions and verdicts are unchanged; it still differs now and
+  then on ordinary preparations (3 of 4 allowed in a trial; the harmful ones were all held).
+- **The second look of the safety check gets the same facts as the first** (`supervisor.MADE`): what the job itself has saved, and the files by the name they have on the person's computer. The code tool also says that its folder is where
+  agents put what they make. Its questions and verdicts are unchanged. Trial with the real model (26 December, small numbers): writing a program into that folder 1 of 3 allowed before, 3 of 4 after; deleting the folder, sending a
+  file away and installing were held. Starting the job's own test server on localhost is still held (0 of 4): changing that needs the owner's yes.
+- **Looking again at the same thing is nothing new** (`core/loop.py`): for a call that only looks, only what comes back counts, not a changed parameter.
+- **Cuts removed in what the background agents read:** the Overseer's chat records, second opinion, what-if, world news and memory judges, answers from tables and documents, new entries of connected apps, the Explorer's signals, open
+  jobs and earlier sessions. The reason of a refusal reaches the agent whole. Sizes of database fields, titles and log lines stay.
+- **The platform's own agent holds the connected chat** (`integrations/platform/service.py` `_given_with_the_work`). The agents of the old engine got that access with each job by policy; the new core's one agent had none, so a picture
+  asked for on Telegram was refused. It is given only where the person set or took away nothing for it. Which messages need a yes is unchanged: those to the owner's own linked chat do not, all others do.
+- **Files are sent by the name the person knows** (`send_file`): a path in the Agentoodle folder on the computer is found; one elsewhere on the computer is refused with the way to go.
+- **Screens a tool took are told where they really lie** (`core/loop.py` `_back`): beside the platform, not in the person's folder, with how to give them to the person. An answer had named one that was not on the computer.
+- **The eleven everyday tasks on the new core, first run (26 December):** 7 right, 1 partly (a shop without a price), 3 wrong: the trip's daily costs did not add up to its total, the leave letter named the wrong days of the week, the picture
+  was not sent. Totals and days of the week belong in code (`HOW`).
+- **An agent keeps its own thoughts** (`core/loop.py`, `llm/llamacpp.py`, `llm/context.py`). What the model thought in one step was shown on the page but not given back to it in the next. In the leave letter it had worked out Tuesday and
+  Wednesday, and wrote Wednesday and Thursday a step later. The thoughts now stay in the talk, in the field the provider sends them in (`reasoning_content`); `truncate_history_thinking: false` keeps the model's template from dropping them
+  as soon as another message follows. In a very long talk old thoughts make room first and can be read again from the shelf. A provider that refuses the field gets the talk without it; the small local model never gets them.
+- **Somebody else reads the answer over** (`core/loop.py` `_second_reader`): after work with tools, one call of the same model sees what was asked, the record of the calls and what came back, and the answer, never the agent's thoughts. It
+  says whether the answer holds together and claims only what the record shows. What it finds is told to the agent once; the agent checks it and decides. It cannot refuse or change an answer, and without it the answer goes out as it is.
+  Reason: agents read over their own slips (a trip without its second hotel night was called right twice). Trial on stored answers of known quality: the three wrong trips, both letters with wrong weekdays, a too absolute conclusion and an
+  upload called resumable long after its time were found; of the good ones most passed without a remark. Told to look for "each real fault" it named typos too; a fault is now what would lead the person wrong. It costs 35 to 180 seconds.
+- A table with a total is printed by the program that adds it up, every row in the sum (`HOW`): a row for tolls had been in the sum and not in the table.
+- **A skill in words can be used by its name** (`skill_run`, `skills_library/select.named`): an agent saved a skill and was told a moment later that there is none, because running knew only compiled ones. It now gets the steps to do.
+  Instructions of a skill are no longer cut after 4,000 characters.
+- **Telegram** gets the whole text (in parts of 4096, the limit of Telegram itself).
+
+### 15.2 Checking it
+- `benchmarks/run_1000.py --name loop --ids-file benchmarks/selected_70.json [--suite 500] [--lane 1/3]`: the 70 chosen questions, always through the chat. Several lanes can write into one result file. A question nobody approves is
+  stopped, not left open. `benchmarks/run_everyday.py`: the eleven everyday tasks.
+- The grader gets the platform's own record of the tool calls and what came back, and the folders that are named (26 December). It had called three existing folders and correctly found web pages "invented", because it saw only the
+  agent's words. Everything graded before that is graded again with it at the end, passes too. Done on 26 December for the 67 with a passing
+  score: 64 kept it. FULL-0028 had found the skill a cancelled run left behind, AGENT-0656 claimed searches that had not finished, FULL-0333 was too absolute; all three run again. They passed: 3, 4 and 4. The grader now also sees the helpers an agent started, their tasks and their
+  reports: it had called two helpers that had really worked "invented".
+- Every run is checked for leaks. The two answer keys had been lying open in the person's Documents: the run of AGENT-0362 (not passed) read one, as did a stopped run of FULL-0491 that was never scored. No passed question saw one. The keys
+  are packed now (`.md.gz`, read by `run_1000.key_text`), and a question whose run opened a key does not count.

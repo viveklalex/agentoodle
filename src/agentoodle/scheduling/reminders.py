@@ -9,7 +9,7 @@ Agents create, list and cancel reminders with the single `reminder` tool.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -131,7 +131,7 @@ def linked_is_done(db: Session, linked: dict[str, Any] | None) -> bool | None:
 
             app = db.get(GeneratedApp, UUID(str(linked["app_id"])))
             if app:
-                row = next((r for r in app_storage_manager.list_records(db, app, 500) if str(r.get("id")) == record_id), None)
+                row = next((r for r in app_storage_manager.list_records(db, app, None) if str(r.get("id")) == record_id), None)
         else:
             rec = db.get(WorkspaceRecord, UUID(record_id))
             row = rec.data_json if rec else None

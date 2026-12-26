@@ -90,3 +90,13 @@ def test_a_written_skill_is_found_by_meaning(monkeypatch):
         assert key in {s["name"] for s in sel.read("find openings for my resume", 40)}
     finally:
         sel._vectors.cache_clear(), sel._vector.cache_clear()
+
+
+def test_a_skill_just_written_can_be_used_by_its_name():
+    from agentoodle.tools.gateway import tool_gateway
+
+    name, out = save(instructions=GOOD + "\n" + "Look closely at each one. " * 180 + "The end.")
+    for said in (name, out["skill"]):
+        got = asyncio.run(tool_gateway._skill_run({"id": said, "params": {}}))
+        assert got["ok"] and got["to_follow"]["instructions"].endswith("The end.") and "nothing has been run" in got["note"]
+    assert not asyncio.run(tool_gateway._skill_run({"id": "no such skill", "params": {}}))["ok"]

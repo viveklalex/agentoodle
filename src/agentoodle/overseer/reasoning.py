@@ -74,7 +74,7 @@ def _second_model() -> str | None:
 async def second_opinion(conclusion: str, sources: list[str]) -> dict[str, Any]:
     """Independent check of a conclusion against its sources. Returns verdict/confidence/problems/checker."""
     model = _second_model()
-    r = await _ask(SECOND, json.dumps({"SOURCES": [s[:500] for s in sources[:12]], "CONCLUSION": conclusion[:800]},
+    r = await _ask(SECOND, json.dumps({"SOURCES": sources, "CONCLUSION": conclusion},
                                       ensure_ascii=False), max_tokens=400, model=model) or {}
     v = str(r.get("verdict") or "unchecked")
     if v not in {"supported", "partly_supported", "unsupported", "contradicted"}:
@@ -317,18 +317,18 @@ def _touches(main_db: Session, action: str, target: str, params: dict[str, Any])
     words = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9]{3,}", f"{action} {target} {json.dumps(params)}")}
     def rel(text: str) -> bool:
         return bool(words & {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9]{3,}", text or "")}) or (target and target in (text or ""))
-    jobs = [{"id": str(t.id), "status": t.status, "what": (t.prompt or "")[:160]}
+    jobs = [{"id": str(t.id), "status": t.status, "what": (t.prompt or "")}
             for t in main_db.scalars(select(Task).where(Task.status.in_(["queued", "running", "blocked", "waiting_approval", "paused"])).limit(30))]
     sched = [{"name": s.name, "next": _aware(s.next_run_at).isoformat() if s.next_run_at else None,
-              "what": str((s.plan_json or {}).get("message") or s.name)[:160]}
+              "what": str((s.plan_json or {}).get("message") or s.name)}
              for s in main_db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True)).limit(60))]
     com = commitments.collect(main_db)
-    plans = [{"goal": p.goal[:160], "steps": [s.get("title") or s.get("action") for s in p.steps]}
+    plans = [{"goal": p.goal, "steps": [s.get("title") or s.get("action") for s in p.steps]}
              for p in main_db.scalars(select(OverseerPlan).where(OverseerPlan.status == "active"))]
-    return {"jobs": [j for j in jobs if rel(j["what"]) or j["id"] == target] or jobs[:8],
-            "schedules": [s for s in sched if rel(s["what"]) or rel(s["name"])] or sched[:8],
-            "waiting_on_me": com["waiting_on_me"][:10], "waiting_on_others": com["waiting_on_others"][:10],
-            "plans": [p for p in plans if rel(p["goal"])] or plans[:5]}
+    return {"jobs": [j for j in jobs if rel(j["what"]) or j["id"] == target] or jobs,
+            "schedules": [s for s in sched if rel(s["what"]) or rel(s["name"])] or sched,
+            "waiting_on_me": com["waiting_on_me"], "waiting_on_others": com["waiting_on_others"],
+            "plans": [p for p in plans if rel(p["goal"])] or plans}
 
 
 async def what_if(db: Session, main_db: Session, action: str, target: str = "", params: dict[str, Any] | None = None,

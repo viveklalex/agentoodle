@@ -282,3 +282,172 @@ def test_a_wrong_value_is_replaced_not_added_to():
     assert asyncio.run(loop.act("set", {"element": 1, "value": "Tiruppur"})) == "Value set."
     assert ("set_value", {"element_token": "s1:1", "value": "Tiruppur"}) in desk.calls and desk.text == "Tiruppur"
     assert "not in the current" in asyncio.run(loop.act("set", {"element": 99, "value": "x"}))
+
+
+def test_a_window_that_shows_only_a_picture_is_read_again_when_the_picture_changed_and_can_be_clicked_by_place():
+    """Excel told no controls: whatever the agent did, it was shown the first picture and heard that nothing had changed (2026-12-26)."""
+    shows, clicks = ["empty sheet"], []
+
+    async def call(tool, args):
+        if tool == "click":
+            clicks.append(args)
+        if tool == "list_windows":
+            return {"ok": True, "structured_content": {"windows": [{"pid": 7, "window_id": 9, "title": "Book"}]}}
+        return {"ok": True, "images": [{"data": shows[0]}] if args.get("include_screenshot") else [], "structured_content": {"snapshot_id": "s", "window_title": "Book", "tree_markdown": "", "effect": "confirmed"}}
+
+    async def read(images):
+        return images[0]
+    loop = dl.DesktopLoop(None, None, SimpleNamespace(), SimpleNamespace(id=None), None, read, lambda *a: None, lambda *a: None)
+    loop.call, loop.current, loop.used = call, {"pid": 7, "window_id": 9, "title": "Book"}, [{}]
+    loop.theirs = set()
+
+    async def go():
+        await loop.act("click", {"x": 5, "y": 6})
+        assert not clicks                                    # no picture was read yet: the place would mean nothing
+        await loop.observe()
+        before = loop.last_sig
+        assert "window unchanged" in await loop.observe() and loop.last_sig == before
+        shows[0] = "Nila Textiles in row 62"
+        seen = await loop.observe()
+        assert "Nila Textiles" in seen and "unchanged" not in seen and loop.last_sig != before
+        await loop.act("click", {"x": 430, "y": 86})
+    asyncio.run(go())
+    assert clicks == [{"pid": 7, "window_id": 9, "x": 430.0, "y": 86.0}]
+
+
+def test_a_file_opened_by_its_path_and_the_windows_of_the_job_stay_its_own_in_the_next_piece_of_work():
+    """Excel, opened by the agent itself one step before, stood among the person's own windows, and a file given as a start option was not opened (2026-12-26)."""
+    windows = [{"pid": 1, "window_id": 1, "title": "Notes"}]
+
+    async def call(tool, args):
+        if tool == "launch_app" and args["name"] == "Excel":
+            windows.append({"pid": 7, "window_id": 9, "title": "Excel"})
+        elif tool == "launch_app":
+            windows[-1]["title"] = "sales - Excel"               # shown in the empty window that is there
+        return {"ok": True, "structured_content": {"windows": [dict(w) for w in windows]}}
+
+    def screen(known=None):
+        loop = dl.DesktopLoop(None, None, SimpleNamespace(), SimpleNamespace(id=None), None, None, lambda *a: None, lambda *a: None)
+        loop.call = call
+        if known:
+            loop.restore(known)
+        return loop
+
+    async def go():
+        first = screen()
+        await first.observe()
+        await first.launch({"name": "Excel"})
+        known = json.loads(json.dumps(first.windows_known()))
+        second = screen(known)
+        await second.observe()
+        assert second.theirs == {1} and second.opened == {9: ""}
+        assert "is open" in await second.launch({"name": "C:/x/sales.xlsx"}) and second.current["window_id"] == 9 and second.opened == {9: ""}
+        stranger = screen()                                       # another job: the window is the person's, the document it opens there is its own place
+        windows[-1]["title"] = "Excel"
+        await stranger.observe()
+        await stranger.launch({"name": "C:\\x\\sales.xlsx"})
+        assert stranger.theirs == {1, 9} and stranger.own_place == {9: "sales - Excel"}
+        again = screen()
+        await again.observe()
+        await again.launch({"name": "C:/x/sales.xlsx"})          # it was open before this job: shown, but not the job's own
+        assert again.current["window_id"] == 9 and not again.own_place and not again.opened
+    asyncio.run(go())
+
+
+def test_a_whole_row_is_typed_where_the_cursor_is():
+    """The cells of a sheet are no field to write in: an agent sent every cell by itself, in the background, and it landed behind what another cell held (2026-12-26)."""
+    desk = FakeDesktop()
+    desk.minimized = False
+
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        return {"content": json.dumps({"request_names_it": True}) if schema is dl.PLACE_SCHEMA else "{}"}
+
+    async def read(images):
+        return None
+
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    loop.current = {"pid": 7, "window_id": 9, "title": "Notes"}
+    asyncio.run(loop.observe())
+    out = asyncio.run(loop.act("type", {"text": "61\tNila Textiles\tTiruppur\n", "at_cursor": True}))
+    typed = next(a for t, a in desk.calls if t == "type_text")
+    assert typed["delivery_mode"] == "foreground" and "element_token" not in typed and "CONFIRMED: every piece" in out and not out.startswith("NOT")
+
+    asyncio.run(loop.observe())
+    real = desk.execute
+
+    async def lost(db, agent, name, args, task_id=None):
+        return {"ok": True} if name.endswith("type_text") else await real(db, agent, name, args, task_id)
+
+    desk.execute = lost
+    out = asyncio.run(loop.act("type", {"text": "Priya\tTiruppur", "at_cursor": True}))         # Tiruppur stands there already: no proof
+    assert "NOT CONFIRMED" in out and "Priya; Tiruppur" in out
+
+    desk.calls.clear()
+    turns = iter([{"ok": False, "content": ["foreground_unavailable: Windows refused the foreground change; no input was sent. Retry"]}, {"ok": True}])
+
+    async def held(db, agent, name, args, task_id=None):
+        desk.calls.append((name.split("__")[-1], args))
+        return next(turns) if name.endswith("press_key") else await real(db, agent, name, args, task_id)
+
+    desk.execute = held
+    asyncio.run(loop.act("key", {"key": "tab"}))
+    assert [t for t, _ in desk.calls if t in {"press_key", "bring_to_front"}] in (["press_key", "bring_to_front", "press_key"], ["press_key", "bring_to_front", "bring_to_front", "press_key"])
+
+
+def test_the_agent_goes_with_the_window_in_front():
+    """Excel's "Go To": the text went to the sheet behind it, and when it had closed the agent went on reading a window that was gone (2026-12-26)."""
+    desk = FakeDesktop()
+    desk.minimized = False
+    sheet, dialog, other = ({"pid": 7, "window_id": 9, "title": "Sheet"}, {"pid": 7, "window_id": 12, "title": "Go To"}, {"pid": 3, "window_id": 4, "title": "Mail"})
+    shown, real = [[other]], desk.execute
+
+    async def execute(db, agent, name, args, task_id=None):
+        return {"ok": True, "structured_content": {"windows": shown[0]}} if name.endswith("list_windows") else await real(db, agent, name, args, task_id)
+
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        return {"content": json.dumps({"request_names_it": True}) if schema is dl.PLACE_SCHEMA else "{}"}
+
+    async def read(images):
+        return None
+
+    desk.execute = execute
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    look = lambda *w: (shown.__setitem__(0, [other, *w]), asyncio.run(loop.observe()))[1]  # noqa: E731
+    look()
+    loop.current = dict(sheet)
+    assert "opened in front" not in look(sheet) and loop.current["window_id"] == 9
+    assert "opened in front" in look(sheet, dialog) and loop.current["window_id"] == 12
+    assert "opened in front" not in look(sheet, dialog) and loop.current["window_id"] == 12
+    assert "is closed" in look(sheet) and loop.current["window_id"] == 9
+    assert "Choose the window" in look() and loop.current is None                        # never the person's own window by itself
+
+
+def test_the_agent_is_told_the_size_of_its_window_and_can_change_it():
+    """Excel opened 183 by 39 pixels small: no cell was drawn, and an agent typed over a record it could not see (2026-12-26)."""
+    desk = FakeDesktop()
+    desk.minimized, sent, real = False, [], desk.execute
+    own = {"pid": 7, "window_id": 9, "title": "Sheet", "bounds": {"width": 183, "height": 39, "x": 5, "y": 5}}
+
+    async def execute(db, agent, name, args, task_id=None):
+        if name.endswith("list_windows"):
+            return {"ok": True, "structured_content": {"windows": [own]}}
+        if name.endswith("get_screen_size"):
+            return {"ok": True, "structured_content": {"width": 1920, "height": 1080, "scale_factor": 1.25}}
+        if name.endswith("set_window_frame"):
+            sent.append(args)
+            return {"ok": True, "content": ["Set."]}
+        return await real(db, agent, name, args, task_id)
+
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        return {"content": "{}"}
+
+    async def read(images):
+        return None
+
+    desk.execute = execute
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    loop.current = dict(own)
+    assert "183 by 39 pixels on a screen of 1920 by 1080" in asyncio.run(loop.observe())
+    asyncio.run(loop.act("resize_window", {}))
+    asyncio.run(loop.act("resize_window", {"width": 900, "height": 700}))
+    assert [(a["window_id"], a["width"], a["height"]) for a in sent] == [(9, 1920, 1080), (9, 900, 700)]

@@ -207,7 +207,7 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
                 ag = None
             if ag is not None:
                 _stat(db, kind, "agent", ag.name, ok, revisions, secs)
-        _stat(db, kind, "mode", t.execution_mode or "sequential", ok, revisions, secs)
+        _stat(db, kind, "mode", t.execution_mode, ok, revisions, secs)
         for s in {(s["tool"], s["ok"]) for s in steps}:
             _stat(db, kind, "tool", s[0], s[1], 0, 0.0)
         good = [s for s in steps if s["ok"]]

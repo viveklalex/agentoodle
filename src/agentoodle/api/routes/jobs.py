@@ -70,14 +70,8 @@ def list_jobs(db: Session = Depends(get_db)):
 
 @router.post("")
 async def create_job(body: JobIn, db: Session = Depends(get_db)):
-    plan = None
-    if body.plan_now:
-        from agentoodle.planning.prompt_planner import prompt_planner
-
-        plan = await prompt_planner.plan(body.prompt, timezone_name=body.timezone, run_now=False)
-        plan["schedule"] = None
     try:
-        job = jobs.define(db, name=body.name, prompt=body.prompt, kind=body.kind, plan=plan, cron=body.cron,
+        job = jobs.define(db, name=body.name, prompt=body.prompt, kind=body.kind, cron=body.cron,
                           timezone_name=body.timezone, after=body.after, after_mode=body.after_mode,
                           after_need=body.after_need, gap_seconds=body.gap_seconds, group_id=body.group_id)
     except ValueError as exc:

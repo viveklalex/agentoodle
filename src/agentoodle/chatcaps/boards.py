@@ -6,7 +6,6 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from agentoodle.chatcaps.understand import Request
 
 
 async def change_board(db, app, prompt: str, platform_data: bool = False) -> dict[str, Any]:
@@ -44,46 +43,6 @@ async def change_board(db, app, prompt: str, platform_data: bool = False) -> dic
             "app": _serialize(app)}
 
 
-def ask(exc, request: str, board: str | None = None, schedule: bool = False) -> dict[str, Any]:
-    """The question about a word, answered with a click or in words (preferences.answered). The answer goes on with this board, or a new one."""
-    return {"kind": "answer", "message": exc.choose["question"], "choose": {**exc.choose, "request": request, "goes_on": {"board": board, "schedule": schedule}}}
 
 
-async def edit(db, r: Request) -> dict[str, Any] | None:
-    from agentoodle.llm import progress
-    from agentoodle.models import GeneratedApp
 
-    app = db.get(GeneratedApp, UUID(r.board_id))
-    if app is None:
-        return None
-    if r.operation == "delete":
-        question = f"Delete the board “{app.name}”? The board and its versions are gone for good; the data behind it is kept in the archive."
-        return {"kind": "confirm", "message": question,
-                "confirm": {"question": question, "action": "delete_board", "app_id": str(app.id), "name": app.name, "yes": "Delete the board", "no": "Keep it"}}
-    progress.phase(f"Changing {app.name}")
-    from agentoodle.apps.meaning import NeedsAnswer
-
-    try:
-        return await change_board(db, app, r.text, platform_data=r.data_from == "this_platform")
-    except NeedsAnswer as exc:
-        db.rollback()
-        return ask(exc, r.text, board=str(app.id))
-    except ValueError as exc:
-        db.rollback()
-        return {"kind": "answer", "message": f"I left **{app.name}** as it was: {str(exc)[:400]}"}
-
-
-async def confirmed(db, r: Request) -> dict[str, Any] | None:
-    """The person's yes or no to the question asked last."""
-    from agentoodle.api.routes.apps import delete_app
-    from agentoodle.models import GeneratedApp
-
-    ask = r.asked or {}
-    if not r.confirms:
-        return {"kind": "answer", "message": f"Fine, **{ask.get('name', 'it')}** stays."}
-    if ask.get("action") == "delete_board":
-        if db.get(GeneratedApp, UUID(ask["app_id"])) is None:
-            return {"kind": "answer", "message": f"**{ask.get('name')}** is already gone."}
-        delete_app(UUID(ask["app_id"]), False, db)
-        return {"kind": "answer", "message": f"Deleted the board **{ask.get('name')}**. Its data is kept in the archive."}
-    return None

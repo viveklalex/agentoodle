@@ -31,7 +31,7 @@
     const groups = {};
     cfg.providers.forEach(p => { (groups[p.kind] = groups[p.kind] || []).push(p); });
     body.innerHTML = `
-      <p class="muted">Agents get <code>web</code> (search, read a page, go through a site, Wikipedia) and <code>web_collect</code> (many single things, each from its own page), granted per agent like any tool. Engines are tried top to bottom until one answers. Free no-key engines are best effort — for reliable search add a free Brave or Tavily key, or point to your own SearXNG.</p>
+      <p class="muted">Agents get <code>web</code> (search, read a page, go through a site, Wikipedia), granted per agent like any tool. Engines are tried top to bottom until one answers. Free no-key engines are best effort — for reliable search add a free Brave or Tavily key, or point to your own SearXNG.</p>
       ${Object.entries(groups).map(([kind, list]) => `<h4 class="ws-h">${esc(KIND[kind] || kind)}</h4><div class="ws-grid">${list.map(providerTile).join('')}</div>`).join('')}
       <h4 class="ws-h">Websites to search &amp; crawl</h4>
       <p class="muted small">Agents can restrict searches to these sites (<code>saved_sites_only</code>) and crawl them. Crawling stays on the site's own domain, waits between pages and obeys robots.txt.</p>
@@ -41,7 +41,7 @@
       <p class="muted small">Prefer an MCP server? These are published by the providers (or the MCP project). Adding one downloads and runs its package, so add it yourself under <b>Installed plugins → Add MCP server</b> with this command.</p>
       <div class="ws-grid">${cfg.mcp_servers.map(m => `<article class="ws-tile"><header><strong>${esc(m.title)}</strong></header><code class="pl-cmd">${esc([m.command, ...m.args].join(' '))}</code>${m.env.length ? `<p class="muted small">needs ${m.env.map(e => `<code>${esc(e)}</code>`).join(', ')}</p>` : '<p class="muted small">no key needed</p>'}<a class="small" href="${esc(m.site)}" target="_blank" rel="noopener">documentation</a></article>`).join('')}</div>
       <h4 class="ws-h">Test console</h4>
-      <div class="ws-addsite"><select id="wsKind"><option value="search">Search</option><option value="collect">Collect (last 7 days)</option><option value="wikipedia">Wikipedia</option><option value="fetch">Read a page (URL)</option><option value="crawl">Go through a site (URL)</option></select><input id="wsQ" placeholder="data engineer" value="data engineer"><button class="small-button primary" id="wsRun">Run</button></div>
+      <div class="ws-addsite"><select id="wsKind"><option value="search">Search</option><option value="wikipedia">Wikipedia</option><option value="fetch">Read a page (URL)</option><option value="crawl">Go through a site (URL)</option></select><input id="wsQ" placeholder="data engineer" value="data engineer"><button class="small-button primary" id="wsRun">Run</button></div>
       <div id="wsOut" class="ws-out"></div>
       <p id="wsMsg" class="form-message"></p>`;
     bind(body);

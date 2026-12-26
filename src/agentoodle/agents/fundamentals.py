@@ -6,7 +6,6 @@ know. The profile is a platform setting: edited under Settings → Profile and l
 """
 from __future__ import annotations
 
-import re
 from typing import Any
 
 PROFILE_KEY = "user_profile"
@@ -30,8 +29,8 @@ def save_profile(db, patch: dict[str, Any]) -> dict[str, Any]:
     current = dict(row.value or {}) if row and row.value else {}
     for key, value in patch.items():
         if key == "facts":
-            facts = list(dict.fromkeys([*current.get("facts", []), *[str(f)[:300] for f in value]]))
-            current["facts"] = facts[-60:]
+            facts = list(dict.fromkeys([*current.get("facts", []), *[str(f) for f in value]]))
+            current["facts"] = facts
         elif key in PROFILE_FIELDS or key == "facts_replace":
             current[key if key != "facts_replace" else "facts"] = value
     try:
@@ -41,7 +40,7 @@ def save_profile(db, patch: dict[str, Any]) -> dict[str, Any]:
             if current.get(key):
                 memory_manager.remember_shared(db, f"User profile: {key}", {"value": current[key]}, node_type="user_profile",
                                                provenance={"source": "user_profile"})
-        for fact in current.get("facts", [])[-60:]:
+        for fact in current.get("facts", []):
             memory_manager.remember_shared(db, f"User said: {fact[:200]}", {"fact": fact}, node_type="user_profile",
                                            provenance={"source": "user_profile"})
     except Exception:  # memory mirroring never blocks saving the profile
@@ -55,109 +54,11 @@ def save_profile(db, patch: dict[str, Any]) -> dict[str, Any]:
     return current
 
 
-_ONE = ("name", "profession", "location", "timezone", "language", "working_style")      # one value each; the rest are lists
-_PROFILE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["asks", "said"], "properties": {"asks": {"type": "array", "maxItems": 12, "items": {"type": "string"}}, "said": {"type": "array", "maxItems": 5, "items": {
-    "type": "object", "additionalProperties": False, "required": ["words", "about", "kind", "value", "holds"], "properties": {
-        "words": {"type": "string"}, "about": {"type": "string", "enum": ["the writer", "a thing or a task", "somebody else"]},
-        "kind": {"type": "string", "enum": [*_ONE, "preference", "fact"]}, "value": {"type": "string"}, "holds": {"type": "string", "enum": ["always", "now"]}}}}}}
-_PROFILE_SYSTEM = """MESSAGE was written by a person to their assistant. First copy into JSON "asks" the exact words of every question, task and wish in it: what they want to be told or done now, each item of a list by itself.
-Then list what the person says about THEMSELVES that JSON "said", one entry for each separate thing (work and place in one sentence are two entries):
-"words": the exact words of MESSAGE that say it
-"about": whom or what those words describe: "the writer" only when the person speaks of themselves (I, me, my); a name given to a file, a board, an agent or a job describes "a thing or a task"
-"kind": name (what they are called), profession (what they work as), location (where they live or work), timezone, language, working_style, "preference" (how they want to be answered or worked with, always) or "fact" (anything else lasting)
-"value": it in a few words, without "I" or "my"
-"holds": "always" when it will still be true next month, "now" for a mood, a state or a plan of today
-A request, a question and something you know yourself are not in the list. Most messages say nothing about the writer: "said" is then []."""
-
-
-_SAYS = {"name": "The writer is called {}.", "profession": "The writer works as {}.", "location": "The writer lives or works in {}.",
-         "timezone": "The writer's timezone is {}.", "language": "The writer's language is {}.", "working_style": "The writer works like this: {}."}
-_WHOSE = """MESSAGE was written by a person (the writer) to their assistant. Does MESSAGE itself say STATEMENT? JSON
-"who": whom or what the matching words of MESSAGE are about
-"says": "yes" when MESSAGE says it of the writer, "no" when it says it of another person or of a thing to be made, or does not say it"""
-
-
-def _flat(text: str) -> str:
-    return " ".join(re.findall(r"\w+", text.lower()))
-
-
-async def extract_profile(text: str, chat) -> dict[str, Any]:
-    """The profile patch the model finds in one message ({} when nothing). `chat(messages, schema)` returns a reply.
-    Only what the message itself says counts: the words must be in it, and a name or place must be spelled there."""
-    if not text or len(text) > 2000:
-        return {}
-    try:
-        reply = await chat([{"role": "system", "content": _PROFILE_SYSTEM}, {"role": "user", "content": f"MESSAGE: {text}"}], _PROFILE_SCHEMA)
-        import json as _json
-
-        got = _json.loads(reply.get("content") or "{}")
-        said, asks = got.get("said") or [], [str(a) for a in got.get("asks") or []]
-    except Exception:  # noqa: BLE001 — profile learning is best effort
-        return {}
-    patch: dict[str, Any] = {}
-    facts: list[str] = []
-    whole = f" {_flat(text)} "
-    asked = [f" {_flat(a)} " for a in asks if len(_flat(a)) > 3]
-    for item in said:
-        words, value = _flat(str(item.get("words") or "")), " ".join(str(item.get("value") or "").split())
-        if item.get("about") != "the writer" or item.get("holds") == "now" or not words or not value or f" {words} " not in whole:
-            continue
-        # What they want to know today is no fact about them. "Which ports are open" once stood in the profile, and so in every job's memory.
-        if item.get("kind") != "preference" and any(f" {words} " in a or a in f" {words} " for a in asked):
-            continue
-        kind = item.get("kind")
-        if kind in ("name", "location") and f" {_flat(value)} " not in whole:
-            continue
-        if kind in _ONE:
-            patch[kind] = value[:120]
-        else:
-            facts.append(f"Prefers {re.sub(r'^prefers? ', '', value, flags=re.I)[:200]}" if kind == "preference" else value[:300])
-    if facts:
-        patch["facts"] = facts[:5]
-    if not patch:
-        return {}
-    # What is kept about a person is kept for long and read by every agent: each note is looked at once more, by itself.
-    async def true(statement: str) -> bool:
-        try:
-            reply = await chat([{"role": "system", "content": _WHOSE}, {"role": "user", "content": _json.dumps({"MESSAGE": text, "STATEMENT": statement}, ensure_ascii=False)}],
-                               {"type": "object", "additionalProperties": False, "required": ["who", "says"], "properties": {
-                                   "who": {"type": "string"}, "says": {"type": "string", "enum": ["yes", "no"]}}})
-            return _json.loads(reply.get("content") or "{}").get("says") == "yes"
-        except Exception:  # noqa: BLE001
-            return False
-
-    kept = {k: v for k, v in patch.items() if k != "facts" and await true(_SAYS[k].format(v))}
-    facts = [f for f in patch.get("facts", []) if await true(
-        f"The writer wants every answer, whatever it is about, like this: {f[8:]}." if f.startswith("Prefers ") else f"About the writer: {f}.")]
-    return {**kept, **({"facts": facts} if facts else {})}
-
-
-async def learn_profile(text: str) -> dict[str, Any]:
-    """Background: understand what the person said about themselves and save it (own session; never raises)."""
-    try:
-        from agentoodle.db import SessionLocal
-        from agentoodle.llm.ollama import OllamaClient
-        from agentoodle.llm.roles import role_model
-
-        async def chat(messages, schema):
-            return await OllamaClient().chat(messages, model=role_model("decision"), temperature=0.0,
-                                             response_format=schema, max_tokens=700)
-
-        patch = await extract_profile(text, chat)
-        if patch:
-            with SessionLocal() as db:
-                save_profile(db, patch)
-                db.commit()
-        return patch
-    except Exception:  # noqa: BLE001
-        return {}
-
-
 def profile_text(profile: dict[str, Any]) -> str:
     parts = [f"{k.replace('_', ' ')}: {profile[k]}" for k in PROFILE_FIELDS if profile.get(k)]
     facts = profile.get("facts") or []
     if facts:
-        parts.append("things they told you: " + "; ".join(facts[-15:]))
+        parts.append("things they told you: " + "; ".join(facts))
     return "; ".join(parts) if parts else "nothing recorded yet (learn from what they say; never invent details)"
 
 
@@ -190,8 +91,8 @@ def open_work_text(db, limit: int = 6) -> str:
         schedules = list(db.execute(select(AgentSchedule.name, AgentSchedule.cron_expression).where(AgentSchedule.enabled.is_(True)).limit(limit)))
     except Exception:  # noqa: BLE001
         return ""
-    lines = [f"- job ({t.status.replace('_', ' ')}): {t.prompt[:120]}" for t in open_tasks]
-    lines += [f"- recurring: {s.name[:100]} ({s.cron_expression})" for s in schedules]
+    lines = [f"- job ({t.status.replace('_', ' ')}): {t.prompt}" for t in open_tasks]
+    lines += [f"- recurring: {s.name} ({s.cron_expression})" for s in schedules]
     return "\n".join(lines)
 
 
@@ -221,10 +122,8 @@ def their_folder() -> str:
 
 def outputs_text() -> str:
     host = their_folder()
-    return ("Saving files: when the person names a folder or file path, save exactly there (computer files tool). "
-            f"Otherwise save what you make (reports, documents, slides, spreadsheets, images, code) in {host} on their computer: "
-            "with run_python write to the relative folder outputs/ (it IS that folder), or with the files tool write to that path. "
-            "Always tell the person the full path on their computer, never a container path like /app/...")
+    return (f"Saving files: when the person names a folder or file path, save exactly there. Otherwise what you make (reports, documents, slides, spreadsheets, images, code) is kept in {host} "
+            "on their computer. The files tool and the programs you run open that folder by this very path; write it out in full wherever you name a file, also to the person.")
 
 
 def fundamentals(db, task=None, timezone_name: str | None = None) -> str:

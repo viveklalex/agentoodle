@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import re
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -158,7 +156,7 @@ def execute(code: str, arguments: dict[str, Any], timeout_seconds: int = 60) -> 
         except ValueError:
             result = tail.strip()
     return {"ok": proc.returncode == 0 and RESULT_MARK in (proc.stdout or ""), "result": result,
-            "stdout": stdout[-4000:], "stderr": (proc.stderr or "")[-4000:],
+            "stdout": stdout, "stderr": proc.stderr or "",
             "seconds": round(time.perf_counter() - started, 2)}
 
 

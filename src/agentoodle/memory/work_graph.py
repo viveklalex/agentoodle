@@ -50,7 +50,7 @@ def record_work(db: Session, agent: Agent, task: Task | None, title: str, summar
     if task:
         db.add(MemoryEdge(source_node_id=node.id, target_node_id=_job_anchor(db, task).id, relationship="part_of",
                           metadata_json={"agent": agent.name}))
-    for raw in (related_to or [])[:10]:
+    for raw in related_to or []:
         try:
             target = db.get(MemoryNode, uuid.UUID(str(raw)))
         except ValueError:
@@ -85,7 +85,7 @@ def titles(db: Session, tz: str | None = None, newest: int = 200, but: uuid.UUID
     zone = local_now(tz).tzinfo
     kind = Task.trigger_json["type"].as_string()
     rows = [(t.created_at, "job", str((t.plan_json or {}).get("summary") or t.prompt), t.status) for t in db.scalars(
-        select(Task).where(or_(kind.is_(None), kind.not_in(("overseer", "subjob")))).order_by(Task.created_at.desc()).limit(newest * 3))]
+        select(Task).where(Task.retain_memory.is_not(False), or_(kind.is_(None), kind.not_in(("overseer", "subjob")))).order_by(Task.created_at.desc()).limit(newest * 3))]
     rows += [(s.updated_at, "chat", s.title, "") for s in db.scalars(select(ChatSession).where(ChatSession.archived.is_(False), ChatSession.id.not_in(apart)).order_by(ChatSession.updated_at.desc()).limit(newest * 3)) if str(s.id) != str(but)]
     seen: dict[tuple[str, str], str] = {}
     for at, what, title, state in sorted(rows, key=lambda r: r[0].replace(tzinfo=r[0].tzinfo or timezone.utc), reverse=True):

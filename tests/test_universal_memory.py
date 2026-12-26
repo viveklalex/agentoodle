@@ -350,7 +350,7 @@ def test_the_owner_is_not_asked_about_a_write_that_changes_nothing(monkeypatch):
     monkeypatch.setattr(hitl, "request_and_wait", allow)
     monkeypatch.setattr("agentoodle.tools.gateway.permission_engine.can_use_tool", lambda *a, **k: True)
     title = f"Report {uuid.uuid4().hex[:8]}"
-    file = Path(tool_gateway.workspace) / f"outputs/{title.replace(' ', '_')}.md"
+    file = Path(tool_gateway.workspace) / f"outputs/{title}.md"
     with SessionLocal() as db:
         a, t = _agent_and_task(db)
 
@@ -474,7 +474,6 @@ def test_delegation_limits_loop_prevention_and_lifecycle(monkeypatch):
 
 def test_investigation_runs_read_only_through_the_guardian_and_reports_findings(monkeypatch, tmp_path):
     from agentoodle.models import Task
-    from agentoodle.tools.gateway import tool_gateway
 
     monkeypatch.setenv("COGNITION_DELEGATION", "true")
     calls = []

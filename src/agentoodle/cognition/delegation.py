@@ -128,7 +128,7 @@ def prompt_for(inv: Investigation) -> str:
     if sc.get("project"):
         where += f"\nProject: {sc['project']}"
     if sc.get("paths"):
-        where += "\nFocus on: " + ", ".join(sc["paths"][:10])
+        where += "\nFocus on: " + ", ".join(sc["paths"])
     if sc.get("context"):
         where += f"\nWhat triggered this: {sc['context']}"
     if sc.get("why"):

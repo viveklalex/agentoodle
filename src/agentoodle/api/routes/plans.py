@@ -6,9 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.db import get_db, released
+from agentoodle.db import get_db
 from agentoodle.models import ApprovalRequest, Task
-from agentoodle.planning.service import plan_submission_service
 from agentoodle.schemas import PromptPlanCreate
 from agentoodle.security import require_api_key
 from agentoodle.workflow.engine import plan_summary
@@ -52,14 +51,10 @@ async def create_plan(payload: PromptPlanCreate, request: Request, db: Session =
     client = (request.headers.get("x-agentoodle-client") or "api").lower()[:20]
     trigger = {"type": "workflow", "by": request.headers.get("x-agentoodle-user") or "user", "client": client,
                "user_agent": (request.headers.get("user-agent") or "")[:120]}
-    try:
-        task = await released(plan_submission_service.submit(
-            db, payload.prompt, timezone_name=payload.timezone,
-            run_now=payload.run_now, retain_memory=payload.retain_memory, trigger=trigger,
-        ), db)
-    except Exception as exc:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=f"Could not create a valid plan: {exc}") from exc
+    from agentoodle.core import begin
+
+    task = begin.job(db, payload.prompt, timezone=payload.timezone, remember=payload.retain_memory, trigger=trigger)
+    db.commit()
     return _serialize_plan(task, db)
 
 
@@ -72,13 +67,14 @@ async def import_workflow(payload: dict, request: Request, db: Session = Depends
     client = (request.headers.get("x-agentoodle-client") or "api").lower()[:20]
     trigger = {"type": "workflow", "by": request.headers.get("x-agentoodle-user") or "user", "client": client,
                "source": "definition", "agents": len(definition.get("agents") or [])}
+    from agentoodle.core import begin
+
     try:
-        task = await plan_submission_service.submit(db, prompt, timezone_name=payload.get("timezone"),
-                                                    run_now=payload.get("run_now"), retain_memory=bool(payload.get("retain_memory", True)),
-                                                    trigger=trigger, definition=definition)
-    except Exception as exc:
-        db.rollback()
+        begin.check(definition)
+    except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"Invalid workflow definition: {exc}") from exc
+    task = begin.job(db, prompt, timezone=payload.get("timezone"), remember=bool(payload.get("retain_memory", True)), trigger=trigger, laid_out=definition)
+    db.commit()
     return _serialize_plan(task, db)
 
 

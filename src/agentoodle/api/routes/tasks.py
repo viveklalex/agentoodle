@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
 from agentoodle.hitl.controller import withdraw_questions
-from agentoodle.models import Agent, ApprovalRequest, Task
+from agentoodle.core import MODE
+from agentoodle.models import Agent, Task
 from agentoodle.schemas import TaskCreate, TaskRead
 from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
@@ -32,7 +33,7 @@ def create_task(payload: TaskCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=f"Unknown or inactive agent IDs: {missing}")
     task = Task(
         prompt=payload.prompt,
-        execution_mode=payload.execution_mode,
+        execution_mode=MODE,
         agent_ids=ids,
         retain_memory=payload.retain_memory,
         max_attempts=payload.max_attempts,

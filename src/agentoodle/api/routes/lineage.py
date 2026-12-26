@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.core import MODE
 from agentoodle.db import get_db
 from agentoodle.models import Agent, AppLineage, DataSource, GeneratedApp, Task
 from agentoodle.security import require_api_key
@@ -90,7 +91,10 @@ from agentoodle.models import AgentPermission, AgentSchedule, ApprovalRequest, E
 _ACTIVE_TASK_STATES = {"running", "queued", "cancel_requested"}
 
 
-WEB_TOOLS = {"web", "web_search", "web_fetch", "web_crawl", "web_collect", "wikipedia_search"}
+WEB_TOOLS = {"web", "web_search", "web_fetch", "web_crawl", "wikipedia_search"}
+
+
+HELPER = "helper:"
 
 
 def _tool_server(tool_name: str) -> str:
@@ -104,8 +108,17 @@ def _tool_server(tool_name: str) -> str:
 
 
 def plan_of(task: Task) -> dict:
-    """The plan a job was drawn with. One started without a plan (a specialist, a self-check) has the agents it was given to."""
+    """Who worked on a job: the agent it was given to and the helpers it called. A job of earlier days has the plan it was drawn with."""
     plan = task.plan_json or {}
+    if task.execution_mode == MODE:
+        from sqlalchemy.orm import object_session
+
+        lead = [str(a) for a in task.agent_ids or []][:1]
+        rows = object_session(task).execute(select(ExecutionEvent.details, ExecutionEvent.agent_id).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == "agent.started")
+                                            .order_by(ExecutionEvent.created_at)) if lead else []
+        named = {str(d["by"]): d for d, _ in rows if (d or {}).get("role") == "helper" and d.get("by")}
+        return {"summary": plan.get("summary"), "agents": [*({"key": a, "agent_id": a} for a in lead), *(
+            {"key": n, "agent_id": HELPER + n, "name": n, "role": "helper", "parent_key": lead[0], "lifecycle_type": "helper", "description": d.get("task") or ""} for n, d in named.items())]}
     return plan if plan.get("agents") else {**plan, "agents": [{"key": str(a), "agent_id": str(a)} for a in task.agent_ids or []]}
 
 
@@ -158,17 +171,20 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
     task = db.get(Task, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Job not found")
+    if task.finished_at and (task.trigger_json or {}).get("session_id") and not task.trigger_json.get("read"):
+        task.trigger_json = {**task.trigger_json, "read": True}                # it stands in front of the person: no second message about it elsewhere
+        db.commit()
     plan = plan_of(task)
     plan_nodes = plan.get("agents") or []
     id_map = plan.get("agent_id_map") or {}
     agent_ids = [str(n.get("agent_id") or id_map.get(n.get("key"), "")) for n in plan_nodes]
-    agents = {str(a.id): a for a in db.scalars(select(Agent).where(Agent.id.in_([UUID(x) for x in agent_ids if x])))}
+    agents = {str(a.id): a for a in db.scalars(select(Agent).where(Agent.id.in_([UUID(x) for x in agent_ids if x and not x.startswith(HELPER)])))}
     plan_nodes = [n if n.get("name") or a not in agents else {**n, "name": agents[a].name, "role": agents[a].role} for n, a in zip(plan_nodes, agent_ids)]
     events = list(db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task.id)
                              .order_by(ExecutionEvent.created_at.asc()).limit(3000)))
     approvals = list(db.scalars(select(ApprovalRequest).where(ApprovalRequest.task_id == task.id)))
     grants = list(db.scalars(select(AgentPermission).where(
-        AgentPermission.agent_id.in_([UUID(x) for x in agent_ids if x]), AgentPermission.status == "active")))
+        AgentPermission.agent_id.in_([UUID(x) for x in agents]), AgentPermission.status == "active")))
     orchestrator = db.scalar(select(Agent).where(Agent.is_system.is_(True)))
     schedule = db.get(AgentSchedule, task.schedule_id) if task.schedule_id else None
     from sqlalchemy import func
@@ -185,9 +201,11 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
 
     # Per-agent runtime picture from the event stream.
     runtime: dict[str, dict] = {aid: {"state": "idle", "activity": None, "activity_at": None, "tools_used": {},
-                                      "tokens": 0, "latency_ms": 0.0, "output": None, "events": []} for aid in agents}
+                                      "tokens": 0, "latency_ms": 0.0, "output": None, "events": []} for aid in [*agents, *(x for x in agent_ids if x.startswith(HELPER))]}
     for event in events:
         aid = str(event.agent_id) if event.agent_id else None
+        if HELPER + str((event.details or {}).get("by")) in runtime:
+            aid = HELPER + str(event.details["by"])
         if aid not in runtime:
             continue
         info = runtime[aid]
@@ -349,6 +367,7 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
             # page from /jobs/{id}/result (the chat card's "Load more").
             "result_preview": _final_output(task)[:RESULT_PAGE] if isinstance(task.result, dict) else None,
             "result_total": len(_final_output(task)),
+            "shown": (task.result or {}).get("shown") or [] if isinstance(task.result, dict) else [],
             "error": task.error,
             "execution": (task.result or {}).get("execution") if isinstance(task.result, dict) else None}
 

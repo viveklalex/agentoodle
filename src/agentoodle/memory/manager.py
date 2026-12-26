@@ -215,19 +215,19 @@ class MemoryManager:
         facts = data.get("facts", []) if isinstance(data, dict) else []
         relationships = data.get("relationships", []) if isinstance(data, dict) else []
         nodes: list[MemoryNode] = []
-        for item in facts[:12]:
+        for item in facts:
             if not isinstance(item, dict) or not str(item.get("fact", "")).strip():
                 continue
             node = MemoryNode(agent_id=agent.id, task_id=task.id, scope="private", memory_type="ltm",
                               node_type="fact", label=str(item["fact"])[:240],
-                              content={"fact": str(item["fact"])[:3000], "entities": item.get("entities", [])[:10]},
+                              content={"fact": str(item["fact"]), "entities": item.get("entities", [])},
                               provenance={"task_id": str(task.id), "agent_id": str(agent.id), "source": "ollama_memory_extraction"},
                               confidence=max(0.0, min(float(item.get("confidence", 0.85)), 1.0)))
             db.add(node)
             db.flush()
             nodes.append(node)
         by_label = {node.label.lower(): node for node in nodes}
-        for relation in relationships[:20]:
+        for relation in relationships:
             if not isinstance(relation, dict):
                 continue
             source = by_label.get(str(relation.get("source", "")).lower())

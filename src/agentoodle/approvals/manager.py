@@ -44,9 +44,6 @@ class ApprovalManager:
             db.refresh(request)
             return request
         if approve and request.request_type == "tool_access":
-            from agentoodle.workflow.templates import remember_approval
-
-            remember_approval(db, request)
             if request.resource_name not in set(agent.allowed_tools or []):
                 agent.allowed_tools = list(agent.allowed_tools or []) + [request.resource_name]
             existing = db.scalar(select(AgentPermission).where(

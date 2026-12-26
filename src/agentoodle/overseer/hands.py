@@ -33,7 +33,7 @@ async def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
     key, wrong = get_settings().api_key, None
     for base in ([os.environ["AGENTOODLE_URL"]] if os.environ.get("AGENTOODLE_URL") else PLACES):
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=5)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5)) as client:
                 got = await client.post(base.rstrip("/") + path, json=body, headers={"X-API-Key": key} if key else {})
         except httpx.ConnectError as exc:       # not where this process runs: the next place. Anything later may have been heard and is not sent twice
             wrong = exc
@@ -56,7 +56,7 @@ async def carry_out(text: str, thread: str) -> tuple[str, str]:
     with SessionLocal() as db:
         row = db.get(PlatformSetting, SESSIONS)
         session = (row.value or {}).get(thread) if row else None
-    body = {"prompt": text, "timezone": zone(), **({"session_id": session} if session else {})}
+    body = {"prompt": text, "timezone": zone(), "wait": True, **({"session_id": session} if session else {})}
     said = await _post("/api/v1/chat", body)
     if (here := str(said.get("session_id") or "")) and here != session:
         with SessionLocal() as db:
@@ -81,7 +81,7 @@ def start(text: str, thread: str) -> None:
             logger.exception("an order of the owner could not be passed on")
             reply, task = f"I could not get this started: {str(exc)[:300]}", ""
         with SessionLocal() as db:
-            db.add(OverseerMessage(thread=thread, role="overseer", text=reply, refs={"order": text[:300], **({"task": task} if task else {})}))
+            db.add(OverseerMessage(thread=thread, role="overseer", text=reply, refs={"order": text, **({"task": task, "brought": True} if task else {})}))
             db.commit()
     threading.Thread(target=run, daemon=True).start()
 

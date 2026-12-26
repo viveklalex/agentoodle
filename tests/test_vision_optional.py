@@ -24,6 +24,7 @@ async def test_a_vision_model_that_is_down_never_fails_the_job_and_is_asked_agai
         raise OllamaError("HTTP 503")
 
     monkeypatch.setattr(client, "chat", down)
+    monkeypatch.setattr("agentoodle.llm.ocr.shutil.which", lambda name: None)
     assert await client.read_images(["QUJD"]) is None
     assert await client.read_images(["QUJD"]) is None and len(tries) == 2      # it used to rest for two minutes after one refusal (2026-12-25)
 
@@ -35,3 +36,20 @@ async def test_what_the_vision_model_reads_is_returned(client, monkeypatch):
 
     monkeypatch.setattr(client, "chat", ok)
     assert await client.read_images(["QUJD"]) == "[see:1b] Example Domain"
+
+
+@pytest.mark.asyncio
+async def test_while_no_model_sees_the_words_of_the_picture_come_with_their_places(client, monkeypatch):
+    from agentoodle.llm import ocr
+
+    async def down(**_):
+        raise OllamaError("HTTP 503")
+
+    head = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
+    tsv = "\n".join([head, "4\t1\t1\t1\t1\t0\t30\t90\t80\t12\t-1\t", "5\t1\t1\t1\t1\t1\t30\t90\t40\t12\t96\tNet", "5\t1\t1\t1\t1\t2\t75\t90\t35\t12\t95\tsales",
+                      "5\t1\t2\t1\t1\t1\t30\t20\t60\t15\t91\tDashboard"])
+    monkeypatch.setattr(client, "chat", down)
+    monkeypatch.setattr(ocr.shutil, "which", lambda name: name)
+    monkeypatch.setattr(ocr, "_words", lambda image: ocr._lines(tsv))
+    said = await client.read_images(["QUJD"])
+    assert said.index("(30,20)-(90,35): Dashboard") < said.index("(30,90)-(110,102): Net sales") and "without a model that sees" in said

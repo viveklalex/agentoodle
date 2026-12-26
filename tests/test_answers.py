@@ -4,14 +4,10 @@ from __future__ import annotations
 import asyncio
 import json
 
-import pytest
 
 from agentoodle.db import SessionLocal
 from agentoodle.llm import llamacpp
-from agentoodle.models import Agent, ExecutionEvent, Task
-from agentoodle.orchestration import engine as engine_mod
-from agentoodle.orchestration.engine import Orchestrator
-from agentoodle.orchestration.execution_manager import WorkflowFailed
+from agentoodle.models import Agent, Task
 
 HISTORY = [{"role": "user", "content": "What is in the folder?"},
            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "files", "arguments": {"path": "C:/x"}}}]},
@@ -46,50 +42,6 @@ class Model:
 
     async def supports_vision(self, model):
         return False
-
-
-@pytest.fixture
-def run(monkeypatch):
-    async def execute(db, agent, name, arguments, task_id=None):
-        return {"ok": True, "found": arguments["path"]}
-
-    monkeypatch.setattr(engine_mod.tool_gateway, "available_for", lambda agent: [{"type": "function", "function": {"name": "look", "parameters": {}}}])
-    monkeypatch.setattr(engine_mod.tool_gateway, "execute", execute)
-    monkeypatch.setattr("agentoodle.hitl.controller.effective_tool_policy", lambda *a, **k: ("never", ""))
-
-    def go(model, whole=False):
-        o = Orchestrator()
-        o.ollama = model
-        with SessionLocal() as db:
-            agent = Agent(name="looker", role="specialist", system_prompt="Look.", status="active")
-            db.add(agent)
-            db.flush()
-            task = Task(prompt="Read all folders", status="running", agent_ids=[str(agent.id)])
-            db.add(task)
-            db.commit()
-            out = asyncio.run(o.execute_task(db, task) if whole else o._run_agent(db, task, agent, task.prompt, None))
-            closing = [e for e in db.query(ExecutionEvent).filter(ExecutionEvent.task_id == task.id) if (e.details or {}).get("closing")]
-        return out, closing
-
-    return go
-
-
-def test_it_goes_on_past_the_first_steps_while_it_learns_and_is_asked_whether_it_has_enough(run):
-    model = Model(steps=7)
-    out, closing = run(model)
-    assert model.calls == 7 and out["output"].startswith("All 7") and len(model.asked) == 1 and not closing
-
-
-def test_steps_that_bring_nothing_new_end_in_an_answer(run):
-    model = Model(steps=100, same=True)
-    out, closing = run(model)
-    assert model.calls == 5 and out["output"].startswith("From what I have") and closing
-
-
-def test_a_job_in_which_nobody_answered_has_failed(run):
-    with pytest.raises(WorkflowFailed) as e:
-        run(Model(steps=100, same=True, closing=""), whole=True)
-    assert e.value.retryable
 
 
 def test_a_wrong_path_is_answered_with_where_the_thing_is(tmp_path):

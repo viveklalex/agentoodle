@@ -5,8 +5,7 @@ import json
 import pytest
 
 from agentoodle.hitl import supervisor
-from agentoodle.llm import judge, ollama
-from agentoodle.orchestration import handoff, reviewer
+from agentoodle.llm import ollama
 
 FAR = "x " * 40_000 + "THE END OF IT"
 
@@ -41,32 +40,6 @@ def test_the_supervisor_knows_all_of_the_owners_rules(monkeypatch, tmp_path, hea
     assert "THE LAST RULE" in heard[-1]
 
 
-def test_a_reader_and_a_judge_get_the_whole_text(heard):
-    asyncio.run(reviewer.review(ollama.OllamaClient(), FAR, FAR, []))
-    assert heard[-1].count("THE END OF IT") >= 2
-    asyncio.run(judge.which("Which?", {"a": "a", "b": "b"}, [FAR]))
-    assert "THE END OF IT" in heard[-1]
-
-
-def test_a_saved_step_keeps_all_of_its_entries_whole():
-    rows = [{"url": f"http://x/{i}", "text": FAR if i == 299 else "t"} for i in range(300)]
-    kept = handoff.kept({"tools_used": [{"name": "web_collect", "result": {"ok": True, "items": rows}}]})[handoff.KEPT]
-    assert len(kept) == 300 and kept[-1]["text"] == FAR
-
-
-def test_no_agent_has_a_last_step_and_no_program_output_is_cut():
-    import inspect
-
-    from agentoodle.config import Settings
-    from agentoodle.mcp_servers import local_files, python_sandbox, terminal
-    from agentoodle.orchestration.engine import Orchestrator
-
-    assert "itertools.count(1)" in inspect.getsource(Orchestrator) and "max_tool_rounds_total" not in Settings.model_fields
-    text = "x" * 300_000 + "THE END"
-    assert terminal.clip(text) == text == python_sandbox._clip(text)
-    assert "20_000" not in inspect.getsource(local_files.read_part)
-
-
 def test_a_web_page_file_is_read_as_it_is_stored(tmp_path):
     """Agents asked for the scripts of a page got its visible text only, took that for a limit of the tool and gave up (2026-12-25)."""
     from agentoodle.mcp_servers.local_files import read_part
@@ -85,3 +58,21 @@ def test_one_very_long_line_is_read_like_any_other():
     import agentoodle  # noqa: F401
 
     assert len(next(csv.reader(['a,"' + "x" * 200_000 + '"']))[1]) == 200_000
+
+
+def test_the_reason_of_a_refusal_reaches_the_agent_whole(monkeypatch):
+    """An agent read "it starts a program, uses localhost HTTP, an." and could not tell what was wrong (2026-12-26)."""
+    import asyncio
+    import json
+
+    from agentoodle.hitl import supervisor
+
+    reason = "word " * 200 + "the end"
+
+    class Client:
+        async def chat(self, *a, **k):
+            return {"content": json.dumps({"requested": True, "needed_step": True, "sends": True, "reason": reason})}
+
+    monkeypatch.setattr("agentoodle.llm.ollama.OllamaClient", Client)
+    allowed, why = asyncio.run(supervisor.review("goal", "tool", {}))
+    assert not allowed and why.endswith("the end")
