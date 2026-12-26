@@ -1734,3 +1734,15 @@ The owner asked for the last message in a chat program and waited many minutes w
 - Five simple questions on the live platform, one run each: 1.4, 2.1, 2.7, 4.2 and 15.0 s from the request to the answer. "10-25 s for a simple question", as told before, was an older number.
 - Agentoodle's own share is 0.15-0.35 s in those answered with one model call: 0.16 s to prepare the question (0.11 s of it for the vector that finds the team's notes), the rest is writing down. One call of the model takes 1.1-2.5 s with 13,000 tokens.
 - The 15 s: the schedules were read after 1.6 s, then both the second model call and the review of the goal took about 10-13 s. The model's service was slow at that moment; nothing of ours ran.
+
+### 15.21 Memory searches: the lists are held, the words are listed (2026-12-27, live)
+
+- **What took the time.** Not the comparing: each search fetched 6,000 to 10,000 ids, made as many Python objects of them, and went through up to 23 MB of text for each word.
+- **`memory/listed.py`** (new): the list of ids of a search is held. Each time the database is asked for the fingerprint of the list (md5 over ids, for memories also their version); only another one makes it be fetched. Nothing is guessed, nothing gets old. PostgreSQL only; elsewhere it is fetched each time.
+- **`memory/texts.py` `_Words`**: a list of all different words and who holds them, made beside the work (1.4 s for the old chats). Parts of words, phrases and "c++" are found as before; texts that came later are looked through. 205 words on the real texts: the same texts each time, 10.9 -> 1.7 ms and 3.7 -> 0.7 ms a word.
+- **`llm/embeddings.py` `nearness`**, `Texts.row`: scores as rows of numbers; `likeness` and `points` are made of them. Used by `histories.search`, `cognition/memory.py _seed_by_meaning`, `memory/manager.py _by_meaning`.
+- **`overseer/playbook.py`**: `closest` keeps the vectors of the 76 books until one of them changes (22 -> 3 ms) and uses the shared, remembered vector of the question; `ahead` makes that vector while a job is still being put together.
+- **`db.py`**: index `ix_cog_episodes_turns`. A search in an empty memory no longer fails (`_by_meaning` gave back one empty list instead of two).
+- **Measured**, old and new in turn on the real data, the PC short of memory (about 300 MB free): earlier work 96 -> 41 ms, own old chats 110 -> 55, world 69 -> 61 (middle of 40 each). Live afterwards with pauses in between: 19, 31 and 54 ms for the whole old-chats search, which waits for CASS on the PC (15-70 ms).
+- **Same answers**: 27 of 30 the same; in 3 only memories with exactly the same score changed places (now always the newest first). 1,041 tests passed.
+- Learned: `cast(id, String)` gives ids without dashes on SQLite; a column written as text needs a label before it can be used from a subquery (only the real PostgreSQL showed it).

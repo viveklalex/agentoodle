@@ -1090,6 +1090,7 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
 
 
 async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
+    from agentoodle.overseer import playbook
     from agentoodle.overseer.ethics import EthicsRefusal
     from agentoodle.whereabouts import zone
 
@@ -1106,6 +1107,9 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     trigger = task.trigger_json or {}
     job.waits, job.alone, job.where = bool(trigger.get("session_id")), activities.is_background(task), trigger.get("timezone") or zone()
     job.allowed = asyncio.create_task(_allowed(job))
+    meaning = asyncio.create_task(off_loop(playbook.ahead, job.goal))          # what the team learned about such work is found by its vector: made while the rest is put together
+    AFTER.add(meaning)
+    meaning.add_done_callback(AFTER.discard)
     asked = job.goal + begin.as_told(task.plan_json) + (f"\n\nThe person gave this to these agents of theirs: {', '.join(a.name for a in given)}. Let each of them do its part as your helper." if len(given) > 1 else "")
     if trigger.get("type") == "schedule":                  # a run that did not know this built a second plan of the same work (2026-12-26)
         asked += (f"\n\nThis is one run of a repeating plan of the person, \"{trigger.get('schedule_name') or ''}\" ({trigger.get('cron') or ''}). The plan stands, and starts the next run by itself: "

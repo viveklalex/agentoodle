@@ -7,7 +7,7 @@ import math
 import os
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Hashable, Iterable
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from operator import mul
 from threading import Lock
 from typing import Any
@@ -124,6 +124,7 @@ class _Vectors:
         self.table = np.empty((0, size), np.float32)
         self.none: set[Hashable] = set()          # their vector has another size: made by another model
         self.lock = Lock()
+        self.asked: tuple[Any, Any, np.ndarray] | None = None      # the last list of keys that never changes (a tuple), and where each of them stands
 
     def add(self, found: Iterable[tuple[Hashable, list[float] | None]]) -> None:
         new: dict[Hashable, Any] = {}
@@ -159,26 +160,42 @@ def likeness(kind: str, query: list[float], keys: list[Hashable], load: Callable
     """The cosine of `query` with the stored vector of each key. A vector is read from the database once per process (reading and parsing thousands of
     them for every question took seconds), so a key has to name a vector that never changes: a row that gets one only once, or the hash of its text.
     With `least` only those that are at least so near."""
+    near = nearness(kind, query, keys, load)
+    if near is None:
+        return {}
+    there = np.nonzero(near >= least if least > -1.0 else ~np.isnan(near))[0]
+    return {keys[n]: s for n, s in zip(there.tolist(), near[there].tolist())}
+
+
+def nearness(kind: str, query: list[float], keys: Sequence[Hashable], load: Callable[[list], Iterable[tuple[Hashable, list[float] | None]]]) -> np.ndarray | None:
+    """`likeness` as one row of numbers, in the order of the keys; "not a number" for a key without a vector, None when nothing can be compared.
+    For the same tuple of keys as last time (memory/listed.py) it is known already where each one stands."""
     q = np.asarray(query, np.float32)
     size = float(np.linalg.norm(q)) if len(q) else 0.0
     if not size:
-        return {}
+        return None
     kept = _kept.setdefault((kind, len(q)), _Vectors(len(q)))
-    if missing := [k for k in keys if k not in kept.at and k not in kept.none]:
-        kept.add(load(missing))
-    if len(kept.at) > KEPT:
-        kept.only(keys)
+    asked = kept.asked
+    if asked is None or asked[0] is not keys or asked[1] is not kept.at:
+        if missing := list(dict.fromkeys(k for k in keys if k not in kept.at and k not in kept.none)):
+            kept.add(load(missing))
+        if len(kept.at) > max(KEPT, len(keys)):
+            kept.only(keys)
+        asked = None
     with kept.lock:                               # the places and the table they stand in belong together
         at, table = kept.at, kept.table
-    places = np.fromiter((at.get(k, -1) for k in keys), np.int64, len(keys))
-    there = np.nonzero(places >= 0)[0]
-    if not len(there):
-        return {}
+    if asked is not None and asked[1] is at:
+        places = asked[2]
+    else:
+        places = np.fromiter((at.get(k, -1) for k in keys), np.int64, len(keys))
+        if isinstance(keys, tuple) and all(k in kept.none for n, k in enumerate(keys) if places[n] < 0):       # else one of them gets its vector later
+            kept.asked = (keys, at, places)
+    if not len(places) or places.max() < 0:
+        return None
     # All rows are compared and those asked for are picked from the answer: to pick the rows first copied 40 MB for each question, and six questions at once took seconds (2026-12-27).
-    near = (table @ (q / size))[places[there]]
-    if least > -1.0:
-        there, near = there[near >= least], near[near >= least]
-    return {keys[n]: s for n, s in zip(there.tolist(), near.tolist())}
+    near = (table @ (q / size))[places].astype(np.float64)
+    near[places < 0] = np.nan
+    return near
 
 
 def stored(db, row, ids: list[str]) -> Iterable[tuple[Hashable, list[float] | None]]:

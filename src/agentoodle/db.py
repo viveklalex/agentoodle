@@ -176,6 +176,7 @@ _INDEXES = {
     "ix_cog_episodes_entities": "cog_episodes USING gin ((entities::jsonb))",             # what happened to a thing: cognition/memory.py episodes_of
     # Which turns still need a vector, asked each minute: mostly none, and to find that out took five seconds of reading all entries (2026-12-27).
     "ix_cog_episodes_no_vector": "cog_episodes (ts DESC) WHERE embedding IS NULL AND kind IN ('conversation.turn', 'decision.recorded')",
+    "ix_cog_episodes_turns": "cog_episodes (ts DESC) INCLUDE (id) WHERE kind IN ('conversation.turn', 'decision.recorded')",      # what a search of the old chats looks through
     # Which things does a text name, and which have a vector (cognition/memory.py _seed_by_name, _seed_by_meaning).
     "ix_cog_entities_name": "cog_entities (left(lower(name), 300)) WHERE merged_into IS NULL AND name <> ''",
     "ix_cog_entities_last_part": "cog_entities (left(lower(split_part(name, '/', -1)), 300)) WHERE merged_into IS NULL AND name <> ''",

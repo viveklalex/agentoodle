@@ -283,3 +283,54 @@ def test_things_light_up_along_the_strongest_way(monkeypatch):
             return SimpleNamespace(all=lambda: [(b, 0.5)] if len(asked) == 1 else [(c, 0.25)])
     assert memory.spread(Postgres(), {a: 1.0}, hops=2, cap=7) == {a: 1.0, b: 0.5, c: 0.25}
     assert asked == [None, 7]                             # only the last step may leave the weakest out: before it they are the way to others
+
+
+def test_the_list_of_words_finds_the_same_texts_as_looking_through_them():
+    import random
+
+    from agentoodle.memory.texts import Texts, _Words
+
+    rnd, parts = random.Random(3), ["dock", "docker", "image", "größe", "c++", "node.js", "e-mail", "foo_bar", "हिन्दी", "résumé", "a", "--", "x1"]
+    texts = Texts()
+    said = {n: " ".join(rnd.choice(parts) + rnd.choice(["", "er", ".", "s-"]) for _ in range(6)) for n in range(80)}
+    texts.points(list(said), [], lambda missing: [(n, said[n]) for n in missing])
+    words = _Words(texts.text, texts.starts)
+    said.update({n: "docker later " + rnd.choice(parts) for n in range(80, 90)})                          # what came after the list was made is found too
+    texts.points(list(said), [], lambda missing: [(n, said[n]) for n in missing])
+    for w in [*parts, "docker image", "ocke", "er", "nowhere", "", "image dock", "\n"]:
+        assert texts._which(w, texts.text, texts.starts, words) == texts._which(w, texts.text, texts.starts, None) == [n for n, t in said.items() if w and w.lower() in t.lower()], w
+
+
+def test_a_list_of_ids_is_kept_until_it_is_another_one_and_what_was_worked_out_for_it_too():
+    import uuid
+
+    from sqlalchemy import select
+
+    from agentoodle.db import SessionLocal
+    from agentoodle.llm import embeddings
+    from agentoodle.memory.listed import listed
+    from agentoodle.models import MemoryNode
+
+    kind = f"listed-{uuid.uuid4().hex[:6]}"
+    asked = select(MemoryNode.id).where(MemoryNode.node_type == kind).order_by(MemoryNode.label)
+    with SessionLocal() as db:
+        one, two = (MemoryNode(scope="shared", memory_type="ltm", node_type=kind, label=n, content={}) for n in ("b", "a"))
+        db.add(one)
+        db.flush()
+        first = listed(db, kind, asked)
+        assert first == (str(one.id),) and listed(db, kind, asked) is first
+        embeddings._kept.pop((kind, 2), None)
+        vectors, loads = {str(one.id): [1.0, 0.0]}, []
+
+        def load(missing):
+            loads.append(missing)
+            return [(k, vectors.get(k)) for k in missing]
+        assert [embeddings.nearness(kind, [1.0, 0.0], first, load).tolist() for _ in range(2)] == [[1.0]] * 2 and len(loads) == 1
+        db.add(two)
+        db.flush()
+        both = listed(db, kind, asked)
+        assert both == (str(two.id), str(one.id))
+        assert str(embeddings.nearness(kind, [1.0, 0.0], both, load).tolist()) == "[nan, 1.0]"
+        vectors[str(two.id)] = [0.0, 2.0]                                                                   # it gets its vector later: seen at the next question
+        assert embeddings.nearness(kind, [1.0, 0.0], both, load).tolist() == [0.0, 1.0]
+        db.rollback()

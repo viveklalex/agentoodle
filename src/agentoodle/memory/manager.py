@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import math
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import numpy as np
 from sqlalchemy import event
 from sqlalchemy import String, cast, literal_column, or_, select
 from sqlalchemy import text as text_sql
@@ -13,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.cognition.scrub import scrub, scrub_all
 from agentoodle.memory import access
+from agentoodle.memory.listed import listed
 from agentoodle.memory.texts import Texts
 from agentoodle.models import Agent, MemoryEdge, MemoryNode
 
@@ -54,7 +57,7 @@ class MemoryManager:
                                              access.readable(db, agent, task_id, include_shared, everything))
         words = keywords(text)
         picked: dict[Any, tuple[float, MemoryNode]] = {}
-        meaning = self._by_meaning(db, base_stmt, text)            # None when no embedding model is installed
+        meaning = self._by_meaning(db, base_stmt, text, "all" if everything or access.knows_all(agent) else agent and agent.id, 3 * limit)            # None when no embedding model is installed
         if meaning is not None:
             # Whoever searches gets the closest there are, best first, and sees himself whether they are about it. Only what was nearer than a fixed number had been given:
             # asked in other words than it was written, 24 of 30 entries were kept back although 27 stood among the first eight (benchmarks/memory_recall.py, 2026-12-26).
@@ -91,8 +94,9 @@ class MemoryManager:
                 unique.append(n)
         return unique[:limit]
 
-    def _by_meaning(self, db: Session, base_stmt, text: str, backfill: int = 160):
-        """({memory: how near it is in meaning}, {memory: how much of the question's words stand in it}) for the memories in scope; None without embeddings.
+    def _by_meaning(self, db: Session, base_stmt, text: str, whose: Any, most: int, backfill: int = 160):
+        """({memory: how near it is in meaning}, {memory: how much of the question's words stand in it}) for the memories in scope, as far as they can be among the first `most`;
+        None without embeddings. `whose`: who asks, so that the list of what they may read is held for them.
         Missing or stale vectors are computed (at most `backfill` per call) and stored, so each memory is embedded once."""
         import hashlib
 
@@ -106,57 +110,67 @@ class MemoryManager:
         if not query:
             return None
         # Of thousands of memories a few are near: only these are read whole. Of the others it is enough to know that they are still as they were when their text was read:
-        rows = db.execute(base_stmt.with_only_columns(MemoryNode.id, version_of(db), MemoryNode.node_type).order_by(MemoryNode.created_at.desc())).all()
-        if not rows:
-            return []
-        if len(_HASH_OF) > 4 * len(rows) + 10_000:
-            _HASH_OF.clear()
-        said: dict[Any, str] = {}
+        marks = listed(db, ("memories", whose), base_stmt.with_only_columns(MemoryNode.id, version_of(db).label("version")).order_by(MemoryNode.created_at.desc()))
+        if not marks:
+            return {}, {}
 
-        def read(ids: list[Any]) -> None:
+        def read(some: list[tuple[int, str]]) -> dict[tuple[int, str], tuple[str, str]]:
+            """The title and the content of these, each under its mark."""
+            of, out = {uuid.UUID(int=m[0]): m for m in some}, {}
+            ids = list(of)
             for k in range(0, len(ids), 1000):
                 for i, label, raw in db.execute(select(MemoryNode.id, MemoryNode.label, cast(MemoryNode.content, String)).where(MemoryNode.id.in_(ids[k:k + 1000]))):
-                    said[i] = text_for_vector(label, json.loads(raw or "null"))
-        marks = {i: (i.int, mark) for i, mark, _ in rows}          # plain numbers: thousands of UUID objects cost more to look up than the vectors to compare
-        whose = {m: i for i, m in marks.items()}
-        new = [i for i, mark in marks.items() if mark not in _HASH_OF]
-        read(new)
-        _HASH_OF.update({marks[i]: hashlib.sha1(said[i].encode("utf-8")).hexdigest() for i in new if i in said})
-        hashes = {i: _HASH_OF[mark] for i, mark in marks.items() if mark in _HASH_OF}
+                    out[of[i]] = (label, raw)
+            return out
+
+        def wording(some: list[tuple[int, str]]) -> dict[tuple[int, str], str]:
+            return {m: text_for_vector(label, json.loads(raw or "null")) for m, (label, raw) in read(some).items()}
+
+        said: dict[tuple[int, str], str] = {}
+        kept = _HASHES[0]
+        hashes = kept[1] if kept[0] is marks else ()
+        if not hashes:
+            if len(_HASH_OF) > 4 * len(marks) + 10_000:
+                _HASH_OF.clear()
+            said = wording([m for m in marks if m not in _HASH_OF])
+            _HASH_OF.update({m: hashlib.sha1(v.encode("utf-8")).hexdigest() for m, v in said.items()})
+            hashes = tuple(_HASH_OF.get(m, "") for m in marks)               # "": deleted meanwhile
+            if "" not in hashes:
+                _HASHES[0] = (marks, hashes)
 
         def load(missing: list[str]):
             """The stored vectors of these texts; the ones nobody made yet, or that belong to an older wording, are made and stored now."""
-            of = {h: i for i, h in hashes.items()}
-            stored = db.execute(select(MemoryVector.text_hash, MemoryVector.vector).where(MemoryVector.node_id.in_([of[h] for h in missing]), MemoryVector.model == model))
+            of = {h: m for h, m in zip(hashes, marks) if h}
+            missing = [h for h in missing if h]
+            stored = db.execute(select(MemoryVector.text_hash, MemoryVector.vector).where(MemoryVector.node_id.in_([uuid.UUID(int=of[h][0]) for h in missing]), MemoryVector.model == model))
             got = {h: v for h, v in stored if h in of}
             stale, fresh = [h for h in missing if h not in got][:backfill], {}
-            read([of[h] for h in stale if of[h] not in said])
-            stale = [h for h in stale if of[h] in said]
+            texts = {**said, **wording([of[h] for h in stale if of[h] not in said])}
+            stale = [h for h in stale if of[h] in texts]
             for i in range(0, len(stale), 32):
                 batch = stale[i:i + 32]
-                vecs = embeddings.embed_many([said[of[h]] for h in batch])
+                vecs = embeddings.embed_many([texts[of[h]] for h in batch])
                 if not vecs:
                     break
                 fresh.update(zip(batch, vecs))
             if fresh:
-                _save_vectors(db, model, {of[h]: (h, v) for h, v in fresh.items()})
+                _save_vectors(db, model, {uuid.UUID(int=of[h][0]): (h, v) for h, v in fresh.items()})
             return {**got, **fresh}.items()
 
-        alike = embeddings.likeness(f"memory {model}", query[0], list(dict.fromkeys(hashes.values())), load)
-        near = {i: s for i, _, _ in rows if (s := alike.get(hashes.get(i))) is not None}
+        alike = embeddings.nearness(f"memory {model}", query[0], hashes, load)
+        near = np.full(len(marks), np.nan) if alike is None else alike
         # A name or a number that stands there word for word counts beside the meaning; the rarer a word is among all memories, the more.
         words = keywords(text, 50)
-        ids = list(marks.values())
-
-        def told(missing: list) -> list:
-            return [(marks[i], f"{label}\n{raw}") for i, label, raw in db.execute(select(MemoryNode.id, MemoryNode.label, cast(MemoryNode.content, String)).where(MemoryNode.id.in_([whose[m] for m in missing])))]
-        held = {w: _SAID.points(ids, [(w, 1.0)], told) for w in words}
-        worth = {w: math.log((len(ids) + 1) / max(1, len(there))) for w, there in held.items()}
-        share: dict[Any, float] = {}
+        held = {w: _SAID.row(marks, [(w, 1.0)], lambda missing: [(m, f"{label}\n{raw}") for m, (label, raw) in read(missing).items()]) > 0 for w in words}
+        worth = {w: math.log((len(marks) + 1) / max(1, int(there.sum()))) for w, there in held.items()}
+        share = np.zeros(len(marks))
         for w, there in held.items():
-            for i in map(whose.get, there):
-                share[i] = share.get(i, 0.0) + worth[w] / (sum(worth.values()) or 1.0)
-        return near, share
+            share[there] += worth[w] / (sum(worth.values()) or 1.0)
+        # Of the thousands only those that can come onto the page are handed on: the first ones by either order.
+        known = np.nan_to_num(near)
+        first = {*_first(known + 0.1 * share, 2 * most), *_first(share + 1e-9 * known, 2 * most)}
+        whole = {n: uuid.UUID(int=marks[n][0]) for n in sorted(first)}
+        return {i: float(near[n]) for n, i in whole.items() if not np.isnan(near[n])}, {i: float(share[n]) for n, i in whole.items() if share[n] > 0}
 
     def remember_shared(self, db: Session, label: str, content: dict[str, Any], node_type: str = "fact",
                         memory_type: str = "ltm", days: int | None = None, provenance: dict[str, Any] | None = None) -> MemoryNode:
@@ -205,6 +219,11 @@ def purge_expired(db: Session) -> int:
     return len(ids)
 
 
+def _first(worth: np.ndarray, most: int) -> list[int]:
+    """The places of the highest numbers, best first."""
+    return np.argsort(-worth, kind="stable")[:most].tolist()
+
+
 def _mixed(near: dict[Any, float], share: dict[Any, float], most: int) -> list[Any]:
     """The first `most`: by meaning, with a little for the words that stand there; and every fourth place is for the one with the most of the words, wherever its meaning puts it.
     With one number for both, either names were not found (4 of 10 stood first) or what was asked for in other words (22 instead of 27 of 30 on the first page)."""
@@ -223,6 +242,7 @@ def _mixed(near: dict[Any, float], share: dict[Any, float], most: int) -> list[A
 _SAID = Texts()                                # what each memory says, to look for words in all of them
 
 
+_HASHES: list[tuple[Any, tuple[str, ...]]] = [(None, ())]     # the last list of memories (memory/listed.py) and the hash of each of them
 _HASH_OF: dict[tuple[Any, str], str] = {}      # a memory as it is stored (its id and which version) → the hash its vector is kept under
 
 

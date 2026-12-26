@@ -15,11 +15,12 @@ import logging
 import uuid
 from typing import Any
 
+import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.llm.embeddings import cosine
-from agentoodle.memory.manager import PLAYBOOK
+from agentoodle.memory.listed import listed
+from agentoodle.memory.manager import PLAYBOOK, version_of
 from agentoodle.models import Agent, ExecutionEvent, MemoryNode, Task
 
 logger = logging.getLogger("agentoodle.overseer.playbook")
@@ -71,9 +72,18 @@ def _part(text: Any, most: int) -> str:
 
 
 def _embed(text: str) -> list[float] | None:
+    from agentoodle.llm import embeddings, registry
     from agentoodle.overseer.vault.memory_storage import embed
 
-    return embed(text[:1500])
+    if registry.role_target("embedding") is None or not text.strip():
+        return embed(text[:1500])
+    made = embeddings.question(text[:1500])       # remembered: the searches of the job ask for the same one
+    return made[0] if made else None
+
+
+def ahead(prompt: str) -> None:
+    """The vector of a request, made before somebody waits for it."""
+    _embed(prompt or "")
 
 
 def _label(kind: str = "", tool: str = "") -> str:
@@ -130,12 +140,25 @@ def report(db: Session) -> list[dict[str, Any]]:
 
 
 # ------------------------------------------------------------------ reading
+_KINDS: list[tuple[Any, list[tuple[uuid.UUID, np.ndarray]]]] = [(None, [])]      # which books there are (memory/listed.py), and for each kind of work where it stands in meaning
+
+
 def closest(db: Session, prompt: str) -> dict[str, Any] | None:
     v = _embed(prompt or "")
     if not v:
         return None
-    score, book = max(((cosine(v, b.get("embedding")), b) for b in books(db) if not b.get("tool") and b.get("embedding")), key=lambda x: x[0], default=(0.0, None))
-    return book if score >= ALIKE else None
+    of = select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == NODE).order_by(MemoryNode.id)
+    marks = listed(db, "books", of.with_only_columns(MemoryNode.id, version_of(db).label("version")))
+    known, kinds = _KINDS[0]
+    if known is not marks:                        # all of them were read again for each question, to find one (2026-12-27)
+        found = [(n.id, np.asarray(n.content["embedding"], np.float64)) for n in db.scalars(of) if n.content and not n.content.get("tool") and n.content.get("embedding")]
+        kinds = [(i, e / size) for i, e in found if (size := float(np.linalg.norm(e)))]
+        _KINDS[0] = (marks, kinds)
+    asked = np.asarray(v, np.float64)
+    asked = asked / (float(np.linalg.norm(asked)) or 1.0)
+    score, best = max(((float(e @ asked) if len(e) == len(asked) else 0.0, i) for i, e in kinds), key=lambda x: x[0], default=(0.0, None))
+    node = db.get(MemoryNode, best) if best is not None and score >= ALIKE else None
+    return dict(node.content or {}) if node else None
 
 
 def _lines(notes: list[dict[str, Any]]) -> str:

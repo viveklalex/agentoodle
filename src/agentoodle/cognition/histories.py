@@ -32,6 +32,9 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from typing import TYPE_CHECKING
+
+import numpy as np
+
 from agentoodle.cognition.cass import _LazyMemory
 from agentoodle.memory.texts import Texts
 
@@ -943,31 +946,31 @@ _TURNS = Texts()
 
 def search(db: Session, query: str, limit: int = 10, agent: str | None = None) -> list[dict[str, Any]]:
     """Local search over ingested sessions (used with or without CASS): meaning when embeddings are on, else words."""
-    from sqlalchemy import String, cast, select
+    from sqlalchemy import select, text
 
     from agentoodle.cognition.models import Episode
     from agentoodle.llm import embeddings
+    from agentoodle.memory.listed import listed
 
     words = [w for w in re.findall(r"\w{3,}", query.lower())]
-    stmt = select(cast(Episode.id, String)).where(Episode.kind.in_(["conversation.turn", "decision.recorded"])).order_by(Episode.ts.desc())
+    # written out and not given as values: so the database knows that its index of just these (db.py) answers this
+    stmt = select(Episode.id).where(text("cog_episodes.kind IN ('conversation.turn', 'decision.recorded')")).order_by(Episode.ts.desc())
     if agent:
         stmt = stmt.where(Episode.data["agent"].as_string() == agent)
-    ids = list(db.scalars(stmt))
-    covers = _TURNS.covers(ids, set(words), query.lower(), lambda missing: db.execute(select(cast(Episode.id, String), Episode.summary).where(Episode.id.in_([uuid.UUID(i) for i in missing]))))
+    ids = listed(db, ("turns", agent), stmt)
+    said = lambda missing: ((str(i), s) for i, s in db.execute(select(Episode.id, Episode.summary).where(Episode.id.in_([uuid.UUID(i) for i in missing]))))  # noqa: E731
+    worth = _TURNS.row(ids, _TURNS.asks(set(words), query.lower()), said) if query else np.full(len(ids), 0.5)
     qv = embeddings.question(query) if embeddings.model() else None
-    alike = embeddings.likeness("episode", qv[0], ids, lambda missing: embeddings.stored(db, Episode, missing)) if qv else {}
-    scored = []
-    for eid in ids:
-        s = covers.get(eid, 0.0)
-        if eid in alike:
-            s = s * 0.3 + alike[eid]
-        if s > 0:
-            scored.append((s, eid))
-    scored.sort(key=lambda x: -x[0])
+    alike = embeddings.nearness("episode", qv[0], ids, lambda missing: embeddings.stored(db, Episode, missing)) if qv else None
+    if alike is not None:
+        worth = np.where(np.isnan(alike), worth, worth * 0.3 + alike)
+    best = np.argsort(-worth, kind="stable")
+    best = best[worth[best] > 0]
     out, seen, whole = [], set(), {}
-    for n, (s, eid) in enumerate(scored):
+    for n, place in enumerate(best):
+        s, eid = float(worth[place]), ids[place]
         if eid not in whole:
-            page = {uuid.UUID(i): i for _, i in scored[n:n + 2 * limit]}
+            page = {uuid.UUID(ids[k]): ids[k] for k in best[n:n + 2 * limit]}
             whole = {page[e.id]: e for e in db.scalars(select(Episode).where(Episode.id.in_(list(page))))}
             if eid not in whole:                         # deleted meanwhile
                 continue

@@ -17,11 +17,13 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
+import numpy as np
 from sqlalchemy import String, cast, func, literal, or_, select, union_all
 from sqlalchemy import text as sql
 from sqlalchemy.orm import Session, undefer
 
 from agentoodle.cognition.models import Cursor, Entity, Episode, Fact, utcnow
+from agentoodle.memory.listed import listed
 
 EntityRef = "Entity | uuid.UUID | str | tuple[str, str] | tuple[str, str, str]"
 
@@ -273,9 +275,13 @@ def _seed_by_meaning(db: Session, text: str, limit: int = 20) -> dict[uuid.UUID,
     q = embeddings.question(text)
     if not q:
         return {}
-    ids = list(db.scalars(select(cast(Entity.id, String)).where(Entity.embedding.is_not(None), Entity.merged_into.is_(None))))
-    alike = embeddings.likeness("entity", q[0], ids, lambda missing: embeddings.stored(db, Entity, missing), least=0.45)
-    return {uuid.UUID(i): s for i, s in sorted(alike.items(), key=lambda x: -x[1])[:limit]}
+    ids = listed(db, "entities", select(Entity.id).where(Entity.embedding.is_not(None), Entity.merged_into.is_(None)).order_by(Entity.id))
+    near = embeddings.nearness("entity", q[0], ids, lambda missing: embeddings.stored(db, Entity, missing))
+    if near is None:
+        return {}
+    there = np.nonzero(near >= 0.45)[0]
+    best = there[np.argsort(-near[there], kind="stable")][:limit]
+    return {uuid.UUID(ids[n]): s for n, s in zip(best.tolist(), near[best].tolist())}
 
 
 def episodes_of(db: Session, ids: Iterable[str]):
