@@ -1628,3 +1628,9 @@ earlier runs used it, and once more when it is back. The servers of the desktop 
 click, all services start anew; a new version that stops five times in a row before it ran for a minute gives way by itself. Tables only gain columns, so data stays. If the page does not come up: `docker exec agentoodle-api python -m agentoodle.versions back` (or `newest`).
 A kept program carries a seal made with a key beside the owner's secrets (`data/overseer/secrets/versions.key`): whoever can write to the database but does not see the secrets (the Brain, the scheduler) cannot bring code to the services that do.
 **With every version that goes live, put what is new at the top of `whats_new.json`.**
+
+### 15.12 No window takes the keyboard from under the person's hands (2026-12-26, 22:05)
+
+- `open_app` has `asked_to_see_it` in place of `in_front`: the name says what decides. The model still sets it for some searches; so, whatever was asked, a window does not come to the front while the person typed or clicked in the last two seconds (`apps._busy`), and the agent is told that it opened behind.
+- An address alone opens in the browser the person uses and is watched like any other program, so it stays behind as well when it should.
+- Live, the request "search norway flag on google in edge": 183 s before 15.10, 10 to 13 s now, front window unchanged in the last run. One run in between hung for 66 s on a single answer of the model; that time is NVIDIA's, not ours.

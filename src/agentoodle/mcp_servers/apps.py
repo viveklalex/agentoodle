@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 FRESH = 600                  # seconds after which the list is read again, beside the work
 AGAIN = 1.0                  # seconds in which a program that is open already shows something new, if it does
 SETTLE = 0.6                # so long a program may push itself to the front after its window has come
+HANDS = 2.0                                               # seconds since the last key or movement of the mouse: the person is at work
 WINDOW = 4.0                 # seconds to wait for the window; it is told as soon as it is there
 
 _known: dict[str, dict[str, str]] = {}      # name -> what the system opens it by, and its program where there is one
@@ -79,9 +80,7 @@ def meant(name: str, known: dict[str, Any]) -> list[str]:
 def _start(app: dict[str, str] | None, address: str) -> None:
     """An address opens in a window of its own, never as a tab in the one the person is reading: it pushed the page they were on out of sight, the chat too (2026-12-26). Every browser takes this word for it."""
     if os.name == "nt":
-        if app is None and (own := _usual_browser()):
-            subprocess.Popen([own, "--new-window", address], close_fds=True)
-        elif app is None:
+        if app is None:
             os.startfile(address)  # noqa: S606 - a web address, in the browser the person chose
         elif address:
             subprocess.Popen([app["program"], "--new-window", address], close_fds=True)
@@ -146,6 +145,8 @@ def open_app(name: str = "", address: str = "", in_front: bool = True) -> dict[s
         return {"ok": False, "error": f"Several programs can be meant by {name!r}; call again with the exact name." if found else f"No installed program is called {name!r}. These are installed; call again with the exact name.",
                 "installed": sorted(found or known)}
     app = known.get(found[0])
+    if app is None and (own := _usual_browser()):             # an address alone: the browser they use, watched like any other program
+        app = {"by": own, "program": own}
     if address and app and not app["program"]:
         return {"ok": False, "error": f"{found[0]} cannot be handed an address this way."}
     desk = _desk()
@@ -163,10 +164,13 @@ def open_app(name: str = "", address: str = "", in_front: bool = True) -> dict[s
         shown = next((w for w in now if its(w) and (w["handle"] not in before or before[w["handle"]] and not w["minimized"] or address and w["title"] != titles.get(w["handle"])
                                                     or w["handle"] == desk.user32.GetForegroundWindow() != front)), None)
         if shown:
-            if in_front:
+            busy = in_front and _busy(desk)
+            if in_front and not busy:
                 _to_front(desk, shown["handle"])
             else:
                 _stay_with(desk, front, shown["handle"])
+            if busy:
+                out["note"] = "The person was typing or clicking in another window just then, so it opened behind that. Tell them it is open."
             return {**out, "window": {"window_id": shown["handle"], "title": shown["title"], "pid": shown["pid"]}, "after_ms": round((time.monotonic() - began) * 1000)}
         if time.monotonic() - started > AGAIN and any(w["handle"] in before and its(w) for w in now):
             break                                             # it was open and shows nothing new: a second window does not come any more
@@ -212,6 +216,19 @@ def _program_of(pid: int) -> str:
         return path.value if k.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)) else ""
     finally:
         k.CloseHandle(handle)
+
+
+def _busy(desk: Any) -> bool:
+    """Whether the person is typing or clicking at this moment. Whatever they asked for, a window does not take the keyboard from under their hands."""
+    import ctypes
+
+    class Last(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint), ("at", ctypes.c_uint)]
+
+    last = Last(ctypes.sizeof(Last), 0)
+    if not desk.user32.GetLastInputInfo(ctypes.byref(last)):
+        return False
+    return (ctypes.windll.kernel32.GetTickCount() - last.at) % 2**32 < HANDS * 1000
 
 
 def _stay_with(desk: Any, before: int, handle: int) -> None:

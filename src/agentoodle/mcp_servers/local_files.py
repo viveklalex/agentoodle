@@ -672,15 +672,15 @@ def build_server():
         return {"hits": await asyncio.to_thread(cass.search, query, limit=limit, agent=agent or None, workspace=workspace or None, days=days or None, agents=agents)}
 
     @mcp.tool()
-    async def open_app(in_front: bool, name: str = "", address: str = "") -> dict:
+    async def open_app(asked_to_see_it: bool, name: str = "", address: str = "") -> dict:
         """Open a program by its name, a web address in a browser, or both, on the user's screen in one step. The `name` is the one in the start menu; an `address` without a name opens in the browser they use.
-        The address can lead straight to what is wanted: the results of a search with its words, a video, a product, a place on a map. Then nothing has to be typed or clicked there afterwards. `in_front`: true
+        The address can lead straight to what is wanted: the results of a search with its words, a video, a product, a place on a map. Then nothing has to be typed or clicked there afterwards. `asked_to_see_it`: true
         only when having it open before them is itself what the person asked for ("open", "show me", "play"). Otherwise false, also when they named the browser or program to use: they go on with their own work, it opens
         behind it, in a window of its own, and what they wanted to know you tell them.
         It starts only what is installed already, or hands the address to a browser; it installs, changes and sends nothing. It stays open. Tells which window it is; if the name can mean several programs or none, which ones are installed."""
         from agentoodle.mcp_servers import apps
 
-        return await asyncio.to_thread(apps.open_app, name, address, in_front)
+        return await asyncio.to_thread(apps.open_app, name, address, asked_to_see_it)
 
     if os.name == "nt":
         @mcp.tool()

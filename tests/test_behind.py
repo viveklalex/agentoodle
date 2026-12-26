@@ -34,6 +34,7 @@ def pc(monkeypatch):
     monkeypatch.setattr(apps, "_start", start)
     monkeypatch.setattr(apps, "_to_front", lambda d, handle: setattr(d, "front", handle))
     monkeypatch.setattr(apps, "SETTLE", 0.1)
+    monkeypatch.setattr(apps, "_busy", lambda d: False)
     return desk, started
 
 
@@ -50,10 +51,22 @@ def test_an_address_never_becomes_a_tab_in_the_window_the_person_reads(monkeypat
     ran = []
     monkeypatch.setattr(apps.os, "name", "nt")
     monkeypatch.setattr(apps.subprocess, "Popen", lambda line, **k: ran.append(line))
-    monkeypatch.setattr(apps, "_usual_browser", lambda: "C:/usual.exe")
     apps._start({"by": "Brave", "program": "C:/brave.exe"}, "https://a.example")
-    apps._start(None, "https://a.example")
-    assert ran == [["C:/brave.exe", "--new-window", "https://a.example"], ["C:/usual.exe", "--new-window", "https://a.example"]]
+    assert ran == [["C:/brave.exe", "--new-window", "https://a.example"]]
+
+
+def test_an_address_alone_opens_in_the_browser_they_use_and_behind_as_well(pc, monkeypatch):
+    desk, _ = pc
+    monkeypatch.setattr(apps, "_usual_browser", lambda: "C:/brave.exe")
+    said = apps.open_app("", "https://a.example", in_front=False)
+    assert said["window"]["window_id"] == 2 and desk.front == 1
+
+
+def test_a_window_does_not_come_to_the_front_while_the_person_types(pc, monkeypatch):
+    desk, _ = pc
+    monkeypatch.setattr(apps, "_busy", lambda d: True)
+    said = apps.open_app("Brave", "https://a.example", in_front=True)
+    assert desk.front == 1 and "behind" in said["note"]
 
 
 def test_a_person_who_went_somewhere_else_meanwhile_stays_there(pc):

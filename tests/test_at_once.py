@@ -129,7 +129,8 @@ def started(monkeypatch):
     return done
 
 
-def test_a_program_opens_by_its_name_and_a_page_in_the_browser_that_was_named(started):
+def test_a_program_opens_by_its_name_and_a_page_in_the_browser_that_was_named(started, monkeypatch):
+    monkeypatch.setattr(apps, "_usual_browser", lambda: "")
     assert apps.open_app("brave")["opened"] == "Brave" and apps.open_app("notepad")["opened"] == "Notepad" and apps.open_app("studio code")["ok"]
     assert apps.open_app("Brave", "google.com")["address"] == "https://google.com" and apps.open_app(address="https://a.example/x?y=1")["ok"]
     assert started == [("Brave", ""), ("N!App", ""), ("code", ""), ("Brave", "https://google.com"), (None, "https://a.example/x?y=1")]
