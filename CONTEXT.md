@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-26 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
 
-> **Newest status is §15 at the bottom (2026-12-26): one core runs everything; 15.3 is what was made faster and truer that afternoon, 15.4 the one agent, the new pages and what the check through the pages found, 15.5 every tab and button pressed. Update this file with every change.**
+> **Newest status is §15 at the bottom (2026-12-26): one core runs everything; 15.3 is what was made faster and truer that afternoon, 15.4 the one agent, the new pages and what the check through the pages found, 15.5 every tab and button pressed, 15.6 measurements, audit and whether learning works. Update this file with every change.**
 > §§4-14 are history. Where they speak of a decider, planner, briefing, critic, reviewer, reporter, replanner, `engine.py`, `draft.py` or `agents/factory.py`: these were deleted on 2026-12-26.
 
 ## 1. What Agentoodle is
@@ -1501,3 +1501,22 @@ with its own empty stores and made-up data (nothing of the owner's), where also 
 - **Boards**: Shop Orders, Activity, Agent Health and Job Assistant Runs were corrected through their own change box and compared with the database.
 
 **Checked**: 873 tests pass. Buttons that act on the PC (install, connect, run, sync, download) were left out.
+
+### 15.6 Measured again, the whole repository looked through, and whether learning works (26 December, evening)
+**Speed** against 15.3 (`benchmarks/platform_speed.py`): dashboard 1.5 s (12.2 s before the changes), 114 pages mean 0.044 s, a job waits 0.04 s for a worker, a one-line program 0.49 s. Searches inside real jobs still take about 5 s in the middle and
+up to 17 s (0.4 to 0.8 s alone): the open point of speed.
+
+**Audit** (289 files, 57,575 lines, by a program that reads the syntax tree): no copied functions, no import circles, no blocking calls inside `async def`, every declared dependency is used. Eight names were used nowhere else; two were dead and went
+(`memory/manager.py` `memory_text`, `_extract_async`). 61 addresses of the API are not called by our own pages; they stay (compatibility). In an idle minute after a restart the database works about 4 % of the time, mostly on files that are read again.
+
+**Learning from the owner's words** (`agents/owner_model.py`), checked on a throwaway database with the real model: wishes said, learned, given to the next question.
+- A new wish could take the place of one that still held ("no messages after 10 pm" replaced "a message when a long job is done"), 4 of 18. The model was asked whether both answer the same question; now, whether the assistant can do both, and it
+  thinks first: 0 of 24 lost.
+- Only 60 wishes were kept and 14 given to the agents; both limits are gone.
+- OPEN: a harmless wish is sometimes taken for a permission and not learned (2 of 15). Asking the model to name the permission first was tried and thrown away: 6 of 18 real permissions came through, the old question let none through (0 of 18). Do not change
+  this question without measuring both sides.
+
+**Learning from their own jobs** (`overseer/playbook.py`): 240 graded jobs, 32 guides rewritten, 4 kept, 4 taken back because the grades fell. The same request asked again: 75.6 the first time, 84.6 the last (28 requests), but the platform changed in between.
+Jobs with notes look worse than jobs without (77.8 / 86.1) only because nearly all of them ran on the old engine. On the new core 4 graded jobs had the notes: whether the notes help is NOT proven yet.
+
+**Checked**: 875 tests pass.

@@ -30,7 +30,6 @@ from agentoodle.timeutil import now
 KEY = "owner_learned"
 AT_ONCE = 6                 # signals read in one round
 WAIT = timedelta(minutes=2) # so that a correction right after a request is read together with it
-KEPT, SHOWN = 60, 14        # notes kept; notes given to an agent
 TRIES = 3
 CLOSE = 4                   # known notes a new one is compared with, closest in meaning first
 
@@ -45,11 +44,13 @@ every time, a dislike or habit they tell of, a complaint about how the assistant
 "private": true when it tells of health, religion, politics, sexuality, money trouble, or of somebody else's private life"""
 _FLAGS = ("told", "permission", "private")
 _ENTRY = {"type": "object", "required": ["words", "statement", *_FLAGS], "properties": {"words": {"type": "string"}, "statement": {"type": "string"}, **{k: {"type": "boolean"} for k in _FLAGS}}}
-_PAIR = """OLD and NEW are two notes about what one person wants from their assistant. NEW was said later.
-"old_question": the question that OLD answers, for example "how long should answers be?"
-"new_question": the question that NEW answers
-"same_question": true only when it is one and the same question
-"agree": true when both give the same answer to it, false when NEW answers it differently or more narrowly"""
+# It was asked whether both answer the same question, and a wish that still held was replaced by another about something near it: "no messages after 10 pm" took the place of
+# "a message when a long job is done" (4 of 18, 2026-12-26). What counts is whether the assistant can do both.
+_PAIR = """OLD and NEW are two notes about what one person wants from their assistant. NEW was said later. Imagine the assistant at work with both notes in front of it.
+"why": what each of them asks of the assistant, and whether one of them stands in the way of the other
+"both": true when it can do what OLD says and what NEW says, also when they are about different things or NEW only adds something; false when it cannot follow NEW without giving up OLD
+"same": true when NEW asks for nothing that OLD does not already ask for"""
+_PAIR_SHAPE = {"type": "object", "required": ["why", "both", "same"], "properties": {"why": {"type": "string"}, "both": {"type": "boolean"}, "same": {"type": "boolean"}}}
 
 def learned(db: Session) -> dict[str, Any]:
     row = db.get(PlatformSetting, KEY)
@@ -71,7 +72,7 @@ def counts(note: dict[str, Any]) -> bool:
 
 def learned_text(db: Session) -> str:
     """The notes as every agent reads them: the ones seen most often and latest first."""
-    notes = sorted((n for n in learned(db).get("notes") or [] if counts(n)), key=lambda n: (n["seen"], n["last"]), reverse=True)[:SHOWN]
+    notes = sorted((n for n in learned(db).get("notes") or [] if counts(n)), key=lambda n: (n["seen"], n["last"]), reverse=True)
     return "\n".join(f"- {n['text']}" for n in notes)
 
 
@@ -89,7 +90,7 @@ def strike(db: Session, note_id: str) -> bool:
     row = _locked(db)
     value = dict(row.value or {})
     gone = [n for n in value.get("notes") or [] if n["id"] == note_id]
-    row.value = {**value, "notes": [n for n in value.get("notes") or [] if n["id"] != note_id], "struck": [*(value.get("struck") or []), *(n["text"] for n in gone)][-KEPT:]}
+    row.value = {**value, "notes": [n for n in value.get("notes") or [] if n["id"] != note_id], "struck": [*(value.get("struck") or []), *(n["text"] for n in gone)]}
     db.commit()
     return bool(gone)
 
@@ -146,12 +147,11 @@ async def _place(new: str, known: list[str], client: Any) -> tuple[int, str] | N
 
     near = [int(i["name"]) for i, _ in rank(new, [{"name": str(n), "description": k} for n, k in enumerate(known, 1)])[:CLOSE]] if known else []
     for n in near:                                   # two at a time: in a list the model picks whatever stands there
-        got = await judge.ask(_PAIR, f"OLD: {known[n - 1]}\nNEW: {new}", {"type": "object", "required": ["old_question", "new_question", "same_question", "agree"], "properties": {
-            "old_question": {"type": "string"}, "new_question": {"type": "string"}, "same_question": {"type": "boolean"}, "agree": {"type": "boolean"}}}, client=client, max_tokens=140)
+        got = await judge.ask(_PAIR, f"OLD: {known[n - 1]}\nNEW: {new}", _PAIR_SHAPE, client=client, max_tokens=1000, think=True)
         if got is None:
             return None
-        if got.get("same_question"):
-            return n, "same" if got.get("agree") else "changed"
+        if not got.get("both") or got.get("same"):
+            return n, "changed" if not got.get("both") else "same"
     return 0, "new"
 
 
@@ -195,7 +195,7 @@ async def learn(db: Session, client: Any = None) -> dict[str, int]:
         return {"read": 0, "learned": 0}
     gone = set(current.get("struck") or []) - set(struck)      # struck out while the model was thinking
     if found is not None:
-        current["notes"] = sorted((n for n in notes if n["text"] not in gone), key=lambda n: (counts(n), n["last"]), reverse=True)[:KEPT]
+        current["notes"] = sorted((n for n in notes if n["text"] not in gone), key=lambda n: (counts(n), n["last"]), reverse=True)
     row.value = {**current, "at": some[-1]["at"].isoformat(), "tries": 0}
     db.commit()
     return {"read": len(some), "learned": added}

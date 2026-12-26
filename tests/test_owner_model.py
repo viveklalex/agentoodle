@@ -23,7 +23,7 @@ class Model:
         if self.gone:
             raise RuntimeError("no connection")
         props = k["response_format"]["properties"]
-        said = {"entries": [{**e, **self.facts} for e in self.entries]} if "entries" in props else {"old_question": "", "new_question": "", "same_question": self.place != "new", "agree": self.place == "same"}
+        said = {"entries": [{**e, **self.facts} for e in self.entries]} if "entries" in props else {"why": "", "both": self.place != "changed", "same": self.place == "same"}
         return {"content": json.dumps(said)}
 
 
@@ -144,3 +144,22 @@ def test_a_chat_that_is_not_remembered_teaches_nothing(owner):
     db.commit()
     says("too long, make it short please")
     assert learn(db, Model([SHORT])) == {"read": 1, "learned": 1}
+
+
+def test_a_new_wish_stands_beside_the_one_it_does_not_touch(owner):
+    """ "No messages after 10 pm" had taken the place of "a message when a long job is done" (2026-12-26)."""
+    db, says = owner
+    says("tell me when a long job is done")
+    learn(db, Model([entry("tell me when a long job is done", "The owner wants a message when a long job is done.")]))
+    says("no messages after 10 pm")
+    learn(db, Model([entry("no messages after 10 pm", "The owner does not want messages after 10 pm.")]))
+    assert "long job is done" in om.learned_text(db) and "after 10 pm" in om.learned_text(db)
+
+
+def test_every_wish_reaches_the_agents(owner):
+    """Only 14 of them were handed on."""
+    db, says = owner
+    for n in range(20):
+        says(f"wish number {n} please")
+        learn(db, Model([entry(f"wish number {n}", f"The owner has wish number {n}.")]))
+    assert all(f"wish number {n}." in om.learned_text(db) for n in range(20))
