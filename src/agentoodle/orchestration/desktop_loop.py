@@ -280,6 +280,8 @@ class DesktopLoop:
         self.theirs: set[int] | None = None   # windows that were open before this job: the person's own
         self.own_place: dict[int, str] = {}   # in such a window: the tab/document (by title) this job may work in
         self.opening = False                  # the action just allowed opens a new empty tab/document
+        self.begin_at = 0                     # the window that was read right before this work: it is selected from the start
+        self.places: asyncio.Task | None = None          # which windows can go, asked while the reader still looks
         self.goal, self.talk = "", ""         # `talk`: the conversation the request speaks of
         self.asked = ""                       # what the person themselves said; the goal is how an agent worded a part of it
         self.before = ""                      # what was open before the first action, so old content is not taken as proof
@@ -435,6 +437,11 @@ class DesktopLoop:
             fresh = next((w for i, w in zip(ids, self.windows) if i == int(self.current.get("window_id") or -1)), None)
             if fresh:
                 self.current = {**self.current, "title": fresh.get("title"), "app_name": fresh.get("app_name") or fresh.get("app")}
+        begin, self.begin_at = self.begin_at, 0
+        if begin and not self.current and (w := next((w for i, w in zip(ids, self.windows) if i == begin), None)):
+            # To choose the window that had just been read took the model a whole round, twenty seconds (2026-12-27).
+            self.current = fresh = {"pid": w.get("pid"), "window_id": begin, "title": w.get("title"), "app_name": w.get("app_name") or w.get("app"), "is_on_screen": w.get("is_on_screen", True)}
+            lines.append(f"W{self.numbers[begin]} is selected already, because it was read right before. If the task is about another window, choose that one or open what you need.")
         if not self.current:
             lines.append("No window is selected right now.")
             return "\n".join(lines)
@@ -780,25 +787,60 @@ class DesktopLoop:
         return ("\n".join(f"- \"{w.get('title')}\" of {w.get('app_name') or w.get('app') or 'a program'} (pid {w.get('pid')})" for w in mine) or "- none",
                 [int(w.get("window_id") or 0) for w in mine])
 
+    def _of_this_job(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """What it opened, and what it brought up of the person's own, as far as it is there."""
+        there = [w for w in self.windows if (own := self.opened.get(int(w.get("window_id") or 0))) is not None and own in ("", w.get("title"))]
+        return there, [w for w in self.windows if int(w.get("window_id") or 0) in self.raised and w.get("is_on_screen", True) and w not in there]
+
+    def _places(self, there: list[dict[str, Any]], up: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def place(w: dict[str, Any]) -> str:
+            wid = int(w["window_id"])
+            return "a window the person had before; it was " + ("minimized" if self.raised[wid] == "minimized" else "behind others") if w in up else "a tab in a window of the person" if self.opened[wid] else "a window"
+        return [{"n": n, "place": f"{place(w)}, of {w.get('app_name') or w.get('app') or 'an app'}",
+                 "title": w.get("title"), "the agent typed there": int(w["window_id"]) in self.wrote} for n, w in enumerate([*there, *up], 1)]
+
+    async def _which_go(self, goal: str, told: list[dict[str, Any]], ended: Any) -> dict[str, Any]:
+        return _json(await self.chat([{"role": "system", "content": TIDY}, {"role": "user", "content": json.dumps({
+            "THE PERSON ASKED": self.asked or goal, "THE WORK ORDER": goal, "PLACES": told, "WHAT_THE_AGENT_DID": self.actions, "HOW_IT_ENDED": ended}, ensure_ascii=False)}], json_mode=True, schema=TIDY_SCHEMA))
+
+    def _ask_ahead(self, goal: str, said: str) -> None:
+        """Which windows can go is asked while the reader still looks whether the work is done: one after the other the person waited for both. Nothing is closed before the reader has said yes."""
+        there, up = self._of_this_job()
+        if not (there or up) or "close_window" not in self.offered():
+            return
+        told = self._places(there, up)
+
+        async def ask() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            return told, await self._which_go(goal, told, said)
+        self._forget_ahead()
+        self.places = asyncio.create_task(ask())
+
+    def _forget_ahead(self) -> None:
+        if self.places is not None:
+            self.places.cancel()
+            self.places = None
+
     async def tidy(self, goal: str, result: dict[str, Any]) -> None:
         """What the job opened and nobody needs any more is closed again (owner's wish, 2026-12-25). Only what it opened itself, and the model says which."""
         if not self.opened and not self.raised or "close_window" not in self.offered():
             return
         got = await self.call("list_windows", {})
         self.windows = _sc(got).get("windows") or []
-        there = [w for w in self.windows if (own := self.opened.get(int(w.get("window_id") or 0))) is not None and own in ("", w.get("title"))]
-        up = [w for w in self.windows if int(w.get("window_id") or 0) in self.raised and w.get("is_on_screen", True) and w not in there]
+        there, up = self._of_this_job()
         if not there and not up:
             return
 
-        def place(w: dict[str, Any]) -> str:
-            wid = int(w["window_id"])
-            return "a window the person had before; it was " + ("minimized" if self.raised[wid] == "minimized" else "behind others") if w in up else "a tab in a window of the person" if self.opened[wid] else "a window"
+        told, asked, self.places = self._places(there, up), self.places, None
+        said = None
+        if asked is not None:
+            try:
+                before, answer = await asked
+                said = answer if before == told else None             # something else is open by now: asked anew
+            except Exception:  # noqa: BLE001 - then it is asked now
+                logger.warning("which windows can go was not answered ahead", exc_info=True)
+        if said is None:
+            said = await self._which_go(goal, told, result.get("output"))
         there += up
-        told = [{"n": n, "place": f"{place(w)}, of {w.get('app_name') or w.get('app') or 'an app'}",
-                 "title": w.get("title"), "the agent typed there": int(w["window_id"]) in self.wrote} for n, w in enumerate(there, 1)]
-        said = _json(await self.chat([{"role": "system", "content": TIDY}, {"role": "user", "content": json.dumps({
-            "THE PERSON ASKED": self.asked or goal, "THE WORK ORDER": goal, "PLACES": told, "WHAT_THE_AGENT_DID": self.actions, "HOW_IT_ENDED": result.get("output")}, ensure_ascii=False)}], json_mode=True, schema=TIDY_SCHEMA))
         for x in said.get("places") or []:
             w = there[x["n"] - 1] if isinstance(x, dict) and isinstance(x.get("n"), int) and 0 < x["n"] <= len(there) else None
             if not w:
@@ -1002,6 +1044,8 @@ class DesktopLoop:
         """One reader looks at all of it and says whether the request is carried out: {"done", "missing", "getting_on"}. It names what shows each part before it decides; where it does
         not find the work done, it thinks it through before the agent is sent back. Thinking about every job cost 100 seconds where all was plain (2026-12-26)."""
         obs = await self.observe()
+        if said:
+            self._ask_ahead(goal, said)
         seen = "\n\n".join(f"Window \"{t}\" showed:\n{x}" for t, x in self.seen.items())
         log = "\n".join(f"{i}. {a}" for i, a in enumerate(self.actions, 1)) or "(nothing)"
         ask = [{"role": "system", "content": READER}, {"role": "user", "content": (
@@ -1021,6 +1065,7 @@ class DesktopLoop:
         try:
             result = await self.work(goal, context, kept)
         except BaseException:
+            self._forget_ahead()
             if self.stopped():                       # a stopped job leaves no windows behind either; one that is only interrupted goes on in them
                 await self.leave(goal, {"output": "The person stopped the job before it was done."})
             raise
@@ -1034,6 +1079,8 @@ class DesktopLoop:
             self.windows = [w for w in (_sc(await self.call("list_windows", {})).get("windows") or []) if w.get("title")]
         except Exception:  # noqa: BLE001 - a window that stays open never costs the result
             logger.warning("the windows of this job could not be tidied up", exc_info=True)
+        finally:
+            self._forget_ahead()
 
     async def work(self, goal: str, context: str, kept: dict[str, Any] | None = None) -> dict[str, Any]:
         """`kept`: the state of this loop when the platform was stopped in the middle of it; it goes on there."""
@@ -1126,6 +1173,7 @@ class DesktopLoop:
                 self.event(f"{self.KIND}.judge", "Verified" if how["done"] else f"Not done: {how['missing']}", how)
                 if how["done"]:
                     return {"verified": True, "output": said or "Done.", "tools_used": self.used}
+                self._forget_ahead()
                 refused, acted = (refused + 1 if len(self.actions) == acted else 1), len(self.actions)
                 if refused >= 3:
                     return {"verified": False, "output": f"{said}\n\nNot completed: {how['missing']}".strip(), "tools_used": self.used}

@@ -451,3 +451,50 @@ def test_the_agent_is_told_the_size_of_its_window_and_can_change_it():
     asyncio.run(loop.act("resize_window", {}))
     asyncio.run(loop.act("resize_window", {"width": 900, "height": 700}))
     assert [(a["window_id"], a["width"], a["height"]) for a in sent] == [(9, 1920, 1080), (9, 900, 700)]
+
+
+def _asked_in(asked, desk, dones, places):
+    """A model that plans `dones` rounds, says for each whether it is done, and which windows can go."""
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        asked.append((schema, messages[-1]["content"], [c[0] for c in desk.calls]))
+        await asyncio.sleep(0.05)
+        if schema is dl.READER_SCHEMA:
+            return {"content": json.dumps({"shown": "", "done": dones[0] if len(dones) == 1 else dones.pop(0), "missing": "a part", "getting_on": True})}
+        if schema is dl.TIDY_SCHEMA:
+            return {"content": json.dumps({"places": places})}
+        if schema is dl.PLACE_SCHEMA:
+            return {"content": json.dumps({"request_names_it": True})}
+        return {"content": json.dumps({"action": "done", "args": {"summary": "It says hello."}})}
+    return chat
+
+
+async def _no_picture(images):
+    return None
+
+
+def test_the_window_that_was_just_read_is_selected_from_the_start():
+    desk, asked = FakeDesktop(), []
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), _asked_in(asked, desk, [True], []), _no_picture, lambda *a: None, lambda *a: None)
+    loop.begin_at = 9
+    assert asyncio.run(loop.run("read the note", ""))["verified"] is True
+    first = asked[0][1]
+    assert "W0 is selected already" in first and 'Button "New page"' in first and "bring_to_front" not in [c[0] for c in desk.calls]
+    gone, asked = FakeDesktop(), []                      # closed meanwhile: it begins as always
+    loop = dl.DesktopLoop(gone, None, SimpleNamespace(), SimpleNamespace(id=None), _asked_in(asked, gone, [True], []), _no_picture, lambda *a: None, lambda *a: None)
+    loop.begin_at = 77
+    asyncio.run(loop.run("read the note", ""))
+    assert "No window is selected right now." in asked[0][1]
+
+
+def test_which_windows_can_go_is_asked_beside_the_check_and_nothing_goes_before_it_says_yes():
+    desk, asked, told = FakeDesktop(), [], []
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), _asked_in(asked, desk, [False, False, True], [{"n": 1, "why": "only read", "close": True, "show": False}]),
+                          _no_picture, lambda *a: None, lambda kind, message, details: told.append((kind, len(asked))))
+    loop.opened = {9: ""}
+    loop.theirs = set()
+    assert asyncio.run(loop.run("read the note", ""))["verified"] is True
+    kinds = [s for s, *_ in asked]
+    last_check = max(i for i, s in enumerate(kinds) if s is dl.READER_SCHEMA)
+    assert kinds.count(dl.TIDY_SCHEMA) == 2 and kinds[-1] is dl.TIDY_SCHEMA and last_check >= len(kinds) - 2            # beside each check, never once more after it
+    assert not any("hotkey" in calls for _, _, calls in asked)                                                          # nothing was closed while anybody was still asked
+    assert [k for k, _ in told].count("desktop.tidy") == 1

@@ -905,6 +905,8 @@ class Loop:
         self._log("ask_first", args, result)
         return result
 
+    at_window = 0                                          # the one window that was read or worked in last
+
     async def _window_text(self, args: dict[str, Any]) -> dict[str, Any]:
         """What the windows with these words in their title or program say, whole. No loop and no model: reading is one step."""
         there = desktop_loop._sc(await self._small(desktop_loop.CUA + "list_windows", {})).get("windows")
@@ -915,6 +917,7 @@ class Loop:
         listed = [f"{w.get('title')} ({w.get('app_name') or w.get('app') or ''}){'' if w.get('is_on_screen', True) else ', minimized'}" for w in there]
         if not found:
             return {"ok": not wanted, "open_windows": listed, **({"error": f"No open window has '{wanted}' in its title or program. A program that is not open is started with the screen tool or by screen_work."} if wanted else {})}
+        self.at_window = int(found[0].get("window_id") or 0) if len(found) == 1 else 0
         states = [await self._small(desktop_loop.CUA + "get_window_state", {"pid": w.get("pid"), "window_id": w.get("window_id"), "include_screenshot": bool(args.get("picture")), "max_elements": 2500, "timeout_ms": 120000}) for w in found]
         read = [{"window": w.get("title"), "program": w.get("app_name") or w.get("app"), "says": desktop_loop.readable(str(desktop_loop._sc(s).get("tree_markdown") or "")) or "(nothing as text: ask with picture)"} for w, s in zip(found, states)]
         pictures = [i for s in states for i in s.get("images") or []]
@@ -943,13 +946,14 @@ class Loop:
 
             loop = desktop_loop.DesktopLoop(tool_gateway, db, agent, task, chat, read, lambda n, a, r: self._log(n, a, r if isinstance(r, dict) else {"ok": True, "result": r}),
                                             lambda kind, message, details: self._event(kind, message, details))
-            loop.stopped, loop.asked = ended, talk.request(db, task)
+            loop.stopped, loop.asked, loop.begin_at = ended, talk.request(db, task), self.at_window
             if job.screen:
                 loop.restore(job.screen)
             try:
                 done = await released(loop.run(goal, f"The person's whole request, for you to understand what this is for:\n{talk.request(db, task)}\n\nWhat is known:\n{memory.at_hand()}", None), db)
             finally:
                 job.screen = loop.windows_known() or job.screen
+                self.at_window = int((loop.current or {}).get("window_id") or 0)              # the next piece of work goes on where this one was
             if done["verified"] and job.remember:             # the next piece of work like this finds the steps that led there
                 from agentoodle.memory.work_graph import record_work
 

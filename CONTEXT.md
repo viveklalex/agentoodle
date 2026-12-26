@@ -1689,3 +1689,16 @@ The owner asked for the last message in a chat program and waited many minutes w
   (`fsscan._size`; for files on the PC from the next start of the desktop helper on).
 - Tests: 1,030 passed, 12 of 12 parts.
 
+
+### 15.17 A window job begins where the job already looked (2026-12-27, 01:20)
+
+- **The window is selected from the start** (`core/loop.py at_window`, `DesktopLoop.begin_at`): the main agent had read a window, handed the work over, and the screen loop began with "No window is selected": the model spent a
+  round, about 20 s, on choosing it again. Now the one window that was read or worked in last is selected and shown in the first look. When it is gone, the loop begins as before. The model is told that it may choose another one.
+- **Two questions at the same time** (`DesktopLoop._ask_ahead`): which windows can be closed is asked while the reader still looks whether the work is done. Nothing is closed before the reader has said yes; when other
+  windows are open by then, it is asked anew.
+- **Measured** with the real model on two made-up programs (a calculator, a form), 8 runs each way: planning rounds 4.4 → 2.1 on average, whole time 46 s → 40 s on average. The single runs lie between 18 and 66 s in both, because
+  the model's own time varies that much: the rounds are the sure gain, the seconds are not. All 16 runs were right. The before/after with the real Calculator window says nothing about this change: three of the four runs only read the result that was already there.
+- **Tried and not used**: checking all planned clicks in a person's window together before the first of them (6 to 13 checks, 6-20 s of a calculator job). A later click would then be allowed from what the window showed before the earlier
+  ones, so a warning that came up in between would not be seen. That makes a safety check weaker, which only the owner decides.
+- **Only measured, nothing changed**: agent graph about 0.2 s, three memory searches at once 0.3-0.4 s.
+- Tests: 1,032 passed, 12 of 12 parts.
