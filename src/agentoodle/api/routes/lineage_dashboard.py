@@ -15,7 +15,6 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -24,7 +23,7 @@ from agentoodle.api.routes.lineage import plan_of
 from agentoodle.jobs import live as live_work
 from agentoodle.models import Agent, ApprovalRequest, ExecutionEvent as E, Task
 from agentoodle.security import require_api_key
-from agentoodle.services import event_rows, job_rows
+from agentoodle.services import event_rows, held, job_rows
 from agentoodle.timeutil import aware as _aware
 from agentoodle.timeutil import iso as _iso
 
@@ -218,7 +217,7 @@ def _series(rows: list, start: datetime, end: datetime) -> dict:
 
 @router.get("")
 def page(job: UUID | None = None, hours: int = 168, show: str = "active", db: Session = Depends(get_db)):
-    return JSONResponse(dashboard(job, hours, show, db))          # it is plain already: to look through all of it for other things took longer than to write it
+    return held.answer(db, ("graph", job, hours, show), lambda: dashboard(job, hours, show, db), lambda whole: {"now": datetime.now(timezone.utc).isoformat()})
 
 
 def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", db: Session | None = None):

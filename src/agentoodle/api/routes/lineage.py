@@ -8,6 +8,7 @@ from agentoodle.core import MODE
 from agentoodle.db import get_db
 from agentoodle.models import Agent, AppLineage, DataSource, GeneratedApp, Task
 from agentoodle.security import require_api_key
+from agentoodle.services import held
 
 router = APIRouter(prefix="/api/v1/lineage", tags=["global lineage"], dependencies=[Depends(require_api_key)])
 
@@ -166,6 +167,10 @@ def _schedule_info(task: Task) -> dict | None:
 @router.get("/jobs")
 def list_jobs(limit: int = 40, db: Session = Depends(get_db)):
     """Every job, newest first."""
+    return held.answer(db, ("jobs", limit), lambda: _list_jobs(limit, db))
+
+
+def _list_jobs(limit: int, db: Session) -> dict:
     tasks = list(db.scalars(select(Task)
                             .order_by(Task.created_at.desc()).limit(min(max(limit, 1), 200))))
     orchestrator = db.scalar(select(Agent).where(Agent.is_system.is_(True)))

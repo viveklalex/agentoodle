@@ -26,7 +26,7 @@ from agentoodle.models import (
     Task,
 )
 from agentoodle.security import require_api_key
-from agentoodle.services import event_rows
+from agentoodle.services import event_rows, held
 from agentoodle.tools.gateway import tool_gateway
 from agentoodle.observability import system_metrics, tracing_status
 from agentoodle.whereabouts import zone as owner_zone
@@ -115,8 +115,16 @@ def operations_overview(db: Session = Depends(get_db)):
 
 
 @router.get("/live")
-def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session = Depends(get_db)):
+def live(task_id: UUID | None = None, tz: str = "", db: Session = Depends(get_db)):
     """Dashboard snapshot. The browser polls this endpoint every two seconds."""
+    def moving(whole: dict) -> dict:
+        return {"updated_at": datetime.now(timezone.utc).isoformat(), "health": {**whole["health"], "system": system_metrics(), "tracing": tracing_status()}}
+    tools = (tuple(tool_gateway._handlers), tuple((n, str(t.get("error"))) for n, t in mcp_bridge.external_tools.items()), tuple(mcp_bridge.servers), tuple(sorted(mcp_bridge.disabled_servers)),
+             get_settings().ollama_model, get_settings().ollama_base_url, owner_zone())
+    return held.answer(db, ("live", task_id, tz), lambda: live_dashboard(task_id, tz, db), moving, tools)
+
+
+def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session | None = None):
     now = datetime.now(timezone.utc)
     agents = list(db.scalars(select(Agent).order_by(Agent.created_at.asc())))
     # A job that is still going is shown however long ago it began; the rest are the newest ones.

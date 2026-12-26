@@ -1716,3 +1716,15 @@ The owner asked for the last message in a chat program and waited many minutes w
 - **Measured** (middle, inside the platform, old and new one after the other): world 88 → 51 ms, earlier work 73 → 65, old chats 167 → 138, three at once 242 → 204, agent graph 183 → 132. Again after going live, with only
   244 MB of memory free: 79, 74, 150, 217 and 132 ms. The graph page over HTTP 0.46 → 0.15 s, of which 0.2 s is the connection.
 - Tests: 1,035 passed, 12 of 12 parts.
+
+### 15.19 Finished answers are given again while nothing was written (2026-12-27, 03:10)
+
+- **What it was**: every open page asks for `/ops/live` every two seconds: 287 KB, about 90 ms of work each time, also when nothing happened, and all other requests waited for it.
+- **Now** (`services/held.py`, used by `/ops/live`, `/lineage/jobs` and `/lineage/dashboard`): the finished answer is kept. First the database is asked whether anything was written into the tables these pages show (count of the rows and
+  highest xmin of each, and the last ten minutes of events; about 4 ms). If so, or after 30 s, it is built anew. Who asks for the same at the same time waits for one answer. Time and load of the computer are read for each request.
+  Tools, MCP servers and the model belong to the question too, as they are not in the database. Without PostgreSQL nothing is held.
+- **Not asked about**: the tables of the watchers (news, rounds). When one of them ran last can be up to 30 s old in the agent graph. A page that shows something from another table needs that table in `_TABLES`.
+- **Checked** on the real database in a transaction that was undone: a changed, a new and a deleted row and a new event are each noticed. Held and newly built answer: same keys, same numbers.
+- **Measured** inside the platform, built → given again: ops/live 87 → 6 ms, job list 35 → 4, agent graph 155 → 4.5. Over HTTP on the live platform (middle of 9): 20, 11 and 10 ms; the first one after a start up to 1 s.
+  Lineage page in the browser: everything there 0.75 s after the reload.
+- Tests: 1,039 passed, 12 of 12 parts.
