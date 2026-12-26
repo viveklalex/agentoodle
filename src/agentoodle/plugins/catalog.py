@@ -174,7 +174,7 @@ INTEGRATIONS: list[dict[str, Any]] = [
     {"id": "telegram", "name": "telegram", "title": "Telegram", "category": "Messaging", "publisher": "Agentoodle",
      "implementation": "Agentoodle adapter (built-in)", "official_api": "Telegram Bot API", "requires": [],
      "description": "Bot messages are synced into memory, searchable by agents, and replies can be sent.",
-     "managed_in": "#/integrations", "config": {}},
+     "managed_in": "#/tools", "config": {}},
     {"id": "databases", "name": "databases", "title": "PostgreSQL / MySQL", "category": "Databases & APIs", "publisher": "Agentoodle",
      "implementation": "Agentoodle connector (built-in)", "requires": [],
      "description": "Ask questions about your own database in Chat and build boards on it. Read-only: nothing in it can be changed.",

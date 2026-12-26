@@ -1527,3 +1527,34 @@ Jobs with notes look worse than jobs without (77.8 / 86.1) only because nearly a
 - The other two become about twice as slow together. Likely: they share one Python process, and each makes its own vector of the same question (`llm/embeddings.py` `embed_many`). Ideas, not tried: make that vector once for all three; compute less in Python
   for each stored vector.
 - Reading everything ahead after a restart takes 12 s; a job in that time waits for it.
+
+### 15.7 At once, in the open, and with every plugin in one place (26 December, evening and night)
+The owner: everything the platform does itself in milliseconds; thoughts are seen while they are thought; no waiting after the answer; mail and Telegram are plugins like any other; "143 tools is too much".
+
+**Known by heart** (`core/known.py`, table `known_steps`). The first step of a request that went well is kept, if the model says, when nobody waits any more, that it would be right whenever these words are said. The same words again:
+the step is done before the model is asked (0.5 s after the request on a busy PC, was 6 to 9 s). Other words: the model says in about 0.4 s whether it is the same request (7 of 7 in a first trial, "close", "chrome" and "don't" told
+apart), while the ordinary first thought runs beside it; whichever is first counts. A step that fails is forgotten. Every step still passes the goal review and the gate. Seen and forgotten under Plugins & tools → Skills; `GET/DELETE /api/v1/tools/known`.
+Others found the same: AgentReuse (arxiv.org/html/2512.21309v2) and Agentic Plan Caching (arxiv.org/abs/2506.14852).
+
+**Looked at once**: the supervisor's yes to the very same step for the very same request, facts, rules and model is taken over (event `call.reviewed`), as with goals. A no is looked at anew each time. The supervisor is told what a tool of the
+platform's own files server does, in that tool's own words.
+
+**Thinking seen live** (`live.py`, `GET /api/v1/chat/live`): every process tells thoughts, steps and words through PostgreSQL's notify; the chat shows them as thinking, then the answer as it is written. **The answer goes out first** and is read over
+afterwards; a fault is put right in the chat and said so (`answer.put_right`). Background jobs are still read before.
+
+**A model that stays silent**: about 1 call in 20 to the hosted model hangs, up to 198 s. The question goes out again on another line after 2 s when somebody waits (else 4 s or 1.5 times what is usual), and again as long as all are silent.
+
+**Programs and files** (helper side): `open_app` (`mcp_servers/apps.py`) knows the installed programs by name, opens one with or without an address in 0.25 to 0.6 s, and knows its window by the program that drew it (Edge writes an invisible character
+into its title). `mcp_servers/names.py` keeps the names of all files in the home folder: 70 to 150 ms for 1.4 million files (walking took 180 s). Mac and Linux parts are tested with sample folders only, not on real machines.
+
+**Tools** (`tools/many.py`, `tools/semantic.py`): an agent sees 17 tools, about 9,000 tokens. Plugins with many actions stand behind one searchable tool; with 1,000 more apps still 17 tools, search about 20 ms. Plugins that nobody uses rest.
+The page has one list: Gmail and Telegram are plugins, `#/integrations/<account>` is a detail page.
+
+**Same work twice**: a job that has begun to act is not stopped as a duplicate, nothing is handed to a job that waits for the person, and who already waits for such a job runs by itself. ("Open google in edge" had opened it, was stopped for an older
+twin that waited for a permission, and "Thinking" stood there for 20 minutes.)
+
+**Windows and truth**: closed or minimized apps are opened for the task and put back afterwards; what an agent says it saw is checked against the window it saw. **Memory searches** in jobs: 0.25 to 0.44 s (2.9 to 6.6 s).
+
+**Refuted**: thinking off for the first call is not faster (2.2 to 3.4 s against 1.5 to 1.9 s). **Still the largest part**: the model's own time, 1.5 to 8 s a call, and the goal review of words never heard before, 2 to 9 s.
+
+**Checked**: 923 tests pass.

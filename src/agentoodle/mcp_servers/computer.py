@@ -246,7 +246,7 @@ class WindowsDesktop:
         self.key_vk(0x12, up=True)
         self.user32.SetForegroundWindow(hwnd)
         time.sleep(0.2)
-        return win
+        return next((w for w in self.windows() if w["handle"] == win["handle"]), win)      # where it is now: a minimized one was somewhere off the screen before
 
     # input ------------------------------------------------------------------
     def _send(self, *inputs) -> None:

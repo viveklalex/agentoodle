@@ -18,6 +18,7 @@
     jobs: new Map(),        // taskId -> { graph, approvals }
     openJobs: new Set(),    // jobs whose "How it was done" the person has opened
     jobTimer: null,
+    live: new Map(),        // taskId -> { items, since, open, left }: what its agents think, do and write right now
   };
 
   // ------------------------------- helpers --------------------------------
@@ -342,6 +343,92 @@
     });
   }
 
+  // --------------------- what agents think, while they think ---------------------
+  const secondsOf = l => Math.max(1, Math.round(((l.ended || Date.now()) - l.since) / 1000));
+  function liveOf(id) {
+    if (!state.live.has(id)) state.live.set(id, { items: [], since: Date.now(), open: null, ended: 0 });
+    return state.live.get(id);
+  }
+  function answerSoFar(l) {                      // the last words of the main agent, when nothing came after them
+    const last = l.items[l.items.length - 1];
+    return last && last.k === 'say' && !last.w ? last.t.trim() : '';
+  }
+  function thinkHtml(id, over) {
+    const l = state.live.get(id);
+    if (!l || !l.items.length) return '';
+    const answer = answerSoFar(l), items = answer ? l.items.slice(0, -1) : l.items;
+    const open = l.open ?? !(over || answer);
+    const doing = items.length && items[items.length - 1].k === 'step' ? items[items.length - 1].t : 'Thinking';
+    const text = items.map((i, n) => i.k === 'step' ? `<div class="think-step">${esc(i.t)}</div>`
+      : `<div class="think-words">${i.w && i.w !== items[n - 1]?.w ? `<b>${esc(i.w)}</b> ` : ''}${esc(i.t.trim())}</div>`).join('');
+    return `<details class="think" data-think="${esc(id)}" ${open ? 'open' : ''}><summary>${over || answer ? `Thought for ${secondsOf(l)} s`
+      : `<span class="typing"><i></i><i></i><i></i></span><span class="think-now">${esc(doing)}</span> <small>${secondsOf(l)} s</small>`}</summary><div class="think-text">${text}</div></details>`;
+  }
+  function liveHtml(id, over) {
+    const l = state.live.get(id), answer = !over && l ? answerSoFar(l) : '';
+    return `${thinkHtml(id, over)}${answer ? `<div class="msg-text think-answer">${markdown(answer)}</div>` : ''}`;
+  }
+  const isOver = id => FINAL.has(state.jobs.get(id)?.graph.job?.status);
+  function bindThink(box) {
+    box.querySelectorAll('[data-think] > summary').forEach(s => s.addEventListener('click', () => {
+      const d = s.parentElement; liveOf(d.dataset.think).open = !d.open;
+    }));
+    box.querySelectorAll('.think-text').forEach(t => { t.scrollTop = t.scrollHeight; });
+  }
+  const changed = new Set();
+  function drawLive() {
+    const thread = byId('chatThread');
+    const nearBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 120;
+    changed.forEach(id => document.querySelectorAll(`[data-live="${CSS.escape(id)}"]`).forEach(box => {
+      const old = box.querySelector('.think-text'), at = old && old.scrollHeight - old.scrollTop - old.clientHeight > 40 ? old.scrollTop : null;
+      box.innerHTML = liveHtml(id, isOver(id));
+      bindThink(box);
+      const text = box.querySelector('.think-text');
+      if (at !== null && text) text.scrollTop = at;          // somebody is reading further up
+      box.closest('[data-job-card]')?.querySelector('[data-now]')?.remove();
+    }));
+    changed.clear();
+    if (nearBottom) thread.scrollTop = thread.scrollHeight;
+  }
+  function hear(m) {
+    if (m.k === 'all') {
+      Object.entries(m.jobs).forEach(([id, items]) => { liveOf(id).items = items; changed.add(id); });
+    } else if (m.k === 'over') {
+      if (state.live.has(m.j)) liveOf(m.j).ended ||= Date.now();
+      if (visibleJobIds().includes(m.j)) pollJobs(true).catch(console.warn);
+      return;
+    } else {
+      const items = liveOf(m.j).items, last = items[items.length - 1];
+      if (m.k === 'again') { while (items.length && items[items.length - 1].w === m.w && items[items.length - 1].k !== 'step') items.pop(); }
+      else if (last && m.k !== 'step' && last.k === m.k && last.w === m.w) last.t += m.t;
+      else items.push({ k: m.k, w: m.w, t: m.t });
+      changed.add(m.j);
+    }
+    if (changed.size && !hear.waits) { hear.waits = true; setTimeout(() => { hear.waits = false; drawLive(); }, 40); }
+  }
+  async function listen() {                       // read by hand and not with EventSource, which could send the key only in the address
+    for (;;) {
+      try {
+        const key = byId('apiKey')?.value;
+        const answer = await fetch('/api/v1/chat/live', { headers: key ? { 'X-API-Key': key } : {} });
+        if (!answer.ok) throw new Error(answer.status);
+        const reader = answer.body.getReader(), words = new TextDecoder();
+        for (let rest = ''; ;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const parts = (rest + words.decode(value, { stream: true })).split('\n\n');
+          rest = parts.pop();
+          parts.forEach(p => { if (p.startsWith('data: ')) hear(JSON.parse(p.slice(6))); });
+        }
+      } catch { /* the platform restarts, or the key is missing: the page goes on asking every few seconds as before */ }
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+  listen();
+  setInterval(() => document.querySelectorAll('[data-live] .think summary small').forEach(s => {
+    const l = state.live.get(s.closest('[data-think]').dataset.think); if (l) s.textContent = `${secondsOf(l)} s`;
+  }), 1000);
+
   // ------------------------------ job cards -------------------------------
   function jobCardHtml(id) {
     const entry = state.jobs.get(id);
@@ -374,7 +461,7 @@
       ? `<div class="load-more-row"><button class="small-button" data-load-more="${esc(id)}">Load more</button>
          <small>${answer.length.toLocaleString()} of ${total.toLocaleString()} characters shown</small></div>` : '';
     const result = job.status === 'completed' && answer
-      ? `<div class="job-result"><div class="msg-text">${markdown(answer)}</div>${loadMore}</div>` : '';
+      ? `<div class="job-result"><div class="msg-text">${markdown(answer)}</div>${graph.put_right ? '<small class="muted">Read over once more and put right after you first saw it.</small>' : ''}${loadMore}</div>` : '';
     const draft = graph.draft ? `<div class="job-result"><small>First version. A second reader is checking it, so it may still change.</small><div class="msg-text">${markdown(graph.draft)}</div></div>` : '';
     const drawings = (graph.shown || []).map(card => window.AgentoodleViz?.analysisCard(card) || '').join('');
     const files = (entry.files || []).length ? `<div class="file-cards">${entry.files.map(fileCardHtml).join('')}</div>` : '';
@@ -382,8 +469,8 @@
     const runNow = job.status === 'scheduled' && !pending.length ? `<button class="small-button" data-run-job="${esc(id)}">Run now</button>` : '';
     const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
     const over = FINAL.has(job.status);
-    const now = !over && !pending.length ? `<div class="typing"><i></i><i></i><i></i><span>${esc(agents.map(node => node.activity).filter(Boolean).pop() || 'Thinking…')}</span></div>` : '';
-    return `${now}${approvalRows}${error}${draft}${result}${drawings}${files}
+    const now = !over && !pending.length && !state.live.get(id)?.items.length ? `<div class="typing" data-now><i></i><i></i><i></i><span>${esc(agents.map(node => node.activity).filter(Boolean).pop() || 'Thinking…')}</span></div>` : '';
+    return `${now}<div data-live="${esc(id)}">${liveHtml(id, over)}</div>${approvalRows}${error}${draft}${result}${drawings}${files}
       <details class="job-more" ${state.openJobs.has(id) ? 'open' : ''} data-job-more="${esc(id)}"><summary>How it was done</summary>
       <div class="chat-card-head"><span class="chat-card-icon">◈</span><div><strong>Job: ${esc(job.title || 'Workflow')}</strong>
         <small>${agents.length > 1 ? `Agentoodle and ${agents.length - 1} helper${agents.length > 2 ? 's' : ''}` : 'Done by one agent'}${scheduleNode ? ` · ⏱ ${esc(scheduleNode.cron)} ${scheduleNode.enabled ? '' : '(paused)'}` : ''}</small></div>${statusChip(job.status)}</div>
@@ -394,6 +481,7 @@
   }
 
   function bindJobActions(root) {
+    bindThink(root);
     root.querySelectorAll('[data-job-more]').forEach(box => box.addEventListener('toggle', () => state.openJobs[box.open ? 'add' : 'delete'](box.dataset.jobMore)));
     root.querySelectorAll('[data-view-file]').forEach(card => card.addEventListener('click', () => openFileViewer(card.dataset.viewFile)));
     root.querySelectorAll('[data-approve]').forEach(button => button.addEventListener('click', () => decide(button.dataset.approve, true, button)));

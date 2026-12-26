@@ -62,12 +62,16 @@ def run_all(db: Session, events: list[OverseerEvent]) -> list[Finding]:
                                f"Job {t['id'][:8]} failed twice with the same error ({errors[0][:160]}) and is on attempt {t['attempts']}: {t['prompt'][:120]}",
                                "task", t["id"], data=t))
     # 3. duplicate work
+    # Whoever has begun to act finishes, and nothing is handed to a job that stands still until the person has said yes: "open google in edge", asked again because the first try
+    # was stuck on a question, had just opened it when it was stopped in favour of the stuck one, and no answer came at all (2026-12-26).
     active = [t for t in tasks if t["status"] in {"running", "queued"} and not t.get("merged_into")]
     for i, a in enumerate(active):
         for b in active[i + 1:]:
             sim = jaccard(a["prompt"], b["prompt"])
             if sim >= 0.6:
-                keep, dup = sorted([a, b], key=lambda t: t["status"] != "running")
+                keep, dup = sorted([a, b], key=lambda t: (not t.get("acted"), t["status"] != "running"))
+                if dup.get("acted") or keep.get("waits_for_person"):
+                    continue
                 out.append(Finding("duplicate_work", f"dup:{min(a['id'], b['id'])}:{max(a['id'], b['id'])}", 2,
                                    f"Two jobs look like the same work ({sim:.0%} similar): '{a['prompt'][:70]}' and '{b['prompt'][:70]}'",
                                    "task", keep["id"], data={"keep": keep["id"], "duplicates": [dup["id"]], "similarity": round(sim, 2)}))

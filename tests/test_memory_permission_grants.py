@@ -84,6 +84,7 @@ def test_a_file_is_sent_by_the_name_the_person_knows(monkeypatch, tmp_path):
     import asyncio
     from types import SimpleNamespace
 
+    import agentoodle.tools.gateway  # noqa: F401 - it is made with the real settings, before they are changed here
     from agentoodle import config
 
     (tmp_path / "outputs").mkdir()

@@ -294,13 +294,18 @@ async def learn(db: Session, t: Task, kind: str, client: Any = None) -> dict[str
     from agentoodle.llm.roles import role_model
 
     model = role_model("critic")
+
+    async def put(*asked: Any, **about: Any) -> Any:
+        db.commit()              # nothing stays open in the database while the model thinks: seven minutes of it held up an index, and with it a start (2026-12-26)
+        return await ask(*asked, client=client, model=model, think=True, **about)
+
     run, offered = run_of(db, t, int(window(model)[0] * CHARS_PER_TOKEN * 0.6))
     result = t.result if isinstance(t.result, dict) else {}
     kind = offered["kind"] or kind
     earlier, before = _before(db, t)
     seen = (f"{before}REQUEST:\n{t.prompt}\n\nRUN:\n{run}\n\n"
             f"RESULT ({t.status}):\n{result.get('final_output') or t.error or '(none)'}")
-    marks = await ask(_GRADE, seen, _GRADE_SHAPE, client=client, model=model, max_tokens=1500, think=True)
+    marks = await put(_GRADE, seen, _GRADE_SHAPE, max_tokens=1500)
     if not isinstance((marks or {}).get("grade"), int):
         return {}
     reasoning.turned_out(db, str(t.id), marks.get("right") is True, kind)
@@ -312,8 +317,8 @@ async def learn(db: Session, t: Task, kind: str, client: Any = None) -> dict[str
     held = {str((e or {}).get("tool")) for e in db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type == "tool.completed"))}
     tools = {b["tool"]: b for b in json.loads(json.dumps([b for b in books(db) if b.get("tool") in held or any(n["id"] in offered["notes"] for n in b["notes"])]))}
     known = [n for b in [book, *tools.values()] for n in b["notes"] if n["id"] in offered["notes"]]
-    got = await ask(_LEARN, f"{seen}\n\nGRADE: {marks['grade']} of 100. {marks.get('why') or ''}\n\nNOTES:\n{_lines(known) or '(none)'}\n\nOTHER NOTES THAT EXIST ALREADY:\n"
-                    f"{_lines([n for b in [book, *tools.values()] for n in b['notes'] if n not in known]) or '(none)'}", _LEARN_SHAPE, client=client, model=model, max_tokens=6000, think=True) or {}
+    got = await put(_LEARN, f"{seen}\n\nGRADE: {marks['grade']} of 100. {marks.get('why') or ''}\n\nNOTES:\n{_lines(known) or '(none)'}\n\nOTHER NOTES THAT EXIST ALREADY:\n"
+                    f"{_lines([n for b in [book, *tools.values()] for n in b['notes'] if n not in known]) or '(none)'}", _LEARN_SHAPE, max_tokens=6000) or {}
     trial = graded(book, int(offered["version"]), marks["grade"])
     used = {str(u.get("id")): str(u.get("did")) for u in got.get("used") or [] if isinstance(u, dict) and str(u.get("id")) in offered["notes"]}
     new = 0
@@ -324,11 +329,11 @@ async def learn(db: Session, t: Task, kind: str, client: Any = None) -> dict[str
         count(b, used)
     fresh = False
     if new and not book["before"]:                          # something was learned, and no version is on trial
-        wrote = await ask(_GUIDE, _for_guide(kind, book), _GUIDE_SHAPE, client=client, model=model, max_tokens=3000, think=True)
+        wrote = await put(_GUIDE, _for_guide(kind, book), _GUIDE_SHAPE, max_tokens=3000)
         fresh = rewrite(book, (wrote or {}).get("guide") or "")
     for b in tools.values():
         if len(b["notes"]) > b.get("told_of", 0) * MORE:                # there is no grade for a tool alone, so its guide is written anew when enough was added
-            wrote = await ask(_GUIDE, _for_guide(f"any work with the tool {b['tool']}", b), _GUIDE_SHAPE, client=client, model=model, max_tokens=3000, think=True)
+            wrote = await put(_GUIDE, _for_guide(f"any work with the tool {b['tool']}", b), _GUIDE_SHAPE, max_tokens=3000)
             if text := str((wrote or {}).get("guide") or "").strip():
                 b["guide"], b["told_of"] = {"text": text, "version": b["guide"]["version"] + 1, "grades": []}, len(b["notes"])
     for b in [book, *(b for b in tools.values() if b["notes"] or _node(db, tool=b["tool"]))]:

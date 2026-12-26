@@ -5,7 +5,7 @@
 (() => {
   const byId = id => document.getElementById(id);
   const esc = value => escapeHtml(value);
-  const state = { tab: 'installed', plugins: [], catalog: [], skills: [], tools: [], custom: [], agents: [], access: null, busy: false };
+  const state = { tab: 'installed', plugins: [], catalog: [], skills: [], known: [], tools: [], custom: [], agents: [], access: null, busy: false };
   const chip = s => `<span class="status-chip s-${esc(String(s || '').replace(/[^a-z_]/gi, ''))}">${esc(String(s || '').replace(/_/g, ' '))}</span>`;
   const statusMap = { online: 'completed', error: 'failed', stopped: 'paused', connecting: 'queued' };
 
@@ -13,19 +13,19 @@
     if (state.busy) return;
     state.busy = true;
     try {
-      const [plugins, catalog, skills, tools, agents, custom, servers, desktop, files] = await Promise.all([
+      const [plugins, catalog, skills, tools, agents, custom, servers, desktop, files, hand, known] = await Promise.all([
         api('/api/v1/plugins'), api('/api/v1/plugins/catalog'), api('/api/v1/skills'), api('/api/v1/tools'), api('/api/v1/agents'), api('/api/v1/custom-tools'),
         api('/api/v1/tools/servers').catch(() => []), api('/api/v1/desktop/status').catch(() => null),
-        api('/api/v1/desktop/files').catch(() => null),
+        api('/api/v1/desktop/files').catch(() => null), api('/api/v1/tools/hand'), api('/api/v1/tools/known'),
+        window.AgentoodleIntegrations?.load().catch(console.warn),
       ]);
       state.hist = await api('/api/v1/cognition/history/agents').catch(() => state.hist || null);
-      Object.assign(state, { plugins, catalog, skills, tools, custom, servers, desktop, files, agents: (Array.isArray(agents) ? agents : agents.agents || []).filter(a => a.status !== 'retired') });
-      byId('plInstalledCount').textContent = plugins.length;
+      Object.assign(state, { plugins, catalog, skills, tools, custom, servers, desktop, files, hand, known, agents: (Array.isArray(agents) ? agents : agents.agents || []).filter(a => a.status !== 'retired') });
+      byId('plInstalledCount').textContent = plugins.length + linkedAdapters().length;
       byId('plSkillCount').textContent = skills.length;
-      byId('plToolCount').textContent = tools.length;
-      byId('plCustomCount').textContent = custom.length;
+      byId('plToolCount').textContent = hand.length;
+      byId('plCustomCount').textContent = custom.filter(t => t.status === 'active').length;
       render();
-      if (state.appsEl?.isConnected) renderApps(state.appsEl, true);
     } catch (error) {
       byId('plBody').innerHTML = `<p class="widget-error">${esc(error.message)}</p>`;
     } finally { state.busy = false; }
@@ -42,6 +42,7 @@
     if (state.tab === 'tools') body.innerHTML = toolsHtml();
     if (state.tab === 'custom') body.innerHTML = customHtml();
     bind(body);
+    window.AgentoodleTelegram?.bind(body);
     if (state.tab === 'installed') bindHistory(body);
     if (state.tab === 'custom') bindCustom(body);
   }
@@ -178,24 +179,28 @@
 
   function installedHtml() {
     const builtins = builtinHtml() + historyHtml();
-    if (!state.plugins.length) return builtins + '<div class="lineage-empty"><strong>No plugins installed</strong><p>Open Discover to add browser, files, Python, desktop control and more.</p></div>';
-    return builtins + installedCardsHtml();
+    if (!state.plugins.length && !linkedAdapters().length) return builtins + '<div class="lineage-empty"><strong>No plugins installed</strong><p>Open Discover to add browser, files, Python, desktop control and more.</p></div>';
+    return builtins + installedCardsHtml() + keyList();
   }
 
+  // Apps the platform has its own adapter for and an account is linked to: plugins like all the others.
+  const linkedAdapters = () => state.catalog.filter(c => c.managed_in && c.id === 'telegram' && window.AgentoodleTelegram?.linked());
+  const entryOf = p => state.catalog.find(c => c.id === p.catalog_id) || { id: p.catalog_id || p.name, title: p.title, category: '' };
+
   function installedCardsHtml() {
-    if (!state.plugins.length) return '<div class="lineage-empty"><strong>No plugins installed</strong><p>Open Discover to add browser, files, Python, desktop control and more.</p></div>';
-    return `<div class="pl-grid">${state.plugins.map(p => `
+    return `<div class="pl-grid">${linkedAdapters().map(c => window.AgentoodleTelegram.card(c, appLogo(c), brand(c))).join('')}${state.plugins.map(p => `
       <article class="card pl-card">
-        <div class="pl-card-head"><div><strong>${esc(p.title)}</strong><small><code>${esc(p.name)}</code> · ${esc(p.transport)} · ${p.source === 'env' ? 'from .env' : esc(p.source)}</small></div>${chip(statusMap[p.status] ? p.status : p.status)}</div>
+        <div class="pl-card-head"><div class="pl-title">${appLogo(entryOf(p))}<div><strong>${esc(p.title)}</strong><small><code>${esc(p.name)}</code> · ${esc(p.transport)} · ${p.source === 'env' ? 'from .env' : p.source === 'signin' ? 'signed in' : esc(p.source)}</small></div></div>${chip(statusMap[p.status] ? p.status : p.status)}</div>
         <p class="pl-desc">${esc(p.description || '')}</p>
         ${p.error ? `<div class="chat-error">${esc(p.error.slice(0, 400))}</div>` : ''}
+        <div class="tg-accounts">${window.AgentoodleIntegrations?.accounts([p.name]) || ''}</div>
         <div class="pl-kv"><span>Command</span><code class="pl-cmd">${esc(p.command)}</code></div>
         <div class="pl-kv"><span>Tools (${p.tools.length})</span><div class="pl-tools">${p.tools.slice(0, 12).map(t => `<code>${esc(t.split('__').pop())}</code>`).join(' ')}${p.tools.length > 12 ? ` <span class="muted">+${p.tools.length - 12}</span>` : ''}</div></div>
         <div class="pl-kv"><span>Agents with access</span><div>${agentPills(p.agents)}</div></div>
         <div class="pl-actions">
           <button class="small-button" data-pl-access="${esc(p.name)}" ${p.tools.length ? '' : 'disabled'}>Manage agent access</button>
           ${p.status === 'stopped' ? `<button class="small-button success" data-pl-resume="${esc(p.name)}">Resume</button>` : `<button class="small-button" data-pl-stop="${esc(p.name)}">Stop</button>`}
-          ${p.removable ? `<button class="small-button danger" data-pl-remove="${esc(p.name)}">Uninstall</button>` : (p.source === 'signin' ? '<a class="small-button" href="#/integrations">Manage under Integrations</a>' : '<span class="muted small">Edit .env to remove</span>')}
+          ${p.removable ? `<button class="small-button danger" data-pl-remove="${esc(p.name)}">Uninstall</button>` : (p.source === 'signin' ? `<a class="small-button" href="#/integrations/${encodeURIComponent(p.name)}">Open the account</a>${p.catalog_id ? `<button class="small-button" type="button" data-signin="${esc(p.catalog_id)}">Connect another account</button><span class="form-message" data-signin-msg="${esc(p.catalog_id)}" role="status"></span>` : ''}` : '<span class="muted small">Edit .env to remove</span>')}
         </div>
       </article>`).join('')}</div>`;
   }
@@ -257,6 +262,7 @@
   const brand = c => (LOGOS[c.id] || ['#475569'])[0];
   const implClass = i => /^Official/.test(i || '') ? 'good' : /adapter/i.test(i || '') ? 'info' : /Planned/.test(i || '') ? 'muted' : '';
   function catalogCard(c) {
+    if (c.id === 'telegram' && window.AgentoodleTelegram) return window.AgentoodleTelegram.card(c, appLogo(c), brand(c));
     const missing = Object.entries(c.requirements || {}).filter(([, ok]) => !ok).map(([k]) => k);
     const secrets = (c.secrets || []).map(s => `<input type="password" autocomplete="off" data-secret="${esc(s.key)}" placeholder="${esc(s.label)}${s.optional ? '' : ' *'}">`).join('');
     const badge = `<span class="pl-impl ${implClass(c.implementation)}">${esc(c.implementation || '')}</span>`;
@@ -264,7 +270,7 @@
     let action;
     if (c.one_click && !c.installed) return signinCard(c, badge, secrets);
     if (c.placeholder) action = '<span class="muted small">Placeholder — not available yet</span>';
-    else if (c.managed_in) action = `<a class="button small" href="${esc(c.managed_in)}">${esc(c.managed_label || 'Connect on Integrations page')}</a>`;
+    else if (c.managed_in) action = `<a class="button small" href="${esc(c.managed_in)}">${esc(c.managed_label || 'Set up')}</a>`;
     else if (c.installed) action = '<span class="muted">Installed — manage it under Installed</span>';
     else action = `<button class="button primary small" data-pl-install="${esc(c.id)}" ${missing.length ? 'disabled' : ''}>Install</button>`;
     return `<article class="card pl-card${c.placeholder ? ' pl-placeholder' : ''}" data-catalog="${esc(c.id)}" style="--brand:${brand(c)}">
@@ -358,7 +364,7 @@
     root.querySelectorAll('[data-key-delete]').forEach(b => b.addEventListener('click', async () => {
       if (!confirm(`Delete the saved key for ${new URL(b.dataset.keyDelete).hostname}? Connect will ask for a new one. Accounts already connected stay connected.`)) return;
       b.disabled = true;
-      try { state.keys = (await api(`/api/v1/signin/key?issuer=${encodeURIComponent(b.dataset.keyDelete)}`, { method: 'DELETE' })).keys; if (state.appsEl?.isConnected) renderApps(state.appsEl, true); }
+      try { state.keys = (await api(`/api/v1/signin/key?issuer=${encodeURIComponent(b.dataset.keyDelete)}`, { method: 'DELETE' })).keys; render(); }
       catch (error) { alert(error.message); b.disabled = false; }
     }));
     root.querySelectorAll('[data-signin-again]').forEach(b => b.addEventListener('click', () =>
@@ -444,7 +450,10 @@
         <div class="pl-kv"><span>Agents with this skill</span><div>${agentPills(s.agents)}</div></div>
         <div class="pl-actions"><button class="small-button" data-sk-access="${esc(s.id)}">Manage agent access</button>${s.source !== 'builtin' ? `<button class="small-button danger" data-sk-delete="${esc(s.id)}">Delete</button>` : ''}</div>
       </article>`).join('');
-    return `${onlineSearchHtml('skills')}<p class="pl-intro">A skill is a reusable instruction pack. Granting it to an agent adds its instructions to that agent's system prompt on every run. Skills never grant tool access on their own.</p>
+    const known = state.known.length ? `<article class="card pl-known"><header class="card-head"><div><h3>Known by heart</h3><p>First steps it has worked out itself and now does at once, before it thinks. Forget one that is not right.</p></div></header>
+      <table class="pl-folders"><tbody>${state.known.map(k => `<tr><td>${esc(k.words)}</td><td><small>${k.steps.map(s => `<code>${esc(s.name)} ${esc(Object.values(s.arguments || {}).filter(v => typeof v === 'string').join(' · '))}</code>`).join(' ')}</small></td>
+        <td class="muted small">used ${k.used}×</td><td><button class="small-button" data-known-forget="${esc(k.id)}">Forget</button></td></tr>`).join('')}</tbody></table></article>` : '';
+    return `${onlineSearchHtml('skills')}${known}<p class="pl-intro">A skill is a reusable instruction pack. Granting it to an agent adds its instructions to that agent's system prompt on every run. Skills never grant tool access on their own.</p>
       <div class="pl-grid">${cards}</div>
       <div class="grid-2 align-start">
         <article class="card"><header class="card-head"><div><h3>Create a skill</h3><p>Write the instructions an agent should follow</p></div></header>
@@ -460,11 +469,21 @@
   }
 
   function toolsHtml() {
-    const groups = {};
-    state.tools.forEach(t => { const key = t.provider === 'mcp' ? t.name.split('__')[1] : (t.provider === 'custom' ? 'custom' : 'built-in'); (groups[key] = groups[key] || []).push(t); });
-    return Object.entries(groups).map(([group, tools]) => `
-      <article class="card"><header class="card-head"><div><h3>${esc(group === 'built-in' ? 'Built-in tools' : group === 'custom' ? 'Custom tools (approved code)' : `MCP · ${group}`)}</h3><p>${tools.length} tools</p></div></header>
-        <div class="pl-toollist">${tools.map(t => `<div class="pl-tool"><code>${esc(t.name.split('__').pop())}</code><small>${esc((t.description || '').slice(0, 180))}</small></div>`).join('')}</div></article>`).join('');
+    const by = Object.fromEntries(state.tools.map(t => [t.name, t]));
+    const from = name => {
+      const server = /^(mcp|int)__/.test(name) ? name.split('__')[1] : '';
+      const p = state.plugins.find(x => x.name === server);
+      return name.startsWith('custom__') ? 'Written by your agents, approved by you' : !server ? 'Agentoodle' : p && p.source !== 'env' ? `${p.title} (connected by you)` : `${(BUILTIN[server] || [server])[0]}`;
+    };
+    const actions = names => {
+      const groups = {};
+      names.forEach(n => { (groups[from(n)] = groups[from(n)] || []).push(n); });
+      return Object.entries(groups).map(([who, list]) => `<p class="muted small">${esc(who)} · ${list.length} ${list.length === 1 ? 'action' : 'actions'}</p>
+        <div class="pl-toollist">${list.map(n => `<div class="pl-tool"><code>${esc(n.split('__').pop())}</code><small>${esc((by[n] || {}).description || '')}</small></div>`).join('')}</div>`).join('');
+    };
+    return `<p class="pl-intro">An agent sees these ${state.hand.length} tools. What your apps can do stands inside them as actions: ${state.tools.length} in all. When many apps are connected, the agent sees their names and searches for the action it needs, so more apps do not slow it down.</p>
+      ${state.hand.map(t => `<article class="card"><header class="card-head"><div><h3>${esc(t.name.replace(/_/g, ' '))}</h3><p>${esc(t.about)}</p></div>${t.searched ? '<span class="pill">searched when needed</span>' : ''}</header>
+        ${t.actions.length ? `<details class="ins-details"><summary>${t.actions.length} ${t.actions.length === 1 ? 'action' : 'actions'}</summary>${actions(t.actions)}</details>` : ''}</article>`).join('')}`;
   }
 
   // ------------------------------------------------------------ custom tools (agent-proposed or user-written code)
@@ -602,6 +621,7 @@
       const s = state.skills.find(x => x.id === b.dataset.skAccess);
       openAccess({ kind: 'skill', key: s.id, title: s.title, current: s.agents.map(a => a.id), hint: 'Selected agents get these instructions added to their system prompt.' });
     }));
+    root.querySelectorAll('[data-known-forget]').forEach(b => b.addEventListener('click', () => act(b, () => api(`/api/v1/tools/known/${b.dataset.knownForget}`, { method: 'DELETE' }))));
     root.querySelectorAll('[data-sk-delete]').forEach(b => b.addEventListener('click', () => {
       if (!confirm('Delete this skill? Agents that have it lose it.')) return;
       act(b, () => api(`/api/v1/skills/${b.dataset.skDelete}`, { method: 'DELETE' }));
@@ -669,60 +689,8 @@
     } catch (error) { setMessage('accessMessage', error.message, 'error'); }
   });
 
-  // ----------------------------------------------------------- business-app catalog (also shown on the Integrations page)
-  const signedInCard = (c, list) => `<article class="card pl-card pl-connected" data-catalog="${esc(c.id)}" style="--brand:${brand(c)}">
-      <div class="pl-card-head"><div class="pl-title">${appLogo(c)}<div><strong>${esc(c.title)}</strong><small>${esc(c.publisher || '')}</small></div></div><span class="status-chip s-completed">connected</span></div>
-      <div class="tg-accounts">${window.AgentoodleIntegrations?.accounts(list.map(p => p.name)) || ''}</div>
-      <div class="pl-actions"><button class="small-button" type="button" data-signin="${esc(c.id)}">Connect another account</button>${keyButton(keyOf(c))}<span class="form-message" data-signin-msg="${esc(c.id)}" role="status"></span></div></article>`;
-
-  async function renderApps(el, cached) {
-    state.appsEl = el;
-    if (!cached) {
-      const [plugins, catalog, agents, saved] = await Promise.all([api('/api/v1/plugins'), api('/api/v1/plugins/catalog'), api('/api/v1/agents'), api('/api/v1/signin/keys').catch(() => ({ keys: [] }))]);
-      Object.assign(state, { plugins, catalog, keys: saved.keys, agents: (Array.isArray(agents) ? agents : agents.agents || []).filter(a => a.status !== 'retired') });
-    }
-    const tg = window.AgentoodleTelegram;          // Telegram's card (linked accounts) comes from the Integrations page
-    const apps = state.catalog.filter(c => CAT_ORDER.includes(c.category) && (c.id !== 'telegram' || tg));
-    const entriesOf = names => window.AgentoodleIntegrations?.accounts(names) || '';
-    const byCatalog = Object.fromEntries(state.plugins.filter(p => p.catalog_id).map(p => [p.catalog_id, p]));
-    const card = c => {
-      if (c.id === 'telegram') return tg.card(c, appLogo(c), brand(c));
-      const p = byCatalog[c.id];
-      if (!p) return catalogCard(c);
-      if (p.source === 'signin') return signedInCard(c, state.plugins.filter(x => x.catalog_id === c.id));
-      return `<article class="card pl-card pl-connected" data-catalog="${esc(c.id)}" style="--brand:${brand(c)}">
-        <div class="pl-card-head"><div class="pl-title">${appLogo(c)}<div><strong>${esc(c.title)}</strong><small>${esc(c.official_api || '')}</small></div></div><span class="status-chip s-${esc(statusMap[p.status] || 'queued')}">${p.status === 'online' ? 'connected' : esc(p.status)}</span></div>
-        <div><span class="pl-impl ${implClass(c.implementation)}">${esc(c.implementation)}</span></div>
-        ${p.error ? `<div class="chat-error">${esc(p.error.slice(0, 300))}</div>` : `<p class="pl-desc">${p.tools.length} tools · ${p.agents.length} agents with access</p>`}
-        <div class="tg-accounts">${entriesOf([p.name])}</div>
-        <div class="pl-actions">
-          <button class="small-button" data-pl-access="${esc(p.name)}" ${p.tools.length ? '' : 'disabled'}>Agent access</button>
-          ${p.status === 'stopped' ? `<button class="small-button success" data-pl-resume="${esc(p.name)}">Resume</button>` : ''}
-          <button class="small-button danger" data-pl-remove="${esc(p.name)}">Disconnect</button>
-        </div></article>`;
-    };
-    state.plugins.filter(p => p.source === 'signin' && !state.catalog.some(c => c.id === p.catalog_id)).forEach(p =>
-      apps.push({ id: p.catalog_id, title: p.title, category: 'Productivity', implementation: 'Connected by its address' }));
-    state.plugins.filter(p => !p.catalog_id && entriesOf([p.name])).forEach(p => {      // your own server, connected with a key
-      byCatalog[p.name] = p;
-      apps.push({ id: p.name, title: p.title || p.name, category: 'Productivity', implementation: 'Connected by its address' });
-    });
-    const cats = CAT_ORDER.filter(k => apps.some(c => c.category === k));
-    const connected = apps.filter(c => byCatalog[c.id] || (c.id === 'telegram' && tg.linked() > 0)).length;
-    const planned = apps.filter(c => c.placeholder).length;
-    el.innerHTML = `<div class="apps-hero">
-        <div class="apps-hero-logos">${apps.filter(c => !c.placeholder).slice(0, 7).map(c => appLogo(c, 'sm')).join('')}</div>
-        <div><h3>Apps</h3><p class="muted small">Official MCP where the vendor has one · Agentoodle adapter over the official API otherwise · placeholders are planned</p></div>
-        <div class="apps-hero-stats"><span><b>${connected}</b>connected</span><span><b>${apps.length - connected - planned}</b>available</span><span><b>${planned}</b>planned</span></div>
-      </div>
-      ${keyList()}
-      ${cats.map(k => `<h4 class="pl-group">${esc(k)}<span>${apps.filter(c => c.category === k).length}</span></h4><div class="pl-grid">${apps.filter(c => c.category === k).map(card).join('')}</div>`).join('')}`;
-    bind(el);
-    tg?.bind(el);
-  }
-
   document.querySelectorAll('[data-pl-tab]').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.plTab; render(); }));
-  window.AgentoodlePlugins = { refresh, renderApps, appLogo, signIn };
+  window.AgentoodlePlugins = { refresh, appLogo, signIn };
   window.addEventListener('hashchange', () => { if (location.hash.startsWith('#/tools')) refresh(); });
   if (!byId('toolsSection').hidden) refresh();
 })();

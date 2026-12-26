@@ -395,6 +395,9 @@ def _walk(folder: Path):
             continue
 
 
+NAMES = None                  # the names of all files in the home folder, once the server runs (names.py)
+
+
 def tool_search_files(path: str = "", pattern: str = "*", contains: str = "", max_results: int = 100,
                       config: Path | None = None, offset: int = 0) -> dict[str, Any]:
     """A drive has millions of files: the search tells what it has after some seconds and goes on from there when it is asked again with next_offset.
@@ -409,13 +412,13 @@ def tool_search_files(path: str = "", pattern: str = "*", contains: str = "", ma
         _searches.pop(key, None)
         while len(_searches) >= 20:
             _searches.pop(next(iter(_searches)))
-        _searches[key] = {"files": _walk(folder), "hits": [], "unread": [], "folders": 0, "done": False}
+        _searches[key] = {"files": NAMES.find(str(folder), wanted) if NAMES and NAMES.has(str(folder)) else _walk(folder), "hits": [], "unread": [], "folders": 0, "done": False}
     look = _searches[key]
     upto, until = offset + max(1, int(max_results or 100)), time.monotonic() + LOOK
     while not look["done"] and len(look["hits"]) <= upto and time.monotonic() < until:
-        file, _ = next(look["files"], ("", ""))
+        file, here = next(look["files"], ("", ""))
         if file is None:
-            look["folders"] += 1
+            look["folders"] += here if isinstance(here, int) else 1
         elif not file:
             look["done"] = True
         elif fnmatch.fnmatch(os.path.basename(file).lower(), wanted):
@@ -661,7 +664,49 @@ def build_server():
             return [result, Image(data=pixels, format=result["format"])]
         return result
 
+    @mcp.tool()
+    async def past_chats(query: str, limit: int = 10, agent: str = "", workspace: str = "", days: int = 0, agents: list[str] | None = None) -> dict:
+        """For the platform itself: search the coding agents' sessions with CASS (cognition/cass.py), which is kept open here."""
+        from agentoodle.cognition import cass
+
+        return {"hits": await asyncio.to_thread(cass.search, query, limit=limit, agent=agent or None, workspace=workspace or None, days=days or None, agents=agents)}
+
+    @mcp.tool()
+    async def open_app(name: str = "", address: str = "") -> dict:
+        """Open a program by its name, a web address in a browser, or both, on the user's screen in one step. The `name` is the one in the start menu; an `address` without a name opens in the browser they use.
+        It starts only what is installed already, or hands the address to a browser; it installs, changes and sends nothing. It stays open, in front. Tells which window it is; if the name can mean several programs or none, which ones are installed."""
+        from agentoodle.mcp_servers import apps
+
+        return await asyncio.to_thread(apps.open_app, name, address)
+
+    if os.name == "nt":
+        @mcp.tool()
+        def minimize_window(window_id: int) -> dict:
+            """For the platform itself (this server is renewed with every update, the terminal's only with the helper): put a window into the taskbar, by the window_id the list of windows gives. It keeps its size for when it comes back."""
+            import ctypes
+
+            user32, hwnd = ctypes.windll.user32, ctypes.c_void_p(window_id)
+            if not user32.IsWindow(hwnd):
+                return {"ok": False, "error": f"There is no window {window_id}"}
+            user32.ShowWindowAsync(hwnd, 6)          # SW_MINIMIZE: the next window comes to the front, as when a person does it
+            return {"ok": True, "window_id": window_id}
+
     return mcp
+
+
+def keep_ready() -> None:
+    """What would take long is read beside the work, before anybody asks: which programs are installed, and the names of the files."""
+    global NAMES
+    from agentoodle.mcp_servers import apps, names
+
+    apps.ready()
+    home = Path.home()
+    try:
+        resolve(str(home))
+    except Denied:                                        # only some folders were allowed: nothing is read of the others
+        return
+    NAMES = names.Names(str(home), lambda top: _walk(Path(top)), _elsewhere)
+    NAMES.begin()
 
 
 def main() -> None:
@@ -671,6 +716,7 @@ def main() -> None:
     args = parser.parse_args()
     speed.normal()
     CONFIG = Path(args.config)
+    keep_ready()
     build_server().run()
 
 

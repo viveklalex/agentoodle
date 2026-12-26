@@ -17,7 +17,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import String, cast, func, literal, or_, select
+from sqlalchemy import String, cast, func, literal, or_, select, union_all
+from sqlalchemy import text as sql
 from sqlalchemy.orm import Session, undefer
 
 from agentoodle.cognition.models import Cursor, Entity, Episode, Fact, utcnow
@@ -201,6 +202,22 @@ def facts_about(db: Session, ent: Any, as_of: datetime | None = None, predicate:
     return [f for f in rows if _aware(f.valid_from) <= at and (f.valid_to is None or _aware(f.valid_to) > at)]
 
 
+def first_facts(db: Session, ids: list[uuid.UUID], each: int = 8) -> dict[uuid.UUID, tuple[list[Fact], int]]:
+    """For each of these entities the first few facts that hold now, and how many there are. One question to the database: a thing that has five thousand was read whole for eight of them."""
+    now = utcnow()
+    holds = (Fact.valid_from <= now, or_(Fact.valid_to.is_(None), Fact.valid_to > now))
+    sides = union_all(select(Fact.id, Fact.subject_id.label("thing"), Fact.valid_from).where(Fact.subject_id.in_(ids), *holds),
+                      select(Fact.id, Fact.object_id.label("thing"), Fact.valid_from).where(Fact.object_id.in_(ids), Fact.object_id != Fact.subject_id, *holds)).subquery()
+    in_order = select(sides.c.id, sides.c.thing, func.row_number().over(partition_by=sides.c.thing, order_by=(sides.c.valid_from, sides.c.id)).label("place"),
+                      func.count().over(partition_by=sides.c.thing).label("many")).subquery()
+    picked = db.execute(select(in_order).where(in_order.c.place <= each).order_by(in_order.c.thing, in_order.c.place)).all()
+    facts = {f.id: f for f in db.scalars(select(Fact).where(Fact.id.in_({p.id for p in picked})))}
+    out: dict[uuid.UUID, tuple[list[Fact], int]] = {}
+    for p in picked:
+        out.setdefault(p.thing, ([], p.many))[0].append(facts[p.id])
+    return out
+
+
 def near(db: Session, ids: Iterable[uuid.UUID | None]) -> dict[uuid.UUID, Entity]:
     """These entities, read together. As long as the answer is held, `db.get` finds each of them without asking the database again."""
     want = list({i for i in ids if i is not None})
@@ -215,6 +232,15 @@ def describe(db: Session, f: Fact) -> str:
 
 
 # ---------------------------------------------------------------------------------------------------------- recall
+SHORT = 160                  # characters; the pieces of a longer text are too many to look up one by one
+
+
+# One look into the index for each piece. Asked with one long list instead, the database expects to find nearly everything and reads all of the names, a tenth of a second.
+_NAMED = sql(" UNION ALL ".join(f"""SELECT e.id, e.name, e.last_seen FROM unnest(CAST(:{given} AS text[])) AS piece, LATERAL (
+    SELECT id, name, last_seen FROM cog_entities WHERE merged_into IS NULL AND name <> '' AND {part} = piece OFFSET 0) AS e""" for given, part in (
+    ("pieces", "left(lower(name), 300)"), ("words", "left(lower(split_part(name, '/', -1)), 300)"))))
+
+
 def _seed_by_name(db: Session, text: str, limit: int = 40) -> dict[uuid.UUID, float]:
     """Entities whose name appears in the text (identity lookup, not routing)."""
     words = {w for w in re.findall(r"[\w./-]{3,}", text.lower())}
@@ -222,9 +248,15 @@ def _seed_by_name(db: Session, text: str, limit: int = 40) -> dict[uuid.UUID, fl
         return {}
     seeds: dict[uuid.UUID, float] = {}
     low = text.lower()
-    low_name = func.lower(Entity.name)                      # the database looks through all of them; what LIKE takes too widely ("_") is sorted out below
-    named = or_(literal(low, String).like(literal("%", String) + low_name + literal("%", String)), *[low_name.like(f"%/{w}") for w in words])
-    for eid, name in db.execute(select(Entity.id, Entity.name).where(Entity.merged_into.is_(None), Entity.name != "", named).order_by(Entity.last_seen.desc())):
+    low_name = func.lower(Entity.name)
+    if len(low) <= SHORT and db.get_bind().dialect.name == "postgresql":
+        # A name stands in the text when it is one of the text's own pieces: these are looked up (indexes in db.py) instead of holding ninety thousand names against the text.
+        pieces = list({low[a:b] for a in range(len(low)) for b in range(a + 1, len(low) + 1)})
+        rows = db.execute(_NAMED, {"pieces": pieces, "words": sorted(words)})
+    else:                                                   # the database looks through all of them; what LIKE takes too widely ("_") is sorted out below
+        named = or_(literal(low, String).like(literal("%", String) + low_name + literal("%", String)), *[low_name.like(f"%/{w}") for w in words])
+        rows = db.execute(select(Entity.id, Entity.name, Entity.last_seen).where(Entity.merged_into.is_(None), Entity.name != "", named))
+    for eid, name, _ in sorted(rows, key=lambda r: r[2], reverse=True):
         name = (name or "").lower()
         if name and (name in low or name.rsplit("/", 1)[-1] in words):
             seeds[eid] = 1.0
@@ -238,12 +270,12 @@ def _seed_by_meaning(db: Session, text: str, limit: int = 20) -> dict[uuid.UUID,
 
     if not embeddings.model():
         return {}
-    q = embeddings.embed_many([text[:2000]])
+    q = embeddings.question(text)
     if not q:
         return {}
-    ids = list(db.scalars(select(Entity.id).where(Entity.embedding.is_not(None), Entity.merged_into.is_(None))))
-    alike = embeddings.likeness("entity", q[0], ids, lambda missing: embeddings.stored(db, Entity, missing))
-    return {eid: s for eid, s in sorted(alike.items(), key=lambda x: -x[1])[:limit] if s >= 0.45}
+    ids = list(db.scalars(select(cast(Entity.id, String)).where(Entity.embedding.is_not(None), Entity.merged_into.is_(None))))
+    alike = embeddings.likeness("entity", q[0], ids, lambda missing: embeddings.stored(db, Entity, missing), least=0.45)
+    return {uuid.UUID(i): s for i, s in sorted(alike.items(), key=lambda x: -x[1])[:limit]}
 
 
 def episodes_of(db: Session, ids: Iterable[str]):
@@ -267,10 +299,10 @@ def spread(db: Session, seeds: dict[uuid.UUID, float], hops: int = 2, decay: flo
         ids = list(frontier)
         if not ids:
             break
-        for f in db.scalars(select(Fact).where(Fact.valid_to.is_(None), or_(Fact.subject_id.in_(ids), Fact.object_id.in_(ids)))):
-            for a, b in ((f.subject_id, f.object_id), (f.object_id, f.subject_id)):
+        for one, other, confidence in db.execute(select(Fact.subject_id, Fact.object_id, Fact.confidence).where(Fact.valid_to.is_(None), or_(Fact.subject_id.in_(ids), Fact.object_id.in_(ids)))):
+            for a, b in ((one, other), (other, one)):
                 if a in frontier and b is not None:
-                    gain = frontier[a] * decay * f.confidence
+                    gain = frontier[a] * decay * confidence
                     if gain > act.get(b, 0.0) * 0.5:
                         nxt[b] = max(nxt.get(b, 0.0), gain)
         for k, v in nxt.items():
@@ -299,14 +331,15 @@ def recall(db: Session, text: str, limit: int = 12) -> list[dict[str, Any]]:
                 part = focus(summary, words)
                 episodes[eid].append(part if len(part) >= len(summary) else f"{part} … (the part that fits your question; open the id for the whole)")
     out = []
+    about = first_facts(db, [eid for eid, _ in ranked])
+    there = near(db, [i for eid, _ in ranked for i in (eid, *(x for f in about.get(eid, ([], 0))[0] for x in (f.subject_id, f.object_id)))])      # held, so that describe() finds them
     for eid, score in ranked:
-        e = db.get(Entity, eid)
+        e = there.get(eid)
         if e is None or e.merged_into:
             continue
-        facts = facts_about(db, e)
-        _near = near(db, [i for f in facts[:8] for i in (f.subject_id, f.object_id)])                # noqa: F841 - held, so that describe() finds them
+        facts, many = about.get(eid, ([], 0))
         out.append({"id": str(e.id), "kind": e.kind, "name": e.name, "score": round(score, 3),
-                    "facts": [f"{describe(db, f)} [{f.source}]" for f in facts[:8]], **({"more_facts": f"{len(facts) - 8}; open the id for all"} if len(facts) > 8 else {}),
+                    "facts": [f"{describe(db, f)} [{f.source}]" for f in facts], **({"more_facts": f"{many - len(facts)}; open the id for all"} if many > len(facts) else {}),
                     "episodes": episodes.get(str(e.id), [])})
     return out
 

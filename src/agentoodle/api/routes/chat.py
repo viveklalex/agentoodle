@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -155,6 +156,20 @@ async def _outcome(task_id: UUID) -> dict:
                 said = ((task.result or {}).get("final_output") or task.error or f"The job was {task.status}.") if task else "The job is gone."
                 return {"kind": "answer" if task and task.status == "completed" else "error", "message": said, "task": {"id": str(task_id), "status": task.status if task else "gone"}}
         await asyncio.sleep(0.5)
+
+
+@router.get("/live")
+async def chat_live(request: Request):
+    """What the agents of all running jobs think, do and write, while they do it (server-sent events)."""
+    from agentoodle.live import ear
+
+    async def told():
+        yield "retry: 1000\n\n"
+        async for m in ear.follow():
+            if await request.is_disconnected():
+                return
+            yield f"data: {json.dumps(m, ensure_ascii=False)}\n\n" if m else ": still here\n\n"
+    return StreamingResponse(told(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.get("/progress/{request_id}")

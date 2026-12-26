@@ -91,7 +91,7 @@ def search(db: Session, query: str, limit: int = 5) -> list[dict[str, Any]]:
     from agentoodle.llm import embeddings
 
     rows = list(db.scalars(select(Skill).where(Skill.status == "active")))
-    q = embeddings.embed_many([query[:1500]]) if embeddings.model() else None
+    q = embeddings.question(query) if embeddings.model() else None
     scored = []
     for s in rows:
         if q and s.embedding and len(s.embedding) == len(q[0]):

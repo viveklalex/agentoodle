@@ -93,9 +93,22 @@ def test_a_stored_vector_is_read_once_and_compares_the_same():
         asked.append(sorted(keys))
         return [(k, rows[k]) for k in keys]
 
-    embeddings._kept.pop("t", None)
+    embeddings._kept.pop(("t", 3), None)
     q = [2.0, 1.0, 1.0]
     first, again = (embeddings.likeness("t", q, list(rows), load) for _ in range(2))
     assert first == again and set(first) == {"a", "b"} and asked == [sorted(rows), ["none"]]
     assert all(abs(first[k] - embeddings.cosine(q, rows[k])) < 1e-6 for k in first)
+    more = {f"n{i}": [float(i), 1.0, 0.0] for i in range(5)}                       # vectors that come later, some of them known already: each stands for its own row
+    both = embeddings.likeness("t", q, ["b", *more, "a"], lambda keys: [(k, more[k]) for k in keys if k in more] + [("a", [9.0, 9.0, 9.0])])
+    assert all(abs(both[k] - embeddings.cosine(q, {**rows, **more}[k])) < 1e-6 for k in ("a", "b", *more))
     assert embeddings.cosine([1.0], [1.0, 2.0]) == 0.0 and embeddings.cosine([0.0], [1.0]) == 0.0
+
+
+def test_only_what_the_questions_need_stays_in_memory(monkeypatch):
+    monkeypatch.setattr(embeddings, "KEPT", 3)
+    embeddings._kept.pop(("small", 2), None)
+    rows = {n: [1.0, float(n)] for n in range(6)}
+    load = lambda keys: [(k, rows[k]) for k in keys]  # noqa: E731
+    embeddings.likeness("small", [1.0, 0.0], [0, 1, 2], load)
+    got = embeddings.likeness("small", [0.0, 1.0], [5, 4, 2], load)
+    assert set(embeddings._kept[("small", 2)].at) == {2, 4, 5} and all(abs(got[k] - embeddings.cosine([0.0, 1.0], rows[k])) < 1e-6 for k in got) and len(got) == 3

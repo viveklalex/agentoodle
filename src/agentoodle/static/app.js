@@ -291,10 +291,11 @@ const SECTIONS = {
   agents: [['agents', 'Agents'], ['memory', 'Memory'], ['lineage', 'Lineage']],
   profile: [['profile', 'Profile'], ['memory', 'Memory']],
   jobs: [['jobs', 'Jobs'], ['deliveries', 'Deliveries'], ['executions', 'Run history'], ['workflows', 'Job designer'], ['schedules', 'Reminders']],
-  tools: [['tools', 'MCP & tools'], ['integrations', 'Integrations']],
+  tools: [['tools', 'Plugins & tools']],
   overseer: [['overseer', 'Watch'], ['overseer-live', 'Live events'], ['overview', 'Metrics']],
 };
 const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).flatMap(([sec, items]) => items.map(([r]) => [r, sec])));
+SECTION_OF.integrations = 'tools';               // one connected account of a plugin: opened from the list of plugins
 function renderSubnav(route) {
   let bar = document.getElementById('subnav');
   if (!bar) {
@@ -315,6 +316,8 @@ function navigate(route) {
 function showRoute() {
   let route = (location.hash.match(/^#\/([\w-]+)/) || [])[1] || DEFAULT_ROUTE;
   if (route === 'permissions' || route === 'access') route = 'approvals';  // one Access page
+  const account = (location.hash.match(/^#\/integrations\/([\w-]+)/) || [])[1];
+  if (route === 'integrations' && !account) route = 'tools';               // every app is a plugin: there is one list of them
   if (!pages.some(page => page.dataset.page === route)) route = DEFAULT_ROUTE;
   const changed = route !== currentRoute;
   currentRoute = route;
@@ -337,7 +340,7 @@ function showRoute() {
   if (route === 'memory') window.AgentoodleMemory?.refresh(true).catch(console.warn);
   if (route === 'boards' || route === 'schedules') refreshAiBoardCatalog(true).catch(console.warn);
   if (route === 'permissions') refreshApprovals().catch(console.warn);
-  if (route === 'integrations') window.AgentoodleIntegrations?.refresh().catch(console.warn);
+  if (route === 'integrations') window.AgentoodleIntegrations?.open(account).catch(console.warn);
   if (route === 'workflows') window.AgentoodleWorkflows?.refresh().catch(console.warn);
   if (route === 'approvals') window.AgentoodleApprovals?.refresh().catch(console.warn);
   if (route === 'jobs') window.AgentoodleJobs?.refresh().catch(console.warn);

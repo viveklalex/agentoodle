@@ -17,6 +17,7 @@ from sqlalchemy import String, cast, or_, select
 from sqlalchemy.orm import Session
 
 from agentoodle.memory import access
+from agentoodle.memory.texts import Texts
 from agentoodle.models import Agent, MemoryEdge, MemoryNode, Task
 
 WORK_KINDS = ("finding", "decision", "artifact", "result", "dataset", "note", "file")
@@ -135,6 +136,26 @@ def _links(db: Session, ids: list[uuid.UUID]) -> list[tuple[uuid.UUID, uuid.UUID
             + [(e.target_node_id, e.source_node_id, f"{e.relationship} (from the other)") for e in edges if e.target_node_id in ids])
 
 
+_SAID = Texts()
+
+
+def _by_words(db: Session, all_of_it, words: list[str], have: set[uuid.UUID], enough: int, mine) -> list[MemoryNode]:
+    """Those with the most of these words first, then the newest; as many as the page can need. The words are looked for in memory, and only what is shown is read whole:
+    the database read the text of every memory again for each question, a fifth of a second (2026-12-26)."""
+    from agentoodle.memory.manager import version_of
+
+    rows = {(i, mark): task for i, mark, task in db.execute(all_of_it.with_only_columns(MemoryNode.id, version_of(db), MemoryNode.task_id)) if i not in have}
+    marks = {i: (i, mark) for i, mark in rows}
+
+    def load(missing: list) -> list:
+        return [(marks[i], f"{label}\n{said}") for i, label, said in db.execute(
+            select(MemoryNode.id, MemoryNode.label, cast(MemoryNode.content, String)).where(MemoryNode.id.in_([i for i, _ in missing])))]
+    found = _SAID.points(list(rows), [(w, 1.0) for w in words], load)
+    best = sorted(found, key=lambda k: (bool(mine) and str(rows[k]) not in mine, -found[k]))[:enough]
+    whole = {n.id: n for n in db.scalars(select(MemoryNode).where(MemoryNode.id.in_([i for i, _ in best])))} if best else {}
+    return [whole[i] for i, _ in best if i in whole]
+
+
 def search_work(db: Session, query: str = "", limit: int = 8, task_id: uuid.UUID | str | None = None, agent: Agent | None = None, start: int = 0,
                 everything: bool = False) -> list[dict[str, Any]]:
     """Memories by meaning and by words, in what they say and not only in their title (2026-12-25: an agent that asked with other words than the title's found
@@ -148,9 +169,10 @@ def search_work(db: Session, query: str = "", limit: int = 8, task_id: uuid.UUID
     if words:
         rows = memory_manager.relevant(db, agent, query, limit=1000, only_matches=True, task_id=task_id, everything=everything)
         have = {n.id for n in rows}
-        body = cast(MemoryNode.content, String)
-        more = [n for n in db.scalars(all_of_it.where(or_(*[or_(MemoryNode.label.ilike(f"%{w}%"), body.ilike(f"%{w}%")) for w in words])).limit(1000)) if n.id not in have]
-        rows += sorted(more, key=lambda n: -sum(w in (n.label + str(n.content)).lower() for w in words))
+        # When what is near in meaning fills the page already, the rest can only add what this job itself found, which comes first.
+        full = len(rows) >= start + limit
+        if mine or not full:
+            rows += _by_words(db, all_of_it.where(MemoryNode.task_id.in_([uuid.UUID(m) for m in mine])) if full else all_of_it, words, have, start + limit, mine)
     else:
         rows = list(db.scalars(all_of_it.limit(start + limit)))
     if mine:                                            # what this job itself found comes first

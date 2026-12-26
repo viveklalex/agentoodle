@@ -25,19 +25,22 @@ from agentoodle.activity.manager import activity_manager
 from agentoodle.capacity import AdaptiveGate
 from agentoodle.cognition import reasoning
 from agentoodle.config import get_settings
+from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
-from agentoodle.core import MODE, agents, begin, gate, memory, show, talk, tools
+from agentoodle.core import MODE, agents, begin, gate, known, memory, show, talk, tools
 from agentoodle.db import SessionLocal, released
 from agentoodle.hitl import controller as hitl
 from agentoodle.hitl import supervisor
 from agentoodle.lifecycle.manager import lifecycle_manager
+from agentoodle.llm import llamacpp
 from agentoodle.llm.context import result_chars
 from agentoodle.llm.ollama import OllamaClient
 from agentoodle.models import Agent, Task
 from agentoodle.orchestration import desktop_loop, shelf, working_state
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
+from agentoodle.tools import many
 from agentoodle.tools.gateway import place_on_computer, tool_gateway
 from agentoodle.turns import fair, off_loop
 
@@ -65,7 +68,9 @@ A fault is what would lead the person wrong. What you cannot know from here is n
 End with two lines. The first: SURE: a number from 0 to 100, out of a hundred answers like this one in how many everything would turn out right and complete. It is held against what really comes out.
 The second: FAULTS: none   or   FAULTS: each real fault in a sentence, with the place and what it should be."""
 READ = ("Before this goes out: somebody who did not do the work has read it beside the record of your steps and says:\n{what}\n\nThey may be wrong. Check it against what you have. Put right what is right, "
-        "in the files you made as well as in the answer, and leave the rest as it is. Then write your whole answer anew, without a word about this note.")
+        "in the files you made as well as in the answer, and leave the rest as it is. Then write your whole answer anew, as the one answer they get and not as a correction of an earlier one, without a word about this note.")
+READ_AFTER = ("The person already has this answer. Somebody who did not do the work has read it beside the record of your steps and says:\n{what}\n\nThey may be wrong. Check it against what you have. "
+              "If your answer stands, reply with nothing but STANDS. If something in it would lead the person wrong, reply with your whole answer put right, as the one answer they get, without a word about this note.")
 AS_SET = ("Before this goes out: the person set up how the answer of this agent has to be, and yours is not so yet:\n{what}\n\nWrite your whole answer anew so that it is, without a word about this note.")
 WAITS = ("Not run yet. A call like this waits until the person has said yes, and they may be away for hours. If the same can be had without touching their computer, do it that way: a program of yours (code) "
          "runs tests, programs and shell commands beside their computer, and gets the files and folders you name by path. If it has to be this call, or they asked for exactly this, make it again: then they are asked.")
@@ -107,6 +112,7 @@ class Job:
     model: str
     goal: str
     remember: bool
+    waits: bool = False                                    # somebody sits in front of the chat: they get the answer at once, and it is read over while they read it
     allowed: asyncio.Task | None = None                    # the ethics review; nothing is done and nothing said before it is through
     refused: str = ""                                      # something was not allowed in this job: nobody builds a way round it
     made: list[str] = field(default_factory=list)
@@ -161,6 +167,8 @@ class Loop:
         self.reminded, self.idle = False, 0
         self.asked, self.read_over = messages[1:], False   # what was asked, with the talk before it; whether somebody else has read the answer
         self.seen: set[str] = set()
+        self.went_well = False                             # whether every call of the last step worked
+        self.first: list[dict[str, Any]] = []              # the calls of the first step, when they worked: what may be known by heart from now on (core/known.py)
         self.browser = False
         self.workspace = Path(get_settings().workspace_dir)
 
@@ -207,9 +215,11 @@ class Loop:
     async def run(self) -> str:
         shelf.JOB.set(str(self.job.task_id))
         with SessionLocal() as db:
-            self.hand = tools.Hand(tool_gateway.available_for(db.get(Agent, self.job.agent_id)), self.helper)
+            self.hand = tools.Hand(tool_gateway.available_for(db.get(Agent, self.job.agent_id)), self.helper, many.room(self.job.model))
         beginning = self.messages
         cut_off = self._resume()
+        fresh = self.messages is beginning and not self.helper and not self.kept
+        begun = fresh and await self._by_heart()
         if self.messages is beginning:                            # not after a restart: there it stands already
             self.messages[0] = {**self.messages[0], "content": self.messages[0]["content"] + await off_loop(self._learned)}
         if cut_off:
@@ -219,7 +229,9 @@ class Loop:
             while True:
                 stopped(self.job.task_id)
                 self._keep([])
-                reply = await self._think(self.hand.shown(self.job.task_id))
+                shown, known_one = self.hand.shown(self.job.task_id), None
+                first, fresh = fresh and not begun, False
+                reply, known_one = await self._begin(shown) if first else (await self._think(shown), None)
                 calls = reply.get("tool_calls") or []
                 # What it thought stays in its talk. It had worked out in one step that the 5th is a Tuesday, no longer knew it in the next and wrote Wednesday (2026-12-26).
                 thought = {"thinking": str(reply["thinking"])} if reply.get("thinking") else {}
@@ -227,7 +239,12 @@ class Loop:
                 await self._may_begin()
                 if calls:
                     self.messages.append({"role": "assistant", "content": reply.get("content") or "", "tool_calls": calls, **thought})
-                    if await self._do(calls):
+                    news = await self._do(calls)
+                    if first and self.went_well:
+                        self.first = calls
+                    if known_one:
+                        await off_loop(known.used, known_one, self.went_well)
+                    if news:
                         self.idle = 0
                         continue
                     self.idle += 1                             # only repeating itself: it is told so, and told again; who then still repeats answers from what there is
@@ -244,7 +261,7 @@ class Loop:
                     self.named_missing = True
                     self.messages += [{"role": "assistant", "content": text, **thought}, {"role": "user", "content": NOT_THERE.format(what="; ".join(missing))}]
                     continue
-                elif text and self.job.used and not self.helper and not self.read_over:
+                elif text and self.job.used and not self.helper and not self.read_over and not self.job.waits:
                     before = self.sure
                     said, self.sure = await self._second_reader(text)
                     self.read_over = not said or before >= self.sure                 # what was put right is read again, as long as that makes the answer better
@@ -268,6 +285,42 @@ class Loop:
                 return text
         finally:
             self._leave_browser()
+
+    async def _by_heart(self) -> bool:
+        """The first step for exactly these words is known: it is done before anything is thought about."""
+        try:
+            step = await off_loop(known.by_heart, self.job.goal)
+        except Exception:  # noqa: BLE001 - then it is thought about
+            logger.exception("what is known by heart could not be read")
+            return False
+        if not step:
+            return False
+        if any(self.hand.real(c["function"]["name"], c["function"]["arguments"])[2] for c in step["calls"]):     # the tool is gone, or takes something else now
+            await off_loop(known.used, step, False)
+            return False
+        await self._may_begin()
+        self.messages.append({"role": "assistant", "content": "", "tool_calls": step["calls"]})
+        await self._do(step["calls"])
+        await off_loop(known.used, step, self.went_well)
+        return True
+
+    async def _begin(self, shown: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """The first thought, and beside it the question whether this is a request that is known in other words. Whichever is first counts. (The reply, the known step it came from)"""
+        thinks = asyncio.ensure_future(self._think(shown))
+        knows = asyncio.ensure_future(known.meant(self.job.client, self.job.model, self.job.goal)) if self.job.waits else None
+        try:
+            if knows:
+                await asyncio.wait({thinks, knows}, return_when=asyncio.FIRST_COMPLETED)
+                if knows.done() and not thinks.done():
+                    if knows.exception():
+                        logger.warning("what is known could not be asked: %s", knows.exception())
+                    elif (step := knows.result()) and not any(self.hand.real(c["function"]["name"], c["function"]["arguments"])[2] for c in step["calls"]):
+                        return {"content": "", "tool_calls": step["calls"]}, step
+            return await thinks, None
+        finally:
+            for one in filter(None, (thinks, knows)):
+                one.cancel()
+            await asyncio.gather(*filter(None, (thinks, knows)), return_exceptions=True)
 
     async def _not_there(self, text: str) -> list[str]:
         """Files the answer names by their full path that the computer does not have. A report "saved next to your data" had never been written, and nothing had told the agent (2026-12-26)."""
@@ -311,8 +364,9 @@ class Loop:
         stopped(self.job.task_id)
         told = "\n\n".join(f"{m['role'].upper()}: {m.get('content') or ''}" for m in self.asked)
         did = "\n".join(line for m in self.messages[1 + len(self.asked):] for line in ([f"CALLED {json.dumps(c.get('function') or {}, ensure_ascii=False)}" for c in m["tool_calls"]] if m.get("tool_calls") else [f"CAME BACK: {m.get('content') or ''}"] if m["role"] == "tool" else []))
-        self._event("answer.drafted", f"{self.name} has an answer; it is read over before it goes out",
-                    {"text": text} if len(text) <= 1200 else {"text": text[:1200], "text_ref": shelf.keep(text, str(self.job.task_id))})      # who waits can read along
+        if not self.job.waits:
+            self._event("answer.drafted", f"{self.name} has an answer; it is read over before it goes out",
+                        {"text": text} if len(text) <= 1200 else {"text": text[:1200], "text_ref": shelf.keep(text, str(self.job.task_id))})      # who waits can read along
         try:
             reply = await unless_stopped(self.job.task_id, self.job.client.chat(messages=[
                 {"role": "system", "content": "\n\n".join(filter(None, (READER, await off_loop(_whom, self.job), self.record)))},
@@ -335,6 +389,17 @@ class Loop:
         self._event("answer.read_over", "The answer was read over" + (": something does not hold together" if found else ": it holds together"), {"found": found, **({"sure": sure} if number else {})})
         return found, sure
 
+    async def read_after(self, text: str) -> str:
+        """The answer is out; now somebody else reads it. (What it has to be instead, or "".) Waiting for this had taken four minutes after an answer that was right, with the person in
+        front of it (2026-12-26). It is still done, because it finds slips; only nobody waits for it any more."""
+        said, self.sure = await self._second_reader(text)
+        if not said:
+            return ""
+        reply = await self.job.client.chat(messages=[*self.messages, {"role": "assistant", "content": text}, {"role": "user", "content": READ_AFTER.format(what=said)}], model=self.job.model, think=True)
+        self._count(reply)
+        better = re.sub(r"<think>.*?</think>", "", reply.get("content") or "", flags=re.S).strip()
+        return "" if better.strip(" .*`\"").upper() == "STANDS" or len(better) < 2 else better
+
     async def _may_begin(self) -> None:
         if self.job.allowed is not None:
             await self.job.allowed
@@ -349,7 +414,13 @@ class Loop:
         if self.notes and len(talk) > self.notes_at:
             talk = [*talk, {"role": "user", "content": f"YOUR NOTES, as you last wrote them:\n{self.notes}"}]
         client, model = self.job.client, self.job.model
-        reply = await unless_stopped(self.job.task_id, client.chat(messages=talk, model=model, tools=shown, think=True))
+        voice = live.Voice(self.job.task_id, "" if not self.helper else self.name)
+        hears = llamacpp.HEARD.set(voice)
+        try:
+            reply = await unless_stopped(self.job.task_id, client.chat(messages=talk, model=model, tools=shown, think=True))
+        finally:
+            llamacpp.HEARD.reset(hears)
+            await off_loop(voice.through)
         if shown and not reply.get("tool_calls") and reply.get("_done_reason") == "length":       # an answer that reached its budget is not finished
             rest = await unless_stopped(self.job.task_id, client.chat(messages=[*talk, {"role": "assistant", "content": reply.get("content") or ""},
                                                {"role": "user", "content": "Continue exactly where you stopped. Do not repeat anything; finish the answer."}], model=model, tools=None))
@@ -366,7 +437,7 @@ class Loop:
     async def _do(self, calls: list[dict[str, Any]], after_restart: bool = False) -> bool:
         """Run them, put what came back into the talk. Whether anything came that was not known before."""
         meant = [self.hand.real((c.get("function") or {}).get("name"), (c.get("function") or {}).get("arguments") or {}) for c in calls]
-        news, n = False, 0
+        news, n, well = False, 0, True
         while n < len(calls):
             stopped(self.job.task_id)
             self._keep(calls[n:])
@@ -376,13 +447,15 @@ class Loop:
                     side += 1
             unsure = after_restart and n == 0 and self._changes(*meant[0]) and not working_state.was_asking(self.job.task_id, None)
             results = [dict(working_state.UNSURE)] if unsure else await asyncio.gather(*(fair(self._one(*m)) for m in meant[n:n + side]))
+            well = well and all(r.get("ok") is not False for r in results)
             for call, (name, args, _), result in zip(calls[n:n + side], meant[n:n + side], results):
                 news = await self._back(str((call.get("function") or {}).get("name")), name, args, result) or news
             n += side
+        self.went_well = well
         return news
 
     def _changes(self, name: str, args: dict[str, Any], wrong: str) -> bool:
-        if wrong or name in {"notes", "helpers", "result_read"}:
+        if wrong or name in {"notes", "helpers", "result_read", tools.LOOK}:
             return False
         if name == "agents":
             return args.get("action") != "list"
@@ -397,7 +470,7 @@ class Loop:
             result = {"ok": False, "not_run": True, "error": wrong}
             self._log(name, args, result)
             return result
-        own = {"notes": self._notes, "code": self._code, "memory": self._memory, "helpers": self._helpers, "schedule": self._schedule, "screen_work": self._screen, "show": self._show, "picture": self._image, "agents": self._agents}.get(name)
+        own = {tools.LOOK: self._look, "notes": self._notes, "code": self._code, "memory": self._memory, "helpers": self._helpers, "schedule": self._schedule, "screen_work": self._screen, "show": self._show, "picture": self._image, "agents": self._agents}.get(name)
         try:
             result = await (own(args) if own else self._small(name, args))
         except (Stopped, asyncio.CancelledError):
@@ -470,7 +543,7 @@ class Loop:
             beside = {p: (self.workspace.resolve() / p).as_posix() for p in bare["saved_images"] if not re.match(r"[A-Za-z]:|/", str(p)) and not place_on_computer(str(p))}
             theirs = {p: beside.get(p) or place_on_computer(str(p)).get("path_on_computer") or p for p in bare["saved_images"]}
             if beside:
-                bare["where"] = f"{', '.join(beside.values())}: beside the platform, not on the person's computer. Code opens it by this path and a message can carry it as a file. For the person to have it, copy it with code into {their_folder()}."
+                bare["where"] = f"{', '.join(beside.values())}: beside the platform, not on the person's computer. A message can carry it as a file and code opens it, both by this path; it need not be copied for that. Only when the person wants to keep the file itself on their computer, copy it with code into {their_folder()}."
             bare.update(saved_images=list(theirs.values()), **({"path": theirs[bare["path"]]} if bare.get("path") in theirs else {}))
         room = result_chars(self.job.model)
         text = json.dumps(bare, ensure_ascii=False, default=str)
@@ -537,6 +610,11 @@ class Loop:
 
     async def _code(self, args: dict[str, Any]) -> dict[str, Any]:
         return await tools.run_code(args, self._small, self.workspace)
+
+    async def _look(self, args: dict[str, Any]) -> dict[str, Any]:
+        result = await off_loop(self.hand.find, args)
+        self._log(tools.LOOK, args, result)
+        return result
 
     async def _memory(self, args: dict[str, Any]) -> dict[str, Any]:
         with SessionLocal() as db:
@@ -639,11 +717,11 @@ class Loop:
 
             loop = desktop_loop.DesktopLoop(tool_gateway, db, agent, task, chat, read, lambda n, a, r: self._log(n, a, r if isinstance(r, dict) else {"ok": True, "result": r}),
                                             lambda kind, message, details: self._event(kind, message, details))
-            loop.stopped = ended
+            loop.stopped, loop.asked = ended, talk.request(db, task)
             if job.screen:
                 loop.restore(job.screen)
             try:
-                done = await released(loop.run(goal, f"The person's whole request, for you to understand what this is for:\n{task.prompt}\n\nWhat is known:\n{memory.at_hand()}", None), db)
+                done = await released(loop.run(goal, f"The person's whole request, for you to understand what this is for:\n{talk.request(db, task)}\n\nWhat is known:\n{memory.at_hand()}", None), db)
             finally:
                 job.screen = loop.windows_known() or job.screen
             if done["verified"] and job.remember:             # the next piece of work like this finds the steps that led there
@@ -651,7 +729,10 @@ class Loop:
 
                 record_work(db, agent, task, f"Steps on the screen that worked: {goal[:150]}", desktop_loop.procedure_summary(goal, loop.used), kind="note", data={"procedure": True}, source="desktop_loop")
                 db.commit()
-        return {"ok": bool(done["verified"]), **({"report": done["output"]} if done["verified"] else {"error": done["output"]})}
+        taken = [{**p, "file": p["file"] if re.match(r"[A-Za-z]:|/", p["file"]) else (self.workspace.resolve() / p["file"]).as_posix()} for p in loop.pictures]
+        if taken:
+            done["output"] += "\n\nThe pictures it took stand below with what each shows. A message can carry them as files by these paths; they need not be copied for that."
+        return {"ok": bool(done["verified"]), **({"report": done["output"]} if done["verified"] else {"error": done["output"]}), **({"pictures": taken} if taken else {})}
 
 
 # ---------------------------------------------------------------------------------------------------------- a whole job
@@ -700,6 +781,42 @@ async def execute(db: Session, task: Task, client: Any = None) -> dict[str, Any]
         desktop_lease.release(task.id)
 
 
+AFTER: set[asyncio.Task] = set()                            # answers that are out and are being read over
+
+
+async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
+    """Read over what the person has already; if something in it was wrong, put it right where they see it, and say so."""
+    from agentoodle.llm.priority import llm_priority
+
+    task_id = main.job.task_id
+    if main.first and main.job.remember:
+        try:
+            with llm_priority("low"):
+                await known.learn(main.job.client, main.job.model, main.job.goal, main.first)
+        except Exception:  # noqa: BLE001 - then it is thought about again the next time
+            logger.exception("a first step was not kept")
+    try:
+        with llm_priority("low"):                          # whoever waits for an answer comes first
+            better = await main.read_after(answer)
+        if not better:
+            return
+        with SessionLocal() as db:
+            task = db.get(Task, task_id)
+            if task is None or (task.result or {}).get("final_output") != answer:
+                return
+            task.result = {**task.result, "final_output": better, "put_right": True, "outputs": [{**o, "output": better} if o.get("output") == answer else o for o in task.result.get("outputs") or []]}
+            add_execution_event(db, "answer.put_right", "Something in the answer was wrong; it is put right", task_id=task_id, agent_id=main.job.agent_id, details={"was": answer})
+            if main.job.remember:
+                from agentoodle.memory.work_graph import record_work
+
+                record_work(db, db.get(Agent, main.job.agent_id), task, f"Put right: {main.job.goal[:150]}", better, kind="result", source="agent_runtime")
+            if elsewhere:                                  # they read it in Telegram or somewhere else, where it cannot be changed any more
+                add_execution_event(db, "notify", better[:900], task_id=task_id, details={"title": "I put my answer right", "message": better, "source": "agentoodle"})
+            db.commit()
+    except Exception:  # noqa: BLE001 - the answer is out; that nobody read it over is written in the log
+        logger.exception("an answer was not read over")
+
+
 async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     from agentoodle.overseer.ethics import EthicsRefusal
 
@@ -715,6 +832,7 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     job = Job(task_id, agent.id, model, task.prompt or "", bool(task.retain_memory), client=client or OllamaClient(), line=AdaptiveGate(get_settings().max_parallel_agents or None))
     job.allowed = asyncio.create_task(_allowed(job.goal, task_id))
     trigger = task.trigger_json or {}
+    job.waits = bool(trigger.get("session_id"))
     asked = job.goal + begin.as_told(task.plan_json) + (f"\n\nThe person gave this to these agents of theirs: {', '.join(a.name for a in given)}. Let each of them do its part as your helper." if len(given) > 1 else "")
     if trigger.get("type") == "schedule":                  # a run that did not know this built a second plan of the same work (2026-12-26)
         asked += (f"\n\nThis is one run of a repeating plan of the person, \"{trigger.get('schedule_name') or ''}\" ({trigger.get('cron') or ''}). The plan stands, and starts the next run by itself: "
@@ -722,9 +840,10 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     before = talk.before(db, trigger["session_id"], trigger.get("message_id")) if trigger.get("session_id") else []
     messages = [{"role": "system", "content": await off_loop(_system, job, False, agents.own_words(db, agent) if given and len(given) == 1 else "")}, *before, {"role": "user", "content": asked}]
     name = agent.name if len(given) == 1 else "Agentoodle"
-    ending, error = "completed", None
+    ending, error, main = "completed", None, None
     try:
-        answer = await Loop(job, f"{MODE}:main", name, messages).run()
+        main = Loop(job, f"{MODE}:main", name, messages)
+        answer = await main.run()
     except EthicsRefusal as exc:
         answer = f"I won't do this: it conflicts with the platform's ethics rules (rule {exc.verdict.get('rule')}). {exc.verdict.get('reason', '')}"
     except Stopped as exc:
@@ -760,4 +879,8 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
 
         wait_for(db, task, UUID(merged[1]))
     db.commit()
+    if ending == "completed" and job.waits and job.used and main is not None and main.messages[1:]:
+        reading = asyncio.create_task(_afterwards(main, answer, bool(trigger.get("told_there"))), name=f"read over {task_id}")
+        AFTER.add(reading)
+        reading.add_done_callback(AFTER.discard)
     return result if answer else {"task_id": str(task_id), "cancelled": True, "reason": error}

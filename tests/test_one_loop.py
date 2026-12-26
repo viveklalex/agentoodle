@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from agentoodle.config import get_settings
-from agentoodle.core import MODE, gate, loop, memory, tools
+from agentoodle.core import MODE, gate, known, loop, memory, tools
 from agentoodle.db import SessionLocal
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.models import Agent, AgentSchedule, ChatMessage, ChatSession, ExecutionEvent, PlatformSetting, Task
@@ -41,6 +41,7 @@ class Model:
     def __init__(self, *script):
         self.script, self.told, self.shown = list(script), [], []
         self.reader, self.read = "It fits.\nFAULTS: none", []                       # whoever reads the answer over
+        self.always, self.same, self.asked_known = False, 0, []                    # whether a first step may be known by heart; which known request is the same (core/known.py)
 
     async def chat(self, messages, model=None, tools=None, think=None, **_):
         if messages[0]["content"].startswith(loop.READER):
@@ -48,6 +49,9 @@ class Model:
             if self.reader is None:
                 raise RuntimeError("away")
             return {"content": self.reader}
+        if messages[0]["content"] in (known.ALWAYS, known.SAME):
+            self.asked_known.append(messages[1]["content"])
+            return {"content": json.dumps({"always": self.always, "reason": "r"} if messages[0]["content"] == known.ALWAYS else {"number": self.same})}
         self.told.append(json.loads(json.dumps(messages)))
         self.shown.append([t["function"]["name"] for t in tools or []])
         await asyncio.sleep(0)

@@ -1,11 +1,16 @@
+import logging
 from collections.abc import Coroutine, Generator
+from threading import Thread
 
 from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.elements import TextClause
 
 from agentoodle.config import get_settings
+
+logger = logging.getLogger("agentoodle.db")
 
 
 class Base(DeclarativeBase):
@@ -123,10 +128,11 @@ def init_db() -> None:
                 Base.metadata.create_all(bind=connection)
                 connection.commit()
                 _ensure_compat_columns()
-                _ensure_indexes()
             finally:
                 connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _SCHEMA_LOCK_KEY})
                 connection.commit()
+        # Not under that lock: an index waits for every open transaction, also for those of the programs that wait for the lock.
+        Thread(target=_ensure_indexes, daemon=True, name="indexes").start()
         return
     Base.metadata.create_all(bind=engine)
     _ensure_compat_columns()
@@ -140,22 +146,39 @@ _INDEXES = {
     "ix_tasks_schedule_created": "tasks (schedule_id, created_at DESC)",
     "ix_tasks_created": "tasks (created_at DESC)",
     "ix_cog_episodes_entities": "cog_episodes USING gin ((entities::jsonb))",             # what happened to a thing: cognition/memory.py episodes_of
+    # Which things does a text name, and which have a vector (cognition/memory.py _seed_by_name, _seed_by_meaning).
+    "ix_cog_entities_name": "cog_entities (left(lower(name), 300)) WHERE merged_into IS NULL AND name <> ''",
+    "ix_cog_entities_last_part": "cog_entities (left(lower(split_part(name, '/', -1)), 300)) WHERE merged_into IS NULL AND name <> ''",
+    "ix_cog_entities_with_vector": "cog_entities (id) WHERE embedding IS NOT NULL AND merged_into IS NULL",
     "ix_cog_facts_current": "cog_facts (predicate, subject_id) WHERE valid_to IS NULL",
+    "ix_overseer_events_source_seq": "overseer_events (source, seq DESC)",                    # the Computer page: the last ones of each sensor
 }
 
 
 def _ensure_indexes() -> None:
-    """Indexes that came after the tables. Built beside the running work, so nobody waits for them; a half-built one is made again."""
+    """Indexes that came after the tables. Built beside the running work by one of the programs, so nobody waits for them; a half-built one is made again."""
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-        there = dict(connection.execute(text("SELECT c.relname, i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid")).all())
-        if there.get("ix_execution_events_created") and "ix_execution_events_created_at" in there:          # the same index twice, kept up to date twice
-            connection.execute(text("DROP INDEX CONCURRENTLY IF EXISTS ix_execution_events_created_at"))
-        for name, on in _INDEXES.items():
-            if there.get(name):
-                continue
-            if name in there:
-                connection.execute(text(f"DROP INDEX CONCURRENTLY IF EXISTS {name}"))
-            connection.execute(text(f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {on}"))
+        if not connection.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": _SCHEMA_LOCK_KEY + 1}):
+            return
+        try:
+            _make_indexes(connection)
+        except SQLAlchemyError as exc:
+            logger.warning("not every index could be made, the next start tries again: %s", str(exc)[:200])
+        finally:
+            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _SCHEMA_LOCK_KEY + 1})
+
+
+def _make_indexes(connection) -> None:
+    there = dict(connection.execute(text("SELECT c.relname, i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid")).all())
+    if there.get("ix_execution_events_created") and "ix_execution_events_created_at" in there:          # the same index twice, kept up to date twice
+        connection.execute(text("DROP INDEX CONCURRENTLY IF EXISTS ix_execution_events_created_at"))
+    for name, on in _INDEXES.items():
+        if there.get(name):
+            continue
+        if name in there:
+            connection.execute(text(f"DROP INDEX CONCURRENTLY IF EXISTS {name}"))
+        connection.execute(text(f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {on}"))
+        connection.execute(text(f"ANALYZE {on.split()[0]}"))                 # without numbers about it the database guesses that it finds nearly everything, and does not use it
 
 
 def _ensure_compat_columns() -> None:

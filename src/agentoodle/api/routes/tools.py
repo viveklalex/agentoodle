@@ -1,8 +1,11 @@
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
-from agentoodle.models import Agent
+from agentoodle.models import Agent, KnownStep
 from agentoodle.schemas import ToolExecute
 from agentoodle.security import require_api_key
 from agentoodle.tools.gateway import tool_gateway
@@ -28,7 +31,41 @@ def list_tools():
         {"name": name, "description": item["schema"]["function"]["description"], "provider": "custom"}
         for name, item in tool_gateway.custom_tools.items()
     ]
-    return local + external + custom
+    apps = [{"name": name, "description": item["schema"]["function"]["description"], "provider": "integration"} for name, item in tool_gateway.integration_tools.items()]
+    return local + external + custom + apps
+
+
+@router.get("/known")
+def known_steps(db: Session = Depends(get_db)):
+    """The first steps the agent does at once, because it has worked them out before (core/known.py)."""
+    return [{"id": str(k.id), "words": k.words, "steps": [c.get("function") for c in k.calls], "why": k.why, "used": k.used, "used_at": k.used_at} for k in db.scalars(select(KnownStep).order_by(KnownStep.used_at.desc()))]
+
+
+@router.delete("/known/{step_id}")
+def forget_known_step(step_id: UUID, db: Session = Depends(get_db)):
+    step = db.get(KnownStep, step_id)
+    if step is None:
+        raise HTTPException(status_code=404, detail="This is not known any more")
+    db.delete(step)
+    record_audit(db, "known_step.forgotten", "known_step", str(step_id), {}, actor_type="user")
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/hand")
+def in_hand(db: Session = Depends(get_db)):
+    """What the main agent really sees: a few tools, with everything that can be done as actions of them."""
+    from agentoodle.config import get_settings
+    from agentoodle.core import tools
+    from agentoodle.tools import many, ten
+
+    me = db.scalar(select(Agent).where(Agent.is_system.is_(True)).order_by(Agent.created_at).limit(1))
+    if me is None:
+        return []
+    hand = tools.Hand(tool_gateway.available_for(me), room=many.room(me.model_name or get_settings().ollama_model))
+    behind = hand.can()
+    return [{"name": (fn := s["function"])["name"], "about": ten._first(fn["description"].split(". Choose an action:")[0], 400), "actions": behind.get(fn["name"]) or [], "searched": fn["name"] in hand.searched}
+            for s in hand.shown(None)]
 
 
 @router.post("/execute")

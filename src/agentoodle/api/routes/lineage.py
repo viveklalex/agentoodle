@@ -378,7 +378,7 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
             # page from /jobs/{id}/result (the chat card's "Load more").
             "result_preview": _final_output(task)[:RESULT_PAGE] if isinstance(task.result, dict) else None,
             "result_total": len(_final_output(task)),
-            "draft": _draft(task, events),
+            "draft": _draft(task, events), "put_right": bool((task.result or {}).get("put_right")) if isinstance(task.result, dict) else False,
             "shown": (task.result or {}).get("shown") or [] if isinstance(task.result, dict) else [],
             "error": task.error,
             "execution": (task.result or {}).get("execution") if isinstance(task.result, dict) else None}
@@ -387,28 +387,10 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
 RESULT_PAGE = 100_000
 
 
-DOING = {"web": "Looking on the web", "files": "Working with files", "browser": "Using the browser", "screen": "Working on the screen", "terminal": "Running a command", "code": "Calculating",
-         "memory": "Looking into the memory", "message": "Preparing a message", "skills": "Looking at its skills", "data": "Reading data", "apps": "Using a connected app"}
-
-
 def _doing(event: ExecutionEvent) -> str:
-    """What the agent does now, in words for the person: a chat had shown "Tool completed: mcp__computer_files__files"."""
-    from agentoodle.core import tools
-    from agentoodle.tools import ten
+    from agentoodle.live import doing
 
-    d = event.details or {}
-    if event.event_type in {"llm.response", "tool.completed"}:
-        return "Thinking"
-    if event.event_type == "tool.failed":
-        return "That did not work; looking for another way"
-    if event.event_type == "answer.drafted":
-        return "Reading its answer over"
-    if event.event_type != "tool.started":
-        return event.message
-    name, args = str(d.get("tool") or ""), d.get("arguments") if isinstance(d.get("arguments"), dict) else {}
-    group = name if name in DOING else "data" if name in tools.DATA else ten.of(name)
-    about = next((" ".join(args[k].split()) for k in ("query", "url", "path", "database", "title") if isinstance(args.get(k), str) and args[k].strip()), "")
-    return DOING.get(group, f"Using {name.split('__')[-1].replace('_', ' ')}") + (f": {about[:90]}" if about else "")
+    return doing(event.event_type, event.message, event.details)
 
 
 def _draft(task: Task, events: list[ExecutionEvent]) -> str | None:

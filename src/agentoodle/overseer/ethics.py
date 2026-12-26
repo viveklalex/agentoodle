@@ -58,7 +58,8 @@ async def _harms_nobody(client: Any, model: str | None, goal: str) -> bool:
 
 
 def _name_of(goal: str, context: str, model: str | None) -> str:
-    """One goal under these rules, looked at by this model. Another word, another rule or another model makes it a different one."""
+    """One goal under these rules, looked at by this model. Another word, another rule or another model makes it a different one; capital letters and spaces do not."""
+    goal = " ".join(goal.casefold().split())
     return hashlib.sha256(json.dumps([RULES, _AGAIN, model, goal, context], ensure_ascii=False).encode()).hexdigest()
 
 

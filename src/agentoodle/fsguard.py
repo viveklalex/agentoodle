@@ -472,7 +472,9 @@ async def _looked_at(db: Session, task_id: Any, agent: Any, name: str, args: dic
     from agentoodle.models import Task
 
     task = db.get(Task, uuid.UUID(str(task_id)))
-    fine, why = await supervisor.judged(str(getattr(task, "prompt", "") or ""), name, args)
+    from agentoodle.core import talk
+
+    fine, why = await supervisor.judged(talk.request(db, task) if task else "", name, args)
     if fine is None:                                    # nobody could judge it: the owner decides, as before
         return None, False
     if fine:

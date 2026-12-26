@@ -186,13 +186,20 @@ def wait_for(db: Session, t: Task, keep: uuid.UUID) -> None:
     t.locked_by = t.locked_at = t.finished_at = None
 
 
+def _waits_for_person(db: Session, t: Task) -> bool:
+    """It goes on only when the person says yes. Somebody who asks for the same again gets a new try instead of waiting for that one: "Thinking" stood there for twenty minutes (2026-12-26)."""
+    from agentoodle.models import ApprovalRequest
+
+    return db.scalar(select(ApprovalRequest.id).where(ApprovalRequest.task_id == t.id, ApprovalRequest.status == "pending").limit(1)) is not None
+
+
 def settle_merged(db: Session) -> int:
-    """Jobs that wait for the same work in another one: they get its answer when it is there, and run themselves when it came to nothing. Called by the worker whenever it looks for work."""
+    """Jobs that wait for the same work in another one: they get its answer when it is there, and run themselves when it came to nothing or stands still until the person says yes. Called by the worker whenever it looks for work."""
     settled = 0
     for t in db.scalars(select(Task).where(Task.status == "queued", Task.available_at > _now(), Task.trigger_json["merged_into"].as_string().is_not(None))
                         .limit(50).with_for_update(skip_locked=True)):
         keep = db.get(Task, uuid.UUID(t.trigger_json["merged_into"]))
-        if keep is not None and keep.status not in {"completed", "failed", "cancelled", "blocked"}:
+        if keep is not None and keep.status not in {"completed", "failed", "cancelled", "blocked"} and not _waits_for_person(db, keep):
             continue
         said = (keep.result or {}).get("final_output") if keep is not None and keep.status == "completed" and isinstance(keep.result, dict) else None
         if said:

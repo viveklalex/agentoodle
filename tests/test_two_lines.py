@@ -15,7 +15,7 @@ def lines(monkeypatch):
     async def take(_):
         return None
     monkeypatch.setattr(ollama.registry, "take", take)
-    monkeypatch.setattr(ollama, "max", lambda *a: 0.2 if a[0] == 15.0 else max(*a), raising=False)          # quiet for 0.2 s is long here
+    monkeypatch.setattr(ollama, "max", lambda *a: 0.2 if a[0] == ollama.FIRST else max(*a), raising=False)          # quiet for 0.2 s is long here
     ollama._PAUSES.clear()
 
     def run(*behave):
@@ -115,3 +115,8 @@ def test_only_the_object_itself_ends_the_answer():
     assert ends('As in [1] and {this}: {"a": 1} and more') == 'As in [1] and {this}: {"a": 1}'
     assert ends('<think>say {"a": 0}</think>{"a": 1}{"a": 2}') == '<think>say {"a": 0}</think>{"a": 1}'
     assert ends('{"a": 1') is None and ends('[1, 2]') is None
+
+
+def test_as_long_as_all_are_silent_one_more_is_asked(lines):
+    go, asked = lines(dead, dead, dead, says("at last"))
+    assert asyncio.run(asyncio.wait_for(go(), 5))["message"]["content"] == "at last" and len(asked) == 4

@@ -20,10 +20,12 @@ from __future__ import annotations
 import glob
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,12 +33,14 @@ from typing import Any, Iterator
 
 from typing import TYPE_CHECKING
 from agentoodle.cognition.cass import _LazyMemory
+from agentoodle.memory.texts import Texts
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 
 mem = _LazyMemory()
+logger = logging.getLogger("agentoodle.cognition.histories")
 
 def home() -> Path:
     return Path(os.environ.get("COGNITION_HISTORY_HOME") or Path.home())
@@ -593,9 +597,9 @@ class Remote:
         return self._post(op, body, timeout=timeout, base="fs")
 
     def _post(self, op: str, body: dict[str, Any], timeout: float = 60, base: str = "history") -> dict[str, Any]:
-        import httpx
+        from agentoodle import net
 
-        r = httpx.post(f"{self.url}/{base}/{op}", json=body, headers={"Authorization": f"Bearer {self.token}"}, timeout=timeout)
+        r = net.post(f"{self.url}/{base}/{op}", json=body, headers={"Authorization": f"Bearer {self.token}"}, timeout=timeout)
         if r.status_code >= 400:
             try:
                 why = r.json().get("error") or r.text
@@ -603,6 +607,20 @@ class Remote:
                 why = r.text
             raise RuntimeError(f"desktop helper {op}: {str(why)[:300]}")
         return r.json()
+
+    def past_chats(self, wanted: dict[str, Any]) -> list[dict[str, Any]]:
+        """What CASS finds. Its kept reader lives in the helper's own file server, which is renewed with every update; an older one is asked as before."""
+        from agentoodle import net
+
+        try:
+            said = net.post(f"{self.url}/files/mcp/", timeout=60, headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json, text/event-stream"},
+                            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "past_chats", "arguments": {k: v for k, v in wanted.items() if v is not None}}}).json()["result"]
+            if said.get("isError"):
+                raise RuntimeError(str(said.get("content"))[:300])
+            return (said.get("structuredContent") or json.loads(said["content"][0]["text"]))["hits"]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("past chats through the file server: %s", str(exc)[:200])
+            return self._post("cass_search", wanted).get("hits", [])
 
     def discover(self) -> list[dict[str, Any]]:
         return self._post("discover", {})["agents"]
@@ -920,33 +938,40 @@ def sync(db: Session, agents: list[str] | None = None, budget_seconds: float = 2
     return report
 
 
+_TURNS = Texts()
+
+
 def search(db: Session, query: str, limit: int = 10, agent: str | None = None) -> list[dict[str, Any]]:
     """Local search over ingested sessions (used with or without CASS): meaning when embeddings are on, else words."""
-    from sqlalchemy import select
+    from sqlalchemy import String, cast, select
 
     from agentoodle.cognition.models import Episode
     from agentoodle.llm import embeddings
 
-    stmt = select(Episode.id, Episode.summary).where(Episode.kind.in_(["conversation.turn", "decision.recorded"])).order_by(Episode.ts.desc())
+    words = [w for w in re.findall(r"\w{3,}", query.lower())]
+    stmt = select(cast(Episode.id, String)).where(Episode.kind.in_(["conversation.turn", "decision.recorded"])).order_by(Episode.ts.desc())
     if agent:
         stmt = stmt.where(Episode.data["agent"].as_string() == agent)
-    rows = list(db.execute(stmt))
-    words = [w for w in re.findall(r"\w{3,}", query.lower())]
-    qv = embeddings.embed_many([query[:1500]]) if embeddings.model() else None
-    alike = embeddings.likeness("episode", qv[0], [i for i, _ in rows], lambda missing: embeddings.stored(db, Episode, missing)) if qv else {}
-    scored, asked, whole = [], set(words), query.lower()
-    for eid, summary in rows:
-        low = summary.lower()
-        # how much of the question a turn covers, not how often one word repeats in a long turn
-        s = sum(1 for w in asked if w in low) / max(1, len(asked)) + (0.5 if whole in low else 0)
+    ids = list(db.scalars(stmt))
+    covers = _TURNS.covers(ids, set(words), query.lower(), lambda missing: db.execute(select(cast(Episode.id, String), Episode.summary).where(Episode.id.in_([uuid.UUID(i) for i in missing]))))
+    qv = embeddings.question(query) if embeddings.model() else None
+    alike = embeddings.likeness("episode", qv[0], ids, lambda missing: embeddings.stored(db, Episode, missing)) if qv else {}
+    scored = []
+    for eid in ids:
+        s = covers.get(eid, 0.0)
         if eid in alike:
             s = s * 0.3 + alike[eid]
         if s > 0:
             scored.append((s, eid))
     scored.sort(key=lambda x: -x[0])
-    out, seen = [], set()
-    for s, eid in scored:
-        e = db.get(Episode, eid)
+    out, seen, whole = [], set(), {}
+    for n, (s, eid) in enumerate(scored):
+        if eid not in whole:
+            page = {uuid.UUID(i): i for _, i in scored[n:n + 2 * limit]}
+            whole = {page[e.id]: e for e in db.scalars(select(Episode).where(Episode.id.in_(list(page))))}
+            if eid not in whole:                         # deleted meanwhile
+                continue
+        e = whole[eid]
         snippet = focus(e.summary, words)
         key = hashlib.sha1(re.sub(r"\s+", " ", e.summary.lower()).encode()).hexdigest()
         if key in seen or snippet in seen:                # the same turn stored twice is one result

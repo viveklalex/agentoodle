@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import event
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import String, cast, literal_column, or_, select
 from sqlalchemy import text as text_sql
 from sqlalchemy.orm import Session
 
@@ -23,6 +23,11 @@ PLAYBOOK = "playbook"              # node_type of what the agents write down for
 def _no_credentials(mapper, connection, node: MemoryNode) -> None:
     """Whoever writes a memory: passwords, keys and tokens do not go in."""
     node.label, node.content = scrub(node.label), scrub_all(node.content)
+
+
+def version_of(db: Session):
+    """Changes with every change of a memory. PostgreSQL gives every written version of a row a number of its own; elsewhere the text itself is the mark."""
+    return literal_column("memory_nodes.xmin::text") if db.get_bind().dialect.name == "postgresql" else MemoryNode.label + "\n" + cast(MemoryNode.content, String)
 
 
 class MemoryManager:
@@ -86,7 +91,7 @@ class MemoryManager:
         return unique[:limit]
 
     def _by_meaning(self, db: Session, base_stmt, text: str, backfill: int = 160):
-        """[(memory, similarity)] for all memories in scope, best first; None without embeddings.
+        """[(memory, similarity)] for the memories in scope that are near enough to matter, and what is known of the person, best first; None without embeddings.
         Missing or stale vectors are computed (at most `backfill` per call) and stored, so each memory is embedded once."""
         import hashlib
 
@@ -96,24 +101,38 @@ class MemoryManager:
         model = embeddings.model()
         if not model or not text.strip():
             return None
-        query = embeddings.embed_many([text[:2000]])
+        query = embeddings.question(text)
         if not query:
             return None
-        nodes = list(db.scalars(base_stmt.order_by(MemoryNode.created_at.desc())))
-        if not nodes:
+        # Of thousands of memories a few are near: only these are read whole. Of the others it is enough to know that they are still as they were when their text was read:
+        rows = db.execute(base_stmt.with_only_columns(MemoryNode.id, version_of(db), MemoryNode.node_type).order_by(MemoryNode.created_at.desc())).all()
+        if not rows:
             return []
-        texts = {n.id: memory_text_for_vector(n) for n in nodes}
-        hashes = {i: hashlib.sha1(t.encode("utf-8")).hexdigest() for i, t in texts.items()}
+        if len(_HASH_OF) > 4 * len(rows) + 10_000:
+            _HASH_OF.clear()
+        said: dict[Any, str] = {}
+
+        def read(ids: list[Any]) -> None:
+            for k in range(0, len(ids), 1000):
+                for i, label, raw in db.execute(select(MemoryNode.id, MemoryNode.label, cast(MemoryNode.content, String)).where(MemoryNode.id.in_(ids[k:k + 1000]))):
+                    said[i] = text_for_vector(label, json.loads(raw or "null"))
+        marks = {i: (i, mark) for i, mark, _ in rows}
+        new = [i for i, mark in marks.items() if mark not in _HASH_OF]
+        read(new)
+        _HASH_OF.update({marks[i]: hashlib.sha1(said[i].encode("utf-8")).hexdigest() for i in new if i in said})
+        hashes = {i: _HASH_OF[mark] for i, mark in marks.items() if mark in _HASH_OF}
 
         def load(missing: list[str]):
             """The stored vectors of these texts; the ones nobody made yet, or that belong to an older wording, are made and stored now."""
             of = {h: i for i, h in hashes.items()}
-            rows = db.execute(select(MemoryVector.text_hash, MemoryVector.vector).where(MemoryVector.node_id.in_([of[h] for h in missing]), MemoryVector.model == model))
-            got = {h: v for h, v in rows if h in of}
+            stored = db.execute(select(MemoryVector.text_hash, MemoryVector.vector).where(MemoryVector.node_id.in_([of[h] for h in missing]), MemoryVector.model == model))
+            got = {h: v for h, v in stored if h in of}
             stale, fresh = [h for h in missing if h not in got][:backfill], {}
+            read([of[h] for h in stale if of[h] not in said])
+            stale = [h for h in stale if of[h] in said]
             for i in range(0, len(stale), 32):
                 batch = stale[i:i + 32]
-                vecs = embeddings.embed_many([texts[of[h]] for h in batch])
+                vecs = embeddings.embed_many([said[of[h]] for h in batch])
                 if not vecs:
                     break
                 fresh.update(zip(batch, vecs))
@@ -122,7 +141,9 @@ class MemoryManager:
             return {**got, **fresh}.items()
 
         alike = embeddings.likeness(f"memory {model}", query[0], list(dict.fromkeys(hashes.values())), load)
-        return sorted(((n, alike[hashes[n.id]]) for n in nodes if hashes[n.id] in alike), key=lambda x: -x[1])
+        near = [i for i, _, kind in rows if (s := alike.get(hashes.get(i))) is not None and (s >= SIMILAR or kind == "user_profile")]
+        whole = {n.id: n for k in range(0, len(near), 1000) for n in db.scalars(select(MemoryNode).where(MemoryNode.id.in_(near[k:k + 1000])))}
+        return sorted(((whole[i], alike[hashes[i]]) for i in near if i in whole), key=lambda x: -x[1])
 
     def remember_shared(self, db: Session, label: str, content: dict[str, Any], node_type: str = "fact",
                         memory_type: str = "ltm", days: int | None = None, provenance: dict[str, Any] | None = None) -> MemoryNode:
@@ -175,11 +196,18 @@ def purge_expired(db: Session) -> int:
 SIMILAR = 0.62      # related memories scored 0.72-0.89, unrelated 0.45-0.58 on this installation's memories
 
 
+_HASH_OF: dict[tuple[Any, str], str] = {}      # a memory as it is stored (its id and which version) → the hash its vector is kept under
+
+
 def memory_text_for_vector(node: MemoryNode) -> str:
-    content = node.content if isinstance(node.content, dict) else {"value": node.content}
+    return text_for_vector(node.label, node.content)
+
+
+def text_for_vector(label: str, content: Any) -> str:
+    content = content if isinstance(content, dict) else {"value": content}
     body = " ".join(str(v) for v in content.values() if isinstance(v, (str, int, float)))[:1500] or \
         json.dumps(content, ensure_ascii=False, default=str)[:1500]
-    return f"{node.label}\n{body}"
+    return f"{label}\n{body}"
 
 
 def _save_vectors(db: Session, model: str, rows: dict[Any, tuple[str, list[float]]]) -> None:

@@ -154,10 +154,11 @@ def task_snapshot(db: Session) -> list[dict[str, Any]]:
     """Running / waiting tasks with how long since their last event — input for the stuck detector."""
     out = []
     for t in db.scalars(select(Task).where(Task.status.in_(["running", "awaiting_approval", "blocked", "queued"])).limit(200)):
-        last = db.scalar(select(ExecutionEvent.created_at).where(ExecutionEvent.task_id == t.id)
-                         .order_by(ExecutionEvent.created_at.desc()).limit(1))
+        last, last_kind = db.execute(select(ExecutionEvent.created_at, ExecutionEvent.event_type).where(ExecutionEvent.task_id == t.id)
+                                     .order_by(ExecutionEvent.created_at.desc()).limit(1)).first() or (None, "")
+        acted = db.scalar(select(ExecutionEvent.id).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type == "tool.started").limit(1)) is not None
         errors = [m or "" for m in db.scalars(select(ExecutionEvent.message).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type == "task.retrying")
                                               .order_by(ExecutionEvent.created_at.desc()).limit(2))] if t.attempts >= 2 else []
-        out.append({"id": str(t.id), "status": t.status, "prompt": (t.prompt or "")[:300], "attempts": t.attempts, "last_errors": errors,
+        out.append({"id": str(t.id), "status": t.status, "prompt": (t.prompt or "")[:300], "attempts": t.attempts, "last_errors": errors, "acted": acted, "waits_for_person": last_kind == "hitl.requested",
                     "agent_ids": t.agent_ids or [], "last_event": (last or t.updated_at or t.created_at).isoformat(), "merged_into": (t.trigger_json or {}).get("merged_into")})
     return out

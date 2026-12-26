@@ -22,9 +22,10 @@ from uuid import uuid4
 from agentoodle.chatcaps import images
 from agentoodle.core import agents, memory, show
 from agentoodle.orchestration import desktop_loop, shelf
-from agentoodle.tools import replaced, ten
+from agentoodle.tools import many, replaced, ten
 
 FILES, PYTHON, JAVASCRIPT = "mcp__computer_files__files", "mcp__python__run_python", "mcp__python__run_javascript"
+LOOK = "find_tools"        # looks among tools that are too many to be shown
 SKILLS = {"skill_search", "skill_run", "skill_save", "tool_create", "capability_search", "capability_install"}
 DATA = {"workspace_query", "database_query", "workspace_datasets_list", "workspace_records_list", "workspace_record_upsert", "workspace_record_delete"}
 # Done by the loop itself, or only of use to the old engine.
@@ -67,9 +68,10 @@ SCHEDULE = _spec("schedule", "Work that is to be done later or again and again, 
                  "- list: what is planned, and the workflows the person saved. - stop: switch off the plan with this `id`. - run: start the plan or saved workflow with this `id` now, as a job of its own.",
                  {"action": {"type": "string", "enum": ["create", "list", "stop", "run"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
                   "timezone": {"type": "string", "description": "the person's own when not given"}, "id": {"type": "string"}}, ["action"])
-SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's screen: open it, click, type, read what it shows. Say in `goal` everything that is to be done there and how one sees that it is done. "
-                    "It works in windows of its own, leaves the person's alone, closes what it opened, and reports what happened. The slowest way to anything: take it when there is no other, or when the "
-                    "person wants it done on the screen.", {"goal": {"type": "string"}}, ["goal"])
+SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's screen: click, type, read what it shows. When a program or a web page only has to be opened for the person, the screen tool does that at once. Say in `goal` everything that is to be done there and how one sees that it is done. "
+                    "A program that is closed it starts, one that is minimized or behind others it brings up, so the person never has to open anything for you. It can take a picture of one program's window alone, and tells you the file and what is on it. "
+                    "It writes in windows of its own, not in what the person has open, and in the end puts everything back as it was: closes what it opened, minimizes again what was minimized. "
+                    "Slower than any other way: take it when what is wanted is a program itself or its window, when there is no other way, or when the person wants it done on the screen. What another of your tools can do, such as sending a file or searching the web, is not part of the goal: do that yourself with what this brings back.", {"goal": {"type": "string"}}, ["goal"])
 
 
 def _group(spec: dict[str, Any]) -> str:
@@ -111,18 +113,31 @@ def _there() -> str:
 class Hand:
     """What one agent holds: the tools as the model sees them, and which small tool a call means."""
 
-    def __init__(self, specs: list[dict[str, Any]], helper: bool = False) -> None:
+    def __init__(self, specs: list[dict[str, Any]], helper: bool = False, room: int = 0) -> None:
+        """`room`: how many characters the tools of one kind may take; when they would take more, they are searched for (tools/many.py). 0: show them all."""
         self.groups: dict[str, list[dict[str, Any]]] = {}
         self.kept_results = next((s for s in specs if ten._fn(s).get("name") == shelf.TOOL), None)
         servers = {str(ten._fn(s).get("name")).split("__")[1] for s in specs if str(ten._fn(s).get("name")).startswith("mcp__")}
         for spec in specs:
             if _copy_of(str(ten._fn(spec).get("name")), servers):
                 continue
-            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") != desktop_loop.CUA + "kill_app" and (g := _group(spec)):
+            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", desktop_loop.MINIMIZE, "mcp__computer_files__past_chats"} and (g := _group(spec)):
                 self.groups.setdefault(g, []).append(spec)
         names = self._names = {ten._fn(s).get("name") for s in specs}
         self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([] if helper else [HELPERS, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]
-        self._shown = [*self.own, *(self._one(g, s) for g, s in self.groups.items())]
+        self.searched = {g: many.Many(s) for g, s in self.groups.items() if room and len(s) > ten.MANY and many.length(s) > room}
+        self._acts: dict[str, dict[str, tuple[str, str | None]]] = {}
+        self._big: dict[str, str] = {}
+        self._shown = [*self.own, *(self.searched[g].shown(g, SAID.get(g) or ten.TEN[g], room) if g in self.searched else self._one(g, s) for g, s in self.groups.items())]
+
+    def _actions(self, group: str) -> dict[str, tuple[str, str | None]]:
+        if group not in self._acts:
+            self._acts[group] = ten._actions(self.groups[group])
+        return self._acts[group]
+
+    def find(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        group, rest = arguments["group"], {k: arguments.get(k) for k in ("what", "app", "start")}
+        return self.searched[group].find(**rest)
 
     @staticmethod
     def _one(group: str, specs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -139,8 +154,9 @@ class Hand:
 
     def called(self, text: str) -> str:
         """A text about tools with the names this hand has for them. Notes named the small tools behind them, and agents called tools they do not have (2026-12-26)."""
-        names = {small: big for big, smalls in [*BEHIND.items(), *self.can().items()] for small in smalls}
-        return re.sub(r"\b(?:" + "|".join(sorted(map(re.escape, names), key=len, reverse=True)) + r")\b", lambda m: names[m[0]], text) if text else ""
+        if not self._big:
+            self._big = {small: big for big, smalls in [*BEHIND.items(), *self.can().items()] for small in smalls}
+        return re.sub(r"[\w-]+", lambda m: self._big.get(m[0], m[0]), text)
 
     def shown(self, job: Any) -> list[dict[str, Any]]:
         return [*self._shown, *([self.kept_results] if self.kept_results and shelf.any_kept(job) else [])]
@@ -165,15 +181,21 @@ class Hand:
             if fn["name"] == name:
                 missing = [k for k in fn["parameters"].get("required") or [] if arguments.get(k) in (None, "", [])]
                 return name, arguments, f"{name} needs {', '.join(missing)}." if missing else ""
+        if name in self.searched and str(arguments.get("action") or many.FIND) == many.FIND:
+            inside = arguments.get("arguments")
+            return LOOK, {**(inside if isinstance(inside, dict) else {}), **{k: v for k, v in arguments.items() if k not in {"action", "arguments"}}, "group": name}, ""
+        if name in self.searched:
+            tool, args, wrong = self.searched[name].meant(arguments)
+            return tool or name, args, wrong or self._left_out(tool, args)
         if name in self.groups:
             tool, args, wrong = ten.real(name, arguments, self.groups[name]) if name in ten.TEN else self._in(name, arguments)
             return tool, args, wrong or self._left_out(tool, args)
         for specs in self.groups.values():                     # a small tool called by its own name
             if any(ten._fn(s).get("name") == name for s in specs):
                 return name, arguments, self._left_out(name, arguments)
-        there = [g for g, specs in self.groups.items() if len(specs) > 1 or ten._inner(specs[0]) if name in ten._actions(specs)]
+        there = [g for g, specs in self.groups.items() if len(specs) > 1 or ten._inner(specs[0]) if name in self._actions(g)]
         if len(there) > 1:                                     # several have an action of that name: the one that takes these arguments is meant
-            takes = {g: set((ten._fn(next(s for s in self.groups[g] if ten._fn(s)["name"] == ten._actions(self.groups[g])[name][0])).get("parameters") or {}).get("properties") or {}) for g in there}
+            takes = {g: set((ten._fn(next(s for s in self.groups[g] if ten._fn(s)["name"] == self._actions(g)[name][0])).get("parameters") or {}).get("properties") or {}) for g in there}
             there = [g for g in there if arguments and set(arguments) <= takes[g]] or there
         if len(there) == 1:                                    # an action called as if it were the tool
             return self._real(there[0], ten._with_action(name, arguments))
@@ -192,7 +214,7 @@ class Hand:
         specs = self.groups[group]
         if len(specs) == 1:
             return ten._fn(specs[0])["name"], arguments, ""
-        actions, given = ten._actions(specs), dict(arguments)
+        actions, given = self._actions(group), dict(arguments)
         action, inside = str(given.pop("action", "") or ""), given.pop("arguments", None)
         given = {**given, **(inside if isinstance(inside, dict) else {})}
         action = ten._which(action, actions)

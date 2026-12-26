@@ -7,6 +7,7 @@ OpenAI response -> Ollama data:     message{content, tool_calls[{function{name, 
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from contextvars import ContextVar
@@ -14,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from agentoodle import net
 from agentoodle.llm.priority import current as current_priority
 
 _THINK = re.compile(r"<think>.*?(</think>|$)", re.S)
@@ -174,6 +176,7 @@ def _schema_in_prompt(body: dict[str, Any]) -> dict[str, Any]:
     return {**body, "messages": [*body["messages"], {"role": "system", "content": rule}]}
 
 
+HEARD: ContextVar[Any] = ContextVar("who_hears_it_think", default=None)      # called with (line, "think" or "say", the words) as they come (live.py)
 SIGN: ContextVar[Any] = ContextVar("a_sign_of_the_model", default=None)      # called with everything that comes from a hosted model, thought as well
 
 
@@ -249,7 +252,7 @@ async def _asked(client: httpx.AsyncClient, url: str, body: dict[str, Any], hdrs
 async def _streamed(client: httpx.AsyncClient, url: str, body: dict[str, Any], hdrs: dict[str, str], model: str | None, tell=None, one: bool = False) -> dict[str, Any]:
     from agentoodle.hitl.controller import HITL_PAUSE
 
-    clock, sign = HITL_PAUSE.get(), SIGN.get()
+    clock, sign, heard = HITL_PAUSE.get(), SIGN.get(), HEARD.get()
     content: list[str] = []
     thought: list[str] = []
     calls: dict[int, dict[str, Any]] = {}
@@ -282,6 +285,10 @@ async def _streamed(client: httpx.AsyncClient, url: str, body: dict[str, Any], h
                 delta = choice.get("delta") or {}
                 finish = choice.get("finish_reason") or finish
                 thought.append(delta.get("reasoning_content") or delta.get("reasoning") or "")
+                if heard is not None:
+                    for kind, piece in (("think", thought[-1]), ("say", delta.get("content"))):
+                        if piece:
+                            heard(id(content), kind, piece)
                 for piece in delta.get("tool_calls") or []:                         # a call comes in pieces that belong together by their index
                     n = piece.get("index")
                     n = n if n is not None else len(calls) if piece.get("id") or not calls else max(calls)
@@ -309,8 +316,7 @@ async def _streamed(client: httpx.AsyncClient, url: str, body: dict[str, Any], h
 
 
 async def list_models(base_url: str, target=None) -> list[dict[str, Any]]:
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        response = await client.get(target.url("models") if target else base_url.rstrip("/") + "/v1/models",
-                                    headers=target.headers() if target else headers())
-        response.raise_for_status()
-        return [{"name": m.get("id")} for m in response.json().get("data") or []]
+    response = await asyncio.to_thread(net.get, target.url("models") if target else base_url.rstrip("/") + "/v1/models", timeout=15.0,
+                                       headers=target.headers() if target else headers())
+    response.raise_for_status()
+    return [{"name": m.get("id")} for m in response.json().get("data") or []]

@@ -244,7 +244,7 @@ def test_the_message_is_written_from_the_whole_entry_and_invents_no_number(mail,
     n = {"app": "Letters", "who": "Ann", "title": "Your call", "say": say(), "why": "dry"}
     assert watch._words(n).startswith("Congratulations!") and "from Ann" in watch._words(n) and "dry" not in watch._words(n)
     assert "Careful" in watch._words({**n, "trick": True}) and "Congratulations" not in watch._words({**n, "trick": True})     # no glad words for a trap
-    said["text"] = "Your call is at 17:45."
+    said["text"] = "Your call is in 4821 days."
     assert say() == ""
     said.update(text="Congratulations!", ok=False)
     assert say() == ""

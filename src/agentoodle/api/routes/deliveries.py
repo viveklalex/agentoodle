@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, undefer
+from sqlalchemy.orm import Session, load_only, undefer
 from sqlalchemy.orm.attributes import flag_modified
 
 from agentoodle.api.routes.executions import TRIGGER_LABELS
@@ -93,6 +93,9 @@ def _artifacts(task: Task) -> dict[str, Any]:
     return {"files": list(files.values()), "boards": sorted(boards), "images": images}
 
 
+_BRIEFS: dict[UUID, dict[str, Any]] = {}
+
+
 def _title(task: Task) -> str:
     plan = task.plan_json or {}
     text = re.sub(r"\s+", " ", str(plan.get("summary") or task.prompt or "")).strip()
@@ -120,7 +123,7 @@ def _followup_sid(db: Session, task: Task) -> str | None:
 
 @router.get("")
 def list_deliveries(limit: int = 60, q: str = "", db: Session = Depends(get_db)):
-    rows = list(db.scalars(select(Task).where(Task.status.in_(FINISHED)).order_by(Task.finished_at.desc().nullslast(), Task.created_at.desc())))
+    rows = list(db.scalars(select(Task).options(load_only(Task.status, Task.schedule_id, Task.updated_at)).where(Task.status.in_(FINISHED)).order_by(Task.finished_at.desc().nullslast(), Task.created_at.desc())))
     stopped = [t.id for t in rows if t.status in {"cancelled", "stopped"}]
     delivered = set(db.scalars(select(Task.id).where(Task.id.in_(stopped), func.coalesce(Task.result["final_output"].as_string(), "") != ""))) if stopped else set()
     groups: dict[str, list[Task]] = {}
@@ -130,8 +133,14 @@ def list_deliveries(limit: int = 60, q: str = "", db: Session = Depends(get_db))
         key = f"s:{task.schedule_id}" if task.schedule_id else f"t:{task.id}"
         groups.setdefault(key, []).append(task)
     shown = list(groups.values())[: None if q.strip() else max(1, min(limit, 200))]
-    held = list(db.scalars(select(Task).where(Task.id.in_([tasks[0].id for tasks in shown])).options(undefer(Task.result)).execution_options(populate_existing=True))) if shown else []  # noqa: F841 - their results, read together
-    items = [_brief(tasks[0], len(tasks)) for tasks in shown]
+    unread = [tasks[0].id for tasks in shown if _BRIEFS.get(tasks[0].id, {}).get("mark") != (tasks[0].updated_at, tasks[0].status)]
+    held = list(db.scalars(select(Task).where(Task.id.in_(unread)).options(undefer("*")).execution_options(populate_existing=True))) if unread else []  # noqa: F841 - their results, read together
+    items = []
+    for tasks in shown:                                        # a finished job's card is made once; its results are long to read
+        t = tasks[0]
+        if _BRIEFS.get(t.id, {}).get("mark") != (t.updated_at, t.status):
+            _BRIEFS[t.id] = {"mark": (t.updated_at, t.status), "card": _brief(t, 0)}
+        items.append({**_BRIEFS[t.id]["card"], "runs": len(tasks)})
     if q.strip():
         needle = q.strip().casefold()
         items = [i for i in items if needle in (i["title"] + " " + i["preview"]).casefold()]

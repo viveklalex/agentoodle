@@ -224,7 +224,7 @@
   // command search (Ctrl+K): pages, agents and jobs; Enter on free text asks Agentoodle
   const PAGES = [['Overview', 'dashboard'], ['Chat', 'home'], ['Agents', 'agents'], ['Memory', 'memory'], ['Lineage', 'lineage'], ['Jobs', 'jobs'],
     ['Deliveries', 'deliveries'], ['Run history', 'executions'], ['Job designer', 'workflows'], ['Reminders', 'schedules'], ['Knowledge', 'knowledge'],
-    ['AI Boards', 'boards'], ['MCP & tools', 'tools'], ['Integrations', 'integrations'], ['Watch', 'overseer'], ['Live events', 'overseer-live'], ['Briefings', 'briefings'],
+    ['AI Boards', 'boards'], ['Plugins & tools', 'tools'], ['Watch', 'overseer'], ['Live events', 'overseer-live'], ['Briefings', 'briefings'],
     ['Metrics', 'overview'], ['Models', 'models'], ['Profile', 'profile'], ['Access', 'approvals']];
   function searchWire(root) {
     const inp = root.querySelector('#dbSearch'), list = root.querySelector('#dbSearchList');

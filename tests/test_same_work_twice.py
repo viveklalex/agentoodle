@@ -1,4 +1,5 @@
 """The same question asked in two chats is worked on once, and both get the answer."""
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -69,3 +70,36 @@ def test_one_that_was_already_running_stops_and_waits_too(db, monkeypatch):
     asyncio.run(loop.execute(db, b))
     db.refresh(b)
     assert b.status == "queued" and b.trigger_json["merged_into"] == str(a.id) and b.error is None
+
+
+def test_who_has_begun_to_act_is_not_stopped_and_nobody_waits_for_a_job_that_waits_for_the_person(db):
+    """"Open google in edge" was asked again because the first try stood still at a question; the second had just done it when it was stopped for the first (2026-12-26)."""
+    from agentoodle.overseer import detectors
+    from agentoodle.services.execution_events import add_execution_event
+
+    def pairs():
+        return [f.data for f in detectors.run_all(db, []) if f.detector == "duplicate_work"]
+    a, b = (Task(prompt="open google in the edge browser", agent_ids=[], status="running") for _ in range(2))
+    db.add_all([a, b])
+    db.commit()
+    assert len(pairs()) == 1
+    add_execution_event(db, "tool.started", "x", task_id=b.id)
+    db.commit()
+    assert [(p["keep"], p["duplicates"]) for p in pairs()] == [(str(b.id), [str(a.id)])]
+    add_execution_event(db, "hitl.requested", "may I?", task_id=b.id)
+    db.commit()
+    assert pairs() == []
+    add_execution_event(db, "tool.started", "x", task_id=b.id)
+    add_execution_event(db, "tool.started", "x", task_id=a.id)
+    db.commit()
+    assert pairs() == []
+
+
+def test_nobody_goes_on_waiting_for_a_job_that_now_waits_for_the_person(db):
+    from agentoodle.models import ApprovalRequest
+
+    a, b = _two(db)
+    assert settle_merged(db) == 0
+    db.add(ApprovalRequest(task_id=a.id, agent_id=uuid.uuid4(), resource_name="shell", status="pending", request_type="hitl_tool"))
+    db.commit()
+    assert settle_merged(db) == 1 and "merged_into" not in b.trigger_json and b.status == "queued"

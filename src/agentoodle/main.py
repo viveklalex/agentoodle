@@ -75,6 +75,9 @@ async def lifespan(_: FastAPI):
             except Exception:  # noqa: BLE001 — retried on the next round
                 logging.getLogger("agentoodle.main").warning("Reconnecting or resuming waiting jobs failed", exc_info=True)
 
+    from agentoodle.live import ear
+
+    ear.listen()
     reconnect = asyncio.create_task(keep_servers_connected())
     try:
         yield

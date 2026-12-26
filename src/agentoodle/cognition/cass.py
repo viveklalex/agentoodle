@@ -9,11 +9,15 @@ Binary: CASS_BIN or `cass` on PATH. Install (owner's choice): see https://github
 """
 from __future__ import annotations
 
+import html
 import json
+import logging
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
+from threading import Lock, Thread
 from typing import Any
 
 from typing import TYPE_CHECKING
@@ -36,7 +40,8 @@ mem = _LazyMemory()
 
 from agentoodle.cognition.scrub import scrub as _scrub  # noqa: E402
 
-ALLOWED = {"search", "health", "status", "stats", "view", "index", "capabilities", "timeline"}
+logger = logging.getLogger("agentoodle.cognition.cass")
+ALLOWED = {"serve", "search", "health", "status", "stats", "view", "index", "capabilities", "timeline"}
 ROBOT_FLAG = {"search": ["--robot-format", "json"], "health": ["--json"], "status": ["--json"],
               "stats": ["--json"], "view": ["--json"], "index": ["--background", "--json", "--no-progress-events"],
               "capabilities": ["--json"], "timeline": ["--json"]}
@@ -86,6 +91,76 @@ def _run(sub: str, args: list[str], timeout: float = 30.0) -> Any:
     return data
 
 
+class _Reader:
+    """CASS kept open (`cass serve`). It finds the same in some thousandths of a second; to start the program anew for every question took two to four seconds (2026-12-26).
+    It ends by itself with the program that started it, because its input closes."""
+
+    def __init__(self, exe: str, data: str) -> None:
+        self.exe, self.data, self.mark, self.lock = exe, data, _index_mark(data), Lock()
+        self.proc = subprocess.Popen([exe, "serve", "--stdio", "--data-dir", data], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                     errors="replace", env={**os.environ, "TERM": "dumb", "NO_COLOR": "1", "CI": "1"})
+
+    def ask(self, **wanted: Any) -> dict[str, Any]:
+        with self.lock:
+            self.proc.stdin.write(json.dumps({"id": 1, **wanted}) + "\n")
+            self.proc.stdin.flush()
+            line = self.proc.stdout.readline()                   # it ends itself when a question takes longer than thirty seconds: then nothing comes
+        said = json.loads(line) if line else {}
+        if not said.get("ok"):
+            raise RuntimeError(f"cass serve: {str(said.get('error') or 'it ended')[:300]}")
+        return said["result"]
+
+    def close(self) -> None:
+        with self.lock:
+            self.proc.stdin.close()
+            self.proc.terminate()
+
+
+_reader: _Reader | None = None
+_reader_lock = Lock()
+_renewing = False
+_not_before = 0.0            # after a failure the old way answers for a while
+
+
+def _index_mark(data: str) -> int:
+    """Changes when CASS has published a newer index."""
+    return max((p.stat().st_mtime_ns for p in (Path(data) / "index").iterdir()), default=0)
+
+
+def _renew(old: _Reader) -> None:
+    """A newer index is opened beside the old one, which answers until the new one is ready."""
+    global _reader, _renewing
+    try:
+        new = _Reader(old.exe, old.data)
+        new.ask(op="search", query="index", limit=1)
+        with _reader_lock:
+            _reader = new
+        old.close()
+    except Exception as exc:  # noqa: BLE001 - the old one goes on
+        logger.warning("CASS: the newer index could not be opened: %s", str(exc)[:200])
+    finally:
+        _renewing = False
+
+
+def _kept(**wanted: Any) -> dict[str, Any]:
+    global _reader, _renewing, _not_before
+    if time.monotonic() < _not_before:
+        raise RuntimeError("the kept reader rests")
+    try:
+        with _reader_lock:
+            # To look for the program on the PATH takes five times as long as the search itself: only when there is no reader.
+            if _reader is None or os.environ.get("CASS_BIN", _reader.exe) != _reader.exe or _reader.proc.poll() is not None:
+                _reader = _Reader(binary() or "", str(_run("status", [], timeout=20)["data_dir"]))
+            elif not _renewing and _reader.mark != _index_mark(_reader.data):
+                _renewing = True
+                Thread(target=_renew, args=(_reader,), daemon=True, name="cass-newer-index").start()
+            reader = _reader
+        return reader.ask(**wanted)
+    except Exception:
+        _not_before = time.monotonic() + 300
+        raise
+
+
 def health() -> dict[str, Any]:
     if not available():
         return {"available": False, "reason": "CASS is not installed (set CASS_BIN or put `cass` on PATH)"}
@@ -116,12 +191,12 @@ def _when(v: Any) -> Any:
 
 
 def normalise(h: dict[str, Any]) -> dict[str, Any]:
-    text = str(h.get("snippet") or h.get("content") or h.get("text") or h.get("preview") or "").replace("**", "")
+    text = html.unescape(str(h.get("snippet") or h.get("content") or h.get("text") or h.get("preview") or "").replace("**", ""))
     return {"agent": h.get("agent") or h.get("provider") or h.get("source"),
             "conversation": h.get("conversation_id") or h.get("session_id") or h.get("source_path"),
             "workspace": h.get("workspace") or h.get("cwd") or h.get("project"),
             "title": h.get("title") or "", "when": _when(h.get("created_at") or h.get("timestamp") or h.get("date")),
-            "path": h.get("source_path"), "line": h.get("line_number") or h.get("line"),
+            "path": h.get("source_path"), "line": next((h[k] for k in ("line_number", "line", "message_index") if h.get(k) is not None), None),
             "text": _scrub(str(text)), "score": h.get("score"), "source": "cass"}
 
 
@@ -135,8 +210,14 @@ def search(query: str, limit: int = 10, agent: str | None = None, workspace: str
         args += ["--workspace", workspace]
     if days:
         args += ["--days", str(days)]
+    only = {"agents": [agent] if agent else agents or [], "workspaces": [workspace] if workspace else [], "created_from": int((time.time() - days * 86400) * 1000) if days else None}
     try:
-        data = _run("search", args, timeout=timeout_ms / 1000 + 10)
+        data = _kept(op="search", query=query, limit=max(1, min(100, limit * 2)), filters={k: v for k, v in only.items() if v})
+    except Exception as exc:  # noqa: BLE001 - then as one program for this one question
+        logger.info("CASS is asked the slow way: %s", str(exc)[:200])
+        data = None
+    try:
+        data = data or _run("search", args, timeout=timeout_ms / 1000 + 10)
     except RuntimeError as exc:
         if "--mode" in args and ("mode" in str(exc).lower() or "semantic" in str(exc).lower()):
             i = args.index("--mode")                    # no semantic index yet: lexical still answers
@@ -191,6 +272,21 @@ def remember(db: Session, query: str, hits: list[dict[str, Any]]) -> int:
     return n
 
 
+def _later(work, db: Session) -> None:
+    """Done after the answer, with a session of its own; at once where there is only one connection."""
+    if db.get_bind().dialect.name != "postgresql":
+        work(db)
+        return
+
+    def run(own: Session) -> None:
+        try:
+            work(own)
+            own.commit()
+        except Exception as exc:  # noqa: BLE001 - what was found is in the answer; it is written down the next time
+            logger.warning("what CASS found was not written down: %s: %s", type(exc).__name__, str(exc)[:200])
+    _aside(run, db)
+
+
 def _aside(work, db: Session):
     """`work(session)` begun in a thread with a session of its own; the answer is fetched by calling what comes back. One shared connection
     (SQLite in tests) cannot be used by two at once: there the work is done when it is asked for."""
@@ -236,10 +332,9 @@ def history_search(db: Session, query: str, limit: int = 10, agent: str | None =
         out["cass"] = {"ok": False, "error": "off: switch CASS and at least one agent on in MCP & tools"}
     elif available() or rem is not None:
         try:
-            hits = (search(query, limit=limit, agent=agent, workspace=workspace, days=days, agents=on) if rem is None else
-                    rem._post("cass_search", {"query": query, "limit": limit, "agent": agent, "workspace": workspace,
-                                              "days": days, "agents": on}).get("hits", []))
-            remember(db, query, hits)
+            wanted = {"query": query, "limit": limit, "agent": agent, "workspace": workspace, "days": days, "agents": on}
+            hits = search(**wanted) if rem is None else rem.past_chats(wanted)
+            _later(lambda own_db: remember(own_db, query, hits), db)            # nobody waits until it is written down
             out["cass"] = {"ok": True, "hits": len(hits)}
             out["results"] += hits
         except Exception as exc:  # noqa: BLE001

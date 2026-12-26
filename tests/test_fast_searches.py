@@ -1,0 +1,239 @@
+"""Searches in milliseconds find the same as before (2026-12-26)."""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import uuid
+from datetime import timedelta
+
+import pytest
+
+from agentoodle.cognition import cass
+from agentoodle.cognition import memory as mem
+from agentoodle.db import SessionLocal
+from agentoodle.llm import embeddings
+from agentoodle.memory.texts import Texts
+
+
+def test_the_turns_are_searched_for_whole_and_part_words_and_new_ones_are_read_once():
+    said = {1: "The Docker image was built", 2: "docker docker docker", 3: "nothing of it", 4: "", 5: "Prüfung: Bildgröße ändern"}
+    asked: list[list[int]] = []
+
+    def load(missing):
+        asked.append(missing)
+        return [(i, said[i]) for i in missing]
+    turns = Texts()
+    assert turns.covers([1, 2, 3, 4], {"docker", "image"}, "docker image", load) == {1: 1.5, 2: 0.5}
+    assert turns.covers([1, 2, 3, 4, 5], {"größe", "ändern"}, "bildgröße ändern", load) == {5: 1.5}
+    assert asked == [[1, 2, 3, 4], [5]]
+    assert turns.covers([2, 3], {"docker"}, "docker", load) == {2: 1.5}                       # only among those that were asked for
+    assert turns.covers([2, 3], set(), "", load) == {2: 0.5, 3: 0.5}
+
+
+def test_one_question_gets_its_vector_once_also_when_several_ask_at_the_same_time(monkeypatch):
+    made, gate = [], threading.Event()
+
+    def embed(texts):
+        made.append(texts)
+        gate.wait(2)
+        return [[1.0, 0.0] for _ in texts]
+    monkeypatch.setattr(embeddings, "model", lambda: "m-once")
+    monkeypatch.setattr(embeddings, "embed_many", embed)
+    got: list = []
+    several = [threading.Thread(target=lambda: got.append(embeddings.question("where is it"))) for _ in range(5)]
+    [t.start() for t in several]
+    gate.set()
+    [t.join() for t in several]
+    assert got == [[[1.0, 0.0]]] * 5 and made == [["where is it"]]
+
+
+def test_who_asks_while_another_vector_is_made_is_not_told_that_there_are_none(monkeypatch):
+    from types import SimpleNamespace
+
+    from agentoodle import net
+    from agentoodle.llm import registry
+
+    inside = []
+
+    def post(url, **about):
+        if not inside:
+            inside.append(1)
+            inside.append(embeddings.embed_many(["the second, at the same moment"]))
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": [{"index": 0, "embedding": [1.0]}]})
+    target = SimpleNamespace(adapter="openai", base_url="http://localhost:1", model="m-two", extra={}, url=lambda x: x, headers=dict)
+    monkeypatch.setattr(embeddings, "_target", lambda: target)
+    monkeypatch.setattr(registry, "take_sync", lambda *a, **k: None)
+    monkeypatch.setattr(net, "post", post)
+    assert embeddings.embed_many(["the first"]) == [[1.0]] and inside[1] == [[1.0]]
+
+    def broken(url, **about):
+        raise OSError("gone")
+    monkeypatch.setattr(net, "post", broken)
+    assert embeddings.embed_many(["a"]) is None and embeddings._down_until["m-two"] > 0         # one that is really gone rests for a minute
+    embeddings._down_until.pop("m-two")
+
+
+def test_the_first_facts_of_each_thing_are_those_that_hold_now():
+    with SessionLocal() as db:
+        name = uuid.uuid4().hex
+        hub, other, lone = (mem.entity(db, "topic", f"{name}{n}", f"{name}{n}") for n in ("hub", "other", "lone"))
+        for n in range(12):
+            mem.assert_fact(db, hub, "seen", value=n, source="test", functional=False)
+        mem.assert_fact(db, other, "belongs_to", hub, source="test", functional=False)
+        db.flush()
+        old = next(f for f in mem.facts_about(db, hub) if f.value == 3)
+        old.valid_to = mem.utcnow() - timedelta(minutes=1)
+        db.flush()
+        got = mem.first_facts(db, [hub.id, other.id, lone.id])
+        now = mem.facts_about(db, hub)
+        assert got[hub.id][1] == len(now) == 12 and len(got[hub.id][0]) == 8 and {f.id for f in got[hub.id][0]} <= {f.id for f in now} and old not in got[hub.id][0]
+        assert [f.predicate for f in got[other.id][0]] == ["belongs_to"] and lone.id not in got
+        db.rollback()
+
+
+@pytest.fixture
+def serving(tmp_path, monkeypatch):
+    """A CASS that stays open and answers line by line, as `cass serve --stdio` does."""
+    (tmp_path / "data" / "index").mkdir(parents=True)
+    (tmp_path / "data" / "index" / "one").write_text("1")
+    script = tmp_path / "serve.py"
+    script.write_text("import json, sys\nfor line in sys.stdin:\n    w = json.loads(line)\n    if w['query'] == 'die': sys.exit(1)\n"
+                      "    print(json.dumps({'ok': True, 'result': {'hits': [{'agent': 'codex', 'conversation_id': 7, 'source_path': 'a.jsonl', 'message_index': 0, 'snippet': 'it&#x27;s **' + json.dumps(w['filters']).replace('*', '') + '**' if w.get('filters') else 'x'}]}}), flush=True)\n", encoding="utf-8")
+    real, starts = cass.subprocess.Popen, []
+
+    def popen(cmd, **about):
+        starts.append(cmd)
+        return real([sys.executable, str(script)], **about)
+    monkeypatch.setattr(cass.subprocess, "Popen", popen)
+    monkeypatch.setattr(cass, "binary", lambda: "cass")
+    monkeypatch.delenv("CASS_BIN", raising=False)
+    asked = []
+    monkeypatch.setattr(cass, "_run", lambda sub, args, timeout=0: asked.append(sub) or ({"data_dir": str(tmp_path / "data")} if sub == "status" else {"hits": [{"agent": "codex", "snippet": "the slow way"}]}))
+    monkeypatch.setattr(cass, "_reader", None)
+    monkeypatch.setattr(cass, "_not_before", 0.0)
+    yield starts, asked, tmp_path
+    if cass._reader:
+        cass._reader.close()
+
+
+def test_cass_stays_open_between_questions_and_the_filters_go_along(serving):
+    starts, asked, _ = serving
+    hits = [cass.search(q, agents=["codex", "cursor"], workspace="C:/w") for q in ("one", "two")]
+    assert len(starts) == 1 and starts[0][1:3] == ["serve", "--stdio"] and asked == ["status"]
+    assert hits[0][0]["line"] == 0 and hits[0][0]["text"].startswith("it's ")
+    assert json.loads(hits[0][0]["text"][5:]) == {"agents": ["codex", "cursor"], "workspaces": ["C:/w"]}
+
+
+def test_a_newer_index_is_opened_beside_the_old_one(serving, monkeypatch):
+    starts, _, place = serving
+    cass.search("one")
+    first = cass._reader
+    monkeypatch.setattr(first, "mark", -1)
+    assert cass.search("two")                                                 # answered by the old one, nobody waits
+    for _ in range(100):
+        if cass._reader is not first:
+            break
+        threading.Event().wait(0.05)
+    assert cass._reader is not first and len(starts) == 2
+
+
+def test_when_the_open_one_fails_the_old_way_answers(serving):
+    starts, asked, _ = serving
+    assert cass.search("die")[0]["text"] == "the slow way" and cass.search("one")[0]["text"] == "the slow way"
+    assert asked == ["status", "search", "search"] and len(starts) == 1            # and it is not tried again at every question
+
+
+def test_the_recorded_events_are_read_once_and_new_late_and_removed_ones_are_noticed(monkeypatch):
+    from datetime import datetime, timezone
+
+    from sqlalchemy import delete
+
+    from agentoodle.models import ExecutionEvent as E
+    from agentoodle.services import event_rows
+
+    monkeypatch.setattr(event_rows, "_held", event_rows._Held())
+    read, sizes = event_rows.read, []
+    monkeypatch.setattr(event_rows, "read", lambda *a: sizes.append(len(out := read(*a))) or out)
+    now, mark = datetime.now(timezone.utc), uuid.uuid4().hex
+
+    def add(db, minutes, latency="5"):
+        db.add(E(event_type="llm.response", message=mark, details={"latency_ms": latency, "tool": mark, "total_tokens": 7}, created_at=now - timedelta(minutes=minutes)))
+        db.commit()
+
+    def mine(db, hours=5):
+        return [round((now - r.created_at).total_seconds() / 60) for r in event_rows.since(db, now - timedelta(hours=hours)) if r.tool == mark]
+    with SessionLocal() as db:
+        for m in (200, 100, 50):
+            add(db, m)
+        assert mine(db) == [200, 100, 50] and mine(db, 2) == [100, 50] and event_rows.since(db, now - timedelta(hours=5))[-1].latency == 5.0
+        whole = sizes[0]
+        add(db, 1, "not a number")
+        assert mine(db) == [200, 100, 50, 1] and sizes[-1] < whole                              # only the last minutes were read
+        add(db, 70)                                                                           # written down late, by a job that had begun long ago
+        assert mine(db) == [200, 100, 70, 50, 1]
+        db.execute(delete(E).where(E.message == mark, E.created_at < now - timedelta(minutes=150)))
+        db.commit()
+        assert mine(db) == [100, 70, 50, 1]
+        db.execute(delete(E).where(E.message == mark))
+        db.commit()
+
+
+def test_a_finished_job_is_read_again_only_when_it_was_changed():
+    from sqlalchemy import event
+
+    from agentoodle.db import engine
+    from agentoodle.models import Task
+    from agentoodle.services import job_rows
+
+    with SessionLocal() as db:
+        over, going = Task(prompt="over", status="completed", plan_json={"summary": "one"}), Task(prompt="going", status="running")
+        db.add_all([over, going])
+        db.commit()
+        ids = [over.id, going.id]
+    asked: list[str] = []
+    listen = lambda c, cur, sql, *more: asked.append(sql)  # noqa: E731
+    event.listen(engine, "before_cursor_execute", listen)
+    try:
+        def look():
+            asked.clear()
+            with SessionLocal() as db:
+                return {t.prompt: ((t.plan_json or {}).get("summary"), t.status) for t in job_rows.jobs(db, Task.id.in_(ids))}
+        assert look() == look() == {"over": ("one", "completed"), "going": (None, "running")}
+        with SessionLocal() as db:
+            db.get(Task, ids[0]).plan_json = {"summary": "two"}
+            db.get(Task, ids[0]).status = "failed"
+            db.commit()
+        assert look()["over"] == ("two", "failed")
+        with SessionLocal() as db:
+            db.get(Task, ids[1]).status = "completed"
+            db.commit()
+        look()
+        assert look()["going"][1] == "completed" and len(asked) == 1                            # both are over: only the list of them is asked for
+    finally:
+        event.remove(engine, "before_cursor_execute", listen)
+        with SessionLocal() as db:
+            for i in ids:
+                db.delete(db.get(Task, i))
+            db.commit()
+
+
+def test_an_earlier_memory_is_found_by_its_words_also_after_it_was_changed():
+    from agentoodle.memory.work_graph import search_work
+    from agentoodle.models import MemoryNode
+
+    a, b = (f"zq{uuid.uuid4().hex[:10]}" for _ in range(2))
+    with SessionLocal() as db:
+        nodes = [MemoryNode(scope="shared", memory_type="shared", node_type="finding", label=label, content={"summary": said}) for label, said in ((f"{a} one", "first"), ("two", f"both {a.upper()} and {b}"), ("three", "nothing"))]
+        db.add_all(nodes)
+        db.flush()
+        mine = {str(n.id): n.label for n in nodes}
+
+        def found(q):
+            return [mine[r["id"]] for r in search_work(db, q, limit=5) if r["id"] in mine]
+        assert found(f"{a} {b}") == ["two", f"{a} one"] and found(b) == ["two"]                # the one with more of the words comes first
+        nodes[2].content = {"summary": f"now {b}"}
+        nodes[1].content = {"summary": "empty"}
+        db.flush()
+        assert found(b) == ["three"]
+        db.rollback()

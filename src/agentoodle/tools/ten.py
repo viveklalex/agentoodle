@@ -38,6 +38,8 @@ LONG = 6000            # characters
 
 def of(name: str) -> str:
     """Which of the ten a small tool belongs to."""
+    if name == "mcp__computer_files__open_app":            # it stands in the files server, which is renewed with every update; what it does is done on the screen
+        return "screen"
     if name.startswith("mcp__"):
         return _SERVERS.get(name.split("__")[1], "apps")
     return "code" if name.startswith("custom__") else _OWN.get(name, "apps")
@@ -57,7 +59,11 @@ def connected(catalog: list[dict[str, Any]] | None = None) -> str:
             apps.setdefault("tools written by agents", []).append(name)
         elif name.startswith(("mcp__", "int__")) and of(name) == "apps":
             apps.setdefault(t.get("server") or name.split("__")[1], []).append(_short(name))
-    return "\n".join(f"- {app}: {', '.join(calls)}" for app, calls in apps.items())
+    whole = "\n".join(f"- {app}: {', '.join(calls)}" for app, calls in apps.items())
+    from agentoodle.config import get_settings
+    from agentoodle.tools import many
+
+    return whole if len(whole) <= many.room(get_settings().ollama_model) else "\n".join(f"- {app}: {len(calls)} actions" for app, calls in apps.items())
 
 
 def told(catalog: list[dict[str, Any]]) -> str:
@@ -145,6 +151,8 @@ def _one(name: str, specs: list[dict[str, Any]]) -> dict[str, Any]:
             continue
         shape = fn.get("parameters") or {}
         needs = list(shape.get("required") or [])
+        if many:                                           # what may be given is named too: otherwise the action has to be asked about before it can be used
+            needs += [f"{p}?" for p in shape.get("properties") or {} if p not in needs]
         lines.append(f"- {shown_as}{'(' + ', '.join(needs) + ')' if needs else ''}: {_first(fn.get('description'), 110) if many else ' '.join(str(fn.get('description') or '').split())}")
     props: dict[str, Any] = {"action": {"type": "string", "enum": list(actions)}}
     if many:

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle import fsguard, taint
 from agentoodle.activity.manager import activity_manager
+from agentoodle.core import talk
 from agentoodle.hitl import controller as hitl
 from agentoodle.hitl import supervisor
 from agentoodle.models import Agent, Task
@@ -58,7 +59,7 @@ async def call(db: Session, task_id: UUID, agent_id: UUID, name: str, arguments:
     if policy == "supervised":
         from agentoodle.agents.fundamentals import load_profile, profile_text
 
-        fine, said = await supervisor.judged(task.prompt or "", name, arguments, profile_text(load_profile(db)), made=made)
+        fine, said = await supervisor.judged(talk.request(db, task), name, arguments, profile_text(load_profile(db)), made=made)
         activity_manager.record(db, "tool.supervised", f"Supervisor {'allowed' if fine else 'did not allow'} {name}: {said}", task_id=task.id, agent_id=agent.id,
                                 details={"tool": name, "allowed": fine, "reason": said})
         db.commit()

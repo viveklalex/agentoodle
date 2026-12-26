@@ -14,6 +14,7 @@ owner), the ethics boundary and the Overseer kill switch. If the supervisor cann
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -90,7 +91,7 @@ async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile
 
     far = fsguard.out_of_reach(tool, arguments)
     as_written = AS_WRITTEN.get()
-    known = as_written[1] if as_written else fsguard.HAS_NO_DISK.format(where=far) if far else ""
+    known = as_written[1] if as_written else fsguard.HAS_NO_DISK.format(where=far) if far else _own_words(tool)
     try:
         there = undo.before_code(tool, dict(arguments or {}))
     except Exception:  # noqa: BLE001 - without the facts it judges as it always did
@@ -109,6 +110,48 @@ async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile
         if fine:
             return True, why
     return False, why
+
+
+def _own_words(tool: str) -> str:
+    """What a tool of the platform itself does. Without that the supervisor had to guess from the name, and thought for 17 seconds about opening a browser (2026-12-26).
+    What a tool of somebody else says of itself is no fact and is not told."""
+    from agentoodle.integrations.mcp_bridge import mcp_bridge
+
+    if not tool.startswith("mcp__computer_files__"):
+        return ""
+    return " ".join(str((mcp_bridge.external_tools.get(tool) or {}).get("description") or "").split())
+
+
+REVIEWED = "call.reviewed"
+
+
+def _seen_before(name: str) -> str | None:
+    """The very same step for the very same request, with the same rules, the same facts and the same model, was looked at and found right: that is taken over, as with a goal
+    (overseer/ethics.py). One other word, argument, file or rule makes it another one. What was not allowed is looked at anew each time."""
+    from sqlalchemy import select
+
+    from agentoodle.db import SessionLocal
+    from agentoodle.models import ExecutionEvent
+
+    try:
+        with SessionLocal() as db:
+            said = db.scalar(select(ExecutionEvent.details).where(ExecutionEvent.event_type == REVIEWED, ExecutionEvent.message == name).limit(1))
+        return str(said.get("reason") or "") if said else None
+    except Exception:  # noqa: BLE001 - then it is looked at
+        logger.exception("could not look up an earlier look at a step")
+        return None
+
+
+def _write_down(name: str, why: str) -> None:
+    from agentoodle.db import SessionLocal
+    from agentoodle.services.execution_events import add_execution_event
+
+    try:
+        with SessionLocal() as db:
+            add_execution_event(db, REVIEWED, name, details={"reason": why})
+            db.commit()
+    except Exception:  # noqa: BLE001 - the next one is looked at again
+        logger.exception("a look at a step was not written down")
 
 
 def blocked(db: Any, task_id: Any, agent: Any, what: str, why: str) -> dict[str, Any]:
@@ -151,14 +194,18 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
     try:
         from agentoodle.llm.ollama import OllamaClient
         from agentoodle.llm.roles import role_model
+        from agentoodle.turns import off_loop
 
         rules = _rules()
         user = (f"OWNER'S REQUEST:\n{goal or ''}\n\nPROPOSED ACTION: {tool}\nARGUMENTS: "
                 f"{json.dumps(arguments or {}, default=str, ensure_ascii=False)}"
                 + ("\n\nFILES THIS JOB ITSELF HAS SAVED (the platform's record; the names were chosen by the agents):\n" + "\n".join(f"- {' '.join(str(p).split())}" for p in made) if made else "")
                 + (_facts(*there, copies, new, born) if there is not None else "")
-                + (f"\n\nTHE PERSON'S DISK (the platform knows this): {far}" if far else "")
+                + (f"\n\nWHAT THE PLATFORM KNOWS OF THIS CALL: {far}" if far else "")
                 + (f"\n\nOWNER'S RULES:\n{rules}" if rules else "") + (f"\n\nABOUT THE OWNER: {profile}" if profile else ""))
+        name = hashlib.sha256(json.dumps([_SYSTEM, _SCHEMA, role_model("decision"), user], ensure_ascii=False).encode()).hexdigest()
+        if (known := await off_loop(_seen_before, name)) is not None:
+            return True, known
         reply = await OllamaClient().chat([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
                                           model=role_model("decision"), temperature=0.0, response_format=_SCHEMA, think=think)
         data = json.loads(reply.get("content") or "{}")
@@ -168,6 +215,8 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
             why = f"not clearly part of the request. {why}"
         elif risky:
             why = f"{', '.join(risky)}. {why}"
+        if decide(data):
+            await off_loop(_write_down, name, why)
         return decide(data), why
     except Exception as exc:  # noqa: BLE001
         logger.warning("supervisor unavailable, asking the owner: %s", exc)

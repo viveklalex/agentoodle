@@ -26,6 +26,7 @@ from agentoodle.models import (
     Task,
 )
 from agentoodle.security import require_api_key
+from agentoodle.services import event_rows
 from agentoodle.tools.gateway import tool_gateway
 from agentoodle.observability import system_metrics, tracing_status
 from agentoodle.whereabouts import zone as owner_zone
@@ -129,12 +130,9 @@ def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session = Depe
     if selected is None:
         selected = running_tasks[0] if running_tasks else (tasks[0] if tasks else None)
 
-    answers_24h = db.execute(
-        select(ExecutionEvent.details["total_tokens"].as_string(), ExecutionEvent.details["latency_ms"].as_string())
-        .where(ExecutionEvent.event_type == "llm.response", ExecutionEvent.created_at >= now - timedelta(hours=24))
-    ).all()
-    tokens_24h = int(sum(_as_number(tokens) for tokens, _ in answers_24h))
-    latency_samples = [_as_number(latency) for _, latency in answers_24h if latency is not None]
+    answers_24h = [r for r in event_rows.since(db, now - timedelta(hours=24)) if r.event_type == "llm.response"]
+    tokens_24h = int(sum(r.tokens for r in answers_24h))
+    latency_samples = [r.latency for r in answers_24h if r.latency is not None]
     avg_model_latency = round(sum(latency_samples) / len(latency_samples) / 1000, 2) if latency_samples else None
     grades = [g for g in db.scalars(select(ExecutionEvent.details["grade"].as_float()).where(ExecutionEvent.event_type == "experience.learned", ExecutionEvent.created_at >= now - timedelta(days=7))) if g is not None]
     task_status_counts = {status: count for status, count in db.execute(select(Task.status, func.count()).group_by(Task.status)).all()}

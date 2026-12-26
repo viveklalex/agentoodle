@@ -4,10 +4,10 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, Uuid, func
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, LargeBinary, String, Text, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from agentoodle import bell  # noqa: F401 - every program that puts a job in line rings for it
+from agentoodle import bell, live  # noqa: F401 - every program that puts a job in line rings for it, and every step is told as it is written down
 from agentoodle.db import Base
 from agentoodle.timeutil import now as _utcnow
 
@@ -884,6 +884,28 @@ class RetrievalChunk(Base):
     text: Mapped[str] = mapped_column(Text)
     pointer: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)     # {"path", "line_start", "line_end"}
     terms: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)       # term -> frequency (BM25)
+
+
+class TextVector(Base):
+    """What the description of a tool means, as numbers (tools/semantic.py): made once, so that a restart does not make thousands of them again."""
+    __tablename__ = "text_vectors"
+
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    model: Mapped[str] = mapped_column(String(200))
+    vector: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class KnownStep(Base):
+    """A first step the agent knows by heart for a request in these words (core/known.py)."""
+    __tablename__ = "known_steps"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    key: Mapped[str] = mapped_column(String(64), unique=True)
+    words: Mapped[str] = mapped_column(Text)
+    calls: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    why: Mapped[str] = mapped_column(Text, default="")
+    used: Mapped[int] = mapped_column(Integer, default=0)
+    used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
 class KnowledgeQuery(Base):

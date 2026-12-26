@@ -74,7 +74,7 @@ def shortlist(text: str, k: int = 10) -> list[str] | None:
     if vectors:
         own = {n: _vector(embeddings.model(), _card(s)) for n, s in added().items()}
         vectors = {**vectors, **{n: v for n, v in own.items() if v}}
-    query = embeddings.embed_many([text[:2000]]) if vectors else None
+    query = embeddings.question(text) if vectors else None
     if not vectors or not query:
         return None
     ranked = sorted(vectors, key=lambda n: -embeddings.cosine(query[0], vectors[n]))

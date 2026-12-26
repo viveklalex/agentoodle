@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from agentoodle import net
 from agentoodle.config import get_settings
 from agentoodle.db import SessionLocal, get_db
 from agentoodle.models import Agent, Task
@@ -67,8 +68,7 @@ def status(db: Session = Depends(get_db)):
             svc[name] = {"mode": "in-process" if name != "opa" else "off", "ok": name != "opa" or None}
             continue
         try:
-            import httpx
-            r = httpx.get(f"{url.rstrip('/')}/health", timeout=2)
+            r = net.get(f"{url.rstrip('/')}/health", timeout=2)
             svc[name] = {"mode": "service", "ok": r.status_code == 200, **(r.json() if r.headers.get("content-type", "").startswith("application/json") else {})}
         except Exception as exc:  # noqa: BLE001
             svc[name] = {"mode": "service", "ok": False, "error": str(exc)[:120]}
@@ -238,17 +238,38 @@ def stream_stats(db: Session = Depends(get_db)):
 
 
 # =============================================================================================== decisions / proposals / approvals
+def _by(db: Session, model, column, ids: list) -> dict[Any, list]:
+    """The rows that belong to each of these, oldest first, asked for all of them together."""
+    out: dict[Any, list] = {}
+    for row in db.scalars(select(model).where(column.in_(ids)).order_by(model.created_at)) if ids else []:
+        out.setdefault(getattr(row, column.key), []).append(row)
+    return out
+
+
 def _decision(db: Session, d: OverseerDecision) -> dict[str, Any]:
-    props = list(db.scalars(select(OverseerProposal).where(OverseerProposal.decision_id == d.id)))
+    return _decisions(db, [d])[0]
+
+
+def _decisions(db: Session, rows: list[OverseerDecision]) -> list[dict[str, Any]]:
+    props = _by(db, OverseerProposal, OverseerProposal.decision_id, [d.id for d in rows])
+    shown = {p["id"]: p for p in _proposals(db, [p for many in props.values() for p in many])}
+    return [_decision_out(d, [shown[str(p.id)] for p in props.get(d.id, [])]) for d in rows]
+
+
+def _decision_out(d: OverseerDecision, props: list[dict[str, Any]]) -> dict[str, Any]:
     return {"id": str(d.id), "created_at": _iso(d.created_at), "trigger": d.trigger, "situation": d.situation, "options": d.considered,
             "chosen": d.chosen, "justification": d.justification, "devils_advocate": d.devils_advocate, "confidence": d.confidence,
             "expected_result": d.expected_result, "outcome": d.outcome, "outcome_note": d.outcome_note, "correlation_id": d.correlation_id,
-            "proposals": [_proposal(db, p) for p in props]}
+            "proposals": props}
 
 
-def _proposal(db: Session, p: OverseerProposal) -> dict[str, Any]:
-    v = db.scalar(select(GuardianVerdict).where(GuardianVerdict.proposal_id == p.id).order_by(GuardianVerdict.created_at.desc()).limit(1))
-    a = db.scalar(select(OwnerApproval).where(OwnerApproval.proposal_id == p.id).order_by(OwnerApproval.created_at.desc()).limit(1))
+def _proposals(db: Session, rows: list[OverseerProposal]) -> list[dict[str, Any]]:
+    ids = [p.id for p in rows]
+    said, asked = _by(db, GuardianVerdict, GuardianVerdict.proposal_id, ids), _by(db, OwnerApproval, OwnerApproval.proposal_id, ids)
+    return [_proposal(p, said.get(p.id, [None])[-1], asked.get(p.id, [None])[-1]) for p in rows]
+
+
+def _proposal(p: OverseerProposal, v: GuardianVerdict | None, a: OwnerApproval | None) -> dict[str, Any]:
     return {"id": str(p.id), "created_at": _iso(p.created_at), "proposer": p.proposer, "action": p.action, "target": p.target,
             "params": p.params, "reason": p.reason, "devils_advocate": p.devils_advocate, "status": p.status,
             "class": p.permission_class, "risk": p.risk, "result": p.result, "action_hash": p.action_hash,
@@ -259,7 +280,7 @@ def _proposal(db: Session, p: OverseerProposal) -> dict[str, Any]:
 
 @router.get("/decisions", dependencies=api)
 def decisions(limit: int = 50, db: Session = Depends(get_db)):
-    return [_decision(db, d) for d in db.scalars(select(OverseerDecision).order_by(OverseerDecision.created_at.desc()).limit(min(limit, 500)))]
+    return _decisions(db, list(db.scalars(select(OverseerDecision).order_by(OverseerDecision.created_at.desc()).limit(min(limit, 500)))))
 
 
 @router.get("/decisions/{did}", dependencies=api)
@@ -277,13 +298,12 @@ def proposals(status: str | None = None, limit: int = 100, db: Session = Depends
     stmt = select(OverseerProposal)
     if status:
         stmt = stmt.where(OverseerProposal.status.in_(status.split(",")))
-    return [_proposal(db, p) for p in db.scalars(stmt.order_by(OverseerProposal.created_at.desc()).limit(min(limit, 500)))]
+    return _proposals(db, list(db.scalars(stmt.order_by(OverseerProposal.created_at.desc()).limit(min(limit, 500)))))
 
 
 @router.get("/approvals", dependencies=api)
 def approvals(db: Session = Depends(get_db)):
-    return [_proposal(db, p) for p in db.scalars(select(OverseerProposal).where(OverseerProposal.status == "awaiting_approval")
-                                                  .order_by(OverseerProposal.created_at.desc()))]
+    return _proposals(db, list(db.scalars(select(OverseerProposal).where(OverseerProposal.status == "awaiting_approval").order_by(OverseerProposal.created_at.desc()))))
 
 
 class ApprovalBody(BaseModel):

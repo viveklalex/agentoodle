@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from contextlib import AsyncExitStack
 from typing import Any
 from uuid import UUID
@@ -168,6 +169,9 @@ def _told(args: list[str], env: dict[str, Any] | None) -> dict[str, str] | None:
     return told or None
 
 
+REST_AFTER = 600             # seconds
+
+
 class MCPBridge:
     def __init__(self) -> None:
         self.settings = get_settings()
@@ -177,6 +181,8 @@ class MCPBridge:
         self._owners: dict[str, tuple[asyncio.Task, asyncio.Event]] = {}     # one task per connection, see _connect
         self.disabled_servers: set[str] = set()
         self._retry_at: dict[str, float] = {}
+        self._used: dict[str, float] = {}              # when a plugin's program was last asked something
+        self._asked = Counter()                        # how many calls it is answering right now
         self._missed_since: dict[str, float] = {}      # when a step first had to wait for a server that is offline
         self._started = time.monotonic()
         self.env_servers: dict[str, dict[str, Any]] = {}
@@ -384,6 +390,16 @@ class MCPBridge:
             else:
                 self.disabled_servers.add(name)
 
+    async def let_rest(self) -> list[str]:
+        """Close the programs of plugins that nobody has asked anything for a while; what they can do stays known, and the next call starts them again.
+        Each took its memory in every program of the platform for as long as that ran, so a few dozen plugins would have filled the computer."""
+        idle = [n for n in self._sessions if n in self.installed and self.servers.get(n, {}).get("transport", "stdio") == "stdio" and not self._asked[n]
+                and time.monotonic() - self._used.setdefault(n, time.monotonic()) > REST_AFTER]
+        for name in idle:
+            self._used.pop(name, None)
+            await self._close_server(name)
+        return idle
+
     async def sync_toggles(self) -> dict[str, list[str]]:
         """Apply on/off switches changed in another process (the UI talks to the API; agents run in the worker)."""
         # No saved switches = every server at its default; failed servers must still be retried (a helper that was
@@ -409,6 +425,7 @@ class MCPBridge:
             elif not want and name not in self.disabled_servers:
                 await self.stop_server(name)
                 stopped.append(name)
+        await self.let_rest()
         return {"started": started, "stopped": stopped}
 
     def connected(self) -> set[str]:
@@ -574,6 +591,7 @@ class MCPBridge:
         # A reply that never comes (a lost response, a wedged helper) must not hang the job forever: after the time
         # limit the agent gets a clear failure it can act on, and the next call opens a fresh connection.
         limit = call_timeout(item["remote_name"], server_name)
+        self._asked[server_name] += 1
         try:
             result = await asyncio.wait_for(session.call_tool(item["remote_name"], arguments), timeout=limit)
         except asyncio.TimeoutError:
@@ -586,6 +604,9 @@ class MCPBridge:
             return {"ok": False, "content": [], "images": [], "structured_content": None,
                     "error": f"{public_name} did not answer within {int(limit)} s. The connection was reset; check the "
                              "current state (for example take a screenshot or list windows) before trying again."}
+        finally:
+            self._asked[server_name] -= 1
+            self._used[server_name] = time.monotonic()
         text_parts: list[str] = []
         images: list[dict[str, str]] = []
         for part in (result.content or []):

@@ -10,34 +10,29 @@
   const statusClass = s => ({ connected: 'completed', error: 'failed', paused: 'paused', disconnected: 'cancelled' })[s] || 'queued';
   const ago = d => (d ? formatDate(d) : 'never');
 
+  async function load() {
+    const [list, agents] = await Promise.all([api('/api/v1/integrations'), api('/api/v1/agents')]);
+    state.list = list.filter(c => c.status !== 'disconnected');
+    state.agents = (Array.isArray(agents) ? agents : agents.agents || []).filter(a => a.status !== 'retired' && !a.is_system);
+  }
   async function refresh() {
     if (state.busy) return;
     state.busy = true;
     try {
-      const [list, agents] = await Promise.all([api('/api/v1/integrations'), api('/api/v1/agents')]);
-      state.list = list.filter(c => c.status !== 'disconnected');
-      state.agents = (Array.isArray(agents) ? agents : agents.agents || []).filter(a => a.status !== 'retired' && !a.is_system);
-      if (state.selected && !state.list.some(c => c.namespace === state.selected)) state.selected = null;
-      renderGallery();
+      await load();
+      if (state.selected && !conn()) return back();            // it was disconnected
       if (state.selected) await renderDetail();
     } catch (error) {
-      byId('intGallery').innerHTML = `<p class="widget-error">${esc(error.message)}</p>`;
+      byId('intDetail').innerHTML = `<p class="widget-error">${esc(error.message)}</p>`;
     } finally { state.busy = false; }
   }
-
-  // ----------------------------------------------------------- gallery: one tile per linked account + "add" tile
-  function renderGallery() {
-    const gallery = byId('intGallery');
-    const detail = byId('intDetail');
-    gallery.hidden = Boolean(state.selected);
-    detail.hidden = !state.selected;
-    if (state.selected) return;
-    gallery.innerHTML = '';
-    const apps = document.createElement('div');
-    apps.className = 'int-apps';
-    gallery.appendChild(apps);
-    window.AgentoodlePlugins?.renderApps(apps).catch(e => { apps.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; });
+  async function open(namespace) {
+    if (state.selected !== namespace) Object.assign(state, { selected: namespace, tab: 'overview', data: {} });
+    byId('intDetail').hidden = false;
+    await refresh();
   }
+  const show = namespace => navigate(`integrations/${namespace}`);
+  function back() { state.selected = null; navigate('tools'); window.AgentoodlePlugins?.refresh(); }
 
   // Telegram's card inside the app catalog (Messaging): its linked accounts and "Link account".
   window.AgentoodleTelegram = {
@@ -58,7 +53,7 @@
           <span class="muted small">Bot token from @BotFather</span></div></article>`;
     },
     bind: el => {
-      el.querySelectorAll('[data-int]').forEach(b => b.addEventListener('click', () => { state.selected = b.dataset.int; state.tab = 'overview'; state.data = {}; renderGallery(); renderDetail(); }));
+      el.querySelectorAll('[data-int]').forEach(b => b.addEventListener('click', () => { show(b.dataset.int); }));
       el.querySelectorAll('[data-add-account]').forEach(b => b.addEventListener('click', openConnect));
     },
   };
@@ -74,11 +69,11 @@
   async function renderDetail() {
     const c = conn();
     const root = byId('intDetail');
-    if (!c) { state.selected = null; renderGallery(); return; }
+    if (!c) { back(); return; }
     const tabs = [['overview', 'Overview'], ['messages', `${c.app ? 'Entries' : 'Messages'} (${c.items})`], ['knowledge', `Knowledge graph (${c.memory_nodes})`], ['access', `Agent access (${c.agents.length})`], ['activity', 'Activity & lineage']];
     const others = state.list.filter(x => x.namespace !== c.namespace);
     root.innerHTML = `
-      <div class="int-crumbs"><button type="button" class="small-button" data-back>← All apps</button>
+      <div class="int-crumbs"><button type="button" class="small-button" data-back>← All plugins</button>
         ${others.length ? `<span class="muted small">Switch:</span>${others.map(o => `<button type="button" class="int-chip" data-switch="${esc(o.namespace)}">${o.app ? '' : '<span class="tg-logo xs"></span>'}${esc(o.name)}</button>`).join('')}` : ''}</div>
       <header class="int-head">
         <div class="int-head-id">${c.app ? '' : '<span class="tg-logo lg" aria-hidden="true"></span>'}
@@ -93,8 +88,8 @@
       ${c.last_error ? `<div class="chat-error">${esc(c.last_error)}</div>` : ''}
       <div class="seg int-tabs">${tabs.map(([k, l]) => `<button type="button" data-tab="${k}" class="${state.tab === k ? 'active' : ''}">${esc(l)}</button>`).join('')}</div>
       <div id="intTabBody" class="int-body"><p class="empty-note">Loading…</p></div>`;
-    root.querySelector('[data-back]').addEventListener('click', () => { state.selected = null; renderGallery(); });
-    root.querySelectorAll('[data-switch]').forEach(b => b.addEventListener('click', () => { state.selected = b.dataset.switch; state.data = {}; renderDetail(); }));
+    root.querySelector('[data-back]').addEventListener('click', back);
+    root.querySelectorAll('[data-switch]').forEach(b => b.addEventListener('click', () => { show(b.dataset.switch); }));
     root.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.tab; renderDetail(); }));
     root.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => action(b, b.dataset.act)));
     const body = byId('intTabBody');
@@ -440,18 +435,17 @@ ${c.app ? `
       byId('intToken').value = '';
       setMessage('intMsg', `Connected @${c.account.username} as ${c.namespace}`, 'good');
       byId('intConnectDialog').close();
-      state.selected = c.namespace; state.tab = 'overview'; state.data = {};
-      await refresh();
+      await load();
+      show(c.namespace);
     } catch (error) { setMessage('intMsg', error.message, 'error'); }
   });
 
   byId('intConnectClose').addEventListener('click', () => byId('intConnectDialog').close());
   byId('intToken').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); byId('intConnect').click(); } });
 
-  // The connected accounts of a signed-in app, for its card in the gallery.
+  // The connected accounts of a signed-in app, for its card in the list of plugins.
   const accounts = names => state.list.filter(x => names.includes(x.namespace)).map(x => `
     <button type="button" class="tg-account" data-int="${esc(x.namespace)}"><span><strong>${esc(x.account.email || x.name)}</strong><small>${x.items} entries · ${x.agents.length} agents${x.only_read ? ' · read only' : ''}</small></span>
       <span class="status-chip s-${statusClass(x.status)}">${x.status === 'error' ? 'needs a look' : esc(x.status)}</span></button>`).join('');
-  window.AgentoodleIntegrations = { refresh, accounts };
-  if (!byId('integrationsSection').hidden) refresh();
+  window.AgentoodleIntegrations = { load, refresh, open, accounts };
 })();

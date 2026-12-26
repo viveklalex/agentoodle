@@ -340,7 +340,8 @@ class ToolGateway:
             "capability_search": {"type": "function", "function": {
                 "name": "capability_search",
                 "description": "Find what can do a job (apps, libraries, models, integrations) in Agentoodle's capability catalog and whether each is installed here, can be installed, needs an account, a paid plan, a GPU, or is not available on this OS. Use it before saying something is impossible, and before installing.",
-                "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "what the user wants to do, e.g. 'remove image background'"}},
+                "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "what the user wants to do, e.g. 'remove image background'"},
+                                                              "include_online": {"type": "boolean", "description": "look among all the MCP servers published on the internet too, also when the catalog has something"}},
                                "required": ["query"]}}},
             "capability_install": {"type": "function", "function": {
                 "name": "capability_install",

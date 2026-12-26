@@ -6,14 +6,14 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=105">
+  <link rel="stylesheet" href="/static/style.css?v=109">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/overseer.css?v=105">
-  <link rel="stylesheet" href="/static/theme.css?v=105">
-  <script src="/static/ambient.js?v=105"></script>
+  <link rel="stylesheet" href="/static/overseer.css?v=109">
+  <link rel="stylesheet" href="/static/theme.css?v=109">
+  <script src="/static/ambient.js?v=109"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
-  <link rel="stylesheet" href="/static/premium.css?v=105">
-  <link rel="stylesheet" href="/static/lineage_dash.css?v=105">
+  <link rel="stylesheet" href="/static/premium.css?v=109">
+  <link rel="stylesheet" href="/static/lineage_dash.css?v=109">
 </head>
 <body>
   <!-- Icon sprite: referenced with <svg><use href="#i-name"/></svg> -->
@@ -59,7 +59,7 @@
         <a href="#/jobs" data-route="jobs"><svg><use href="#i-play"/></svg>Jobs</a>
         <a href="#/knowledge" data-route="knowledge"><svg><use href="#i-db"/></svg>Knowledge</a>
         <a href="#/boards" data-route="boards"><svg><use href="#i-board"/></svg>AI Boards<span class="nav-count" id="navBoardCount" hidden></span></a>
-        <a href="#/tools" data-route="tools"><svg><use href="#i-plug"/></svg>Tools &amp; Integrations</a>
+        <a href="#/tools" data-route="tools"><svg><use href="#i-plug"/></svg>Plugins &amp; tools</a>
         <a href="#/models" data-route="models"><svg><use href="#i-spark"/></svg>Models</a>
         <a href="#/briefings" data-route="briefings"><svg><use href="#i-inbox"/></svg>Briefings<span class="nav-badge" id="navBriefBadge" hidden>0</span></a>
         <a href="#/overseer" data-route="overseer"><svg><use href="#i-pulse"/></svg>Observability<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
@@ -387,15 +387,15 @@
         </section>
 
         <!-- ------------------------------ TOOLS ------------------------------ -->
-        <section class="page page-plugins" data-page="tools" id="toolsSection" data-title="Tools" data-subtitle="Install plugins (MCP servers) and skills, then choose exactly which agents may use them." hidden>
+        <section class="page page-plugins" data-page="tools" id="toolsSection" data-title="Plugins &amp; tools" data-subtitle="Every app and MCP server is a plugin, Gmail and Telegram like any other. Install one, connect an account, and choose which agents may use it." hidden>
           <div class="pl-tabs seg" role="tablist">
-            <button type="button" data-pl-tab="installed" class="active">Installed plugins <span id="plInstalledCount" class="pl-count"></span></button>
+            <button type="button" data-pl-tab="installed" class="active">Installed <span id="plInstalledCount" class="pl-count"></span></button>
             <button type="button" data-pl-tab="caps">Capabilities</button>
             <button type="button" data-pl-tab="discover">Discover</button>
             <button type="button" data-pl-tab="skills">Skills <span id="plSkillCount" class="pl-count"></span></button>
             <button type="button" data-pl-tab="custom">Custom tools <span id="plCustomCount" class="pl-count"></span></button>
             <button type="button" data-pl-tab="web">Web search</button>
-            <button type="button" data-pl-tab="tools">All tools <span id="plToolCount" class="pl-count"></span></button>
+            <button type="button" data-pl-tab="tools">Tools <span id="plToolCount" class="pl-count"></span></button>
           </div>
           <div id="plBody" class="pl-body"><p class="empty-note">Loading…</p></div>
         </section>
@@ -403,8 +403,7 @@
         <section class="page page-workflows" data-page="workflows" id="workflowsSection" data-title="Job designer" data-subtitle="Lay out a job once, step by step or in one sentence, then run or schedule it." hidden>
           <div id="wfRoot"><p class="empty-note">Loading…</p></div>
         </section>
-        <section class="page page-integrations" data-page="integrations" id="integrationsSection" data-title="Integrations" data-subtitle="Connect an app, keep its data in PostgreSQL memory, and decide exactly which agents may read it or act through it." hidden>
-          <div id="intGallery" class="int-gallery"><p class="empty-note">Loading…</p></div>
+        <section class="page page-integrations" data-page="integrations" id="integrationsSection" data-title="Connected account" data-subtitle="What this plugin keeps in memory, which agents may read it or act through it, and every call it made." hidden>
           <div id="intDetail" class="int-detail" hidden></div>
         </section>
       </main>
@@ -486,30 +485,30 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=105"></script>
-  <script src="/static/chat.js?v=105"></script>
-  <script src="/static/viz.js?v=105"></script>
-  <script src="/static/knowledge.js?v=105"></script>
-  <script src="/static/board_sources.js?v=105"></script>
-  <script src="/static/lineage.js?v=105"></script>
-  <script src="/static/lineage_dash.js?v=105"></script>
-  <script src="/static/memory.js?v=105"></script>
-  <script src="/static/plugins.js?v=105"></script>
-  <script src="/static/capabilities.js?v=105"></script>
-  <script src="/static/models.js?v=105"></script>
-  <script src="/static/websearch.js?v=105"></script>
-  <script src="/static/access.js?v=105"></script>
-  <script src="/static/dashboard.js?v=105"></script>
-  <script src="/static/jobs.js?v=105"></script>
-  <script src="/static/approvals.js?v=105"></script>
-  <script src="/static/settings.js?v=105"></script>
-  <script src="/static/executions.js?v=105"></script>
-  <script src="/static/integrations.js?v=105"></script>
-  <script src="/static/deliveries.js?v=105"></script>
-  <script src="/static/workflows.js?v=105"></script>
-  <script src="/static/notifications.js?v=105"></script>
-  <script src="/static/overseer.js?v=105"></script>
-  <script src="/static/briefings.js?v=105"></script>
+  <script src="/static/app.js?v=109"></script>
+  <script src="/static/chat.js?v=109"></script>
+  <script src="/static/viz.js?v=109"></script>
+  <script src="/static/knowledge.js?v=109"></script>
+  <script src="/static/board_sources.js?v=109"></script>
+  <script src="/static/lineage.js?v=109"></script>
+  <script src="/static/lineage_dash.js?v=109"></script>
+  <script src="/static/memory.js?v=109"></script>
+  <script src="/static/plugins.js?v=109"></script>
+  <script src="/static/capabilities.js?v=109"></script>
+  <script src="/static/models.js?v=109"></script>
+  <script src="/static/websearch.js?v=109"></script>
+  <script src="/static/access.js?v=109"></script>
+  <script src="/static/dashboard.js?v=109"></script>
+  <script src="/static/jobs.js?v=109"></script>
+  <script src="/static/approvals.js?v=109"></script>
+  <script src="/static/settings.js?v=109"></script>
+  <script src="/static/executions.js?v=109"></script>
+  <script src="/static/integrations.js?v=109"></script>
+  <script src="/static/deliveries.js?v=109"></script>
+  <script src="/static/workflows.js?v=109"></script>
+  <script src="/static/notifications.js?v=109"></script>
+  <script src="/static/overseer.js?v=109"></script>
+  <script src="/static/briefings.js?v=109"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>
 </body>
 </html>

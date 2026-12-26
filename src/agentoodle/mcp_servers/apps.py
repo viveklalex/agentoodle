@@ -1,0 +1,203 @@
+"""The programs installed on this computer, and opening one of them. Asking Windows for the list takes four seconds, and an agent that had no direct way needed 112 seconds to open a
+browser (2026-12-26): so the list is kept in memory here, and a program is opened by its entry in it. Only what is installed is opened, never a file somebody names."""
+from __future__ import annotations
+
+import configparser
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+FRESH = 600                  # seconds after which the list is read again, beside the work
+AGAIN = 1.0                  # seconds in which a program that is open already shows something new, if it does
+WINDOW = 4.0                 # seconds to wait for the window; it is told as soon as it is there
+
+_known: dict[str, dict[str, str]] = {}      # name -> what the system opens it by, and its program where there is one
+_read_at = 0.0
+_reading = threading.Lock()
+
+
+def _windows() -> dict[str, dict[str, str]]:
+    out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items() | "
+                          "ForEach-Object { [pscustomobject]@{Name=$_.Name;By=$_.Path;Program=$_.ExtendedProperty('System.Link.TargetParsingPath')} } | ConvertTo-Json -Compress"],
+                         capture_output=True, timeout=60, creationflags=0x08000000).stdout.decode("utf-8", "replace")       # CREATE_NO_WINDOW
+    got = json.loads(out or "[]")
+    return {a["Name"]: {"by": a["By"], "program": a.get("Program") or ""} for a in ([got] if isinstance(got, dict) else got) if a.get("Name") and a.get("By")}
+
+
+def _mac(places: list[Path] | None = None) -> dict[str, dict[str, str]]:
+    places = places or [Path("/Applications"), Path("/System/Applications"), Path.home() / "Applications"]
+    return {p.stem: {"by": str(p), "program": str(p)} for place in reversed(places) for p in [*place.glob("*.app"), *place.glob("*/*.app")]}
+
+
+def _linux(places: list[Path] | None = None) -> dict[str, dict[str, str]]:
+    data = [os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share"), *(os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":"),
+            "/var/lib/flatpak/exports/share", "/var/lib/snapd/desktop"]
+    found: dict[str, dict[str, str]] = {}
+    for place in reversed(places or [Path(d) / "applications" for d in data]):
+        for file in place.glob("*.desktop"):
+            entry = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                entry.read(file, encoding="utf-8")
+                about = entry["Desktop Entry"]
+            except (configparser.Error, KeyError, OSError, UnicodeDecodeError):
+                continue
+            if about.get("Name") and about.get("Type", "Application") == "Application" and about.get("NoDisplay", "false").lower() != "true":
+                found[about["Name"]] = {"by": str(file), "program": str(file)}
+    return found
+
+
+def installed(anew: bool = False) -> dict[str, dict[str, str]]:
+    global _known, _read_at
+    with _reading:
+        if anew or not _known:
+            _known = (_windows if os.name == "nt" else _mac if sys.platform == "darwin" else _linux)() or _known
+            _read_at = time.monotonic()
+    return _known
+
+
+def ready() -> None:
+    """Read the list beside the work, so that nobody waits for it."""
+    threading.Thread(target=lambda: installed(anew=True), daemon=True, name="installed programs").start()
+
+
+def meant(name: str, known: dict[str, Any]) -> list[str]:
+    """The programs a name can mean: the one called so, or else all that have its words. Which of several is meant, the agent decides."""
+    wanted = " ".join(name.casefold().removesuffix(".exe").split())
+    same = [n for n in known if " ".join(n.casefold().split()) == wanted]
+    return same[:1] or [n for n in known if wanted and all(w in n.casefold() for w in wanted.split())]
+
+
+def _start(app: dict[str, str] | None, address: str) -> None:
+    if os.name == "nt":
+        if app is None:
+            os.startfile(address)  # noqa: S606 - a web address, in the browser the person chose
+        elif address:
+            subprocess.Popen([app["program"], address], close_fds=True)
+        else:
+            os.startfile(f"shell:AppsFolder\\{app['by']}")  # noqa: S606 - an entry of the start menu
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", *(["-a", app["by"]] if app else []), *([address] if address else [])])
+    else:
+        subprocess.Popen(["gio", "launch", app["by"], *([address] if address else [])] if app else ["xdg-open", address], start_new_session=True)
+
+
+def _desk() -> Any:
+    if os.name != "nt":
+        return None
+    from agentoodle.mcp_servers.computer import WindowsDesktop
+
+    return WindowsDesktop()
+
+
+def _plain(address: str) -> str:
+    """A web address and nothing else: a switch for the program or a file cannot come in this way."""
+    whole = address.strip() if "://" in address else f"https://{address.strip()}" if address.strip() else ""
+    parts = urlsplit(whole)
+    _ = parts.port                                             # raises where what stands there is no port
+    if whole and (parts.scheme not in {"http", "https"} or not re.fullmatch(r"\w[\w.-]*|[0-9a-f:]+", parts.hostname or "") or any(c.isspace() or c in "\"'<>" for c in whole)):
+        raise ValueError(f"{address!r} is not a web address")
+    return whole
+
+
+def open_app(name: str = "", address: str = "") -> dict[str, Any]:
+    began = time.monotonic()
+    try:
+        address = _plain(address)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    if not name.strip() and not address:
+        return {"ok": False, "error": "Give the name of a program, a web address, or both."}
+    known = installed() if name.strip() else {}
+    found = meant(name, known) if name.strip() else [""]
+    if not found:                                             # installed a moment ago?
+        known = installed(anew=True)
+        found = meant(name, known)
+    elif found[0] and time.monotonic() - _read_at > FRESH:
+        ready()
+    if len(found) != 1:
+        return {"ok": False, "error": f"Several programs can be meant by {name!r}; call again with the exact name." if found else f"No installed program is called {name!r}. These are installed; call again with the exact name.",
+                "installed": sorted(found or known)}
+    app = known.get(found[0])
+    if address and app and not app["program"]:
+        return {"ok": False, "error": f"{found[0]} cannot be handed an address this way."}
+    desk = _desk()
+    its = _windows_of(desk, app, found[0])
+    before = {w["handle"]: w["minimized"] for w in desk.windows()} if desk else {}
+    titles = {w["handle"]: w["title"] for w in desk.windows()} if desk and address else {}
+    front = desk.user32.GetForegroundWindow() if desk else 0
+    _start(app, address)
+    out: dict[str, Any] = {"ok": True, "opened": found[0] or "the person's own browser", **({"address": address} if address else {})}
+    if desk is None or app is None:
+        return {**out, "note": "The system was told to open it."}
+    started = time.monotonic()
+    while time.monotonic() - started < WINDOW:
+        now = desk.windows()
+        shown = next((w for w in now if its(w) and (w["handle"] not in before or before[w["handle"]] and not w["minimized"] or address and w["title"] != titles.get(w["handle"])
+                                                    or w["handle"] == desk.user32.GetForegroundWindow() != front)), None)
+        if shown:
+            _to_front(desk, shown["handle"])
+            return {**out, "window": {"window_id": shown["handle"], "title": shown["title"], "pid": shown["pid"]}, "after_ms": round((time.monotonic() - began) * 1000)}
+        if time.monotonic() - started > AGAIN and any(w["handle"] in before and its(w) for w in now):
+            break                                             # it was open and shows nothing new: a second window does not come any more
+        time.sleep(0.02)
+    there = [w for w in desk.windows() if its(w)]
+    if there:                                                 # it was open already and showed nothing new
+        _to_front(desk, there[0]["handle"])
+        return {**out, "window": {"window_id": there[0]["handle"], "title": there[0]["title"], "pid": there[0]["pid"]}, "note": "It was open already; its window is in front now." if not address else "The address was handed to it; its window is in front now."}
+    return {**out, "note": f"It was started; no window of it was seen within {WINDOW:.0f} seconds. Some programs take longer."}
+
+
+def _windows_of(desk: Any, app: dict[str, str] | None, name: str) -> Any:
+    """Tells of a window whether it is one of this program: by the program that drew it, else by its title. Edge writes its name there with a character nobody sees, "Microsoft\u200b Edge"."""
+    if desk is None:
+        return None
+    program = os.path.normcase((app or {}).get("program") or "")
+    words = _seen(name)
+
+    def its(window: dict[str, Any]) -> bool:
+        return bool(program) and os.path.normcase(_program_of(window["pid"])) == program or words in _seen(window["title"])
+    return its
+
+
+def _seen(text: str) -> str:
+    return " ".join("".join(c for c in text if unicodedata.category(c) != "Cf").casefold().split())
+
+
+def _program_of(pid: int) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype, k.OpenProcess.argtypes = wintypes.HANDLE, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k.OpenProcess(0x1000, False, pid)                # only to ask for its name
+    if not handle:
+        return ""
+    try:
+        path, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+        return path.value if k.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)) else ""
+    finally:
+        k.CloseHandle(handle)
+
+
+def _to_front(desk: Any, handle: int) -> None:
+    hwnd = desk.wt.HWND(handle)
+    if desk.user32.GetForegroundWindow() == handle:
+        return
+    if desk.user32.IsIconic(hwnd):
+        desk.user32.ShowWindow(hwnd, 9)                       # SW_RESTORE
+    try:
+        desk.key_vk(0x12, up=False)                           # a key event lets this process take the foreground
+        desk.key_vk(0x12, up=True)
+    except OSError:
+        pass
+    desk.user32.SetForegroundWindow(hwnd)
