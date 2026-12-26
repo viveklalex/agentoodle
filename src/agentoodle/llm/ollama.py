@@ -45,6 +45,10 @@ class ModelAway(OllamaError):
     """The model service is down, overloaded or not reachable just now. Nothing is wrong with the work: whoever asked keeps its place and goes on later."""
 
 
+class ModelOffline(ModelAway):
+    """Nobody answers at its address at all: the internet or the service is gone. No request of ours can be the cause."""
+
+
 def _is_json(text: Any) -> bool:
     try:
         json.loads(text or "")
@@ -299,8 +303,8 @@ class OllamaClient:
                     await asyncio.sleep(2 * attempt)
                     continue
                 if target is not None:
-                    raise ModelAway(f"Cannot connect to model provider '{target.provider}' at {target.base_url}.") from exc
-                raise OllamaError(
+                    raise ModelOffline(f"Cannot connect to model provider '{target.provider}' at {target.base_url}.") from exc
+                raise ModelOffline(
                     f"Cannot connect to Ollama at {self.settings.ollama_base_url}. "
                     "Start Ollama and pull the configured model."
                 ) from exc

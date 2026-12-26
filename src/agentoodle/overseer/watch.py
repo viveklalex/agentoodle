@@ -273,6 +273,8 @@ async def look(db: Session, client: Any = None) -> dict[str, int]:
             n["say"], n["mood"] = mood(n.get("say") or "")
         tell(db, news)
         out["told"] = len(news)
+    if not fresh and (read := await _catch_up(db, client)):
+        out["caught_up"] = read
     if promised := await _promises(db, client):
         out["promises"] = promised
     row = _row(db, PLACE, lock=True)
@@ -285,6 +287,29 @@ async def look(db: Session, client: Any = None) -> dict[str, int]:
 
 
 _PROMISED = {"type": "object", "required": ["promises", "what", "until"], "properties": {"promises": {"type": "boolean"}, "what": {"type": "string"}, "until": {"type": "string"}}}
+
+
+async def _catch_up(db: Session, client: Any) -> int:
+    """What lay there before entries were judged one by one is judged as well, when nothing new waits; nothing is told of it. 27 of 30 things that "wait for you" were mails nobody had
+    looked at (2026-12-26)."""
+    from agentoodle.agents.owner_model import owner_text
+
+    old = [(c, i) for c in db.scalars(select(IntegrationConnection).where(IntegrationConnection.status != "disconnected")) if is_watched(c)
+           for i in db.scalars(select(IntegrationItem).where(IntegrationItem.connection_id == c.id, IntegrationItem.direction == "in", IntegrationItem.created_at > now() - timedelta(days=14))
+                               .order_by(IntegrationItem.created_at.desc())) if "judged" not in (i.raw or {})][:AT_ONCE]
+    if not old:
+        return 0
+    wishes = _wishes(owner_text(db), taste(db))
+    abouts = [_about(c, i) for c, i in old]
+    db.commit()
+    read = 0
+    for (_, item), about, kind in zip(old, abouts, await judge.which(_question(wishes), KINDS, abouts, client=client)):
+        facts = await _second_look(about, wishes, client, True) if kind in {"for_owner", "wanted"} else {} if kind else None
+        if facts is None:                           # not reachable now: in a later round
+            continue
+        item.raw = {**(item.raw or {}), "judged": {"asks": bool(facts.get("asks") and facts.get("ahead")) and not facts.get("trick"), "until": str(facts.get("until") or ""), "why": str(facts.get("why") or "")}}
+        read += 1
+    return read
 
 
 async def _promises(db: Session, client: Any) -> int:

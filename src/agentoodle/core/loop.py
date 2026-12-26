@@ -36,7 +36,7 @@ from agentoodle.hitl import supervisor
 from agentoodle.lifecycle.manager import lifecycle_manager
 from agentoodle.llm import llamacpp
 from agentoodle.llm.context import result_chars
-from agentoodle.llm.ollama import OllamaClient
+from agentoodle.llm.ollama import ModelOffline, OllamaClient
 from agentoodle.models import ExecutionEvent, Agent, Task
 from agentoodle.orchestration import desktop_loop, shelf, working_state
 from agentoodle.services.audit import record_audit
@@ -1125,7 +1125,8 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     except Exception as exc:
         db.rollback()
         lifecycle_manager.finalize_task(db, task_id, success=False)
-        add_execution_event(db, "task.failed", f"The job failed: {str(exc)}", task_id=task_id, level="error")
+        if not isinstance(exc, ModelOffline):              # then it only waits (worker._wait_for_the_model)
+            add_execution_event(db, "task.failed", f"The job failed: {str(exc)}", task_id=task_id, level="error")
         db.commit()
         raise
     finally:

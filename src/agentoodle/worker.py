@@ -17,6 +17,7 @@ from agentoodle.config import get_settings
 from agentoodle.core.loop import Paused, execute
 from agentoodle.db import SessionLocal, init_db
 from agentoodle.jobs.service import settle_merged
+from agentoodle.llm.ollama import ModelOffline
 from agentoodle.models import ExecutionCheckpoint, ExecutionEvent, MemoryNode, Task
 from agentoodle.hitl.controller import withdraw_questions
 from agentoodle.services.execution_events import add_execution_event
@@ -40,6 +41,9 @@ def places() -> int:
     from agentoodle import capacity
 
     return max(2, capacity.parallel())
+
+
+OFFLINE = "The language model cannot be reached just now. The job waits and goes on by itself as soon as it answers."
 
 
 class TaskWorker:
@@ -69,6 +73,25 @@ class TaskWorker:
                 task.status, task.locked_by, task.locked_at = "queued", None, None
                 task.attempts, task.available_at = max(0, task.attempts - 1), datetime.now(timezone.utc)
                 add_execution_event(db, "task.handed_back", "The platform is restarting; this job goes on from its last finished step", task_id=task.id)
+
+    def _wait_for_the_model(self, task_id: UUID, why: str) -> None:
+        """The internet or the model's service is gone. That is no fault of the job: it keeps its state and its tries, and goes on when somebody answers again, tonight or tomorrow.
+        Seven of ten failed jobs in three days had only met such a moment (2026-12-26). Whoever asked can stop it like any other job."""
+        with SessionLocal.begin() as db:
+            task = db.get(Task, task_id, with_for_update=True)
+            if task is None:
+                return
+            task.locked_by = task.locked_at = None
+            if task.status == "running":
+                said = db.scalar(select(ExecutionEvent.id).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "task.waiting",
+                                                                 ExecutionEvent.created_at > datetime.now(timezone.utc) - timedelta(hours=1)).limit(1))
+                task.status, task.attempts, task.error = "queued", max(0, task.attempts - 1), OFFLINE
+                task.available_at = datetime.now(timezone.utc) + timedelta(seconds=30)
+                if said is None:                               # once in an hour, not every half minute
+                    add_execution_event(db, "task.waiting", OFFLINE, task_id=task.id, level="warning", details={"why": why[:500]})
+            elif task.status == "cancel_requested":
+                task.status, task.finished_at = "cancelled", datetime.now(timezone.utc)
+        logger.warning("Task %s waits: %s", task_id, why)
 
     def take_up_again(self) -> int:
         """Jobs that still stand under this worker's name when it starts were left by the process before it, which ended without handing them back (it was busy, or was
@@ -263,6 +286,8 @@ class TaskWorker:
                         if task.status == "running":       # resumed before it was let go
                             task.status, task.available_at = "queued", datetime.now(timezone.utc)
                 logger.info("Task %s is paused", task_id)
+            except ModelOffline as exc:
+                self._wait_for_the_model(task_id, str(exc))
             except Exception as exc:  # Worker must survive individual failed task runs.
                 logger.exception("Task %s failed: %s", task_id, exc)
                 with SessionLocal.begin() as db:

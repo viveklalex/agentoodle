@@ -1662,3 +1662,10 @@ The owner asked for the last message in a chat program and waited many minutes w
 - **After the person answers**, the job hears it through the bell (`bell.next_ring`) instead of looking every second and a half.
 - **For comparison**: one process for each agent, as some platforms do it, takes 2.2 s and 88 MB; a helper here 0.13 s in the same process.
 - Tests: 1,020 passed (whole suite) before the last small changes, their own 101 after them.
+
+### 15.15 A thousand helpers, and a job that waits for the internet (2026-12-26, 23:35)
+
+- **Load** (`benchmarks/many_agents.py`, model answers made up, everything else real, on the owner's PC): one job with 1,000 helpers: all done in 176 s, 176 ms each, 142 MB; 500 jobs: 490 completed, the 10 that were made to fail failed, taken up after 23 ms in the middle and 61 ms at the 95th percentile; a worker stopped after 100 of 200 helpers: 602 model calls in all, exactly as many as without a stop.
+- **The model cannot be reached** (`llm/ollama.ModelOffline`, `worker._wait_for_the_model`): the job keeps its state and its tries, says so once in an hour and goes on by itself. Seven of the failed jobs of three days had only met such a moment.
+- **Old entries** of connected apps are judged once as well (`watch._catch_up`), so "waiting for you" is not a list of every old mail.
+- Of 89 jobs that had been resumed in four days 78 were completed, 9 cancelled, 2 failed (one without connection to the model, one on a worker that was gone four times, before that was put right).

@@ -341,3 +341,16 @@ def test_what_waits_for_the_person_is_what_was_read_and_what_they_promised_thems
     asked = len(model.asked)
     asyncio.run(watch.look(db, model))
     assert len(model.asked) == asked                                                 # each is read once
+
+
+def test_what_lay_there_before_is_judged_too_and_nothing_is_told_of_it(mail):
+    db, conn, arrive, remembered = mail
+    arrive("Can you come? <asks> <ahead>", "Was that right? <asks>", "Everything cheaper <offer>")
+    for i in db.scalars(select(IntegrationItem).where(IntegrationItem.connection_id == conn.id)):
+        i.raw = {}
+    db.commit()
+    assert asyncio.run(watch._catch_up(db, Model(gone=True))) == 0
+    judge._known.clear()
+    assert asyncio.run(watch._catch_up(db, Model())) >= 3 and asyncio.run(watch._catch_up(db, Model())) == 0
+    asks = {i.text.split()[0]: i.raw["judged"]["asks"] for i in db.scalars(select(IntegrationItem).where(IntegrationItem.connection_id == conn.id))}
+    assert {k: asks[k] for k in ("Can", "Was", "Everything")} == {"Can": True, "Was": False, "Everything": False} and not remembered

@@ -96,3 +96,28 @@ def test_a_worker_that_was_killed_takes_its_own_jobs_up_at_once_and_leaves_those
         for task_id in (mine, others):
             db.get(Task, task_id).status = "completed"
         db.commit()
+
+
+def test_a_job_waits_for_a_model_that_cannot_be_reached_and_loses_no_try(monkeypatch):
+    from agentoodle.llm.ollama import ModelOffline
+
+    ran = []
+
+    async def execute(db, task):
+        ran.append(task.attempts)
+        if len(ran) < 6:
+            raise ModelOffline("nobody there")
+        task.status = "completed"
+        db.commit()
+    monkeypatch.setattr(worker_module, "execute", execute)
+    task_id = _task(max_attempts=2)
+    worker = TaskWorker()
+    for n in range(6):
+        with SessionLocal.begin() as db:
+            db.get(Task, task_id).available_at = datetime.now(timezone.utc)
+        assert worker.claim_one() == task_id
+        asyncio.run(worker.run_claimed(task_id))
+        assert _get(task_id).status == ("queued" if n < 5 else "completed")
+    assert set(ran) == {1}
+    with SessionLocal() as db:
+        assert len(list(db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "task.waiting")))) == 1
