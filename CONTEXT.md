@@ -1728,3 +1728,9 @@ The owner asked for the last message in a chat program and waited many minutes w
 - **Measured** inside the platform, built → given again: ops/live 87 → 6 ms, job list 35 → 4, agent graph 155 → 4.5. Over HTTP on the live platform (middle of 9): 20, 11 and 10 ms; the first one after a start up to 1 s.
   Lineage page in the browser: everything there 0.75 s after the reload.
 - Tests: 1,039 passed, 12 of 12 parts.
+
+### 15.20 Where the seconds of a simple question go (2026-12-27, 03:50; only measured, nothing changed)
+
+- Five simple questions on the live platform, one run each: 1.4, 2.1, 2.7, 4.2 and 15.0 s from the request to the answer. "10-25 s for a simple question", as told before, was an older number.
+- Agentoodle's own share is 0.15-0.35 s in those answered with one model call: 0.16 s to prepare the question (0.11 s of it for the vector that finds the team's notes), the rest is writing down. One call of the model takes 1.1-2.5 s with 13,000 tokens.
+- The 15 s: the schedules were read after 1.6 s, then both the second model call and the review of the goal took about 10-13 s. The model's service was slow at that moment; nothing of ours ran.
