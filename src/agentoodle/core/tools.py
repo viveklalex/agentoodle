@@ -152,11 +152,12 @@ class Hand:
         """The small tools whose meaning comes closest to these words, each by its own name."""
         from agentoodle.tools import semantic
 
-        small = [{"name": ten._short(ten._fn(s)["name"]), "description": str(ten._fn(s).get("description") or ""), "spec": s} for specs in [*self.groups.values(), [WINDOW_TEXT] if WINDOW_TEXT in self.own else []] for s in specs]
+        small = [{"name": ten._short(ten._fn(s)["name"]), "description": str(ten._fn(s).get("description") or ""), "spec": s} for specs in [*self.groups.values(), [s for s in self.own if s in (memory.SPEC, WINDOW_TEXT)]] for s in specs]
         near = semantic.rank(words, small)
         most = most if any(n for _, n in near) else len(near)  # nothing tells which are close: then all of them
         ranked = [i["spec"] for i, _ in near]
         usual = {self.real(c.get("name"), c.get("arguments"))[0] for c in known.calls()}      # what the person's plain requests came down to before
+        usual.add("memory")                                 # without it a question for what is remembered went to the closest search there was, which knew nothing (2026-12-27)
         return [s for n, s in enumerate(ranked) if n < most or ten._fn(s)["name"] in usual]
 
     def find(self, arguments: dict[str, Any]) -> dict[str, Any]:

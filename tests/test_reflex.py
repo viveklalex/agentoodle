@@ -167,3 +167,14 @@ def test_work_nobody_waits_for_always_has_the_whole_review_first(world, monkeypa
     _reviewing(monkeypatch, True, False)
     got, _ = _run(ask("something sly"), Model(LOOK, "Done."))
     assert "I won't do this" in got["final_output"] and world[0] == []
+
+
+def test_the_memory_is_always_among_what_the_quick_question_can_choose(world, monkeypatch):  # noqa: F811
+    """"Search your memory: ..." went to the search in Telegram, because the memory was not laid before the model (2026-12-27)."""
+    from agentoodle.core import tools
+    from agentoodle.tools import semantic
+
+    monkeypatch.setattr(semantic, "rank", lambda words, rows: [(r, 1.0) for r in sorted(rows, key=lambda r: r["name"] == "memory")])       # everything else is closer
+    hand = tools.Hand([{"type": "function", "function": {"name": f"mcp__app__search_{n}", "description": "search", "parameters": {"type": "object", "properties": {}}}} for n in range(30)])
+    names = [s["function"]["name"] for s in hand.closest("what do you know about docker", 5)]
+    assert len(names) == 6 and names[-1] == "memory" and hand.real("memory", {"action": "search", "query": "docker"})[2] == ""
