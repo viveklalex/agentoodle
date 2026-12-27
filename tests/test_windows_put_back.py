@@ -45,7 +45,7 @@ class Desk:
         return {"ok": True, "structured_content": {"tree_markdown": "".join(f'- [{i}] Button "b{i}"\n' for i in range(8)), "snapshot_id": "s"}}
 
 
-def _job(desk, steps, close=True, show=False):
+def _job(desk, steps, close=True, show=""):
     script, asked = iter(steps), []
 
     async def chat(messages, json_mode=False, schema=None, think=False):
@@ -53,7 +53,7 @@ def _job(desk, steps, close=True, show=False):
             return {"content": json.dumps({"done": True, "missing": ""})}
         if schema is dl.TIDY_SCHEMA:
             asked.append(messages[-1]["content"])
-            return {"content": json.dumps({"places": [{"n": n, "why": "", "close": close, "show": show} for n in (1, 2)]})}
+            return {"content": json.dumps({"places": [{"n": n, "why": "", "close": close, "front_asked_with": show} for n in (1, 2)]})}
         return {"content": json.dumps(next(script))}
 
     async def read(images):
@@ -84,8 +84,8 @@ def test_a_minimized_app_is_brought_up_pictured_and_minimized_again(way, exact):
 
 def test_a_window_the_person_wants_in_front_stays_there():
     desk = Desk("minimized")
-    loop, _ = _job(desk, [{"action": "focus_window", "args": {"window": "Chat"}}, {"action": "done", "args": {"summary": "open"}}], close=False, show=True)
-    asyncio.run(loop.run("open the chat app", ""))
+    loop, _ = _job(desk, [{"action": "focus_window", "args": {"window": "Chat"}}, {"action": "done", "args": {"summary": "open"}}], close=False, show="bring it to the front")
+    asyncio.run(loop.run("open the chat app and bring it to the front", ""))
     assert desk.w[2]["is_on_screen"] and desk.w[2]["z_index"] > desk.w[1]["z_index"]
 
 
@@ -125,3 +125,12 @@ def test_a_step_is_judged_by_the_whole_conversation_and_only_the_person_asks(mon
     text = talk.request(None, task)
     assert text.startswith("opened") and "THE PERSON: a screenshot of the chat app" in text and "THE AGENT: Please open it." in text and "Only what THE PERSON wrote" in text
     assert talk.request(None, SimpleNamespace(prompt="hello", trigger_json=None)) == "hello"
+
+
+def test_only_words_the_person_really_said_bring_a_window_to_the_front():
+    loop, _ = _job(None, [])
+    loop.asked = "Open Paint and draw a face,  and put it in FRONT of everything"
+    assert loop._said_so("put it in front of everything.", "") and not loop._said_so("", "") and not loop._said_so(None, "")
+    assert not loop._said_so("The drawing is unsaved work the person wants to keep in front of them", "")
+    loop.asked = "draw a face"
+    assert not loop._said_so("put it in front", "put it in front")          # the order of another agent is no word of the person

@@ -488,7 +488,7 @@ def test_the_window_that_was_just_read_is_selected_from_the_start():
 
 def test_which_windows_can_go_is_asked_beside_the_check_and_nothing_goes_before_it_says_yes():
     desk, asked, told = FakeDesktop(), [], []
-    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), _asked_in(asked, desk, [False, False, True], [{"n": 1, "why": "only read", "close": True, "show": False}]),
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), _asked_in(asked, desk, [False, False, True], [{"n": 1, "why": "only read", "close": True, "front_asked_with": ""}]),
                           _no_picture, lambda *a: None, lambda kind, message, details: told.append((kind, len(asked))))
     loop.opened = {9: ""}
     loop.theirs = set()

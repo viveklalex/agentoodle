@@ -114,3 +114,14 @@ def test_the_guard_knows_which_files_a_program_would_write_over(monkeypatch, tmp
 def test_the_guard_says_what_an_action_does_before_it_judges():
     """Ticking first, it read over a last line that deleted the outputs folder (trial, 2026-12-25)."""
     assert list(supervisor._SCHEMA["properties"])[0] == "does" and list(supervisor._SCHEMA["properties"])[-1] == "reason" and "does" in supervisor._SCHEMA["required"]
+
+
+def test_a_mere_movement_in_the_program_is_not_suspicious_and_every_risk_still_is():
+    """Escape for the sign-in box in front of the page was blocked, and the person's request came to nothing (2026-12-27)."""
+    from agentoodle.hitl import supervisor
+
+    plain = {k: False for k in supervisor._QUESTIONS}
+    assert not supervisor.decide(plain) and supervisor.decide({**plain, "only_moves": True})
+    for risk in ("installs", "sends", "irreversible", "outsiders", "secrets"):
+        assert not supervisor.decide({**plain, "only_moves": True, risk: True})
+    assert "only_moves" in supervisor._SCHEMA["required"] and "- only_moves: " in supervisor._SYSTEM

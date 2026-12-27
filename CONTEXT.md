@@ -1834,6 +1834,13 @@ this job opened it and what it did there (`supervisor.WINDOW`): with a bare numb
 **What is opened stays behind the person's window.** Two causes why it did not: at the end of a job `TIDY` showed what the person "asked to open", and on the quick way (`core/reflex.py`, no thinking) a yes/no field `bring_to_front`
 was ticked for a plain "open character map" (2 of 4 plain requests in a trial; when it thinks, 0 of 4). The field is now `front_asked_with`: the words with which the person asked for the front, copied. Try such a change on the way it
 goes wrong on: the first trial used the thinking way, where the old form was right too, and proved nothing.
+The same yes/no at the end of a job (`show` in `TIDY_SCHEMA`) failed as well: "unsaved work the person wants to keep in front of them". It is a quote there too now, and one that counts only if the person really said it (`_said_so`).
+**Harmless keys are not suspicious** (the owner: "this should not happen"): Escape, for the sign-in box in front of the page they had asked for, was blocked without a single risk, because it was neither asked for nor a look. The check now has a
+third harmless kind beside calculating and looking, `only_moves`: moving about in the program the job works in. It is false for closing a window, sending, confirming, paying, and for changing what the job did not make. The questions about risks are
+unchanged and go before it. Trial with the real model: Escape, Ctrl+A in its own drawing and scrolling allowed; sending a typed message, Alt+F4 and Delete in a document of the person, "Pay now" blocked (7 of 7).
+**A face that was none:** asked for a simple face, it took the circle of the program itself, which stays loose after it is drawn, so the strokes for the eyes moved it. The model that looks said rightly "a circle with a line inside it"; the
+agent and the reader both had that and believed the list of steps. `READER` now says: the log tells what was tried, only what was seen tells whether it came out so, and what a look does not name is missing. Second try: a face, in one go with the brush, 159 s.
+
 **Correction to 15.28:** by the afternoon of 27 December not one answer had been kept with 40 known steps. The answers named the number of the window ("window ID 12324146"), which is another one each time, so they were rightly not kept.
 What only a machine has a use for now stays out of what is said to the person (`HOW`, `reflex.DONE`).
 **Times of apps, one at a time, while NVIDIA refused calls:** opening or closing itself 0.1 to 1.6 s. Calculator, first time: open after 8.8 s, done after 14.4 s; second time open after 1.2 s, done after 10.4 s. Character Map

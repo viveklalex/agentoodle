@@ -89,4 +89,4 @@ async def test_the_eyes_on_this_computer_are_woken_ahead_and_a_hosted_one_is_not
 def test_a_window_comes_to_the_front_only_when_that_was_said_in_so_many_words():
     from agentoodle.orchestration import desktop_loop as dl
 
-    assert "stays there" in dl.TIDY and "in so many\nwords" in dl.TIDY and "it needs them now" not in dl.TIDY
+    assert "stays there" in dl.TIDY and "front_asked_with" in dl.TIDY and "it needs them now" not in dl.TIDY and "show" not in dl.TIDY_SCHEMA["properties"]["places"]["items"]["properties"]
