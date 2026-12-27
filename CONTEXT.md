@@ -1855,3 +1855,10 @@ What only a machine has a use for now stays out of what is said to the person (`
 **Windows that tell nothing** (WhatsApp, 17 s to say so at every look) are asked at length once, then briefly; clicks there go by hand instead of waiting for the driver. The check of a click sees the words of the picture as well; without them it said yes and no to the same click.
 **Sending:** the screen agent was told never to send anything. It now sends when the task says so and to whom, after seeing that exactly this one is open, and once.
 **Closing** (`close_app`): every window of a program is asked to close, nothing is forced, unsaved work keeps it open, a program with administrator rights is told as such. **Arguments:** a null for an optional argument is left out ("open teams app" failed on its first try).
+
+### 15.30 Agents may know where the owner is, when the owner says so (2026-12-27)
+Until now only the time zone and its country were known. **Profile, Location access** is one switch, off by itself (`PlatformSetting owner_position`). On: the computer is asked (`mcp_servers/position.py`: Windows' own location service, 2 s, some 100 m by the
+networks around; no page has to be open and no browser asked, which matters because some browsers refuse). Every agent reads the **rough area** (one decimal, some 10 km) with the time (`whereabouts.text`); the **exact place** comes from the tool
+`person_location` (group screen, for every agent), asked for at that moment, so it does not go to the model's service with every request. When a page is opened and the last position is older than ten minutes, it is taken anew behind it.
+Off: what was known is deleted, also when the answer of the computer is still on its way, the tool is not offered and refuses. When the computer cannot say, the last place is told with its time and the reason. The helper's own tool `position` is hidden from
+agents, like `past_chats`. What agents looked up while it was on stands in the records of those jobs. Only Windows so far. API: `GET/PUT /api/v1/profile/position`.

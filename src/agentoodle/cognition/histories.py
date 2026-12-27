@@ -611,16 +611,20 @@ class Remote:
             raise RuntimeError(f"desktop helper {op}: {str(why)[:300]}")
         return r.json()
 
-    def past_chats(self, wanted: dict[str, Any]) -> list[dict[str, Any]]:
-        """What CASS finds. Its kept reader lives in the helper's own file server, which is renewed with every update; an older one is asked as before."""
+    def ask_files(self, tool: str, arguments: dict[str, Any], timeout: float = 60) -> dict[str, Any]:
+        """A tool of the helper's own file server, which is renewed with every update."""
         from agentoodle import net
 
+        said = net.post(f"{self.url}/files/mcp/", timeout=timeout, headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json, text/event-stream"},
+                        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}).json()["result"]
+        if said.get("isError"):
+            raise RuntimeError(str(said.get("content"))[:300])
+        return said.get("structuredContent") or json.loads(said["content"][0]["text"])
+
+    def past_chats(self, wanted: dict[str, Any]) -> list[dict[str, Any]]:
+        """What CASS finds. Its kept reader lives in the helper's own file server; an older one is asked as before."""
         try:
-            said = net.post(f"{self.url}/files/mcp/", timeout=60, headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json, text/event-stream"},
-                            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "past_chats", "arguments": {k: v for k, v in wanted.items() if v is not None}}}).json()["result"]
-            if said.get("isError"):
-                raise RuntimeError(str(said.get("content"))[:300])
-            return (said.get("structuredContent") or json.loads(said["content"][0]["text"]))["hits"]
+            return self.ask_files("past_chats", {k: v for k, v in wanted.items() if v is not None})["hits"]
         except Exception as exc:  # noqa: BLE001
             logger.warning("past chats through the file server: %s", str(exc)[:200])
             return self._post("cass_search", wanted).get("hits", [])

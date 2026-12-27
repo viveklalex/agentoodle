@@ -29,6 +29,7 @@ _SERVERS = {"computer_files": "files", "python": "code", "playwright": "browser"
 _OWN = {"web": "web", "workspace_list": "files", "workspace_read": "files", "workspace_write": "files", "document_write": "files",
         "workspace_query": "code", "database_query": "code", "time_now": "code",
         "work_memory_search": "memory", "work_memory_record": "memory", "world_recall": "memory", "history_search": "memory", "result_read": "memory", "job_status": "memory", "watch_records": "memory",
+        "person_location": "screen",
         "notify": "message", "reminder": "message",
         "skill_search": "team", "skill_run": "team", "skill_save": "team", "tool_create": "team",
         "capability_search": "team", "capability_install": "team"}

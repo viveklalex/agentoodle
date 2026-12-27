@@ -43,6 +43,25 @@
       });
     } catch (e) { body.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; }
   }
+  // Whether agents may know where the owner is. Their computer says it, not this page.
+  async function loadPlace(known) {
+    const body = byId('placeBody');
+    if (!body) return;
+    try {
+      const p = known || await api('/api/v1/profile/position');
+      const seen = p.latitude != null ? `${p.latitude.toFixed(4)}, ${p.longitude.toFixed(4)} · exact to about ${p.accuracy_m} m · ${new Date(p.at).toLocaleString()}` : '';
+      const says = !p.on ? 'Off. Agents only know your country, from your time zone.' : p.error ? `${p.error}${seen ? ` Last known: ${seen}` : ''}` : seen || 'On.';
+      body.innerHTML = `<div class="int-access-row"><span><strong>Let agents use my location</strong><small id="placeSays" aria-live="polite">${esc(says)}</small></span>
+        <label class="ws-switch"><input type="checkbox" id="placeOn" aria-label="Let agents use my location" ${p.on ? 'checked' : ''}><span></span></label></div>`;
+      byId('placeOn').addEventListener('change', async e => {
+        const on = e.target.checked;
+        e.target.disabled = true;
+        byId('placeSays').textContent = on ? 'Asking this computer where it is…' : 'Switching off…';
+        try { loadPlace(await api('/api/v1/profile/position', { method: 'PUT', body: JSON.stringify({ on }) })); }
+        catch (err) { await loadPlace(); byId('placeSays').textContent = err.message; }
+      });
+    } catch (e) { body.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; }
+  }
   // What was learned from working with the owner; they can strike out what is wrong.
   async function loadLearned(list) {
     const body = byId('learnedBody');
@@ -61,7 +80,8 @@
   }
   loadProfile();
   loadLearned();
-  addEventListener('hashchange', () => { if (location.hash.startsWith('#/profile')) loadLearned(); });
+  loadPlace();
+  addEventListener('hashchange', () => { if (location.hash.startsWith('#/profile')) { loadLearned(); loadPlace(); } });
 
   loadMetrics();
   setInterval(loadMetrics, 5000);

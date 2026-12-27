@@ -21,6 +21,7 @@ from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.db import SessionLocal
 from agentoodle.tools import inside, replaced
 from agentoodle.tools.documents import KINDS, OFFICE
+from agentoodle import whereabouts
 from agentoodle.whereabouts import zone
 
 ToolHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -171,6 +172,7 @@ class ToolGateway:
         self.workspace.mkdir(parents=True, exist_ok=True)
         self._handlers: dict[str, ToolHandler] = {
             "time_now": self._time_now,
+            "person_location": self._person_location,
             "workspace_query": self._workspace_query,
             "workspace_list": self._workspace_list,
             "workspace_read": self._workspace_read,
@@ -357,6 +359,11 @@ class ToolGateway:
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "table files, for example uploads/2026-01-05/sales.csv; each is a table of its name"},
                     "activity": {"type": "boolean", "description": "true for this platform's own jobs, agent runs, tool calls, model calls, approvals, schedules and boards"},
                     "sql": {"type": "string", "description": "one SELECT; leave out to see the tables"}}}}},
+            "person_location": {"type": "function", "function": {
+                "name": "person_location",
+                "description": "Where the person is right now: latitude, longitude and how exact that is. They share it with their agents. For what is near them, a way, a distance, local weather or offers. "
+                               "It says no address: look the place up with these numbers when its name matters. Pass on to others only as much of it as the request needs.",
+                "parameters": {"type": "object", "properties": {}, "required": []}}},
             "time_now": {
                 "type": "function", "function": {
                     "name": "time_now", "description": "Return the current UTC time.",
@@ -538,6 +545,8 @@ class ToolGateway:
         from agentoodle.permission_manager import BASELINE_TOOLS
 
         allowed = {item["name"] for item in self.catalog()} if agent.is_system else set(agent.allowed_tools or []) | BASELINE_TOOLS
+        if not whereabouts.shared():                       # what the person does not share is not offered
+            allowed = allowed - {"person_location"}
         local = [self._schemas[name] for name in allowed if name in self._schemas and name in self._handlers]
         external = [
             item["schema"] for name, item in mcp_bridge.external_tools.items()
@@ -1203,6 +1212,11 @@ class ToolGateway:
             await asyncio.sleep(5)
         return {"ok": False, "id": cap_id, "error": "The install is still running after 20 minutes; check MCP & tools → Capabilities."}
 
+
+    async def _person_location(self, _: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle import whereabouts
+
+        return await asyncio.to_thread(whereabouts.look)
 
     async def _time_now(self, _: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "utc": datetime.now(timezone.utc).isoformat()}

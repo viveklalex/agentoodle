@@ -151,7 +151,7 @@ class Hand:
         for spec in specs:
             if _copy_of(str(ten._fn(spec).get("name")), servers):
                 continue
-            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, desktop_loop.HAND, desktop_loop.BEHIND, desktop_loop.WATCH, desktop_loop.AWAKE, inside.FIND, "mcp__computer_files__past_chats"} and (g := _group(spec)):
+            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, desktop_loop.HAND, desktop_loop.BEHIND, desktop_loop.WATCH, desktop_loop.AWAKE, inside.FIND, "mcp__computer_files__past_chats", "mcp__computer_files__position"} and (g := _group(spec)):
                 self.groups.setdefault(g, []).append(spec)
         names = self._names = {ten._fn(s).get("name") for s in specs}
         self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([HELPERS] if leads and helper else []), *([] if helper else [HELPERS, ASK_FIRST, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([WINDOW_TEXT] if desktop_loop.CUA + "get_window_state" in names else []), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]

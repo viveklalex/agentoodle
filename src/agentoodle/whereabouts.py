@@ -1,11 +1,16 @@
 """Where the owner is, as far as their own device says it: the time zone, and the country that belongs to it. Found out by itself, nothing is set.
 
-The browser tells the zone each time a page of the platform is opened, so it changes when the owner travels. Nobody outside is asked and no position is taken:
-the country comes from the zone, from the table that every computer has. The town stays unknown unless the owner says it.
+The browser tells the zone each time a page of the platform is opened, so it changes when the owner travels. The country comes from the zone, from the table that every computer has.
+
+The position is taken only when the owner has switched that on in their profile. Their computer says it (mcp_servers/position.py). Every agent then reads the rough area, and gets the exact place by
+the tool person_location when a request needs it, so that it does not go to the model's service with every request. Switched off, what was known of it is deleted.
 """
 from __future__ import annotations
 
+import logging
+import threading
 import time
+from datetime import datetime, timezone
 from functools import lru_cache
 from importlib.resources import files
 from typing import Any
@@ -14,6 +19,10 @@ from zoneinfo import available_timezones
 from sqlalchemy.orm import Session
 
 KEY = "owner_place"
+POSITION = "owner_position"
+OLD = 600                                       # seconds after which the position is taken anew when a page is opened
+logger = logging.getLogger(__name__)
+_taking = threading.Lock()
 _HELD = 60                                      # seconds a process trusts what it read
 _last: dict[str, Any] = {"at": 0.0, "zone": ""}
 
@@ -93,8 +102,124 @@ def zone() -> str:
     return _last["zone"]
 
 
+# ------------------------------------------------------------------------------------------------ the position, when the owner shares it
+def position(db: Session) -> dict[str, Any]:
+    from agentoodle.models import PlatformSetting
+
+    row = db.get(PlatformSetting, POSITION)
+    return {"on": False, **(row.value or {})} if row is not None else {"on": False}
+
+
+def _keep(value: dict[str, Any], only_when_on: bool = False) -> dict[str, Any]:
+    from agentoodle.db import SessionLocal
+    from agentoodle.models import PlatformSetting
+
+    with SessionLocal() as db:
+        row = db.get(PlatformSetting, POSITION, with_for_update=True)
+        if only_when_on and not (row is not None and (row.value or {}).get("on")):
+            return {"on": False}                           # switched off while the computer was being asked: nothing is kept
+        if row is None:
+            db.add(PlatformSetting(key=POSITION, value=value))
+        else:
+            row.value = value
+        db.commit()
+    return value
+
+
+def shared() -> bool:
+    from agentoodle.db import SessionLocal
+
+    try:
+        with SessionLocal() as db:
+            return position(db)["on"] is True
+    except Exception:  # noqa: BLE001 - not known to be shared is not shared
+        return False
+
+
+def share(on: bool) -> dict[str, Any]:
+    """The owner's switch. Off: what was known goes."""
+    _keep({"on": bool(on)})
+    return take() if on else {"on": False}
+
+
+def _ask() -> dict[str, Any]:
+    from agentoodle.cognition.histories import remote
+    from agentoodle.mcp_servers import position as here
+
+    helper = remote()
+    try:
+        return helper.ask_files("position", {}, timeout=40) if helper is not None else here.now()
+    except Exception as exc:  # noqa: BLE001 - the helper is not there, or an older one
+        logger.warning("the position could not be asked for: %s", type(exc).__name__)
+        return {"ok": False, "error": "The helper on the computer did not answer."}
+
+
+def take() -> dict[str, Any]:
+    """Ask the computer now. When it cannot say, the last known place stays, with its time."""
+    from agentoodle.db import SessionLocal
+
+    if not shared():
+        return {"on": False}
+    got = _ask()
+    with SessionLocal() as db:
+        before = position(db)
+    if got.get("ok"):
+        value = {"on": True, **{k: got.get(k) for k in ("latitude", "longitude", "accuracy_m", "by", "at")}}
+    else:
+        value = {**before, "on": True, "error": str(got.get("error") or "The computer could not say where it is.")}
+    return _keep(value, only_when_on=True)
+
+
+def _age(known: dict[str, Any]) -> float:
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(str(known["at"]).replace("Z", "+00:00"))).total_seconds()
+    except (KeyError, ValueError, TypeError):
+        return float("inf")
+
+
+def follow() -> None:
+    """A page was opened: is the owner still where they were?"""
+    from agentoodle.db import SessionLocal
+
+    with SessionLocal() as db:
+        known = position(db)
+    if known["on"] and _age(known) > OLD and _taking.acquire(blocking=False):
+        try:
+            take()
+        finally:
+            _taking.release()
+
+
+def look() -> dict[str, Any]:
+    """For an agent: the exact place, asked for at this moment."""
+    known = take()
+    if not known["on"]:
+        return {"ok": False, "error": "The person does not share their location. They can switch it on in their Profile, under Location access. Do not find it out another way."}
+    if "latitude" not in known:
+        return {"ok": False, "error": known.get("error")}
+    out = {"ok": True, **{k: known.get(k) for k in ("latitude", "longitude", "accuracy_m", "at")}, "country": country(zone())}
+    return {**out, "note": f"This is where they last were, at the time given. Now it could not be found out: {known['error']}"} if known.get("error") else out
+
+
+def _area() -> str:
+    from agentoodle.db import SessionLocal
+
+    try:
+        with SessionLocal() as db:
+            known = position(db)
+        if not known["on"] or "latitude" not in known:
+            return ""
+        when = datetime.fromisoformat(str(known["at"]).replace("Z", "+00:00"))
+        return (f"Where they are, as their computer said on {when:%d %B %Y at %H:%M} UTC; they share it with you: {country(zone())}, around latitude {known['latitude']:.1f}, longitude {known['longitude']:.1f} "
+                "(rounded to some 10 km: enough for the town or region, the weather, the news). For what needs the exact place, such as something near them or a way, use the action person_location. ")
+    except Exception:  # noqa: BLE001 - then it is not told
+        return ""
+
+
 def text(profile: dict[str, Any]) -> str:
     """For whoever works for the owner; what the owner said about their place comes first."""
+    if area := _area():
+        return area
     if profile.get("location"):
         return ""
     where = country(zone())
