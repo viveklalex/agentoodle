@@ -1,5 +1,6 @@
 """A first step that went well is known by heart: said again, it is done before the model is asked; in other words, after half a second (core/known.py, 2026-12-26)."""
 import asyncio
+import json
 
 import pytest
 from sqlalchemy import delete, select
@@ -260,3 +261,37 @@ def test_what_the_person_calls_not_right_is_forgotten_until_they_say_right(world
     with SessionLocal() as db:
         db.execute(delete(ExecutionEvent).where(ExecutionEvent.event_type == "answer.rated"))
         db.commit()
+
+
+SAID = 'The app is open (window ID 2298464, title "App"). It is not in front.'
+
+
+@pytest.mark.parametrize("kept, right", [
+    ("The app is open. It is not in front.", True),                 # the number of the window goes, and what stood with it
+    ("The app is open. It is in front.", False),                    # a lost "not" would turn it round
+    ("The app is open and ready. It is not in front.", False),      # nothing is put in
+    ("The app is open.", False), ("", False), (SAID, False)])
+def test_what_only_numbers_this_run_is_left_out_of_a_kept_answer_and_nothing_else(monkeypatch, kept, right):
+    """Opening an app was answered by the model each time, because the answer had named the number of the window (2026-12-27)."""
+    step, held = [{"function": {"name": "open_app", "arguments": {"name": "App"}}}], []
+    monkeypatch.setattr(known, "by_heart", lambda words: {"id": "1", "calls": step, "answers": []})
+    monkeypatch.setattr(known, "_hold", lambda step_id, one: held.append(one))
+
+    class Says:
+        async def chat(self, **_):
+            return {"content": json.dumps({"reason": "", "only_this_time": ["window_id"], "to_say": kept, "again": True})}
+    done = asyncio.run(known.keep_answer(Says(), "m", "open app", step, [{"ok": True, "window": {"window_id": 2298464, "title": "App"}}], SAID))
+    assert done is right and [h["said"] for h in held] == ([kept] if right else [])
+
+
+def test_an_answer_is_not_kept_when_the_model_only_said_yes_to_another_one(monkeypatch):
+    """"It came today" was held although the model had said yes to "it came": the day after, it would have been wrong (2026-12-27)."""
+    step, held = [{"function": {"name": "mail", "arguments": {}}}], []
+    monkeypatch.setattr(known, "by_heart", lambda words: {"id": "1", "calls": step, "answers": []})
+    monkeypatch.setattr(known, "_hold", lambda step_id, one: held.append(one))
+
+    class Says:
+        async def chat(self, **_):
+            return {"content": json.dumps({"reason": "", "only_this_time": ["after_ms"], "to_say": "One mail, it came from Anita.", "again": True})}
+    assert not asyncio.run(known.keep_answer(Says(), "m", "new mail", step, [{"ok": True, "from": "Anita", "after_ms": 40}], "One mail, it came today from Anita."))
+    assert held == [] and '"today"' in known.AGAIN

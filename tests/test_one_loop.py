@@ -60,7 +60,7 @@ class Model:
             return {"content": self.reader}
         if messages[0]["content"] == known.AGAIN:
             self.asked_again.append(json.loads(messages[1]["content"]))
-            return {"content": json.dumps({"reason": "r", "again": self.again is not None, "only_this_time": self.again or []})}
+            return {"content": json.dumps({"reason": "r", "again": self.again is not None, "only_this_time": self.again or [], "to_say": self.asked_again[-1]["ANSWER"]})}
         if messages[0]["content"] in (known.ALWAYS, known.SAME):
             self.asked_known.append(messages[1]["content"])
             return {"content": json.dumps({"step": self.always_step, "always": self.always, "reason": "r"} if messages[0]["content"] == known.ALWAYS else {"closest": self.same, "its_step": "", "wanted_now": "", "same": self.same > 0})}
