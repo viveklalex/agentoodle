@@ -24,6 +24,7 @@ class JobIn(BaseModel):
     kind: str = Field(default="manual", pattern="^(manual|schedule|continuous|after|watch)$")
     watch: dict = Field(default_factory=dict)      # one of repository, address, path, app, tool (jobs/watch.py)
     once: bool = False
+    as_it_is: bool = False                         # a watch tells each change itself, at once, without an agent
     cron: str | None = None
     timezone: str = "UTC"
     after: list[str] = Field(default_factory=list)
@@ -101,7 +102,7 @@ async def create_job(body: JobIn, db: Session = Depends(get_db)):
     try:
         job = jobs.define(db, name=body.name, prompt=body.prompt, kind=body.kind, cron=body.cron,
                           timezone_name=body.timezone, after=body.after, after_mode=body.after_mode,
-                          after_need=body.after_need, gap_seconds=body.gap_seconds, group_id=body.group_id, watch=body.watch, once=body.once)
+                          after_need=body.after_need, gap_seconds=body.gap_seconds, group_id=body.group_id, watch=body.watch, once=body.once, as_it_is=body.as_it_is)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     db.commit()

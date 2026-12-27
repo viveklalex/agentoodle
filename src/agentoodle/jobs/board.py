@@ -84,7 +84,7 @@ def _plan_words(s: AgentSchedule, kind: str, state: watch.WatchState | None, nam
     if kind == "watch":
         what = trigger.get("watch") or {}
         stands = "" if state is None else f"Cannot see it: {_line(state.error, 90)}" if state.error else f"{state.looks:,} looks, {state.changes} change{'' if state.changes == 1 else 's'}"
-        return f"{watch.in_words(what)}, {watch.rhythm(what)}" + (", until it came once" if trigger.get("once") else ""), stands
+        return f"{watch.in_words(what)}, {watch.rhythm(what)}" + (", until it came once" if trigger.get("once") else "") + (", told at once" if trigger.get("as_it_is") else ""), stands
     if kind == "continuous":
         return f"all the time, {trigger.get('gap_seconds')} seconds after each run", ""
     if kind == "after":

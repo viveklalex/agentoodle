@@ -828,7 +828,8 @@ class Loop:
 
     async def _first_look(self, args: dict[str, Any]) -> dict[str, Any]:
         """What is to be watched is looked at right away: the agent sees what there is, and a wrong address shows now and not when the person waits for word."""
-        what, number = args["watch"] if isinstance(args["watch"], dict) else {}, str(uuid4())
+        what, number = dict(args["watch"]) if isinstance(args["watch"], dict) else {}, str(uuid4())
+        plain = what.pop("as_it_is", False) is True
         if not str(args.get("task") or "").strip():
             return {"ok": False, "error": "create needs task."}
         if what.get("tool"):                                   # it is named as the agent sees it, and asked by its small name
@@ -840,7 +841,7 @@ class Loop:
             state, sees, hint = await watch.first(what, number, str(self.job.agent_id))
         except watch.Trouble as exc:
             return {"ok": False, "error": f"It cannot be watched this way: {exc}", "note": "Nothing was set up. Find another place that tells the same."}
-        return {"number": number, "state": state, "watch": what, "sees": sees, "hint": hint}
+        return {"number": number, "state": state, "watch": what, "as_it_is": plain, "sees": sees, "hint": hint}
 
     async def _show(self, args: dict[str, Any]) -> dict[str, Any]:
         card, wrong = show.make(args)
@@ -1128,7 +1129,7 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     db.commit()
     job = Job(task_id, agent.id, model, task.prompt or "", bool(task.retain_memory), client=client or OllamaClient(), line=AdaptiveGate(get_settings().max_parallel_agents or None))
     trigger = task.trigger_json or {}
-    job.waits, job.alone, job.where = bool(trigger.get("session_id")), activities.is_background(task), trigger.get("timezone") or zone()
+    job.waits, job.alone, job.where = bool(trigger.get("session_id")), activities.is_background(task) and trigger.get("type") != "watch", trigger.get("timezone") or zone()          # news the person asked for does not stand aside
     job.allowed = asyncio.create_task(_allowed(job))
     meaning = asyncio.create_task(off_loop(playbook.ahead, job.goal))          # what the team learned about such work is found by its vector: made while the rest is put together
     AFTER.add(meaning)

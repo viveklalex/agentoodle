@@ -85,7 +85,9 @@ SCHEDULE = _spec("schedule", "Work that is to be done later, again and again, al
                       "app": {"type": "string", "description": "a connected app, by its name: new mails, messages, entries"},
                       "tool": {"type": "string", "description": "one of your tools that only reads, asked again and again with `arguments`: for what needs a sign-in, or what no address tells"},
                       "arguments": {"type": "object"},
-                      "every": {"type": "integer", "description": "seconds between two looks, when it should be other than usual (10 for a repository, 30 for an address or app, 60 for a tool)"}}},
+                      "every": {"type": "integer", "description": "seconds between two looks, when it should be other than usual (10 for a repository, 30 for an address or app, 60 for a tool)"},
+                      "as_it_is": {"type": "boolean", "description": "who tells them. true: the platform itself, within a second, in the words of the place (of a commit: who, when, its message; of a file: its name and size; of an entry: all of it). Right whenever they want to hear of every change that comes. "
+                                                                     "false: an agent starts first and does `task` with it, which takes a minute or more. Right only when something is to be judged, left out, summed up, translated or done"}}, "required": ["as_it_is"]},
                   "once": {"type": "boolean"}, "pause": {"type": "integer"},
                   "timezone": {"type": "string", "description": "the person's own when not given"}, "id": {"type": "string"}}, ["action"])
 WINDOW_TEXT = _spec("window_text", "Read what a program on the person's computer shows, as text, at once: everything in its window, also what lies below the part one sees, and also when it is minimized or behind others. Nothing on their screen moves and no picture is taken. "
@@ -506,7 +508,7 @@ def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool, begun: dic
     name = str(args.get("name") or task)
     if args.get("watch") or args.get("pause"):
         said = begun or {}
-        row = jobs.define(db, name=name, prompt=task, kind="watch" if said else "continuous", timezone_name=tz, gap_seconds=int(args.get("pause") or 0), watch=said.get("watch"), once=bool(args.get("once")),
+        row = jobs.define(db, name=name, prompt=task, kind="watch" if said else "continuous", timezone_name=tz, gap_seconds=int(args.get("pause") or 0), watch=said.get("watch"), once=bool(args.get("once")), as_it_is=bool(said.get("as_it_is")),
                           retain_memory=retain, agent_ids=[str(agent.id)], number=UUID(said["number"]) if said else None)
         if chat:
             row.trigger_json = {**row.trigger_json, "chat": chat}
@@ -516,6 +518,7 @@ def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool, begun: dic
         db.commit()
         return {"ok": True, "id": str(row.id), "name": row.name, **({"takes_the_place_of": instead} if instead else {}),
                 **({"watches": watch.in_words(said["watch"]), "looks": watch.rhythm(said["watch"]), "ends": "when the person was told once" if args.get("once") else "when the person stops it", "stands_there_now": said["sees"],
+                    "tells": "each change at once, as it stands there" if said.get("as_it_is") else "what an agent makes of each change",
                     **({"look_out": said["hint"]} if said["hint"] else {})} if said else {"runs": f"all the time, {row.trigger_json['gap_seconds']} seconds after the last run ended"}),
                 "note": "It is on. It works as long as the computer is on; what happens while it sleeps is seen as soon as it is awake. The person sees it under Jobs."}
     try:

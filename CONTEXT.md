@@ -1783,3 +1783,9 @@ search over all jobs ever. `jobs/board.py` says the column of everything: runs, 
   actions; further tabs: step by step, agents, approvals, audit log. Old links (`#/executions?task=`, `#/deliveries`) lead there. The workflow builder is opened by "New workflow" and from a workflow's card.
 * Gone from the page because the chat does it: the form "New job" and "Agent groups" (the API stays).
 * The bar at the top no longer lets what scrolls beneath it shine through. The web server no longer waits 20 s for open pages when it is restarted.
+
+### 15.26 News that is told without a model (2026-12-27)
+**What was seen.** A file in a watched folder was noticed after 0.6 s and its job began 75 ms later, but the person was told after 90 s: the job first stood aside for the chat, then waited for the hosted model, which refused calls (HTTP 429).
+**Now.** With every watch the agent decides who tells the person (`watch.as_it_is`, a required field of the `schedule` tool): `true`, the platform tells each change itself, in the words of the place (`jobs/watch.py _tell`: a job that is
+completed the moment it begins, so the pop-up, Telegram, the chat and the board work as for any other); `false`, an agent starts and judges or works on it. As an optional switch described in the text of the tool it was overlooked in the first real
+try, so it is asked for now. Pictures in such words are not fetched. A job woken by a watch no longer stands aside for other requests; it is still reviewed as background work (`activities.is_background`).

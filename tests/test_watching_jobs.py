@@ -258,3 +258,38 @@ def test_a_folder_tells_the_moment_a_file_is_there_and_forgets_nothing(tmp_path)
     (top / "a.txt").unlink()                                                      # nobody listened
     assert [c["what"] for c in ask(wait=5)["changes"]] == ["deleted"]
     watching.forget("n1", kept)
+
+
+def test_what_is_told_as_it_is_needs_no_agent_and_no_model(stands):
+    with SessionLocal() as db:
+        chat = ChatSession(title="c")
+        db.add(chat)
+        db.flush()
+        chat = str(chat.id)
+        db.commit()
+    number, w = _job(once=True, as_it_is=True, chat=chat), watch.Watcher()
+    _rounds(w)
+    stands["text"] = "one\ntwo ![x](https://far.example/seen.png)"
+    _rounds(w)
+    run, = _runs()
+    with SessionLocal() as db:
+        told = db.get(Task, run.id).result["final_output"]
+        assert run.status == "completed" and run.finished_at and "two" in told and "![" not in told
+        assert db.scalar(select(ExecutionEvent).where(ExecutionEvent.task_id == run.id, ExecutionEvent.event_type == "task.completed"))          # the pop-up and Telegram go by it
+        assert "two" in db.scalar(select(ChatMessage).where(ChatMessage.role == "assistant")).content
+        assert db.get(AgentSchedule, number).enabled is False          # once: it has been told
+
+
+def test_an_agent_woken_by_a_watch_does_not_stand_aside_but_its_work_is_still_reviewed_as_background(stands):
+    _job()
+    w = watch.Watcher()
+    _rounds(w)
+    stands["text"] = "one\ntwo"
+    _rounds(w)
+    run, = _runs()
+    assert run.status == "queued" and activities.is_background(run)
+
+
+def test_who_tells_the_person_is_decided_with_every_watch():
+    place = tools.SCHEDULE["function"]["parameters"]["properties"]["watch"]
+    assert place["required"] == ["as_it_is"] and "as_it_is" in place["properties"]

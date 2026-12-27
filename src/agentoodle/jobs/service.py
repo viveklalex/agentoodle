@@ -57,7 +57,7 @@ class AgentGroup(Base):
 def define(db: Session, *, name: str, prompt: str, kind: str = "manual", plan: dict | None = None,
            cron: str | None = None, timezone_name: str = "UTC", after: list[str] | None = None,
            after_mode: str = "all", after_need: str = "succeeded", gap_seconds: int = 300,
-           group_id: str | None = None, retain_memory: bool = True, watch: dict | None = None, once: bool = False,
+           group_id: str | None = None, retain_memory: bool = True, watch: dict | None = None, once: bool = False, as_it_is: bool = False,
            agent_ids: list[str] | None = None, number: uuid.UUID | None = None) -> AgentSchedule:
     """Create a job definition of any kind."""
     trigger: dict[str, Any] = {"kind": kind}
@@ -78,7 +78,7 @@ def define(db: Session, *, name: str, prompt: str, kind: str = "manual", plan: d
         if not watch:
             raise ValueError("a watching job needs what it is to watch")
         expr, next_run = WATCH, FAR_FUTURE
-        trigger.update(watch=watch, once=bool(once))
+        trigger.update(watch=watch, once=bool(once), **({"as_it_is": True} if as_it_is else {}))
     elif kind == "manual":
         expr, next_run = MANUAL, FAR_FUTURE
     else:
