@@ -764,6 +764,13 @@ def build_server():
             return {"ok": True, "window_id": window_id}
 
         @mcp.tool()
+        def peek(window_id: int, out: bool) -> dict:
+            """For the platform itself: a window that others cover wholly draws nothing and tells old things; for the moment of reading two pixels of it come out (peek.py)."""
+            from agentoodle.mcp_servers import peek as p
+
+            return p.out(window_id) if out else p.back(window_id)
+
+        @mcp.tool()
         def show_behind(window_id: int) -> dict:
             """For the platform itself: a window that lies in the taskbar comes back on the screen behind all others, and the keyboard stays where the person is typing."""
             import ctypes

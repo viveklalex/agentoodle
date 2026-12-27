@@ -30,7 +30,7 @@
     for (const e of [...data.diary, ...older]) days.set(e.day, [...(days.get(e.day) || []), e]);
     const order = list => { const tops = list.filter(e => !list.some(x => x.id === e.about)); return tops.flatMap(e => [e, ...list.filter(x => x.about === e.id)]); };
     return [...days].map(([d, list]) => `<section class="tg-day"><h4>${esc(named(d))}</h4>${order(list).map(entry).join('')}</section>`).join('')
-      || '<p class="empty-note">Nothing here yet. Write the first line, or let me write about today. When a day is over, I write a few lines about it by myself.</p>';
+      || '<p class="empty-note">Nothing here yet. Write the first line if you like. I write a few lines by myself whenever a day gives me something to tell.</p>';
   }
   function hours() {
     const days = data.rhythm.slice(-14);
@@ -77,12 +77,6 @@
     const box = byId('tgText'), text = box.value.trim();
     if (!text) { box.focus(); return; }
     if (await act(api(`${at}/diary`, json('POST', { text })), 'Written down.')) box.value = '';
-  });
-  byId('tgToday').addEventListener('click', async e => {
-    e.target.disabled = true; say('Writing about today…');
-    const d = await act(api(`${at}/diary/today`, { method: 'POST' }));
-    if (d?.nothing) say('There is nothing about today to tell yet.');
-    e.target.disabled = false;
   });
   byId('tgOlder').addEventListener('click', async () => {
     try { const d = await api(`${at}?before=${from}`); older.push(...d.diary); from = d.older; render(); } catch (e) { say(e.message, true); }

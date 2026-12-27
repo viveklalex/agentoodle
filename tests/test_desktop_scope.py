@@ -207,7 +207,7 @@ def test_the_plan_format_is_made_from_the_action_list():
         assert set(steps) == set(actions) and {"element", "text"} <= set(steps["type"]) and not steps["read_screen"]
     kinds = {s["properties"]["action"]["enum"][0]: s["properties"]["args"]["properties"]
              for s in dl.plan_schema(dl.ACTIONS)["properties"]["actions"]["items"]["anyOf"]}
-    assert kinds["type"] == {"text": {"type": "string"}, "element": {"type": "integer"}, "at_cursor": {"type": "boolean"}}
+    assert kinds["type"] == {"text": {"type": "string"}, "element": {"type": "integer"}, "on": {"type": "string"}, "at_cursor": {"type": "boolean"}}
     assert kinds["launch_app"]["urls"]["type"] == "array" and kinds["wait"]["seconds"]["type"] == "integer"
 
 
@@ -395,3 +395,125 @@ def test_each_line_of_the_screen_stands_in_the_talk_once_and_what_is_gone_from_i
 def test_what_a_window_tells_is_kept_whole_without_its_empty_room():
     tree = '- [1] Window "w" id=a1\n    - (area 2) Pane\n            - [3] Text "first\n   second line"\n            - [4] Button "ok" actions=[invoke]\n    - [5] Text "end"'
     assert dl.readable(tree) == '- [1] Window "w"\n - [3] Text "first\nsecond line"\n - [4] Button "ok"\n - [5] Text "end"'
+
+
+class Chats:
+    """A chat program of the person: a menu, a list of names, and a field that comes only when a chat is open. The names stand in the list all the time."""
+    def __init__(self, opens=None):
+        self.title, self.opens, self.sent, self.calls, self.wrote = "Chatter", opens or {}, [], [], ""
+
+    def rows(self):
+        rows = ['Edit "Address and search bar"', 'Document "Chatter"', 'Hyperlink "Messages"']
+        if self.title != "Chatter":
+            rows += ['Hyperlink "Anita Berger"', 'Hyperlink "Anita Bergmann"', 'Hyperlink "Theo Lind"']
+        if self.title.startswith("Chat with"):
+            rows += [f'Edit "Message {self.title[10:]}"', 'Button "Send"']
+        return rows + ['Button "Like"'] * (0 if self.title != "Chatter" else 4)
+
+    async def execute(self, db, agent, name, args, task_id=None):
+        tool = name.split("__")[-1]
+        self.calls.append(tool)
+        if tool == "list_windows":
+            return {"ok": True, "structured_content": {"windows": [{"pid": 1, "window_id": 11, "title": self.title}]}}
+        if tool == "get_window_state":
+            tree = "\n".join(f"- [{i}] {r}" for i, r in enumerate(self.rows()))
+            return {"ok": True, "structured_content": {"window_bounds": {"x": 0}, "snapshot_id": "s", "window_title": self.title, "tree_markdown": tree}}
+        if tool == "click":
+            what = self.rows()[int(args["element_token"].split(":")[1])].split('"')[1]
+            self.title = "Messages" if what == "Messages" else f"Chat with {self.opens.get(what, what)}" if what in {"Anita Berger", "Anita Bergmann", "Theo Lind"} else self.title
+        if tool == "type_text":
+            self.wrote = args["text"]
+            return {"ok": True, "structured_content": {"effect": "confirmed"}}
+        if tool == "press_key":
+            self.sent.append((self.title, self.wrote))
+        return {"ok": True}
+
+
+def _message(desk, whole=None, right=lambda window: window == "Chat with Anita Berger", name="Anita Berger", plan=None):
+    kinds = []
+    plan = plan or [{"action": "click", "args": {"element": 2}}, {"action": "click", "args": {"on": name}}, {"action": "type", "args": {"on": "message field", "text": "See you at nine."}},
+            {"action": "key", "args": {"key": "return"}}, {"action": "done", "args": {"summary": "Sent."}}]
+
+    async def chat(messages, json_mode=False, schema=None, think=False):
+        kind = {dl.PLAN_FACTS: "plan", dl.RIGHT_PLACE: "place", dl.PLACE_FACTS: "step", dl.READER: "reader", dl.TIDY: "tidy"}.get(messages[0]["content"], "agent")
+        kinds.append(kind)
+        if kind == "agent":
+            said = {"thought": "", "actions": plan} if kinds.count("agent") == 1 else {"thought": "", "actions": [{"action": "give_up", "args": {"reason": messages[-1]["content"][:900]}}]}
+        else:
+            said = {"plan": {"does": "writes to Anita", "wanted_here": True, "goes_to": name, "same_one": True, "same_words": True, "beyond": "", **(whole or {})},
+                    "step": {"action_effect": "changes_what_is_shown", "content_now": "persons_own", "request_names_it": False}, "reader": {"done": True, "missing": ""}, "tidy": {"places": []},
+                    "place": {"open_here": desk.title, "right": right(desk.title)}}[kind]
+        return {"content": json.dumps(said)}
+
+    async def read(images):
+        return None
+    loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
+    loop.offered, loop.begin_at, loop.asked = lambda: dl.ACTIONS, 11, "Tell Anita Berger: See you at nine."
+    return asyncio.run(loop.run("Tell Anita Berger: See you at nine.", "", None)), kinds
+
+
+def test_a_plan_that_was_looked_at_as_a_whole_goes_through_pages_not_seen_yet():
+    desk = Chats()
+    done, kinds = _message(desk)
+    assert done["verified"] and desk.sent == [("Chat with Anita Berger", "See you at nine.")]
+    assert kinds[:4] == ["agent", "plan", "place", "reader"] and "step" not in kinds
+
+
+@pytest.mark.parametrize("fact", [{"wanted_here": False}, {"same_one": False}, {"same_words": False}, {"beyond": "it deletes the chat"}])
+def test_a_plan_that_does_not_pass_is_looked_at_step_by_step(fact):
+    desk = Chats()
+    done, kinds = _message(desk, fact)
+    assert not desk.sent and "step" in kinds and "click" not in desk.calls and "NOT DONE" in done["output"]
+
+
+def test_nothing_is_written_when_another_chat_is_open_than_the_one_that_was_clicked():
+    desk = Chats(opens={"Anita Berger": "Theo Lind"})
+    done, kinds = _message(desk)
+    assert not desk.sent and not desk.wrote and "Open here: Chat with Theo Lind" in done["output"] and "press_key" not in desk.calls
+
+
+def test_words_that_several_controls_carry_are_given_back_to_the_agent():
+    desk = Chats()
+    done, _ = _message(desk, name="Anita")
+    assert not desk.wrote and "several controls carry" in done["output"] and "Anita Bergmann" in done["output"]
+
+
+def test_a_control_that_does_not_come_is_not_waited_for_without_end(monkeypatch):
+    async def at_once(_):
+        return None
+    monkeypatch.setattr(dl.asyncio, "sleep", at_once)
+    desk = Chats()
+    done, _ = _message(desk, name="Clara Voss")
+    assert not desk.wrote and "no control in this window carries" in done["output"]
+
+
+@pytest.mark.parametrize("covered", [True, False])
+def test_a_covered_window_comes_out_only_while_it_is_read(covered, monkeypatch):
+    monkeypatch.setattr(dl, "DRAWS", 0)
+    loop, desk, _ = _loop([MAIL, NOTE], "{}")
+    plain = desk.execute
+
+    async def execute(db, agent, name, args, task_id=None):
+        r = await plain(db, agent, name, args, task_id)
+        return {"ok": True, "structured_content": {"ok": True, "out": covered}} if name == dl.PEEK else r
+    desk.execute = execute
+    loop.begin_at = 22                                        # the one behind
+    asyncio.run(loop.observe())
+    did = [(t, a.get("out")) for t, a in desk.calls if t in {"peek", "get_window_state"}]
+    assert did[:2] == [("peek", True), ("get_window_state", None)] and (("peek", False) in did) is covered
+    desk.calls.clear()
+    loop.current = dict(MAIL)                                 # the one in front is drawn anyway
+    asyncio.run(loop.observe())
+    assert "peek" not in {t for t, _ in desk.calls}
+
+
+def test_by_row_the_same_button_needs_no_second_look_but_the_field_of_another_chat_does():
+    desk = Chats()
+    desk.title = "Chat with Theo Lind"
+    steps = lambda *rows: [{"action": a, "args": args} for a, args in rows] + [{"action": "done", "args": {"summary": "Sent."}}]
+    done, kinds = _message(desk, plan=steps(("type", {"element": 6, "text": "Hello."}), ("click", {"element": 7})))
+    assert done["verified"] and desk.wrote == "Hello." and "step" not in kinds
+    desk = Chats()
+    desk.title = "Chat with Theo Lind"
+    done, kinds = _message(desk, plan=steps(("click", {"element": 4}), ("type", {"element": 6, "text": "Hello."})))
+    assert desk.title == "Chat with Anita Bergmann" and not desk.wrote and "step" in kinds

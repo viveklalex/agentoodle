@@ -66,15 +66,6 @@ def write(body: Entry, db: Session = Depends(get_db)) -> dict[str, Any]:
     return together.page(db)
 
 
-@router.post("/diary/today")
-async def today(db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Agentoodle writes about today now; when the day is over it writes it anew."""
-    wrote = await together.write_day(db, together._now().astimezone(together._zone()).date())
-    if wrote is None:
-        raise HTTPException(status_code=503, detail="The model did not answer. Please try again in a moment.")
-    return {**together.page(db), "nothing": wrote == ""}
-
-
 @router.put("/diary/{entry_id}")
 def change(entry_id: uuid.UUID, body: Entry, db: Session = Depends(get_db)) -> dict[str, Any]:
     e = _one(db, entry_id)

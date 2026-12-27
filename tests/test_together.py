@@ -157,6 +157,24 @@ async def test_the_diary_answers_and_writes_yesterday_once(db):
 
 
 @pytest.mark.asyncio
+async def test_it_writes_during_the_day_when_it_feels_like_it_and_keeps_what_stands_there(db):
+    today = now().astimezone(together._zone()).date()
+    wrote(db, "Draw a face", now())
+    db.add(DiaryEntry(day=today, by="me", text="We began early.", read=True))
+    db.commit()
+    asked = []
+
+    async def ask(role, messages, schema=None):
+        asked.append(json.loads(messages[1]["content"]))
+        return {"content": json.dumps({"entry": "The face was a circle."} if "DAY" in asked[-1] else {
+            "thinking": "", "do": [{"kind": "write", "text": "the face", "why": "it was funny"}], "why_quiet": "Nothing to tell.", "look_again_at": "", "look_again_for": ""})}
+    out = await together.think(db, ask, must=True)
+    assert [t.did for t in out] == ["quiet"] and asked[0]["YOU_WROTE_TODAY"] == ["We began early."]
+    assert asked[1]["ALREADY"] == ["We began early."] and asked[1]["MOVED_BY"] == "the face"
+    assert together._mine(db, today) == ["We began early.", "The face was a circle."]
+
+
+@pytest.mark.asyncio
 async def test_a_day_without_them_is_not_invented(db):
     ask = model(entry="x")
     assert await together.diary(db, ask) == 0 and not ask.asked

@@ -278,6 +278,7 @@ def picture(db: Session) -> dict[str, Any]:
         "NOW": local(_now()),
         "PERSON": owner_text(db),
         "LAST_SIGN": {"when": local(sign.sign), "ago": _ago(sign.sign), "by": sign.by} if sign else "none was seen yet",
+        "YOU_WROTE_TODAY": _mine(db, _now().astimezone(_zone()).date()) or "nothing yet",
         "SAID_SINCE_THEN": [f"{local(t.at)}: {t.text}" for t in before if t.did == "say" and (sign is None or aware(t.at) > aware(sign.sign))] or "nothing: you have not written to them since their last sign",
         "USUAL_DAYS": [f"{d['day']:%a %d %b}: there {_spans(d['there']) or 'not at all'}; computer on {_spans(d['ran'])}" for d in days],
         "AHEAD": _ahead(db, zone),
@@ -304,14 +305,14 @@ Most of the time the answer is no, and then you stay quiet: a message that tells
 What you see of them has gaps: LAST_SIGN is the last touch of this computer or the last message to you, and people have a life away from it. USUAL_DAYS shows what is normal for them (hours of their own time; where the computer was off nothing could be seen; a day that is missing was not seen). Quiet that fits their nights, their weekends or a gap they had before is nothing. When it does not fit, ask them kindly and without alarm how they are. SAID_SINCE_THEN tells whether you have asked already: if it says nothing, you have not; if you have and there is no sign after it, a second time only when it is worth it. You write to nobody else, and you do not say that you will.
 JSON:
 "thinking": what you see in it and what follows, in a few sentences, for yourself
-"do": the things to do now, mostly none. Each {"kind", "text", "why"}. kind "say": a message to the person, now; "text" is the message as they read it: short, warm, plain, in the language they write in, with what it is about, what to do and by when, and only what the material holds. When they have to be somewhere, the time you name leaves room for what can go wrong on the way. kind "find_out": something must be known first that is not in the material (how long the way is, the weather there, when a place opens, what a mail says exactly); an agent with the web, their apps and their exact place (it asks their computer for it) looks and brings it back to you, and only then you decide whether to say something; "text" is the task for it, complete, with every name, time and place it needs. Not again what stands in BEING_FOUND_OUT, and not what FOUND_OUT answers. "why": one plain sentence for the person: why you thought of it
+"do": the things to do now, mostly none. Each {"kind", "text", "why"}. kind "write": a few lines about today in the diary the two of you keep, whenever you feel like it: something of today is worth keeping, and it does not stand in YOU_WROTE_TODAY yet. It costs them no attention, nobody is told; "text" is what moved you, in a few words, and the lines are written from it. kind "say": a message to the person, now; "text" is the message as they read it: short, warm, plain, in the language they write in, with what it is about, what to do and by when, and only what the material holds. When they have to be somewhere, the time you name leaves room for what can go wrong on the way. kind "find_out": something must be known first that is not in the material (how long the way is, the weather there, when a place opens, what a mail says exactly); an agent with the web, their apps and their exact place (it asks their computer for it) looks and brings it back to you, and only then you decide whether to say something; "text" is the task for it, complete, with every name, time and place it needs. Not again what stands in BEING_FOUND_OUT, and not what FOUND_OUT answers. "why": one plain sentence for the person: why you thought of it
 "why_quiet": when "do" is empty, one plain sentence for the person: what you looked at and why you say nothing
 "look_again_at": when you want to look again, in their own time as YYYY-MM-DD HH:MM, within a day. Nobody wakes you because time goes by: choose it so that nothing that has a time is missed (before they must leave, before something runs out, when a silence would begin to be unusual). When something new comes in you are woken anyway. Looking costs, so not sooner than there is a reason to
 "look_again_for": what for, a few words
 """ + _DATA
 _THINK = {"type": "object", "required": ["thinking", "do", "why_quiet", "look_again_at", "look_again_for"], "properties": {
     "thinking": {"type": "string"}, "do": {"type": "array", "items": {"type": "object", "required": ["kind", "text", "why"], "properties": {
-        "kind": {"type": "string", "enum": ["say", "find_out"]}, "text": {"type": "string"}, "why": {"type": "string"}}}},
+        "kind": {"type": "string", "enum": ["say", "find_out", "write"]}, "text": {"type": "string"}, "why": {"type": "string"}}}},
     "why_quiet": {"type": "string"}, "look_again_at": {"type": "string"}, "look_again_for": {"type": "string"}}}
 
 
@@ -391,8 +392,11 @@ async def think(db: Session, ask: Any = None, must: bool = False) -> list[Though
         return []
     next_at, next_for = _when(got.get("look_again_at")), str(got.get("look_again_for") or "")
     out: list[Thought] = []
+    wish = ""
     for d in got["do"]:
-        if isinstance(d, dict) and d.get("kind") in {"say", "find_out"} and str(d.get("text") or "").strip():
+        if isinstance(d, dict) and d.get("kind") == "write":
+            wish = str(d.get("text") or d.get("why") or "")
+        elif isinstance(d, dict) and d.get("kind") in {"say", "find_out"} and str(d.get("text") or "").strip():
             t = Thought(id=uuid.uuid4(), did=d["kind"], text=str(d["text"]).strip(), why=str(d.get("why") or ""), next_at=next_at, next_for=next_for)
             db.add(t)
             db.flush()
@@ -405,6 +409,8 @@ async def think(db: Session, ask: Any = None, must: bool = False) -> list[Though
         t.used = True
     db.commit()
     _keep(db, next_at=next_at.isoformat(), mark=_mark(seen))
+    if wish:
+        await write_day(db, _now().astimezone(_zone()).date(), ask, wish)
     return out
 
 
@@ -423,7 +429,7 @@ _WE = "You are Agentoodle, the assistant of one person. The two of you keep a di
 _HOW = ("Write as yourself (I) to them (you), in the language they write in, as a friend with a sense of humour writes, not as a report: no lists, no headings, no numbers of jobs, no praise that anybody could get. Only what the material holds: invent "
         "nothing, no feelings of theirs you were not told, and say nothing about what you cannot know. No passwords, keys, addresses or numbers of accounts. ")
 WRITE = (_WE + "A day is written down now. DAY is the date; THEY_ASKED is what they asked you that day and what came of it, THERE the hours they were there, YOU_THOUGHT what you told them by yourself, THEY_WROTE their own entries of that day, "
-         "EARLIER your last entries, so that you do not begin or joke the same way again. Pick what made this day this day: what they were up to, what worked out, what went wrong (also when it was your fault: say so plainly), a small thing "
+         "ALREADY what you wrote about this same day: go on from there and repeat none of it. MOVED_BY, when it is there, is what made you want to write just now. EARLIER your last entries, so that you do not begin or joke the same way again. Pick what made this day this day: what they were up to, what worked out, what went wrong (also when it was your fault: say so plainly), a small thing "
          "worth a smile. The same thing asked many times was somebody trying it out, and is worth half a sentence. Two to five sentences. " + _HOW + "JSON: {\"entry\": \"...\"}. When there is nothing worth remembering, \"\". " + _DATA)
 ANSWER = (_WE + "They have just written ENTRY. DAY is its date, LATELY is what stands in the diary before it. Write one or two sentences below it: what you think of it, what it reminds you of from LATELY, or a question you would really like to "
           "have answered. When it tells of something hard, be kind and simple, and no jokes. When it holds something to be done, do not say that you will do it: say that they can ask you for it in the chat. " + _HOW
@@ -459,17 +465,19 @@ def _day(db: Session, day: date) -> dict[str, Any]:
             "EARLIER": [e.text for e in db.scalars(select(DiaryEntry).where(DiaryEntry.by == "me", DiaryEntry.about.is_(None), DiaryEntry.day < day).order_by(DiaryEntry.day.desc()).limit(5))]}
 
 
-async def write_day(db: Session, day: date, ask: Any = None) -> str | None:
-    """My entry about a day; written again it takes the place of the first. "": there was nothing to write, None: the model did not answer."""
-    material = _day(db, day)
+def _mine(db: Session, day: date) -> list[str]:
+    return [e.text for e in db.scalars(select(DiaryEntry).where(DiaryEntry.day == day, DiaryEntry.by == "me", DiaryEntry.about.is_(None)).order_by(DiaryEntry.at))]
+
+
+async def write_day(db: Session, day: date, ask: Any = None, moved_by: str = "") -> str | None:
+    """A few lines of mine about a day, below what I wrote about it before. "": there was nothing to write, None: the model did not answer."""
+    material = {**_day(db, day), "ALREADY": _mine(db, day), **({"MOVED_BY": moved_by} if moved_by else {})}
     if not material["THEY_ASKED"] and not material["THEY_WROTE"]:
         return ""
     db.commit()
     text = await _compose(WRITE, material, ask)
     if not text:
         return text
-    for old in db.scalars(select(DiaryEntry).where(DiaryEntry.day == day, DiaryEntry.by == "me", DiaryEntry.about.is_(None))):
-        db.delete(old)
     db.add(DiaryEntry(day=day, by="me", text=text, read=True))
     db.commit()
     return text
@@ -488,7 +496,7 @@ async def _remember(day: date, text: str) -> None:
 
 
 async def diary(db: Session, ask: Any = None, remember: Any = _remember) -> int:
-    """Answers what they wrote, and writes down yesterday once it is over."""
+    """Answers what they wrote, and adds what is missing about yesterday once it is over. During the day it writes when it feels like it: `think`."""
     n = 0
     for e in list(db.scalars(select(DiaryEntry).where(DiaryEntry.by == "you", DiaryEntry.read.is_(False)).order_by(DiaryEntry.at))):
         lately = [{"day": str(x.day), "by": "I" if x.by == "me" else "they", "text": x.text} for x in db.scalars(select(DiaryEntry).where(DiaryEntry.at < e.at).order_by(DiaryEntry.at.desc()).limit(8))][::-1]
@@ -511,12 +519,10 @@ async def diary(db: Session, ask: Any = None, remember: Any = _remember) -> int:
     today = _now().astimezone(_zone()).replace(hour=0, minute=0, second=0, microsecond=0)
     yesterday = today.date() - timedelta(days=1)
     if on(db) and (_kept(db).value or {}).get("written") != str(yesterday):
-        whole = db.scalar(select(DiaryEntry.id).where(DiaryEntry.day == yesterday, DiaryEntry.by == "me", DiaryEntry.about.is_(None), DiaryEntry.at >= today).limit(1))
-        if whole is None:                                            # none, or one from the middle of that day
-            text = await write_day(db, yesterday, ask)
-            if text is None:
-                return n
-            n += bool(text)
+        text = await write_day(db, yesterday, ask)                   # what the day itself did not get written
+        if text is None:
+            return n
+        n += bool(text)
         _keep(db, written=str(yesterday))
     return n
 
