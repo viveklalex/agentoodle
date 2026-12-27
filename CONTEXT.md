@@ -1899,3 +1899,12 @@ folder. Of many copies those that arrived have one. A picture saved by a program
 Checked against the last 510 jobs: 108 cards pointed to nothing, now none. Jobs from before did not keep what the runner saved, so their missing cards do not come back.
 **Pictures in the chat** (the owner's wish, `static/chat.js`: `picturesHtml`, `filesHtml`, `openPicture`): one picture stands large in the chat, several stand side by side as cards, other files below them as before; every picture opens in the viewer with a click. The same for pictures the person sends (they had
 been a file name only), for pictures that stand in the text of an answer, and on the Jobs page. A small preview stands in the message box before sending, and a screenshot can be pasted with Ctrl+V; copied text goes its usual way.
+
+### 15.34 A page hands over its pictures, and an address that does not exist is said at once (28 Dec 2026)
+"Open this repository and show its logo" took 784 s. Two causes, both in the shared page reader, so every site is better for it:
+- **The browser was opened where it had nothing to show.** Whatever could not be fetched, or was short, was opened once more in the hidden browser. The server had said 404 in half a second; a file shown sandboxed lets no timer end, so `_SCROLLED` waited until the limit of 90 s, one address after the other. Now `_fetch` in `web/service.py`
+  says whether what it read is `whole`: a file (text, JSON, PDF), or an address that does not exist (404, 410). Only a web page that may still be filled by its scripts, or that refused, goes to the browser. `_SCROLLED` does not scroll what is no page. In 7 days 13 such addresses had cost 18 minutes.
+- **The pictures of a page were dropped with its tags**, so the model guessed file names. `_pictures` gives each with its address and what the page says it shows (also `srcset`, late loaded ones, the site's icon and preview picture); `web` fetch with `pictures=true` lists them all, a normal fetch says how many there are. A page whose pictures come from its scripts is
+  asked in the browser. A missing address answers with the advice to read a page that lists what is there instead of trying names.
+**A see-through picture that could not be read** (dark letters on the dark chat): `readable` in `static/chat.js` looks at what the picture holds against what lies behind it, and only one that would be lost gets a light or a dark backing; it looks again when the theme changes. A site that does not let its picture be looked at keeps it as it is.
+Tests: `tests/test_web_pictures.py`.

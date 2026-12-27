@@ -263,7 +263,8 @@ class ToolGateway:
                 "name": "web",
                 "description": ("The internet. Choose an action:\n"
                                 "- search: pages for a query, each with a long excerpt of what it says; often that is already the answer. Put the year or date into the query when it has to be new.\n"
-                                "- fetch: one page or document (PDF too) at its address, all of it. Many pages build themselves with scripts: when something that should be there is not (a price, "
+                                "- fetch: one page or document (PDF too) at its address, all of it. For a picture that a page shows (a logo, a photo, a chart) fetch the page with pictures=true: "
+                                "you get every picture with its address and what it shows. Never guess an address. Many pages build themselves with scripts: when something that should be there is not (a price, "
                                 "a list, a table), fetch it again with look=true: a real browser opens it, scrolls to its end, and you also get a picture of it. To click or type on it take the browser.\n"
                                 "- crawl: many pages of one site. - wikipedia: look something up in Wikipedia.\n"
                                 "Say in your answer which pages your facts are from."),
@@ -272,6 +273,7 @@ class ToolGateway:
                     "query": {"type": "string"}, "url": {"type": "string"},
                     "find": {"type": "string", "description": "with fetch: only the places with these words, from a very long page"},
                     "look": {"type": "boolean", "description": "with fetch: open it in the real browser and see it"},
+                    "pictures": {"type": "boolean", "description": "with fetch: the pictures of the page with their addresses, instead of its text"},
                     "start": {"type": "integer", "description": "with fetch: read on from here (next_start of the last call)"},
                     "max_items": {"type": "integer", "description": "how many results (10 when not given)"},
                     "site": {"type": "string", "description": "optional domain to restrict to"},
@@ -1038,18 +1040,33 @@ class ToolGateway:
         if action == "wikipedia":
             return await web.wikipedia_search(query, min(n, 10))
         if action == "fetch" or url and action == "find":
+            def counted(page: dict[str, Any]) -> dict[str, Any]:
+                """How many pictures there are and the way to them: a page can show hundreds, and most questions are about its words."""
+                return {**page, "pictures": f"{len(page['pictures'])} on this page; pictures=true gives them with their addresses"} if page.get("pictures") else page
+
+            if args.get("pictures") is True:
+                page = await web.web_fetch(url, None)
+                if not page.get("pictures") and not page.get("whole"):         # put there by its scripts, or shown to a browser only
+                    page = await rs.look(url)
+                if not page.get("ok"):
+                    return {k: v for k, v in page.items() if k != "whole"}
+                return {"ok": True, "url": page.get("url") or url, "title": page.get("title"), "pictures": page.get("pictures") or [],
+                        **({} if page.get("pictures") else {"note": "This page shows no picture that has an address of its own."})}
             if args.get("look") is True:
-                seen = await rs.look(url)
+                seen = counted(await rs.look(url))
                 if str(seen.get("text") or "").strip():
                     return seen
                 read = await web.web_fetch(url, None, find=str(args.get("find") or ""))       # a document or a drawing has no text for a browser; the file itself may have
+                read.pop("whole", None)
+                read = counted(read)
                 return {**read, **{k: v for k, v in seen.items() if k not in {"ok", "text", "error", "title", "via"} and v}} if read.get("ok") else seen
             page = await web.web_fetch(url, int(args.get("max_chars") or 0) or None, start=int(args.get("start") or 0), find=str(args.get("find") or ""))
-            if (not page.get("ok") or (len(str(page.get("text") or "")) < 400 and not page.get("page_chars"))) and url:
+            whole = page.pop("whole", False)                 # a file, or an address that does not exist: a browser has nothing to add
+            if not whole and (not page.get("ok") or (len(str(page.get("text") or "")) < 400 and not page.get("page_chars"))) and url:
                 text = await rs.browser_text(url)
                 if text:
                     return {"ok": True, "url": url, "via": "browser", "text": text}
-            return page
+            return counted(page)
         if action == "crawl":
             return await web.web_crawl(url, int(args.get("max_pages") or 0) or None, path_contains=args.get("path_contains"))
         return {"ok": False, "error": f"Unknown action '{action}'. Use search, fetch, crawl or wikipedia."}

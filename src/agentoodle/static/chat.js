@@ -658,6 +658,37 @@
     byId('fileViewerWhere').textContent = '';
     byId('fileViewerActions').innerHTML = '';
   }
+  // A see-through picture made for a light page is not seen on a dark one: a logo with dark letters was shown and could not be read (2026-12-28).
+  // What it really holds is looked at, against what really lies behind it; only one that cannot be read gets a backing, the one it reads best on.
+  const SEE_THROUGH = '#chatThread img, #fileViewer img, .picture-card img, .file-picture img';
+  const light = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+  function behind(el) {
+    for (let e = el; e; e = e.parentElement) {
+      const c = (getComputedStyle(e).backgroundColor.match(/[\d.]+/g) || []).map(Number);
+      if (c.length >= 3 && (c.length < 4 || c[3] > .6)) return light(c.slice(0, 3));
+    }
+    return light([255, 255, 255]);
+  }
+  function readable(img) {
+    if (!img.matches(SEE_THROUGH) || !/\.(svg|png|webp|gif|avif)(\?|$)/i.test(img.currentSrc || img.src)) return;
+    const look = new Image(); look.crossOrigin = 'anonymous';
+    look.onload = () => {
+      try {
+        const c = document.createElement('canvas'); c.width = c.height = 96;
+        const pen = c.getContext('2d', { willReadFrequently: true }); pen.drawImage(look, 0, 0, 96, 96);
+        const all = pen.getImageData(0, 0, 96, 96).data, seen = []; let through = 0;
+        for (let i = 0; i < all.length; i += 4) { if (all[i + 3] > 128) seen.push(light([all[i], all[i + 1], all[i + 2]])); else if (all[i + 3] < 32) through++; }
+        img.style.background = '';
+        if (!seen.length || !through) return;
+        const lost = back => seen.filter(l => (Math.max(l, back) + .05) / (Math.min(l, back) + .05) < 1.6).length / seen.length;
+        if (lost(behind(img)) > .1) img.style.background = lost(light([255, 255, 255])) <= lost(light([17, 20, 28])) ? '#fff' : '#11141c';
+      } catch { /* the site does not let its picture be looked at: it stays as it is */ }
+    };
+    look.src = img.currentSrc || img.src;
+  }
+  document.addEventListener('load', e => { if (e.target instanceof HTMLImageElement) readable(e.target); }, true);
+  new MutationObserver(() => document.querySelectorAll(SEE_THROUGH).forEach(readable)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
   function openPicture(src, name) {                       // a picture that stands in the text of an answer
     viewerPanel(name || 'Picture');
     byId('fileViewerActions').innerHTML = `<a class="small-button" href="${esc(src)}" target="_blank" rel="noopener noreferrer">Open</a>`;

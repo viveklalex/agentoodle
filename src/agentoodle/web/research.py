@@ -93,7 +93,7 @@ async def _own_tab(call):
 # Scrolls until nothing more is loaded, then hands over what a program needs of the page as small HTML: its title, the data it carries
 # for programs, its dates, every link and the text. It clicks nothing and fills in nothing.
 _SCROLLED = r"""async () => {
-  let height = 0, still = 0;
+  let height = 0, still = document.contentType.includes('html') ? 0 : 2;   // a file shown as text or picture loads nothing more, and where it is shown sandboxed no timer ever ends
   for (let i = 0; i < 12 && still < 2; i++) {
     window.scrollTo(0, document.body.scrollHeight);
     await new Promise(r => setTimeout(r, 700));
@@ -106,8 +106,9 @@ _SCROLLED = r"""async () => {
   const data = all('script[type="application/ld+json"]').map(x => '<script type="application/ld+json">' + x.textContent + '</' + 'script>').join('');
   const meta = all('meta[property="article:published_time"], link[rel~="next"]').map(x => x.outerHTML).join('');
   const links = all('a[href]').map(a => '<a' + (a.rel ? ' rel="' + safe(a.rel) + '"' : '') + ' href="' + safe(a.href) + '">' + safe(a.innerText || a.getAttribute('aria-label')).slice(0, 160) + '</a>').join('');
+  const pictures = all('img').filter(i => /^http/.test(i.currentSrc || i.src)).map(i => '<img src="' + safe(i.currentSrc || i.src) + '" alt="' + safe(i.alt) + '">').join('');
   const text = (document.querySelector('main') || document.body).innerText.split('\n').filter(x => x.trim()).map(x => '<p>' + safe(x) + '</p>').join('');
-  return (title + data + meta + '<body><nav>' + links + '</nav>' + text + '</body>');
+  return (title + data + meta + '<body><nav>' + links + '</nav>' + pictures + text + '</body>');
 }"""
 
 
@@ -156,5 +157,5 @@ async def look(url: str) -> dict[str, Any]:
     if not body:
         return {"ok": False, "url": url, "error": "The browser is not connected or could not open this page."}
     page = web._page(url, body, None)
-    return {"ok": True, "url": url, "via": "browser", **{k: v for k, v in page.items() if k in ("title", "text", "data_in_source")}, **picture}
+    return {"ok": True, "url": url, "via": "browser", **{k: v for k, v in page.items() if k in ("title", "text", "data_in_source", "pictures")}, **picture}
 

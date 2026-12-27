@@ -619,6 +619,30 @@ def _link(base: str, href: str) -> str:
         return ""
 
 
+def _attr(tag: str, name: str) -> str:
+    got = re.search(rf"\s{name}\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", tag, flags=re.I)
+    return htmllib.unescape(next((g for g in got.groups() if g is not None), "")).strip() if got else ""
+
+
+def _pictures(url: str, body: str) -> list[dict[str, str]]:
+    """The pictures a page shows, each with its address and what the page says it is. They were dropped with the tags: a logo that stood on the page
+    was then looked for at guessed addresses (2026-12-28)."""
+    out: dict[str, dict[str, str]] = {}
+    for tag in re.findall(r"<(?:img|source|meta|link)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", body, flags=re.I):
+        kind, says = tag[1:5].lower(), _attr(tag, "alt")
+        if kind == "meta":
+            at, says = (_attr(tag, "content") if _attr(tag, "property").lower() == "og:image" else ""), "the page's preview picture"
+        elif kind == "link":
+            at, says = (_attr(tag, "href") if "icon" in _attr(tag, "rel").lower() else ""), "the site's icon"
+        else:
+            several = _attr(tag, "srcset") or _attr(tag, "data-srcset")
+            at = (_attr(tag, "src") if not _attr(tag, "src").startswith("data:") else "") or _attr(tag, "data-src") or (several.split() or [""])[0].rstrip(",")
+        full = _link(url, at) if at else ""
+        if full.startswith("http") and not (full in out and out[full]["shows"]):
+            out[full] = {"url": full, "shows": says}
+    return list(out.values())
+
+
 def _page(url: str, body: str, max_chars: int | None, start: int = 0, find: str = "") -> dict[str, Any]:
     title = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.S | re.I)
     name, whole = unquote(urlparse(url).fragment), body
@@ -637,7 +661,8 @@ def _page(url: str, body: str, max_chars: int | None, start: int = 0, find: str 
         full = _link(url, htmllib.unescape(href))
         if full.startswith("http"):
             links.append({"url": full, "text": _text(label)})
-    return {"url": url, "title": _text(title.group(1)) if title else url, **_part(text, max_chars, start, find), **({"data_in_source": data} if data else {}), "links": links}
+    return {"url": url, "title": _text(title.group(1)) if title else url, **_part(text, max_chars, start, find), **({"data_in_source": data} if data else {}),
+            **({"pictures": pictures} if (pictures := _pictures(url, whole)) else {}), "links": links}
 
 
 async def web_fetch(url: str, max_chars: int | None = None, reader: bool = False, start: int = 0, find: str = "") -> dict[str, Any]:
@@ -665,6 +690,13 @@ async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int | None, rea
     r = await client.get(url, headers={"User-Agent": BROWSER_UA}, follow_redirects=True)
     if r.status_code == 403:  # some sites (e.g. Wikipedia) want an honest bot User-Agent
         r = await client.get(url, headers={"User-Agent": BOT_UA}, follow_redirects=True)
+    # Whether a browser could show more than was read here: only of a web page, whose scripts may still fill it. A file is all there is, and an
+    # address that does not exist stays so: each such one waited 90 s for a browser that had nothing to show (2026-12-28).
+    page_like = "html" in r.headers.get("content-type", "html") or bool(re.search(rb"<html|<!doctype html", r.content[:2048], flags=re.I))
+    if r.status_code in (404, 410):
+        return {"ok": False, "error": f"HTTP {r.status_code}", "url": url, "whole": True,
+                "note": "There is nothing at this address. A page or folder that lists what is there names the right one; do not try further names."
+                        + (" If you have reason to think a browser shows something here, take look=true." if page_like else "")}
     if r.status_code >= 400:
         return {"ok": False, "error": f"HTTP {r.status_code}", "url": url}
     if r.content[:1024].lstrip().startswith(b"%PDF-"):          # by what it is, whatever it is called: its bytes used to be handed over as the text
@@ -672,15 +704,15 @@ async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int | None, rea
             text, pages = await asyncio.to_thread(pdf.read, BytesIO(r.content))
         except Exception as exc:  # noqa: BLE001 - a broken or locked document is said to be one
             return {"ok": False, "error": f"This is a PDF that could not be read ({type(exc).__name__}: {str(exc)[:200]})", "url": str(r.url)}
-        return {"ok": True, "url": str(r.url), "via": "pdf", "pages": pages, **_part(text, max_chars, start, find),
+        return {"ok": True, "url": str(r.url), "via": "pdf", "whole": True, "pages": pages, **_part(text, max_chars, start, find),
                 **({} if text.strip() else {"note": "The pages of this PDF hold no text, only pictures."})}
     if "json" in r.headers.get("content-type", ""):
-        return {"ok": True, "url": str(r.url), "json": r.text if max_chars is None else r.text[:max_chars], **({"truncated": True, "page_chars": len(r.text)} if max_chars and len(r.text) > max_chars else {})}
+        return {"ok": True, "url": str(r.url), "whole": True, "json": r.text if max_chars is None else r.text[:max_chars], **({"truncated": True, "page_chars": len(r.text)} if max_chars and len(r.text) > max_chars else {})}
     page = _page(str(r.url).split("#")[0] + ("#" + url.split("#", 1)[1] if "#" in url else ""), r.text, max_chars, start, find)
     wanted = _terms(find)
     links = sorted(page["links"], key=lambda x: -len(wanted & _terms(f"{x['text']} {x['url']}"))) if wanted else page["links"]
     page["links"] = links
-    return {"ok": True, **page}
+    return {"ok": True, **page, **({} if page_like else {"whole": True})}
 
 
 async def web_crawl(url: str, max_pages: int | None = None, same_domain: bool = True, path_contains: str | None = None) -> dict[str, Any]:
