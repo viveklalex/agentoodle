@@ -65,16 +65,23 @@ def _artifacts(task: Task) -> dict[str, Any]:
             if args.get("app_id"):
                 boards.add(str(args["app_id"]))
             candidates: list[str] = []
-            if re.search(r"write|save|screenshot|export|create_file|move", name, re.I):
+            went = res.get("ok") is not False                             # a card opens a file: what was only tried has none
+            if went and re.search(r"write|save|screenshot|export|create_file|move", name, re.I):
                 candidates += [str(args[k]) for k in FILE_KEYS if isinstance(args.get(k), str)]
             candidates += [str(p) for p in (res.get("files_changed") or []) if isinstance(p, str)]
             # Files saved on the person's computer (outside the workspace): the tool reports the real path.
             on_pc = [str(res.get(k)) for k in ("path_on_computer",) if isinstance(res.get(k), str)]
-            if name.endswith("computer_files__files") and str(args.get("action", "")).lower() in {"write", "append", "copy", "move", "save", "write_file"}:
+            on_pc += [str(p) for k in ("saved", "saved_on_your_computer", "changed_in_its_place") if isinstance(res.get(k), list) for p in res[k]]
+            action = str(args.get("action", "")).lower() if name.endswith("computer_files__files") else ""
+            if went and "saved" not in res and action in {"write", "create", "append", "copy", "move", "save", "write_file"}:      # jobs from before the tool's own word was kept
                 on_pc += [str(one.get("destination") or one.get("path") or "") for one in each(args)]
+            if went and action == "move":
+                for one in each(args):                                    # it is not there any more
+                    gone = str(one.get("path") or "").replace("\\", "/").lower()
+                    files = {k: f for k, f in files.items() if str(f["on_computer"] or k).replace("\\", "/").lower() != gone}
             for host_path in filter(None, on_pc):
                 rel = _outputs_rel(host_path)
-                if rel and _safe(rel):
+                if rel:                                                   # the person's folder can be looked into: no card for what is not there (any more), or is a folder
                     candidates.append(rel)
                     continue
                 files[host_path] = {"path": host_path, "name": re.split(r"[\\/]", host_path.rstrip("/\\"))[-1],
@@ -153,7 +160,7 @@ def delivery_file(path: str):
     if target is None:
         raise HTTPException(404, "File not found in the agent workspace")
     media = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-    return FileResponse(target, media_type=media, filename=target.name,
+    return FileResponse(target, media_type=media, filename=target.name, headers={"Content-Security-Policy": "sandbox"} if target.suffix.lower() == ".svg" else None,       # a drawing from the web can carry a program
                         content_disposition_type="inline" if media.startswith(("image/", "text/")) else "attachment")
 
 

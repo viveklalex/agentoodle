@@ -449,8 +449,7 @@ def _day(db: Session, day: date) -> dict[str, Any]:
     from agentoodle.models import ChatMessage, Task
 
     zone = _zone()
-    start = datetime(day.year, day.month, day.day, tzinfo=zone)
-    end = start + timedelta(days=1)
+    start, end = (datetime(d.year, d.month, d.day, tzinfo=zone).astimezone(timezone.utc) for d in (day, day + timedelta(days=1)))      # as the times are kept: not every database minds the zone
     asked = []
     for m in db.scalars(select(ChatMessage).where(ChatMessage.role == "user", ChatMessage.remembered(), ChatMessage.created_at >= start, ChatMessage.created_at < end).order_by(ChatMessage.created_at)):
         asked.append({"at": f"{aware(m.created_at).astimezone(zone):%H:%M}", "asked": m.content})

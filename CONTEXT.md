@@ -1890,3 +1890,10 @@ by itself after 10 seconds if nobody takes it back. It shows the new state after
 **Measured with the real model** (each task once): six tasks on a pretend chat page with look-alike names, another person's chat open at the start, and a setting to change: six of six right, nothing to a wrong person, done after 69, 76, 115, 280, 176 and 45 seconds; before, on an easier page: 160 and 406 seconds, one not done in 600.
 One message in the owner's own chat program: 139 seconds, once, in the right chat (before: 677); a try before it got no answer from the hosted model in five minutes (HTTP 429, overloaded) and clicked nothing. Nearly all of the time is still waiting for the model: when it refuses, no plan of ours makes it faster.
 A trial must run with the priority of a chat request (`set_priority("high")`), or it asks an overloaded model again every 7 seconds instead of every 2.
+
+### 15.33 A card under an answer stands for a file that was really saved (2026-12-28)
+Asked to show a logo, the agent tried to copy a PNG (failed) and then saved an SVG with a program. Under the answer stood a card for the PNG that opened "No such file", and none for the SVG. Two causes, both general:
+the cards (`_artifacts` in `api/routes/deliveries.py`) were made from what a call **asked for**, and what the program runner said it had saved came as JSON in a text that the log did not open when the agent called the runner directly.
+Now `tools.saved` reads the paths the file tool and the program runner themselves report (only these two: a web page can say anything), the log keeps them (`saved`, `saved_on_your_computer`), and the cards are made from them. No card for a failed call, for what was moved on, or for what is not (any more) in the person's
+folder. Of many copies those that arrived have one. A picture saved by a program is therefore shown in the answer at once, as pictures with a card always were. An SVG is served with `Content-Security-Policy: sandbox`.
+Checked against the last 510 jobs: 108 cards pointed to nothing, now none. Jobs from before did not keep what the runner saved, so their missing cards do not come back.

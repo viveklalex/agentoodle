@@ -441,6 +441,21 @@ def _opened(result: Any) -> dict[str, Any]:
     return {**{k: v for k, v in result.items() if k not in {"content", "structured_content", "tool", "server"}}, **inside} if isinstance(inside, dict) else dict(result)
 
 
+def saved(name: str, args: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """The result with the files it says it left, by their paths on the computer. What was asked for is no proof: a copy that failed stood under an answer as a file to open,
+    and the picture a program had really saved did not (2026-12-28). Only the tools that write files themselves are believed; a page of the web can say anything."""
+    if name in {PYTHON, JAVASCRIPT}:
+        said = _opened(result)
+        if isinstance(said.get("saved_on_your_computer"), list):
+            said["saved_on_your_computer"] = [f for f in said["saved_on_your_computer"] if f"{WORK.rpartition('/')[2]}/" not in str(f).replace("\\", "/")]
+        return said
+    if name == FILES and str(args.get("action") or "").lower() in {"write", "create", "append", "copy", "move"}:
+        said = _opened(result)
+        one = [said] if said.get("ok") else []
+        return {**result, "saved": [str(f.get("to") or f.get("path")) for f in said.get("files") or one if isinstance(f, dict) and (f.get("to") or f.get("path"))]}
+    return result
+
+
 def _marks(place: Path) -> dict[str, tuple[int, int]]:
     """Every file there with its age and size; a single file stands under the empty name."""
     if place.is_file():

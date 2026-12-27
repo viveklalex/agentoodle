@@ -80,7 +80,7 @@ NOTHING_NEW = "Your last steps brought nothing you did not have already. Take a 
 ENOUGH = "Nothing new has come for a long time. Write your answer now, from what stands above: what you found or made, and plainly what could not be done and why."
 LOOK_EVERY = 2          # seconds after which somebody who waits for the model looks whether the job is still wanted
 TOLD = 2                # times an agent that only repeats itself is told so. Work that brings anything new has no limit
-_TELLS = ("ok", "error", "path", "path_on_computer", "saved_on_your_computer", "changed_in_its_place", "saved_images", "url", "blocked_by")
+_TELLS = ("ok", "error", "saved", "path", "path_on_computer", "saved_on_your_computer", "changed_in_its_place", "saved_images", "url", "blocked_by")
 _LOOKED_AT = {"files", "code", "terminal", "data", "browser"}          # what is changed there can be looked at afterwards
 
 
@@ -728,9 +728,10 @@ class Loop:
         kept = shelf.keep(text, str(self.job.task_id)) if len(text) > 1200 else ""
         self._event("tool.completed" if ok else "tool.failed", f"Tool {'completed' if ok else 'failed'}: {name}",
                     {"tool": name, "ok": ok, "arguments": args, "result_preview": text[:1200], **({"result_ref": kept} if kept else {})}, "info" if ok else "warning")
-        self.job.used.append({"name": name, "arguments": args, "result": {k: bare[k] for k in _TELLS if k in bare}})
+        said = tools.saved(name, args, bare)
+        self.job.used.append({"name": name, "arguments": args, "result": {k: said[k] for k in _TELLS if k in said}})
         for key in ("path_on_computer", "saved_on_your_computer", "changed_in_its_place"):
-            for p in [bare[key]] if isinstance(bare.get(key), str) else bare.get(key) or []:
+            for p in [said[key]] if isinstance(said.get(key), str) else said.get(key) or []:
                 if p not in self.job.made:
                     self.job.made.append(p)
         fresh = [args.get("path")] if ok and name == tools.FILES and str(args.get("action") or "write") in {"write", "create"} and args.get("content") is not None and not args.get("overwrite") else []
