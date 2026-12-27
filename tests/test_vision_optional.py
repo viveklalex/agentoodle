@@ -53,3 +53,40 @@ async def test_while_no_model_sees_the_words_of_the_picture_come_with_their_plac
     monkeypatch.setattr(ocr, "_words", lambda image: ocr._lines(tsv))
     said = await client.read_images(["QUJD"])
     assert said.index("(30,20)-(90,35): Dashboard") < said.index("(30,90)-(110,102): Net sales") and "without a model that sees" in said
+
+
+@pytest.mark.asyncio
+async def test_the_eyes_on_this_computer_are_woken_ahead_and_a_hosted_one_is_not_called_for_nothing(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from agentoodle.llm import ollama
+
+    asked, here = [], [True]
+
+    async def once(messages, model, tools, temperature, form, max_tokens, *rest):
+        asked.append((model, max_tokens))
+        return {"content": ""}
+
+    async def name():
+        return "eyes"
+    monkeypatch.setattr(client, "vision_model", name)
+    monkeypatch.setattr(client, "_chat_once", once)
+    monkeypatch.setattr(ollama.registry, "target_for", lambda m: SimpleNamespace(provider="p"))
+    monkeypatch.setattr(ollama.registry, "provider", lambda pid, data=None: {"local": here[0]})
+    await client.wake_eyes()
+    assert asked == [("eyes", 1)]
+    here[0] = False
+    await client.wake_eyes()
+    assert len(asked) == 1
+
+    async def down(*a):
+        raise RuntimeError("not running")
+    here[0] = True
+    monkeypatch.setattr(client, "_chat_once", down)
+    await client.wake_eyes()                    # never costs the job anything
+
+
+def test_a_window_comes_to_the_front_only_when_that_was_said_in_so_many_words():
+    from agentoodle.orchestration import desktop_loop as dl
+
+    assert "stays there" in dl.TIDY and "in so many\nwords" in dl.TIDY and "it needs them now" not in dl.TIDY

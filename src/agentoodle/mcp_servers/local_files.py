@@ -681,15 +681,17 @@ def build_server():
         return {"hits": await asyncio.to_thread(cass.search, query, limit=limit, agent=agent or None, workspace=workspace or None, days=days or None, agents=agents)}
 
     @mcp.tool()
-    async def open_app(name: str = "", address: str = "", bring_to_front: bool = False) -> dict:
+    async def open_app(name: str = "", address: str = "", front_asked_with: str = "", another_window: bool = False) -> dict:
         """Open a program by its name, a web address in a browser, or both, on the user's screen in one step. Whether it is installed or open already need not be looked up before: this finds it out itself, a program that is open stays as it is, and the answer says how it is. The `name` is the one in the start menu; an `address` without a name opens in the browser they use.
         The address can lead straight to what is wanted: the results of a search with its words, a video, a product, a place on a map. Then nothing has to be typed or clicked there afterwards. It opens behind the
-        window the person is in, in one of its own, and they go on with their work: also when they said "open", "play" or named the program. Tell them that it is open behind their window. `bring_to_front`: true only when
-        they said in so many words that it is to come to the front, or that they want to look at it right now in place of what they have before them.
+        window the person is in, in one of its own, and they go on with their work: also when they said "open", "play" or named the program. Tell them that it is open behind their window. `front_asked_with`: normally left out.
+        Only when they said, besides what is to be opened, that it is to come to the front or that they want to look at it right now in place of what they have before them: those words of theirs, copied exactly.
+        "open", "start", "show me" with the name of a program are not such words.
+        `another_window`: true when a new, empty window is wanted beside one that is open already.
         It starts only what is installed already, or hands the address to a browser; it installs, changes and sends nothing. It stays open. Tells which window it is; if the name can mean several programs or none, which ones are installed."""
         from agentoodle.mcp_servers import apps
 
-        return await asyncio.to_thread(apps.open_app, name, address, bring_to_front)
+        return await asyncio.to_thread(apps.open_app, name, address, bool(front_asked_with.strip()), another_window)
 
     @mcp.tool()
     async def close_app(name: str) -> dict:
@@ -728,6 +730,13 @@ def build_server():
             from agentoodle.mcp_servers import hand
 
             return await asyncio.to_thread(hand.by_hand, window_id, lines, picture_width)
+
+        @mcp.tool()
+        async def inner_page(window_id: int) -> dict:
+            """For the platform itself: the window that really holds the page of this one, where a program is a frame around a browser part (inner.py)."""
+            from agentoodle.mcp_servers import inner
+
+            return await asyncio.to_thread(inner.of, window_id)
 
         @mcp.tool()
         def minimize_window(window_id: int) -> dict:

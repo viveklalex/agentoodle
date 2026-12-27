@@ -19,7 +19,7 @@ from agentoodle.permissions import permission_engine
 import agentoodle.integrations.mcp_bridge as mcp_bridge_module
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.db import SessionLocal
-from agentoodle.tools import replaced
+from agentoodle.tools import inside, replaced
 from agentoodle.tools.documents import KINDS, OFFICE
 from agentoodle.whereabouts import zone
 
@@ -835,7 +835,7 @@ class ToolGateway:
             async with browser_lock:          # not while a page is read in another tab
                 result = await mcp_bridge.call(name, arguments)
         else:
-            result = await mcp_bridge.call(name, arguments)
+            result = await inside.call(mcp_bridge.call, mcp_bridge.external_tools, name, arguments)
         if server == "cua" and remote == "list_apps" and result.get("ok") and (result.get("structured_content") or {}).get("apps") == []:
             # The driver at times lists nothing, not even what is running: the person heard that no Excel is installed (2026-12-26). It was a look that failed.
             result = await mcp_bridge.call(name, arguments)

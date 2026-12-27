@@ -3,12 +3,14 @@ the first one is done, and then done without a pause, so that a gesture takes as
 a drawing program, and nothing could be moved, marked or pulled anywhere (2026-12-27)."""
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
 HOW = ("move X Y [X Y ...]: go there, along these points (to point at something shows what opens then); down / up [left|right|middle]: press a button of the mouse and keep it, let it go; "
        "click X Y, double X Y, right X Y, middle X Y; drag X Y X Y [X Y ...]: press at the first point, move along the others with the button held, let go at the last one (moves things, marks, pulls a slider, "
-       "draws one stroke: many points make a curve); wheel N [X Y]: N notches down, -N up; press ctrl+s: keys together; hold shift / free shift: a key that stays down meanwhile; type TEXT; wait MS")
+       "draws one stroke with straight parts); curve X Y X Y X Y [...]: the same, but bending smoothly through all the points; oval X Y W H: a round stroke with its middle at X Y; write X Y H TEXT: letters drawn with the pen or brush, "
+       "H pixels high, from the upper left corner X Y (for a drawing; into a field of text one types); wheel N [X Y]: N notches down, -N up; press ctrl+s: keys together; hold shift / free shift: a key that stays down meanwhile; type TEXT; wait MS")
 BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}
 STEP = 6                      # pixels between two places of a movement with the button held: a program sees the way, not only its end
 SLIP = 4                      # pixels the pointer may be off before it is the person who moves it
@@ -31,6 +33,64 @@ def _points(words: list[str], line: str, width: float, height: float) -> list[tu
     return at
 
 
+def _bent(at: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """A smooth way through all the places (Catmull-Rom)."""
+    if len(at) < 3:
+        return at
+    p, way = [at[0], *at, at[-1]], [at[0]]
+    for a, b, c, d in zip(p, p[1:], p[2:], p[3:]):
+        n = max(2, int(math.dist(b, c) // STEP))
+        for k in range(1, n + 1):
+            t = k / n
+            way.append(tuple(0.5 * (2 * b[i] + (c[i] - a[i]) * t + (2 * a[i] - 5 * b[i] + 4 * c[i] - d[i]) * t * t + (3 * b[i] - a[i] - 3 * c[i] + d[i]) * t ** 3) for i in (0, 1)))
+    return way
+
+
+def letters(text: str, high: float) -> list[list[tuple[float, float]]]:
+    """The strokes of a text, from its upper left corner, in the thin letters of the system, whatever the language. Put together from places in numbers, a name was no name (2026-12-27)."""
+    import ctypes as ct
+    from ctypes import wintypes as wt
+
+    g = ct.WinDLL("gdi32")
+    g.CreateCompatibleDC.restype, g.CreateCompatibleDC.argtypes = wt.HDC, [wt.HDC]
+    g.CreateFontW.restype, g.CreateFontW.argtypes = wt.HANDLE, [ct.c_int] * 5 + [wt.DWORD] * 8 + [wt.LPCWSTR]
+    g.SelectObject.restype, g.SelectObject.argtypes = wt.HANDLE, [wt.HDC, wt.HANDLE]
+    for name in ("BeginPath", "EndPath", "FlattenPath", "DeleteDC"):
+        getattr(g, name).argtypes = [wt.HDC]
+    g.DeleteObject.argtypes, g.SetBkMode.argtypes = [wt.HANDLE], [wt.HDC, ct.c_int]
+    g.TextOutW.argtypes = [wt.HDC, ct.c_int, ct.c_int, wt.LPCWSTR, ct.c_int]
+    g.GetPath.argtypes = [wt.HDC, ct.c_void_p, ct.c_void_p, ct.c_int]
+    fine, dc = 16, g.CreateCompatibleDC(None)               # drawn larger, so that small letters keep their shape
+    font = g.CreateFontW(-round(high * fine), 0, 0, 0, 300, 0, 0, 0, 1, 0, 0, 0, 0, "Segoe UI Light")
+    old = g.SelectObject(dc, font)
+    try:
+        g.SetBkMode(dc, 1)
+        g.BeginPath(dc)
+        g.TextOutW(dc, 0, 0, text, len(text.encode("utf-16-le")) // 2)
+        g.EndPath(dc)
+        g.FlattenPath(dc)
+        n = g.GetPath(dc, None, None, 0)
+        if n <= 0:
+            return []
+        at, kinds = (wt.POINT * n)(), (ct.c_ubyte * n)()
+        g.GetPath(dc, at, kinds, n)
+    finally:
+        g.SelectObject(dc, old)
+        g.DeleteObject(font)
+        g.DeleteDC(dc)
+    strokes: list[list[tuple[float, float]]] = []
+    for p, kind in zip(at, kinds):
+        if kind & 6 == 6 or not strokes:
+            strokes.append([])
+        here = (p.x / fine, p.y / fine)
+        if not strokes[-1] or math.dist(here, strokes[-1][-1]) >= 1 or kind & 1:
+            strokes[-1].append(here)
+        if kind & 1:
+            strokes[-1].append(strokes[-1][0])
+    left, top = min(x for s in strokes for x, _ in s), min(y for s in strokes for _, y in s)
+    return [[(x - left, y - top) for x, y in s] for s in strokes if len(s) > 1]
+
+
 def _keys(text: str, line: str) -> list[str]:
     from agentoodle.mcp_servers.computer import parse_combo
 
@@ -51,6 +111,10 @@ def read(lines: list[str], width: float, height: float) -> list[tuple[int, str, 
         word, rest = word.lower(), rest if word.lower() == "type" else rest.strip()
         words = rest.split()
         add = lambda *steps: does.extend((i, *s) for s in steps)  # noqa: B023, E731
+
+        def stroke(at: list[tuple[float, float]], line: str = line) -> None:
+            _points([str(v) for p in at for v in p], line, width, height)          # all of it lies in the window
+            add(("move", at[0]), ("wait", 20), ("down", "left"), ("wait", 20), *(("move", p) for p in at[1:]), ("wait", 20), ("up", "left"))
         if word in {"down", "up"}:
             button = (words[0].lower() if words else "left")
             if button not in BUTTONS:
@@ -69,7 +133,34 @@ def read(lines: list[str], width: float, height: float) -> list[tuple[int, str, 
             at = _points(words, line, width, height)
             if len(at) < 2:
                 raise Unreadable(f"\"{line}\": from X Y to X Y, with as many places between as the way needs")
-            add(("move", at[0]), ("wait", 20), ("down", "left"), ("wait", 20), *(("move", p) for p in at[1:]), ("wait", 20), ("up", "left"))
+            stroke(at)
+        elif word == "curve":
+            at = _points(words, line, width, height)
+            if len(at) < 3:
+                raise Unreadable(f"\"{line}\": a curve needs three places or more")
+            stroke([(min(max(x, 0), width - 1), min(max(y, 0), height - 1)) for x, y in _bent(at)])
+        elif word == "oval":
+            at = _points(words[:2], line, width, height)
+            try:
+                w, h = (float(v.strip(",;()")) for v in words[2:])
+            except ValueError:
+                raise Unreadable(f"\"{line}\": its middle, then how wide and how high: X Y W H") from None
+            if not at or w <= 0 or h <= 0:
+                raise Unreadable(f"\"{line}\": its middle, then how wide and how high: X Y W H")
+            n = max(12, int(math.pi * (w + h) / 2 // STEP))
+            stroke([(at[0][0] + w / 2 * math.sin(2 * math.pi * k / n), at[0][1] - h / 2 * math.cos(2 * math.pi * k / n)) for k in range(n + 1)])
+        elif word == "write":
+            at, text = _points(words[:2], line, width, height), " ".join(words[3:])
+            try:
+                high = float(words[2])
+            except (IndexError, ValueError):
+                raise Unreadable(f"\"{line}\": where, how high, and what: X Y H TEXT") from None
+            if not at or high <= 0 or not text:
+                raise Unreadable(f"\"{line}\": where, how high, and what: X Y H TEXT")
+            if not (strokes := letters(text, high)):
+                raise Unreadable(f"\"{line}\": these letters cannot be drawn")
+            for s in strokes:
+                stroke([(at[0][0] + x, at[0][1] + y) for x, y in s])
         elif word == "wheel":
             try:
                 n = int(float(words[0]))
@@ -167,7 +258,7 @@ def do(lines: list[str], hand: Any, scale: float = 1.0) -> dict[str, Any]:
                         time.sleep(0.001)
                 hand.go(*to)
                 last = to
-                time.sleep(0.004)
+                time.sleep(0.002 if buttons else 0.004)
             elif what == "down":
                 if not hand.under():
                     return stop("another window lies over this place, so nothing was pressed there.")

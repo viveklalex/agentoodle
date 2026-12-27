@@ -22,7 +22,7 @@ from uuid import uuid4
 from agentoodle.chatcaps import images
 from agentoodle.core import agents, known, memory, show
 from agentoodle.orchestration import desktop_loop, shelf
-from agentoodle.tools import many, replaced, ten
+from agentoodle.tools import inside, many, replaced, ten
 
 FILES, PYTHON, JAVASCRIPT = "mcp__computer_files__files", "mcp__python__run_python", "mcp__python__run_javascript"
 LOOK = "find_tools"        # looks among tools that are too many to be shown
@@ -97,6 +97,7 @@ WINDOW_TEXT = _spec("window_text", "Read what a program on the person's computer
                      "picture": {"type": "boolean", "description": "true: a picture of the window is taken and read too. Slower; only when the text was not enough, or when it is about how something looks"}}, [])
 READ_BY_WINDOW_TEXT = (desktop_loop.CUA + "get_window_state", desktop_loop.CUA + "list_windows")      # one way to read a window, not two
 SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's computer: click, type, read what comes. To read what a window shows already, take window_text: it is there in a second. When a program or a web page only has to be opened for the person, also the results of a search or a video in a browser they named, the screen tool does that at once with its address. Say in `goal` everything that is to be done there and how one sees that it is done. "
+                    "Give it the whole piece of work at once and as your first step: it finds the program, sees each window before it acts, and looks again at the end whether it was done. A look of your own before or after only makes the person wait. "
                     "A program that is closed it starts, one that is minimized or behind others it brings up, so the person never has to open anything for you. It can take a picture of one program's window alone, and tells you the file and what is on it. "
                     "It works in windows of its own behind what the person is doing, who can go on meanwhile, and in the end puts everything back as it was: closes what it opened, minimizes again what was minimized. "
                     "Slower than any other way: take it when what is wanted is a program itself or its window, when there is no other way, or when the person wants it done on the screen. What another of your tools can do, such as sending a file or searching the web, is not part of the goal: do that yourself with what this brings back.", {"goal": {"type": "string"}}, ["goal"])
@@ -150,7 +151,7 @@ class Hand:
         for spec in specs:
             if _copy_of(str(ten._fn(spec).get("name")), servers):
                 continue
-            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, desktop_loop.HAND, desktop_loop.BEHIND, desktop_loop.WATCH, desktop_loop.AWAKE, "mcp__computer_files__past_chats"} and (g := _group(spec)):
+            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, desktop_loop.HAND, desktop_loop.BEHIND, desktop_loop.WATCH, desktop_loop.AWAKE, inside.FIND, "mcp__computer_files__past_chats"} and (g := _group(spec)):
                 self.groups.setdefault(g, []).append(spec)
         names = self._names = {ten._fn(s).get("name") for s in specs}
         self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([HELPERS] if leads and helper else []), *([] if helper else [HELPERS, ASK_FIRST, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([WINDOW_TEXT] if desktop_loop.CUA + "get_window_state" in names else []), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]

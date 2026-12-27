@@ -1818,6 +1818,27 @@ places in numbers alone the name over an open chat was not understood, and a cha
 **The model that looks** (owner, 27 Dec: LFM2.5-VL-3B, for looking only; the main model thinks): `scripts/vision-server.ps1` runs it on llama.cpp at :18083 (2.1 GB on the graphics card beside the embeddings, gives it back after 5 quiet minutes), registered as provider
 `local-eyes` for the role vision. When a model is chosen for looking, pictures go there and not to the one that thinks (`looks_itself`), so pictures of the screen stay on this computer; what it saw is handed to whoever asked, with the words and their places. Measured on real windows: whose chat is open 3.9 s,
 where a field is 4.4 s, what is drawn in Paint 2.3 s, all right. Order: text of the controls, then this model with the words read by a program. Its licence is free below 10 million dollars of yearly revenue. First use: "hi" sent once through the window of WhatsApp, seen as delivered.
+**The page inside the frame** (`mcp_servers/inner.py`, `tools/inside.py`): WhatsApp, Teams, Get Help and others are a frame around a browser part that belongs to another process. Asked for its controls, the frame
+answered nothing after 15 to 20 seconds. The window of the browser part (class `Chrome_RenderWidgetHostHWND`, held by a process the program started, in the same place) tells all of them: 0.2 to 0.4 s, 124 rows in WhatsApp,
+and text goes into a field from behind in 0.75 s without the keyboard of the person. Finding it takes 13 ms. The swap is done where every call to the screen driver passes (`ToolGateway._call_mcp`), after all checks;
+nobody above sees it. If two windows of a program lie in one place, the page is not used, since it cannot be told whose it is.
+The 330 seconds of the first "hi": about 200 the model, 71 the four vain looks, 24 descriptions of pictures nobody needed between planned steps, 6 the typing. The last three are gone; and `screen_work` says that the whole
+piece of work is given at once and that its result was checked, so no look before and after is needed.
+
+**Writing and drawing by hand:** `hand` has the lines `write X Y H TEXT` (the outlines of a font of Windows, any language), `curve` and `oval`. A model that put letters together from single lines wrote five wrong letters for a name and
+other wrong ones before that, and the check said yes, because the eyes had been told what should be there. They are told nothing of the goal now and name drawn letters one by one. Fourth try: right, 95 s: about 55 the main model,
+27 the first look (the model that looks was asleep: 15 s to wake up, 12 s to look), 4 opening, 2 writing. So it is woken when work on the screen begins (`wake_eyes`), a plan may end with done, and what came of the last step is
+looked at before that counts.
+**A further window** (`another_window`): "a new empty Paint" got the window that was open, because it was waited for only one second, and drew over what was in it. Whoever judges a step in a window is told which program it is, whether
+this job opened it and what it did there (`supervisor.WINDOW`): with a bare number, Ctrl+A in its own drawing was blocked as suspicious. The rules of the check are the same.
+**What is opened stays behind the person's window.** Two causes why it did not: at the end of a job `TIDY` showed what the person "asked to open", and on the quick way (`core/reflex.py`, no thinking) a yes/no field `bring_to_front`
+was ticked for a plain "open character map" (2 of 4 plain requests in a trial; when it thinks, 0 of 4). The field is now `front_asked_with`: the words with which the person asked for the front, copied. Try such a change on the way it
+goes wrong on: the first trial used the thinking way, where the old form was right too, and proved nothing.
+**Correction to 15.28:** by the afternoon of 27 December not one answer had been kept with 40 known steps. The answers named the number of the window ("window ID 12324146"), which is another one each time, so they were rightly not kept.
+What only a machine has a use for now stays out of what is said to the person (`HOW`, `reflex.DONE`).
+**Times of apps, one at a time, while NVIDIA refused calls:** opening or closing itself 0.1 to 1.6 s. Calculator, first time: open after 8.8 s, done after 14.4 s; second time open after 1.2 s, done after 10.4 s. Character Map
+62 and 75 s. The rest is waiting for the model. Several requests sent at once share its turns and take minutes. In a talk that goes on, the safety check looks at each step anew, since what was said before belongs to the request.
+
 **Windows that tell nothing** (WhatsApp, 17 s to say so at every look) are asked at length once, then briefly; clicks there go by hand instead of waiting for the driver. The check of a click sees the words of the picture as well; without them it said yes and no to the same click.
 **Sending:** the screen agent was told never to send anything. It now sends when the task says so and to whom, after seeing that exactly this one is open, and once.
 **Closing** (`close_app`): every window of a program is asked to close, nothing is forced, unsaved work keeps it open, a program with administrator rights is told as such. **Arguments:** a null for an optional argument is left out ("open teams app" failed on its first try).

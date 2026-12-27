@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 UNAVAILABLE = "supervisor unavailable"
 # A program as the agent wrote it, with the names the files have for the person, and what the platform does with these files. Whoever looks at the call sees that.
 AS_WRITTEN: contextvars.ContextVar[tuple[dict[str, Any], str, list[str], list[str], list[str]] | None] = contextvars.ContextVar("as_written", default=None)
+# Which window a step on the screen is for, and what the job did in it so far, as the platform itself knows it. Told only its number, a job that corrected its own drawing was blocked (2026-12-27).
+WINDOW: contextvars.ContextVar[str] = contextvars.ContextVar("window", default="")
 # What the job itself has saved so far, for whoever judges a call of it. The second look at a program did not get it and took the job's own file for one of the person's (2026-12-26).
 MADE: contextvars.ContextVar[list[str]] = contextvars.ContextVar("made", default=[])
 
@@ -95,6 +97,7 @@ async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile
     far = fsguard.out_of_reach(tool, arguments)
     as_written = AS_WRITTEN.get()
     known = as_written[1] if as_written else fsguard.HAS_NO_DISK.format(where=far) if far else _own_words(tool)
+    known = " ".join(x for x in (known, WINDOW.get()) if x)
     try:
         there = await off_loop(undo.before_code, tool, dict(arguments or {}))
     except Exception:  # noqa: BLE001 - without the facts it judges as it always did

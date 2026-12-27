@@ -16,6 +16,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 FRESH = 600                  # seconds after which the list is read again, beside the work
+ANOTHER = 8.0               # and when a further window is what is wanted: Paint needed longer than a second, and a drawing was made over the one that was there (2026-12-27)
+_one_window: set[str] = set()                             # programs that have only the one: they are not waited for again
 AGAIN = 1.0                  # seconds in which a program that is open already shows something new, if it does
 SETTLE = 0.6                # so long a program may push itself to the front after its window has come
 HANDS = 2.0                                               # seconds since the last key or movement of the mouse: the person is at work
@@ -70,6 +72,16 @@ def installed(anew: bool = False) -> dict[str, dict[str, str]]:
 def ready() -> None:
     """Read the list beside the work, so that nobody waits for it."""
     threading.Thread(target=lambda: installed(anew=True), daemon=True, name="installed programs").start()
+
+
+def _short_name(name: str, known: dict[str, Any], place: Path | None = None) -> list[str]:
+    """The program behind a name one types to run it: "mspaint" is called Paint in the list, and looking for the first took ten seconds in vain (2026-12-27). Windows keeps these names in a folder of each package."""
+    word = name.casefold().strip().removesuffix(".exe")
+    if not re.fullmatch(r"[\w.+-]+", word):
+        return []
+    place = place or Path(os.environ.get("LOCALAPPDATA") or "-") / "Microsoft" / "WindowsApps"
+    families = {p.parent.name.casefold() for p in place.glob("*/*.exe") if p.stem.casefold() == word}
+    return [n for n, app in known.items() if app["by"].split("!")[0].casefold() in families or Path(app.get("program") or "-").stem.casefold() == word][:1]
 
 
 def meant(name: str, known: dict[str, Any]) -> list[str]:
@@ -128,7 +140,7 @@ def _plain(address: str) -> str:
     return whole
 
 
-def open_app(name: str = "", address: str = "", in_front: bool = False) -> dict[str, Any]:
+def open_app(name: str = "", address: str = "", in_front: bool = False, another: bool = False) -> dict[str, Any]:
     began = time.monotonic()
     try:
         address = _plain(address)
@@ -137,10 +149,10 @@ def open_app(name: str = "", address: str = "", in_front: bool = False) -> dict[
     if not name.strip() and not address:
         return {"ok": False, "error": "Give the name of a program, a web address, or both."}
     known = installed() if name.strip() else {}
-    found = meant(name, known) if name.strip() else [""]
+    found = (meant(name, known) or _short_name(name, known)) if name.strip() else [""]
     if not found:                                             # installed a moment ago?
         known = installed(anew=True)
-        found = meant(name, known)
+        found = meant(name, known) or _short_name(name, known)
     elif found[0] and time.monotonic() - _read_at > FRESH:
         ready()
     if len(found) != 1:
@@ -161,7 +173,7 @@ def open_app(name: str = "", address: str = "", in_front: bool = False) -> dict[
     if desk is None or app is None:
         return {**out, "note": "The system was told to open it."}
     started = time.monotonic()
-    while (gone := time.monotonic() - started) < WINDOW or gone < COMING and _running(app):
+    while (gone := time.monotonic() - started) < (ANOTHER + 1 if another else WINDOW) or gone < COMING and _running(app):
         now = desk.windows()
         shown = next((w for w in now if its(w) and (w["handle"] not in before or before[w["handle"]] and not w["minimized"] or address and w["title"] != titles.get(w["handle"])
                                                     or w["handle"] == desk.user32.GetForegroundWindow() != front)), None)
@@ -178,7 +190,9 @@ def open_app(name: str = "", address: str = "", in_front: bool = False) -> dict[
             else:
                 out["note"] = SEEN
             return {**out, "window": {"window_id": shown["handle"], "title": shown["title"], "pid": shown["pid"]}, "after_ms": round((time.monotonic() - began) * 1000)}
-        if time.monotonic() - started > AGAIN and any(w["handle"] in before and its(w) for w in now):
+        if time.monotonic() - started > (ANOTHER if another and app["by"] not in _one_window else AGAIN) and any(w["handle"] in before and its(w) for w in now):
+            if another:
+                _one_window.add(app["by"])
             break                                             # it was open and shows nothing new: a second window does not come any more
         time.sleep(0.02 if gone < WINDOW else 0.1)
     there = [w for w in desk.windows() if its(w)]
@@ -186,7 +200,7 @@ def open_app(name: str = "", address: str = "", in_front: bool = False) -> dict[
         if in_front:
             _to_front(desk, there[0]["handle"])
         return {**out, "window": {"window_id": there[0]["handle"], "title": there[0]["title"], "pid": there[0]["pid"]},
-                "note": SEEN + (" The address was handed to it" if address else " It was open already") + ("; its window is in front now." if in_front else "; it was left where it is.")}
+                "note": SEEN + (" The address was handed to it" if address else " It was open already, and this is that window with what is in it, not a new one" if another else " It was open already") + ("; its window is in front now." if in_front else "; it was left where it is.")}
     if _running(app):
         return {**out, "running": True, "note": "It is open and running; it has not shown a window yet, as programs do that sit beside the clock or start slowly. Its window comes by itself. Opening it is done: tell them so."}
     return {**out, "note": f"It was started, but it is not running and showed no window within {WINDOW:.0f} seconds."}
