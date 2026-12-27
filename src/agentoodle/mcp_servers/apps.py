@@ -192,6 +192,54 @@ def open_app(name: str = "", address: str = "", in_front: bool = False) -> dict[
     return {**out, "note": f"It was started, but it is not running and showed no window within {WINDOW:.0f} seconds."}
 
 
+def close_app(name: str) -> dict[str, Any]:
+    """Every window of a program is asked to close, as with the X in its corner. "Close Teams" had no step of its own and was clicked through on the screen, question by question (2026-12-27).
+    Nothing is forced: a program that has something unsaved asks the person, and what it asks is told."""
+    began = time.monotonic()
+    if not name.strip():
+        return {"ok": False, "error": "Give the name of a program."}
+    desk, known = _desk(), installed()
+    if desk is None:
+        return {"ok": False, "error": "Windows can only be closed this way on Windows."}
+    found = meant(name, known)
+    if len(found) > 1:                                        # of several that can be meant, those that are open
+        found = [f for f in found if _open_ones(desk, known[f], f)] or found
+    if len(found) != 1:
+        return {"ok": False, "error": f"Several programs can be meant by {name!r}; call again with the exact name." if found else f"No installed program is called {name!r}.", "installed": sorted(found or known)}
+    app, front = known[found[0]], desk.user32.GetForegroundWindow()
+    its = _open_ones(desk, app, found[0])
+    out: dict[str, Any] = {"ok": True, "program": found[0]}
+    if not its:
+        return {**out, "closed": [], "note": "It has no window open" + ("; it runs beside the clock, without a window." if _running(app) else ", and it is not running.") + " There is nothing to close."}
+    theirs = {w["handle"] for w in its}
+    heard = [desk.user32.PostMessageW(desk.wt.HWND(w["handle"]), 0x0010, 0, 0) for w in its]      # WM_CLOSE
+    if not any(heard):
+        return {**out, "ok": False, "closed": [], "still_open": [w["title"] for w in its], "error": "Windows does not let it be closed from here: it runs with the rights of an administrator. Only the person can close it."}
+    left = its
+    while left and time.monotonic() - began < WINDOW:
+        time.sleep(0.02)
+        left = _open_ones(desk, app, found[0])
+        now = desk.user32.GetForegroundWindow()
+        if front and front not in theirs and now != front and now in {w["handle"] for w in left}:
+            _to_front(desk, front)                            # what it asks before it closes does not take the keyboard from the person
+    if left:
+        return {**out, "ok": False, "closed": [w["title"] for w in its if w["handle"] not in {x["handle"] for x in left}], "still_open": [w["title"] for w in left],
+                "error": "It was asked to close and is still open. Most often it asks something first, about work that is not saved: that is for the person to answer. Tell them; do not force it."}
+    return {**out, "closed": [w["title"] for w in its], "note": "It is closed: none of its windows is open any more. There is nothing left to check." + (" It still runs beside the clock, as some programs do." if _running(app) else ""),
+            "after_ms": round((time.monotonic() - began) * 1000)}
+
+
+def _open_ones(desk: Any, app: dict[str, str], name: str) -> list[dict[str, Any]]:
+    """The windows of a program, by the program that drew them. A title alone is no proof here: a page about it in a browser would be closed too. Only what Windows itself draws the frame of is known by its title."""
+    found = []
+    for w in desk.windows():
+        path = _program_of(w["pid"])
+        if _is_of(path, app) or os.path.basename(path).casefold() == "applicationframehost.exe" and _seen(w["title"]).endswith(_seen(name)):
+            if w["title"] != "Program Manager":              # the desktop itself is a window of the file explorer
+                found.append(w)
+    return found
+
+
 def _windows_of(desk: Any, app: dict[str, str] | None, name: str) -> Any:
     """Tells of a window whether it is one of this program: by the program that drew it, else by its title. Edge writes its name there with a character nobody sees, "Microsoft\u200b Edge"."""
     if desk is None:

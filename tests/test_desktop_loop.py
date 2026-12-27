@@ -163,7 +163,7 @@ def test_click_that_changes_nothing_is_reported_and_apps_are_recorded():
 
     loop = dl.DesktopLoop(desk, None, SimpleNamespace(), SimpleNamespace(id=None), chat, read, lambda *a: None, lambda *a: None)
     out = asyncio.run(loop.run("press b3", ""))
-    assert "probably had no effect" in seen[-1]
+    assert "no effect here, or what you wanted was so already" in seen[-1]
     assert "Apps: Notes" in dl.procedure_summary("press b3", out["tools_used"])
 
 

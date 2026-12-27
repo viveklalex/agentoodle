@@ -17,7 +17,7 @@ TEN: dict[str, str] = {
              "Word, is made with the action document_write. Any format: what cannot be read here is opened with code",
     "code": "Calculate, work with tables and data, write a program and run it. What no other tool can do is done by a program you write",
     "browser": "A real web browser of its own: open a page, click, type, fill in forms, take a picture of it. After each step you get the page as it is now. A page that asks whether you are a robot has said no: leave it alone and go another way. The person sees nothing of it: a page they want opened for themselves is opened in their own browser, which is on their screen and has what they are signed in to",
-    "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start a program, click, type, the clipboard. A program or page opens with open_app and its address, which can lead straight to the results of a search, no list of the programs is needed for it, and nothing has to be looked at on the screen to know that it opened. It opens behind the window the person is in, whatever they asked for, and they go on with their own work; you tell them that it is open there, or what you found. Its bring_to_front is true only when they said in so many words that it is to come to the front. What you opened only to get something done you close again when you are done, never anything of the person",
+    "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start a program, click, type, the clipboard. A program or page opens with open_app and its address, which can lead straight to the results of a search, and tells whether it is there and open: no list of programs or windows and no look at the screen is needed for it. It opens behind the window the person is in, whatever they asked for, and they go on with their own work; you tell them that it is open there, or what you found. Its bring_to_front is true only when they said in so many words that it is to come to the front. close_app closes a whole program just as directly. What you opened only to get something done you close again when you are done, never anything of the person",
     "terminal": "Run a command in the shell of the person's computer. What does more than look there waits until the person has said yes. What does not need their computer is done with code; for files, the screen and the clipboard there are tools of their own",
     "apps": "The person's connected accounts and apps, and their boards and records",
     "memory": "What was learned and done before: look it up, open it and follow its links, write down what later work needs, put right or forget what is wrong, read on in a long result that was cut",
@@ -38,7 +38,7 @@ LONG = 6000            # characters
 
 def of(name: str) -> str:
     """Which of the ten a small tool belongs to."""
-    if name == "mcp__computer_files__open_app":            # it stands in the files server, which is renewed with every update; what it does is done on the screen
+    if name in {"mcp__computer_files__open_app", "mcp__computer_files__close_app"}:            # it stands in the files server, which is renewed with every update; what it does is done on the screen
         return "screen"
     if name.startswith("mcp__"):
         return _SERVERS.get(name.split("__")[1], "apps")
@@ -172,6 +172,8 @@ def typed(arguments: dict[str, Any], shape: dict[str, Any]) -> dict[str, Any]:
     out = {}
     for key, value in arguments.items():
         kind = kinds.get(key)
+        if value is None and isinstance(kind, str) and kind != "null" and key not in (shape.get("required") or []):
+            continue                                       # nothing was given for something that may be left out: "open teams app" failed for an address of null, and the second try took 69 seconds (2026-12-27)
         if isinstance(value, str) and kind in {"array", "object", "integer", "number", "boolean"}:
             try:
                 read = json.loads(value.strip().lower() if kind == "boolean" else value)

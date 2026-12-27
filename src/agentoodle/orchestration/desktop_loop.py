@@ -20,10 +20,14 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Any, Awaitable, Callable
+
+from agentoodle.mcp_servers.hand import HOW as HAND_LINES
 
 logger = logging.getLogger(__name__)
 CUA = "mcp__cua__"
+HAND = "mcp__computer_files__by_hand"                 # what the driver's single clicks cannot do: a whole gesture (mcp_servers/hand.py)
 # The action vocabulary is generic computer use. Each maps to one CUA tool; the engine fills in the current window.
 ACTIONS = {
     "launch_app": "Open an app, a file, or web addresses in a browser: {\"name\": \"<app name, or the full path of a file: it opens in its program>\", \"urls\": [optional list], \"arguments\": [optional start options of that "
@@ -39,6 +43,9 @@ ACTIONS = {
     "set": "Make a field, cell, slider or choice of the current window hold exactly this, in place of what it holds now: {\"value\": \"...\", \"element\": <row number N>}. "
            "Surer than type where something is to be corrected or a single value filled in; not every control takes it, and then the result says so.",
     "key": "Press one key in the current window: {\"key\": \"return|tab|escape|up|down|...\", \"modifiers\": [optional ctrl/shift/alt]}",
+    "hand": "Use the mouse and the keyboard freely in the current window, as a person's hand does, for whatever the other actions cannot do or need many steps for: move something, mark a part, pull a slider, "
+            "draw, open what a double or right click or pointing at a thing opens, hold a key meanwhile. {\"lines\": [\"...\", ...]}: one movement a line, all done in order without a pause, so give the whole gesture at once. Lines: " + HAND_LINES + ". "
+            "X Y are pixels from the left top corner of the window as in its picture (read_screen shows it, with the places of its areas); instead of X Y, #N stands for the middle of row [N]. It takes the mouse for that moment.",
     "scroll": "Scroll the current window: {\"direction\": \"down|up\", \"amount\": 3}",
     "read_screen": "Read the current window again, and if it shows nothing new put it in front for a moment and take a picture of it too: {}. A window behind others sometimes gives only its frame and not the page in it: this is how to get the page.",
     "picture": "Take a picture and keep it as a file, for the person or for whoever sends it on: {\"of\": \"window\"} is the current window alone, whatever lies in front of it; {\"of\": \"screen\"} is everything as it stands there now. "
@@ -51,7 +58,9 @@ ACTIONS = {
 # The CUA tool each action needs; actions the agent is not permitted to use are not offered.
 OPENER = "mcp__computer_files__open_app"
 NEEDS = {"launch_app": "launch_app", "focus_window": "bring_to_front", "resize_window": "set_window_frame", "click": "click", "type": "type_text", "set": "set_value",
-         "key": "press_key", "scroll": "scroll", "close_window": "hotkey", "picture": "get_desktop_state"}
+         "key": "press_key", "hand": HAND, "scroll": "scroll", "close_window": "hotkey", "picture": "get_desktop_state"}
+BLIND: dict[int, float] = {}      # windows that told nothing, and when; so the next job does not wait for that either
+SHORT = 500       # milliseconds a window that told nothing is asked again
 STAGE_STEPS = 24   # after so many steps the reader looks whether the agent is getting on; one that only repeats itself is stopped. There is no other end.
 WRITABLE = {"Edit", "Document", "ComboBox"}
 AREAS = {"Pane", "Window", "Group", "ScrollViewer", "Custom", "TitleBar"}   # UIA container roles, not controls
@@ -253,7 +262,7 @@ class DesktopLoop:
     PREFIX = CUA
     ACTION_SET = ACTIONS
     TOOL_NEEDS = NEEDS
-    PLATFORM_TOOLS: frozenset[str] = frozenset({MINIMIZE, BEHIND, WATCH, AWAKE})
+    PLATFORM_TOOLS: frozenset[str] = frozenset({MINIMIZE, HAND, BEHIND, WATCH, AWAKE})
     KIND = "desktop"
     INTRO = "You operate the person's computer through a desktop driver"
     GUIDANCE = (
@@ -269,7 +278,7 @@ class DesktopLoop:
         "show is from before and is not your work: when asked to write something, write it yourself in a new document or "
         "tab, even if an old window shows the same text. One window of your own per program is enough; open a second one only when both have to be seen at once. ")
     # Input that changes something where it lands; scrolling and reading do not.
-    CHANGES = {"click", "type", "set", "key", "close_window"}
+    CHANGES = {"click", "hand", "type", "set", "key", "close_window"}
 
     def __init__(self, gateway, db, agent, task, chat: Callable[..., Awaitable[dict]], read_images: Callable[..., Awaitable[str | None]],
                  record: Callable[[str, dict, Any], None], event: Callable[[str, str, dict], None]):
@@ -306,6 +315,13 @@ class DesktopLoop:
         self.pictures: list[dict[str, str]] = []        # taken for the person: the file, of what, and what it shows
         self.look: str | None = None          # what the window said when the agent asked to look again
         self.stopped: Callable[[], bool] = lambda: False
+        self.sees = False                     # the model that decides sees pictures itself: it gets them, and nobody tells it about them first
+        self.words: Callable[[list[str]], Awaitable[str]] | None = None      # the words of a picture with their places, read on this computer
+        self.shown: list[str] = []            # the pictures of the newest look
+        self.scale = 1.0                      # how much smaller than the window its newest picture is
+        self.frames: dict[str, tuple[float, float, float, float]] = {}       # where each row stands in the window
+        self.blind = {w for w, at in BLIND.items() if time.monotonic() - at < 600}         # windows that tell none of their controls: asked at length once, not at every look
+        self.show = False                     # what was done last shows only in a picture
         self.ending = False
         self.confirmed: list[str] = []
         self.actions: list[str] = []          # what the agent did, with the outcome the loop confirmed
@@ -449,12 +465,20 @@ class DesktopLoop:
         pid, wid = int(self.current["pid"]), int(self.current["window_id"])
         if fresh and await self.bring_up(fresh):
             lines.append("The current window was minimized; it is on screen again.")
-        state = await self.call("get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": False, "max_elements": 2500,
-                                                     "timeout_ms": 120000})        # its own second was often over before a busy program had answered
-        sc = _sc(state)
+        ask = {"pid": pid, "window_id": wid, "include_screenshot": False, "max_elements": 2500, "tree_format": "both"}
+        sc = _sc(await self.call("get_window_state", {**ask, "timeout_ms": SHORT if wid in self.blind else 120000}))      # its own second was often over before a busy program had answered
+        if wid in self.blind and re.search(r"\[\d+\]", str(sc.get("tree_markdown") or "")):
+            self.blind.discard(wid)                      # it tells them now
+            BLIND.pop(wid, None)
+            sc = _sc(await self.call("get_window_state", {**ask, "timeout_ms": 120000}))
         self.snapshot = str(sc.get("snapshot_id") or "")
         tree = str(sc.get("tree_markdown") or "")
         self.rows = set(re.findall(r"\[(\d+)\]", tree))
+        if sc.get("degraded") and not self.rows:         # WhatsApp needed 17 seconds to say nothing, at every step (2026-12-27)
+            if wid not in self.blind:
+                BLIND[wid] = time.monotonic()
+            self.blind.add(wid)
+        self.frames = {str(e.get("element_index")): (f["x"], f["y"], f["w"], f["h"]) for e in sc.get("elements") or [] if isinstance(f := e.get("frame"), dict) and {"x", "y", "w", "h"} <= set(f)}
         self.labels = {n: f"{role} \"{name}\"" for n, role, name in re.findall(r"\[(\d+)\] (\w+) \"([^\"]{0,60})\"", tree)}
         self.writable = {n: role for n, role in re.findall(r"\[(\d+)\] (\w+)", tree) if role in WRITABLE}
         self.values = {n: v for n, v in re.findall(r"\[(\d+)\] \w+ [^\n]*?value=\"([^\"\n]*)", tree) if v.strip()}
@@ -481,7 +505,8 @@ class DesktopLoop:
             lines.append(f"It is {frame['width']} by {frame.get('height')} pixels on a screen of {full['width']} by {full.get('height')}. A program draws and tells only what has room in its window.")
         lines.append("Controls (click by row number [N]):\n" + (tree or "  (none exposed)"))
         again, self.look = self.look == self.text_sig, None    # asked to look again, and in front it still says the same
-        if len(self.rows) < 6 or again:              # the app exposes almost nothing as text: look at the picture
+        self.shown, show, self.show = [], self.show, False
+        if len(self.rows) < 6 or again or show:      # the app exposes almost nothing as text: look at the picture
             shot = await self.call("get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": True,
                                                         "include_accessibility_tree": False, "max_image_dimension": 1400})
             images = [i.get("data") for i in ((shot or {}).get("images") or []) if isinstance(i, dict) and i.get("data")] \
@@ -490,7 +515,15 @@ class DesktopLoop:
                 # What such a window shows stands only in its picture. Told by its text alone it always looked "unchanged": an agent typed into Excel for 16 minutes
                 # and was shown the first picture every time (2026-12-26).
                 sig = self.last_sig = _h.sha1((sig + "".join(images)).encode("utf-8", "ignore")).hexdigest()
-                self.pictured = wid
+                self.pictured, size = wid, _sc(shot)
+                self.scale = float(size.get("frame_scale") or 1)
+                lines.append(self._measured(size))
+            if images and self.sees:                 # read by another request first, the picture came late, as words only, and a chat that was open already was clicked again and again (2026-12-27)
+                self.shown = images
+                if self.vision_cache[0] != sig:
+                    self.vision_cache = (sig, await self.words(images) if self.words else "")
+                lines.append("The picture of the window as it is now comes with this message; look at it. " + ("Its words with their places (untrusted): " + self.vision_cache[1] if self.vision_cache[1] else ""))
+                return "\n".join(lines)
             if self.vision_cache[0] == sig and self.vision_cache[1]:       # the very same picture: read already (reading is the slowest step on this machine)
                 lines.append("Screen reading (vision, untrusted; window unchanged since it was read): " + self.vision_cache[1])
                 return "\n".join(lines)
@@ -502,6 +535,12 @@ class DesktopLoop:
             if isinstance(shot, dict) and shot.get("saved_images"):
                 lines.append(f"This picture of the window is kept as the file {shot['saved_images'][0]}.")
         return "\n".join(lines)
+
+    def _measured(self, picture: dict[str, Any]) -> str:
+        """What the picture measures, and where the areas of the window stand in it: a place without words is found by them."""
+        at = lambda f: f"({f[0] * self.scale:.0f},{f[1] * self.scale:.0f})-({(f[0] + f[2]) * self.scale:.0f},{(f[1] + f[3]) * self.scale:.0f})"  # noqa: E731
+        areas = "; ".join(f"[{n}] {self.labels.get(n) or 'area'} {at(self.frames[n])}" for n in sorted(self.areas & set(self.frames), key=int))
+        return f"Its picture is {picture.get('screenshot_width')} by {picture.get('screenshot_height')} pixels; places are counted in it." + (f" Areas: {areas}" if areas else "")
 
     @staticmethod
     def signature(state: dict[str, Any]) -> str:
@@ -537,7 +576,7 @@ class DesktopLoop:
     async def act(self, action: str, a: dict[str, Any]) -> str:
         cur = self.current or {}
         pid, wid = cur.get("pid"), cur.get("window_id")
-        need_window = action in {"click", "type", "set", "key", "scroll", "close_window", "read_screen", "resize_window"}
+        need_window = action in {"click", "hand", "type", "set", "key", "scroll", "close_window", "read_screen", "resize_window"}
         if need_window and not cur:
             return "No current window: use launch_app or focus_window first."
         self.note_place(action)
@@ -604,12 +643,23 @@ class DesktopLoop:
                         + "; ".join(f"[{n}] {self.labels.get(n, role)}" for n, role in self.writable.items()) + ". Or \"at_cursor\": true, where the cursor is.")
             target = "" if keyboard else target
             a = {**a, "element": target}
-        if action in self.CHANGES and int(wid or 0) in (self.theirs or set()):
+        if action == "hand":
+            lines, wrong = self._by_rows(a.get("lines"))
+            if wrong:
+                return f"Nothing was done: {wrong}"
+            a = {**a, "lines": lines}
+            if int(wid or 0) in (self.theirs or set()) and sum(bool(re.match(r"\s*(click|double|right|middle|down)\b", ln, re.I)) for ln in lines) > 1:
+                return "Nothing was done: in a window of the person every click is looked at by itself. Give one click (with what belongs to it) at a time."
+        if action in self.CHANGES and int(wid or 0) in (self.theirs or set()) and not (action == "hand" and all(re.match(r"\s*(move|wait)\b", ln, re.I) for ln in a["lines"])):
             ok, why = await self.may_change(action, a)
             if not ok:
                 return (f"NOT DONE: this window was open before the task and is the person's own ({why}). Use your own place: "
                         "open a window of your own with launch_app. If the program has only the one window and it cannot be done without this, give up and say so.")
+        if action == "hand":
+            return await self._by_hand(a["lines"])
         if spot:
+            if int(wid or 0) in self.blind and "hand" in self.offered():      # the driver looked for nine seconds for what it could press there (2026-12-27)
+                return await self._by_hand([f"click {a['x']} {a['y']}"])
             r = await self.input("click", {"pid": pid, "window_id": wid, "x": float(a["x"]), "y": float(a["y"])})
             self.used[-1]["label"] = f"the place {a['x']},{a['y']}"
             return _short(r)
@@ -681,12 +731,57 @@ class DesktopLoop:
             r = await self.call(tool, args)
         return r
 
+    async def _by_hand(self, lines: list[str]) -> str:
+        cur = self.current or {}
+        pid, wid = cur.get("pid"), int(cur.get("window_id") or 0)
+        there = _sc(await self.call("list_windows", {})).get("windows") or []
+        self._over(there, wid)
+        if self._top(there) != wid:
+            await self.call("bring_to_front", {"pid": pid, "window_id": wid})
+            await asyncio.sleep(0.15)
+        r = await self.call(HAND, {"window_id": wid, "lines": lines, "picture_width": self._width() * self.scale})
+        self.show = True
+        if any(re.match(r"\s*(type|drag|press|down)\b", ln, re.I) for ln in lines):
+            self.wrote.add(wid)
+        if not _ok(r) or _sc(r).get("ok") is False:
+            return f"failed: {_sc(r).get('error') or _short(r)}"
+        return f"Done by hand: {'; '.join(lines)} ({_sc(r).get('took_ms')} ms). What came of it is in the picture you get now."
+
+    async def _behind_noted(self, args: dict[str, Any]) -> None:
+        self._over(_sc(await self.call("list_windows", {})).get("windows") or [], int((self.current or {}).get("window_id") or 0))
+
+    def _width(self) -> float:
+        now = next((w.get("bounds") for w in self.windows if w.get("window_id") == (self.current or {}).get("window_id")), None) or {}
+        return float(now.get("width") or 0)
+
+    def _by_rows(self, said: Any) -> tuple[list[str], str]:
+        """The lines with a place in numbers for every row they name; or what is wrong with them."""
+        lines, wrong = [str(ln) for ln in (said if isinstance(said, list) else str(said or "").splitlines()) if str(ln).strip()], ""
+
+        def place(m: re.Match) -> str:
+            nonlocal wrong
+            f = self.frames.get(m[1])
+            if not f:
+                wrong = f"row [{m[1]}] is not in the list now, or it tells no place."
+                return m[0]
+            return f"{(f[0] + f[2] / 2) * self.scale:.0f} {(f[1] + f[3] / 2) * self.scale:.0f}"
+
+        done = [ln if re.match(r"\s*type\b", ln, re.I) else re.sub(r"#\[?(\d+)\]?", place, ln) for ln in lines]
+        if not lines:
+            wrong = "no line was given."
+        elif not wrong and self.pictured != int((self.current or {}).get("window_id") or 0) and any(re.match(r"\s*(move|click|double|right|middle|drag|wheel)\b.*\d+\s*,?\s+\d", a, re.I) and "#" not in b for a, b in zip(done, lines)):
+            wrong = "places count in the picture of the window: take it first with read_screen, or name rows as #N."
+        return done, wrong
+
     async def input(self, tool: str, args: dict[str, Any]) -> Any:
         """Input to one exact element, in the background. The screen is taken over only when the driver says that this app
         ignores background input."""
+        if int((self.current or {}).get("window_id") or 0) in self.blind:      # nothing in it can be reached from behind: the driver tried for a minute, and then said so (2026-12-27)
+            args = {**args, "delivery_mode": "foreground"}
+            await self._behind_noted(args)
         r = await self.call(tool, args)
         # Its code or, where only the message comes through (the desktop helper), its advice to use the foreground.
-        if not _ok(r) and re.search(r"background_unavailable|delivery_mode\W+foreground", json.dumps(r, default=str)):
+        if not _ok(r) and "delivery_mode" not in args and re.search(r"background_unavailable|delivery_mode\W+foreground", json.dumps(r, default=str)):
             r = await self.call(tool, {**args, "delivery_mode": "foreground"})
         return r
 
@@ -922,7 +1017,7 @@ class DesktopLoop:
                    "REQUEST": self.goal, "THE_PERSON_SAID": self.asked, "WINDOW": title, "APP": str(cur.get("app_name") or cur.get("app") or ""),
                    "ACTION": action, "DETAILS": {k: str(v) for k, v in a.items()},
                    "CONTROL": self.labels.get(str(a.get("element", "")).strip("[] "), "") if action in {"click", "type", "set"} else "",
-                   "IN_THE_WINDOW_NOW": self.tree, "DONE_SO_FAR": self.actions}, ensure_ascii=False)}]
+                   "IN_THE_WINDOW_NOW": "\n".join(x for x in (self.tree, self.vision_cache[1] if self.pictured == wid else "") if x), "DONE_SO_FAR": self.actions}, ensure_ascii=False)}]
         facts: dict[str, Any] = {}
         try:
             r = await self.chat(ask, json_mode=True, schema=PLACE_SCHEMA)
@@ -1032,7 +1127,7 @@ class DesktopLoop:
                                                     "max_image_dimension": 1400})
         images = [i.get("data") for i in ((shot or {}).get("images") or []) if isinstance(i, dict) and i.get("data")] \
             if isinstance(shot, dict) else []
-        hay = ((await self.read_images(images)) or "").lower() if images else ""
+        hay = ((await (self.words if self.sees and self.words else self.read_images)(images)) or "").lower() if images else ""
         if sum(w in hay for w in want) >= max(2, (len(want) + 1) // 2):
             self.confirmed.append(text[:120])
             return f"CONFIRMED: the text is now visible on the screen (window \"{cur.get('title')}\")."
@@ -1051,7 +1146,7 @@ class DesktopLoop:
         log = "\n".join(f"{i}. {a}" for i, a in enumerate(self.actions, 1)) or "(nothing)"
         ask = [{"role": "system", "content": READER}, {"role": "user", "content": (
             f"REQUEST:\n{goal}\n\n{self.talk}\n\nOPEN BEFORE IT BEGAN:\n{self.before or '(nothing noted)'}\n\nWHAT THE AGENT DID, each action with its result:\n{log}\n\n"
-            f"WHAT ITS WINDOWS SHOWED:\n{seen or '(nothing)'}\n\nSCREEN NOW:\n{obs}\n\nITS ANSWER TO THE PERSON:\n{said or '(none yet, it is still at work)'}")}]
+            f"WHAT ITS WINDOWS SHOWED:\n{seen or '(nothing)'}\n\nSCREEN NOW:\n{obs}\n\nITS ANSWER TO THE PERSON:\n{said or '(none yet, it is still at work)'}"), **({"images": self.shown} if self.shown else {})}]
         v = _json(await self.chat(ask, json_mode=True, schema=READER_SCHEMA, think=False))
         if v.get("done") is not True:
             v = _json(await self.chat(ask, json_mode=True, schema=READER_SCHEMA, think=True)) or v
@@ -1097,7 +1192,8 @@ class DesktopLoop:
             "check the result in the next observation, and fix mistakes (e.g. a menu that opened instead of a page → "
             "pick the right item or press escape). " + self.GUIDANCE + "When asked to write something, compose real content that fits "
             "the request (never type the request itself). An action result that says CONFIRMED is proof; do not redo it. If an action fails twice, choose a different approach. Never repeat typing without first checking whether the text is already "
-            "there (read_screen) — repeating creates duplicates. If a step already succeeded, do not redo it. Never type passwords or personal data, never pay or send anything. "
+            "there (read_screen) — repeating creates duplicates. If a step already succeeded, do not redo it. Never type passwords or personal data, never pay. Send something only when the task says to send it and to whom: "
+            "see first that exactly this one is open, and send it once. "
             "Say done only when the observation shows the request is "
             "complete.\n\n" + context)
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
@@ -1116,7 +1212,7 @@ class DesktopLoop:
             if kept["doing"]:                           # nobody knows whether it still took effect: never simply done a second time
                 note += f"\nThis step was running when it stopped, so look first whether it took effect, and do it only if it clearly did not: {kept['doing']}"
         self.tell = lambda doing, at: self.keep and self.keep(self.state(
-            messages=messages[1:], step=at, limit=limit, note=note, doing=doing))
+            messages=[{k: v for k, v in m.items() if k != "images"} for m in messages[1:]], step=at, limit=limit, note=note, doing=doing))
         for step in itertools.count(first):
             self.tell("", step)
             if step > limit:
@@ -1131,8 +1227,8 @@ class DesktopLoop:
                 act_name, before_sig = self.pending_check
                 if before_sig and before_sig == self.last_sig:
                     # Verify every step as it happens: an action that changed nothing is reported at once.
-                    note += (f"\nCHECK: the window looks exactly the same after your {act_name} — it probably had no "
-                             "effect here. If a new window was expected, check the window list; otherwise pick a different control or approach (or wait if the app is still loading).")
+                    note += (f"\nCHECK: the window looks exactly the same after your {act_name} — either it had no effect here, or what you wanted was so already "
+                             "(a chat, page or folder that is open is not opened again by a click): look whether it is there, and then go on. If a new window was expected, check the window list; otherwise pick a different control or approach (or wait if the app is still loading).")
                 self.pending_check = None
             if queue:                                   # planned already: the screen was just read again, no model call needed
                 choice = queue.pop(0)
@@ -1144,7 +1240,9 @@ class DesktopLoop:
                         continue
             else:
                 once(messages, obs)
-                messages.append({"role": "user", "content": f"Task: {goal}\nStep {step}/{limit}.{note}\n\n{obs}"})
+                for m in messages:
+                    m.pop("images", None)                    # how it looked before is told in words; the picture is of now
+                messages.append({"role": "user", "content": f"Task: {goal}\nStep {step}/{limit}.{note}\n\n{obs}", **({"images": self.shown} if self.shown else {})})
                 reply = await self.chat(messages, json_mode=True, schema=schema, think=True)
                 text = reply.get("content") or ""
                 queue = _parse_many(text, self.ACTION_SET)
@@ -1229,14 +1327,14 @@ class DesktopLoop:
             note += f"\nResult of {action}: {outcome}"
             worked = not re.match(r"(NOT |Nothing was typed|No |Row \[|\[\d+\] is|')", outcome) and "NOT CONFIRMED" not in outcome \
                 and "not visible yet" not in outcome and "failed" not in outcome[:80].lower()
-            worked = worked and not (action in {"type", "set", "click", "key", "scroll"} and self.used and not _ok(self.used[-1]["result"]))
+            worked = worked and not (action in {"type", "set", "click", "hand", "key", "scroll"} and self.used and not _ok(self.used[-1]["result"]))
             if not worked:
                 self.failed[step_key] = (times + 1, outcome)
             if queue and not worked:
                 note += ("\nThese steps of your plan were NOT done after it: " + "; ".join(f"{x['action']} {json.dumps(x.get('args') or {}, ensure_ascii=False)}" for x in queue)
                          + ". Look at the screen and decide again.")
                 queue = []
-            self.pending_check = (action, sig_before) if action in {"click", "set", "key", "scroll"} else None
+            self.pending_check = (action, sig_before) if action in {"click", "hand", "set", "key", "scroll"} else None
 
 
 def procedure_summary(goal: str, used: list[dict[str, Any]]) -> str:

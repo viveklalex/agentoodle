@@ -143,7 +143,7 @@ HIGH_RISK_PATTERNS = ("*send*", "*email*", "*mail_send*", "*post_message*", "*pu
                       "*pay_*", "*transfer*", "*send_text*", "*send_template*", "*teams_send*",
                       # computer control: acting on the desktop (screenshots, listing windows and waiting are not risky)
                       "mcp__computer__click", "mcp__computer__drag", "mcp__computer__type_text",
-                      "mcp__computer__press_keys", "mcp__computer__open_app", "mcp__computer_files__open_app",
+                      "mcp__computer__press_keys", "mcp__computer__open_app", "mcp__computer_files__open_app", "mcp__computer_files__close_app", "mcp__computer_files__by_hand",
                       # CUA Driver actions (reading the screen, windows and state is not risky)
                       *(f"mcp__cua__{t}" for t in (
                           "click", "double_click", "right_click", "drag", "type_text", "press_key", "hotkey", "set_value",

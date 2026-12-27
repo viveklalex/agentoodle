@@ -682,7 +682,7 @@ def build_server():
 
     @mcp.tool()
     async def open_app(name: str = "", address: str = "", bring_to_front: bool = False) -> dict:
-        """Open a program by its name, a web address in a browser, or both, on the user's screen in one step. The `name` is the one in the start menu; an `address` without a name opens in the browser they use.
+        """Open a program by its name, a web address in a browser, or both, on the user's screen in one step. Whether it is installed or open already need not be looked up before: this finds it out itself, a program that is open stays as it is, and the answer says how it is. The `name` is the one in the start menu; an `address` without a name opens in the browser they use.
         The address can lead straight to what is wanted: the results of a search with its words, a video, a product, a place on a map. Then nothing has to be typed or clicked there afterwards. It opens behind the
         window the person is in, in one of its own, and they go on with their work: also when they said "open", "play" or named the program. Tell them that it is open behind their window. `bring_to_front`: true only when
         they said in so many words that it is to come to the front, or that they want to look at it right now in place of what they have before them.
@@ -690,6 +690,14 @@ def build_server():
         from agentoodle.mcp_servers import apps
 
         return await asyncio.to_thread(apps.open_app, name, address, bring_to_front)
+
+    @mcp.tool()
+    async def close_app(name: str) -> dict:
+        """Close a program the person names, with all its windows, in one step: the same as the X in the corner of each. Whether it is open need not be looked up before; the answer says how it is. Nothing is lost:
+        a program with unsaved work asks the person first and stays open, and that is told. Nothing comes to the front. Only for a whole program: one tab or one window of several is closed on the screen."""
+        from agentoodle.mcp_servers import apps
+
+        return await asyncio.to_thread(apps.close_app, name)
 
     @mcp.tool()
     async def watch_path(path: str, number: str, seen: int = 0, wait: float = 0.0, forget: bool = False) -> dict:
@@ -714,6 +722,13 @@ def build_server():
         return await asyncio.to_thread(watching.stay_awake, seconds)
 
     if os.name == "nt":
+        @mcp.tool()
+        async def by_hand(window_id: int, lines: list[str], picture_width: float = 0) -> dict:
+            """For the platform itself: mouse and keyboard used freely inside one window, line after line (hand.py)."""
+            from agentoodle.mcp_servers import hand
+
+            return await asyncio.to_thread(hand.by_hand, window_id, lines, picture_width)
+
         @mcp.tool()
         def minimize_window(window_id: int) -> dict:
             """For the platform itself (this server is renewed with every update, the terminal's only with the helper): put a window into the taskbar, by the window_id the list of windows gives. It keeps its size for when it comes back."""

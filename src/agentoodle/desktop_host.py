@@ -504,14 +504,18 @@ def autostart(action: str) -> str:
 def start_embedding_server() -> bool:
     """After a restart of the computer the containers and this helper come back by themselves; the small embedding server did not,
     and memory and tool search fell back to comparing words. The project's own script starts it, when a model is set up for it."""
-    script = Path(__file__).resolve().parents[2] / "scripts" / "embed-server.ps1"
-    if SYSTEM != "Windows" or not script.is_file() or not _env_value("EMBED_MODEL_PATH"):
+    return any([_start_model("embed-server.ps1", "EMBED_MODEL_PATH"), _start_model("vision-server.ps1", "VISION_MODEL_PATH")])
+
+
+def _start_model(name: str, setting: str) -> bool:
+    script = Path(__file__).resolve().parents[2] / "scripts" / name
+    if SYSTEM != "Windows" or not script.is_file() or not _env_value(setting):
         return False
     try:
         subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)], cwd=str(script.parents[1]),
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError as exc:
-        print(f"Embedding server not started: {exc}")
+        print(f"{name} not started: {exc}")
         return False
     return True
 

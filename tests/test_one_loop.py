@@ -75,7 +75,7 @@ class Model:
             return said
         return {"content": said} if isinstance(said, str) else {"content": "", "tool_calls": [{"function": {"name": n, "arguments": a}} for n, a in said]}
 
-    async def supports_vision(self, _):
+    async def looks_itself(self, _):
         return False
 
     async def read_images(self, images, hint=""):
@@ -863,6 +863,8 @@ def test_an_agent_the_person_keeps_gives_answers_in_the_form_that_was_set_up(wor
 def test_arguments_written_as_text_become_what_the_tool_takes():
     shape = {"properties": {"paths": {"type": "array"}, "n": {"type": "integer"}, "on": {"type": "boolean"}, "say": {"type": "string"}}}
     assert ten.typed({"paths": '["a.csv", "b.csv"]', "n": "3", "on": "True", "say": "[1]"}, shape) == {"paths": ["a.csv", "b.csv"], "n": 3, "on": True, "say": "[1]"}
+    kinds = {"properties": {"name": {"type": "string"}, "address": {"type": "string"}, "either": {"anyOf": [{"type": "string"}, {"type": "null"}]}}, "required": ["name"]}
+    assert ten.typed({"name": None, "address": None, "either": None}, kinds) == {"name": None, "either": None}      # what may be left out and is empty is left out
     assert ten.typed({"paths": "a.csv", "n": "three", "on": 1}, shape) == {"paths": ["a.csv"], "n": "three", "on": 1}
 
 

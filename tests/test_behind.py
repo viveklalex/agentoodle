@@ -166,3 +166,57 @@ def test_a_session_of_the_screen_that_ran_out_is_begun_again_without_the_agent()
     b._sessions["cua"] = SimpleNamespace(call_tool=call_tool)
     said = asyncio.run(b.call("mcp__cua__list_apps", {"session": "one"}))
     assert said["ok"] and said["content"] == ["two apps"] and asked == [("list_apps", "one"), ("start_session", "one"), ("list_apps", "one")]
+
+
+# ------------------------------------------------------------------ closing a program is one step too (2026-12-27)
+def _closing(desk, monkeypatch, asks=(), deaf=()):
+    """Windows that go when they are asked to, but for those in `asks`, which ask something first and push themselves to the front."""
+    from types import SimpleNamespace
+
+    asked = []
+
+    def post(hwnd, message, *_):
+        asked.append((hwnd, message))
+        if hwnd in deaf:
+            return 0
+        if hwnd in asks:
+            desk.front = hwnd
+        else:
+            desk.all = [w for w in desk.all if w["handle"] != hwnd]
+        return 1
+    desk.user32, desk.wt = SimpleNamespace(GetForegroundWindow=lambda: desk.front, PostMessageW=post), SimpleNamespace(HWND=lambda h: h)
+    desk.all += [{"handle": 2, "pid": 2, "title": "One - Brave", "minimized": False}, {"handle": 3, "pid": 2, "title": "Two", "minimized": True},
+                 {"handle": 4, "pid": 9, "title": "All about Brave", "minimized": False}]
+    monkeypatch.setattr(apps, "_running", lambda app: False)
+    monkeypatch.setattr(apps, "WINDOW", 0.1)
+    return asked
+
+
+def test_closing_a_program_closes_all_its_windows_and_nobody_elses(pc, monkeypatch):
+    desk, _ = pc
+    asked = _closing(desk, monkeypatch)
+    said = apps.close_app("brave")
+    assert said["ok"] and said["closed"] == ["One - Brave", "Two"] and asked == [(2, 0x10), (3, 0x10)] and [w["handle"] for w in desk.all] == [1, 4] and desk.front == 1
+    assert apps.close_app("Brave")["closed"] == [] and len(asked) == 2 and not apps.close_app("nobody")["ok"] and not apps.close_app("")["ok"]
+
+
+def test_what_is_not_saved_is_asked_by_the_program_and_never_forced(pc, monkeypatch):
+    desk, _ = pc
+    asked = _closing(desk, monkeypatch, asks=(3,))
+    said = apps.close_app("Brave")
+    assert said["ok"] is False and said["closed"] == ["One - Brave"] and said["still_open"] == ["Two"] and "not saved" in said["error"] and len(asked) == 2 and desk.front == 1
+
+
+def test_a_program_of_the_administrator_is_told_as_such(pc, monkeypatch):
+    desk, _ = pc
+    _closing(desk, monkeypatch, deaf=(2, 3))
+    said = apps.close_app("Brave")
+    assert said["ok"] is False and "administrator" in said["error"] and len(said["still_open"]) == 2
+
+
+def test_closing_is_offered_with_the_screen_and_looked_at_like_opening():
+    from agentoodle.hitl import controller
+    from agentoodle.tools import ten
+
+    name = "mcp__computer_files__close_app"
+    assert ten.of(name) == "screen" and controller.is_high_risk(name)

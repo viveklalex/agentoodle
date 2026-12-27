@@ -213,6 +213,7 @@ def test_the_plan_format_is_made_from_the_action_list():
 
 def test_foreground_is_used_when_the_driver_advises_it_in_words_only():
     s, calls = dl.DesktopLoop.__new__(dl.DesktopLoop), []
+    s.current, s.blind = None, set()
 
     async def call(tool, args):
         calls.append(args)
