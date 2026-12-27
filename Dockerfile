@@ -45,4 +45,4 @@ RUN pip install --no-deps --no-build-isolation --force-reinstall --no-cache-dir 
 RUN mkdir -p /app/workspace /app/data
 VOLUME ["/app/workspace"]
 EXPOSE 8000
-CMD ["uvicorn", "agentoodle.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "agentoodle.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "2"]

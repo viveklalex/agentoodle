@@ -56,7 +56,7 @@ services:
     build: .
     image: agentoodle-app:latest  # built once; worker and scheduler run this same image
     container_name: agentoodle-api
-    command: ["uvicorn", "agentoodle.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "agentoodle.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "2"]
     env_file: .env
     environment:
       SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}

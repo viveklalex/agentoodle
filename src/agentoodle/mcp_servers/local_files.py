@@ -395,6 +395,15 @@ def _walk(folder: Path):
             continue
 
 
+WATCHED = Path.home() / ".agentoodle-desktop-host" / "watched"          # what was there in the files and folders somebody watches
+
+
+def _worth_watching(top: Path):
+    """Does a path count, when this folder is watched? The same that a search of it would see first: nothing hidden, nothing generated."""
+    depth = len(top.parts)
+    return lambda path: not any(part.startswith(".") or part in SKIP for part in Path(path).parts[depth:-1])
+
+
 NAMES = None                  # the names of all files in the home folder, once the server runs (names.py)
 
 
@@ -681,6 +690,28 @@ def build_server():
         from agentoodle.mcp_servers import apps
 
         return await asyncio.to_thread(apps.open_app, name, address, bring_to_front)
+
+    @mcp.tool()
+    async def watch_path(path: str, number: str, seen: int = 0, wait: float = 0.0, forget: bool = False) -> dict:
+        """For the platform itself: what changed in a file or folder since it was last told, at once or within `wait` seconds (watching.py)."""
+        from agentoodle.mcp_servers import watching
+
+        if not re.fullmatch(r"[\w-]{1,64}", number):
+            return {"ok": False, "error": "number has letters, digits and - only"}
+        if forget:
+            return watching.forget(number, WATCHED)
+        try:
+            where = resolve(path)
+        except Denied as exc:
+            return {"ok": False, "error": str(exc)}
+        return await asyncio.to_thread(watching.ask, where, number, WATCHED, lambda top: (f for f, _ in _walk(top) if f), _worth_watching(where), seen, wait)
+
+    @mcp.tool()
+    async def stay_awake(seconds: float) -> dict:
+        """For the platform itself: the computer does not fall asleep by itself for this long, while something is being watched."""
+        from agentoodle.mcp_servers import watching
+
+        return await asyncio.to_thread(watching.stay_awake, seconds)
 
     if os.name == "nt":
         @mcp.tool()

@@ -43,7 +43,7 @@ def poll_due_schedules() -> int:
         stmt = (
             select(AgentSchedule)
             .where(AgentSchedule.enabled.is_(True), AgentSchedule.next_run_at <= now,
-                   AgentSchedule.cron_expression.not_in(("@continuous", "@after", "@manual")))
+                   AgentSchedule.cron_expression.not_in(("@continuous", "@after", "@manual", "@watch")))
             .order_by(AgentSchedule.next_run_at.asc())
             .limit(50)
             .with_for_update(skip_locked=True)

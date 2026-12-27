@@ -17,7 +17,7 @@ from agentoodle.security import require_api_key
 
 router = APIRouter(prefix="/api/v1/executions", tags=["executions"], dependencies=[Depends(require_api_key)])
 
-TRIGGER_LABELS = {"chat": "Chat", "workflow": "New workflow", "api": "API", "mcp": "MCP client", "schedule": "Schedule",
+TRIGGER_LABELS = {"chat": "Chat", "workflow": "New workflow", "api": "API", "mcp": "MCP client", "schedule": "Schedule", "watch": "Watch",
                   "cli": "CLI", "run_now": "Run now", "integration": "Integration", "overseer": "By itself", "agent": "An agent", "subjob": "Part of a job"}
 
 
@@ -35,7 +35,7 @@ def _trigger(db: Session, task: Task) -> dict[str, Any]:
             detail = f"session “{session.title}”" if session else ""
         except ValueError:
             pass
-    elif t.get("type") == "schedule":
+    elif t.get("type") in {"schedule", "watch"}:
         schedule = db.get(AgentSchedule, task.schedule_id) if task.schedule_id else None
         detail = f"{t.get('schedule_name') or (schedule.name if schedule else '')} · {t.get('cron') or (schedule.cron_expression if schedule else '')}".strip(" ·")
     elif t.get("client"):

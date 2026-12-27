@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -32,6 +32,7 @@ from agentoodle.chatcaps import images
 from agentoodle.core import MODE, agents, begin, gate, known, memory, reflex, show, table, talk, tools
 from agentoodle.db import LightSession, SessionLocal, released
 from agentoodle.hitl import controller as hitl
+from agentoodle.jobs import watch
 from agentoodle.hitl import supervisor
 from agentoodle.lifecycle.manager import lifecycle_manager
 from agentoodle.llm import llamacpp
@@ -809,15 +810,37 @@ class Loop:
         return result
 
     async def _schedule(self, args: dict[str, Any]) -> dict[str, Any]:
+        begun: dict[str, Any] = {}
         if args.get("action") == "create":
             await _reviewed(str(args.get("task") or ""), self.job.task_id)
+            if args.get("watch"):
+                begun = await self._first_look(args)
+                if "error" in begun:
+                    self._log("schedule", args, begun)
+                    return begun
         with SessionLocal() as db:
             task = db.get(Task, self.job.task_id)
             if args.get("action") != "list" and (task.trigger_json or {}).get("read_only"):
                 return {"ok": False, "error": "This job may only read. Say in your answer what you would plan."}
-            result = tools.schedule(db, args, db.get(Agent, self.job.agent_id), self.job.remember)
+            result = tools.schedule(db, args, db.get(Agent, self.job.agent_id), self.job.remember, begun, str((task.trigger_json or {}).get("session_id") or ""))
         self._log("schedule", args, result)
         return result
+
+    async def _first_look(self, args: dict[str, Any]) -> dict[str, Any]:
+        """What is to be watched is looked at right away: the agent sees what there is, and a wrong address shows now and not when the person waits for word."""
+        what, number = args["watch"] if isinstance(args["watch"], dict) else {}, str(uuid4())
+        if not str(args.get("task") or "").strip():
+            return {"ok": False, "error": "create needs task."}
+        if what.get("tool"):                                   # it is named as the agent sees it, and asked by its small name
+            what = dict(what)
+            what["tool"], what["arguments"], wrong = self.hand.real(what["tool"], what.get("arguments") if isinstance(what.get("arguments"), dict) else {})
+            if wrong:
+                return {"ok": False, "error": wrong}
+        try:
+            state, sees, hint = await watch.first(what, number, str(self.job.agent_id))
+        except watch.Trouble as exc:
+            return {"ok": False, "error": f"It cannot be watched this way: {exc}", "note": "Nothing was set up. Find another place that tells the same."}
+        return {"number": number, "state": state, "watch": what, "sees": sees, "hint": hint}
 
     async def _show(self, args: dict[str, Any]) -> dict[str, Any]:
         card, wrong = show.make(args)
@@ -1111,7 +1134,7 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     AFTER.add(meaning)
     meaning.add_done_callback(AFTER.discard)
     asked = job.goal + begin.as_told(task.plan_json) + (f"\n\nThe person gave this to these agents of theirs: {', '.join(a.name for a in given)}. Let each of them do its part as your helper." if len(given) > 1 else "")
-    if trigger.get("type") == "schedule":                  # a run that did not know this built a second plan of the same work (2026-12-26)
+    if trigger.get("type") in {"schedule", "continuous"}:                  # a run that did not know this built a second plan of the same work (2026-12-26)
         asked += (f"\n\nThis is one run of a repeating plan of the person, \"{trigger.get('schedule_name') or ''}\" ({trigger.get('cron') or ''}). The plan stands, and starts the next run by itself: "
                   "do the work of this run, and set up nothing that repeats.")
     before = talk.before(db, trigger["session_id"], trigger.get("message_id")) if trigger.get("session_id") else []
@@ -1150,7 +1173,8 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     task.locked_by, task.locked_at = (None, None) if error else (task.locked_by, task.locked_at)
     task.result = result if not error else task.result
     lifecycle_manager.finalize_task(db, task_id, success=True)
-    if answer and job.remember:
+    watch.ended(db, task)
+    if answer and job.remember and not (task.trigger_json or {}).get("quiet"):
         try:
             from agentoodle.memory.work_graph import done, record_work
 

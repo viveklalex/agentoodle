@@ -148,12 +148,10 @@ html[data-motion="on"] #ambient .weather { animation: amb-fall 6s linear infinit
 #ambient svg.hills { height: 30vh; -webkit-mask-image: linear-gradient(to top, #000 35%, transparent); mask-image: linear-gradient(to top, #000 35%, transparent); }
 #ambient svg.hills path { opacity: .5; }
 /* content containers become glass cards so text always sits on a calm surface */
-#jbBody, #apRoot > div:not(.seg), .page > .panel, .page > .grid > .panel {
+#apRoot > div:not(.seg), .page > .panel, .page > .grid > .panel {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: calc(14px * var(--density)) calc(16px * var(--density));
   box-shadow: var(--shadow); backdrop-filter: var(--glass);
 }
-.jb-run { border-bottom-color: var(--border) !important; border-radius: 8px; }
-.jb-run:hover { background: var(--accent-soft); }
 #ambient svg.hills { stroke: none !important; width: 100% !important; } #ambient svg.hills path { stroke: none; }
 #ambient { z-index: -1 !important; }
 

@@ -1,15 +1,14 @@
 // ---------------------------------------------------------------------------
-// Executions — every job run with trigger, leader, agents, tools, and a full
-// step-by-step trace (decision → plan → approvals → model calls with reasoning →
-// tool calls with input/output → memory → result), plus the audit log.
-// Depends on app.js helpers: api, escapeHtml, formatDate, formatTime, navigate.
+// The side panel of a job, over any page: what it does and when, what it does now, its result with the talk about it, its runs, and on further tabs
+// the full trace (decision → model calls with reasoning → tool calls with input/output → result), its agents, approvals and the audit log.
+// Depends on app.js helpers: api, escapeHtml, formatDate, formatTime, navigate; deliveries.js shows the result.
 // ---------------------------------------------------------------------------
 (() => {
   const byId = id => document.getElementById(id);
   const esc = v => escapeHtml(named(v));
-  const state = { rows: [], detail: null, tab: 'steps', open: null, busy: false, stepFilter: 'all' };
+  const state = { card: null, about: null, run: null, detail: null, tab: 'job', stepFilter: 'all', live: new Map(), full: false };
   const chip = s => `<span class="status-chip s-${esc(String(s || '').replace(/[^a-z_]/gi, ''))}">${esc(String(s || '').replace(/_/g, ' '))}</span>`;
-  const TRIG_ICON = { chat: '💬', workflow: '☰', cli: '⌨', schedule: '⏱', api: '⇄', mcp: '⚙', integration: '⇆', run_now: '▶' };
+  const TRIG_ICON = { chat: '💬', workflow: '☰', cli: '⌨', schedule: '⏱', watch: '👁', api: '⇄', mcp: '⚙', integration: '⇆', run_now: '▶' };
   const KIND_ICON = { decision: '⚖', plan: '☰', agent: '◉', model: '✳', tool: '⚙', permission: '🛡', memory: '◈', job: '▣', board: '▦', other: '•' };
   function dur(a, b) {
     if (!a) return '—';
@@ -19,66 +18,115 @@
   const compact = n => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n || 0));
   const short = t => String(t || '').split('__').pop();
 
-  async function refresh() {
-    if (state.busy || byId('executionsSection').hidden) return;
-    state.busy = true;
-    try {
-      const p = new URLSearchParams({ limit: '150' });
-      if (byId('exSearch').value.trim()) p.set('q', byId('exSearch').value.trim());
-      if (byId('exStatus').value) p.set('status', byId('exStatus').value);
-      if (byId('exTrigger').value) p.set('trigger', byId('exTrigger').value);
-      state.rows = await api(`/api/v1/executions?${p}`);
-      renderRows();
-    } catch (error) {
-      byId('exRows').innerHTML = `<tr><td colspan="10" class="widget-error">${esc(error.message)}</td></tr>`;
-    } finally { state.busy = false; }
-  }
-
-  function renderRows() {
-    byId('exCount').textContent = `${state.rows.length} runs`;
-    byId('exRows').innerHTML = state.rows.length ? state.rows.map(r => {
-      const t = r.trigger || {};
-      const live = ['running', 'queued', 'awaiting_approval', 'scheduled', 'planning'].includes(r.status);
-      return `<tr class="ex-row" data-ex="${esc(r.id)}">
-        <td class="task-cell"><strong title="${esc(r.prompt)}">${esc(r.title)}</strong><small>${esc(r.id.slice(0, 8))}${r.schedule ? ` · ⏱ ${esc(r.schedule.description || r.schedule.cron || '')}` : ''}</small></td>
-        <td><span class="ex-trig">${TRIG_ICON[t.type] || '•'} ${esc(t.label || t.type)}</span><small class="ex-sub">${esc(t.detail || `by ${t.by || 'user'}`)}</small></td>
-        <td>${r.leader ? `<a href="#" data-agent="${esc(r.leader.id)}">${esc(r.leader.name)}</a>` : '<span class="muted">—</span>'}</td>
-        <td><span title="${esc(r.agents.map(a => a.name).join(', '))}">${r.agents.length}</span><small class="ex-sub">${esc(r.agents.slice(0, 3).map(a => a.name).join(', '))}${r.agents.length > 3 ? '…' : ''}</small></td>
-        <td>${r.tools_used.length ? r.tools_used.slice(0, 3).map(x => `<code class="ex-tool">${esc(short(x))}</code>`).join(' ') + (r.tools_used.length > 3 ? ` +${r.tools_used.length - 3}` : '') : '<span class="muted">none</span>'}<small class="ex-sub">${r.tool_calls} calls${r.tool_failures ? ` · <em class="bad">${r.tool_failures} failed</em>` : ''}</small></td>
-        <td>${chip(r.status)}${r.pending_approvals ? `<small class="ex-sub warn">${r.pending_approvals} approvals waiting</small>` : ''}</td>
-        <td>${dur(r.started_at, r.finished_at)}</td>
-        <td>${compact(r.tokens)} tok<small class="ex-sub">${r.llm_calls} model calls</small></td>
-        <td>${esc(formatDate(r.created_at))}</td>
-        <td class="ex-actions"><button class="small-button" data-ex-open="${esc(r.id)}">Trace</button>
-          <button class="small-button" data-ex-lineage="${esc(r.id)}">Lineage</button>
-          ${['running', 'queued'].includes(r.status) ? `<button class="small-button" data-ex-hold="${esc(r.id)}" data-hold="pause">Pause</button>` : r.status === 'blocked' ? `<button class="small-button success" data-ex-hold="${esc(r.id)}" data-hold="resume">Resume</button>` : ''}
-          ${live ? `<button class="small-button danger" data-ex-stop="${esc(r.id)}">Stop</button>` : `<button class="small-button danger" data-ex-del="${esc(r.id)}">Delete</button>`}</td></tr>`;
-    }).join('') : '<tr><td colspan="10" class="empty-note">No executions match.</td></tr>';
-    const root = byId('exRows');
-    root.querySelectorAll('[data-ex-open]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); open(b.dataset.exOpen); }));
-    root.querySelectorAll('.ex-row').forEach(tr => tr.addEventListener('click', e => { if (!e.target.closest('button,a')) open(tr.dataset.ex); }));
-    root.querySelectorAll('[data-agent]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); window.openAgentTrace?.(a.dataset.agent); }));
-    root.querySelectorAll('[data-ex-lineage]').forEach(b => b.addEventListener('click', () => { window.AgentoodleLineage?.selectJob(b.dataset.exLineage); navigate('lineage'); }));
-    root.querySelectorAll('[data-ex-hold]').forEach(b => b.addEventListener('click', async () => { try { await api(`/api/v1/tasks/${b.dataset.exHold}/${b.dataset.hold}`, { method: 'POST' }); refresh(); } catch (e) { alert(e.message); } }));
-    root.querySelectorAll('[data-ex-stop]').forEach(b => b.addEventListener('click', async () => { if (!confirm('Stop this job?')) return; try { await api(`/api/v1/tasks/${b.dataset.exStop}/stop`, { method: 'POST' }); refresh(); } catch (e) { alert(e.message); } }));
-    root.querySelectorAll('[data-ex-del]').forEach(b => b.addEventListener('click', async () => { if (!confirm('Delete this execution record? This cannot be undone.')) return; try { await api(`/api/v1/tasks/${b.dataset.exDel}`, { method: 'DELETE' }); refresh(); } catch (e) { alert(e.message); } }));
-  }
-
-  // ------------------------------------------------------------ detail drawer
-  async function open(id) {
-    state.open = id;
-    state.tab = 'steps';
+  // ------------------------------------------------------------ the panel: `id` is a run; openCard takes any card of the Jobs page
+  const open = id => openCard(`run:${id}`);
+  async function openCard(card) {
+    Object.assign(state, { card, about: null, run: null, detail: null, tab: 'job', stepFilter: 'all', full: false });
     byId('exDrawer').hidden = false;
     document.body.classList.add('drawer-open');
     byId('exTitle').textContent = 'Loading…';
-    byId('exBody').innerHTML = '<p class="empty-note">Loading trace…</p>';
+    byId('exSub').textContent = byId('exBody').textContent = '';
+    tabs();
     await load();
+    byId('exClose').focus({ preventScroll: true });
   }
   async function load() {
-    try { state.detail = await api(`/api/v1/executions/${state.open}`); renderDetail(); }
-    catch (error) { byId('exBody').innerHTML = `<p class="widget-error">${esc(error.message)}</p>`; }
+    const card = state.card;
+    try {
+      if (state.tab === 'job') {
+        const about = await api(`/api/v1/jobs/card/${encodeURIComponent(card)}`);
+        if (state.card !== card) return;
+        state.about = about; state.run = about.run && about.what === 'run' ? about.run : null;
+        tabs(); renderJob();
+      } else {
+        const detail = await api(`/api/v1/executions/${state.run}`);
+        if (state.card === card) { state.detail = detail; renderDetail(); }
+      }
+    } catch (error) { if (state.card === card) { byId('exTitle').textContent = 'Not found'; byId('exBody').innerHTML = `<p class="widget-error">${esc(error.message)}</p>`; } }
   }
-  function close() { byId('exDrawer').hidden = true; document.body.classList.remove('drawer-open'); state.open = null; }
+  function close() { byId('exDrawer').hidden = true; document.body.classList.remove('drawer-open'); state.card = null; if (/^#\/jobs\?/.test(location.hash)) history.replaceState(null, '', '#/jobs'); }
+  function tabs() {
+    document.querySelectorAll('[data-ex-tab]').forEach(b => { b.classList.toggle('active', b.dataset.exTab === state.tab); b.hidden = b.dataset.exTab !== 'job' && !state.run; });
+    byId('exTabs').hidden = !state.run;
+  }
+
+  const when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  const took = s => s == null ? '' : s < 90 ? `${s < 10 ? s.toFixed(1) : Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+  const fact = (label, value) => value ? `<div><dt>${label}</dt><dd>${value}</dd></div>` : '';
+  const OVER = ['completed', 'failed', 'cancelled'], WORKS = ['running', 'planning', 'retrying', 'cancel_requested'];
+  function planHtml(p) {
+    const w = p.standing;
+    return `<dl class="ex-facts">${fact('Runs', esc(p.when) + (p.timezone && p.kind === 'schedule' ? ` · ${esc(p.timezone)}` : ''))}${fact('Next', esc(when(p.next)))}${fact('Last', esc(when(p.last)))}${fact('Set up', esc(when(p.created)))}
+        ${fact('State', p.enabled ? 'Switched on' : 'Switched off')}${p.read_only ? fact('May change things', 'No, it only looks') : ''}
+        ${w ? fact('Looked', `${(w.looked || 0).toLocaleString()} times${w.last_look ? `, last ${esc(when(w.last_look))}` : ''}`) + fact('Changed', `${w.changes || 0} times${w.last_change ? `, last ${esc(when(w.last_change))}` : ''}`) + fact('Cannot see it', esc(w.cannot_see_it || '')) : ''}</dl>`;
+  }
+  function runsHtml(p) {
+    const some = state.full ? p.runs : p.runs.slice(0, 8);
+    return p.runs.length ? `<section class="ex-part"><h4>Runs</h4><ul class="ex-runs">${some.map(r => `<li><button type="button" data-ex-card="run:${esc(r.id)}" ${`run:${r.id}` === state.card ? 'aria-current="true"' : ''}>${chip(r.status)}<span>${esc(when(r.created))}</span>
+        <small>${esc(r.quiet ? 'nothing to tell' : '')}</small><small>${esc(took(r.took))}</small></button></li>`).join('')}</ul>${p.runs.length > some.length ? `<button class="small-button" data-ex-act="more">Show all ${p.runs.length}</button>` : ''}</section>` : '';
+  }
+  function doing() {
+    const steps = (state.live.get(state.run) || []).slice(-12);
+    return steps.map((t, i) => `<li class="${i === steps.length - 1 ? 'now' : ''}">${esc(t)}</li>`).join('') || `<li class="now">${esc(state.about?.now || 'Starting')}</li>`;
+  }
+  function renderJob() {
+    const a = state.about, p = a.plan, run = a.what === 'run', st = a.status, act = (name, label, cls = '') => `<button type="button" class="small-button ${cls}" data-ex-act="${name}">${label}</button>`;
+    byId('exTitle').textContent = a.title;
+    byId('exSub').innerHTML = [run ? chip(st) : '', a.words && a.words !== st ? esc(a.words) : '', a.who ? `from ${esc(a.who)}` : '', a.took != null ? esc(took(a.took)) : '', a.steps ? `${a.steps} ${a.steps === 1 ? 'step' : 'steps'}` : ''].filter(Boolean).join(' · ');
+    const acts = [
+      run && ['running', 'queued'].includes(st) ? act('pause', 'Pause') : '', run && st === 'blocked' ? act('resume', 'Go on', 'success') : '',
+      run && st === 'awaiting_approval' ? '<a class="small-button success" href="#/approvals">Decide</a>' : '',
+      run && !OVER.includes(st) ? act('tell', 'Tell it something') + act('stop', 'Stop', 'danger') : '',
+      run && ['failed', 'cancelled'].includes(st) ? act('retry', 'Try again', 'success') : '',
+      p ? act('run', 'Run now') + (p.kind === 'manual' ? '' : act(p.enabled ? 'off' : 'on', p.enabled ? 'Switch off' : 'Switch on')) : '',
+      a.what === 'flow' ? act('flow', 'Run now', 'success') + act('build', 'Open in the builder') : '', a.what === 'plan' ? act('drop', 'Delete', 'danger') : '',
+      a.what === 'idea' && !a.question?.options?.length ? act('leave', 'Leave it out') : '',
+      run ? act('lineage', 'Lineage') : '', run && OVER.includes(st) ? act('delete', 'Delete', 'danger') : ''].join('');
+    const words = (run && p ? p.task : a.task) || '';
+    byId('exBody').innerHTML = `
+      ${acts ? `<div class="ex-acts">${acts}<span id="exSaid" class="small" role="status"></span></div>` : ''}
+      ${a.question?.options?.length ? `<section class="ex-part ask"><h4>${esc(a.question.text || a.title)}</h4><div class="ex-acts">${a.question.options.map((o, n) => `<button type="button" class="button ${n ? 'ghost' : 'primary'} small" data-ex-option="${n}">${esc(o.label)}</button>`).join('')}</div></section>` : ''}
+      <section class="ex-part"><h4>What it does</h4><p class="ex-task">${esc(words)}</p>${a.expects ? `<p class="muted">${esc(a.expects)}</p>` : ''}${p ? planHtml(p) : ''}
+        ${!p && a.created ? `<dl class="ex-facts">${fact('Asked', esc(when(a.created)))}${fact('Finished', esc(when(a.ended)))}</dl>` : ''}</section>
+      ${(a.places || []).length ? `<section class="ex-part"><h4>Who looks after what</h4><ul class="ex-runs">${a.places.map(w => `<li><div>${chip(w.state)}<span>${esc(w.name)}</span><small>${esc(w.note)}</small><small>${esc(when(w.last))}</small></div></li>`).join('')}</ul></section>` : ''}
+      ${run && WORKS.includes(st) ? `<section class="ex-part"><h4>Now</h4><ol class="ex-doing" id="exDoing">${doing()}</ol></section>` : ''}
+      ${run && OVER.includes(st) ? '<section class="ex-part"><h4>Result</h4><div id="exResult"><p class="muted">Loading…</p></div></section>' : ''}
+      ${(a.parts || []).length ? `<section class="ex-part"><h4>Parts</h4><ul class="ex-runs">${a.parts.map(x => `<li><button type="button" data-ex-card="run:${esc(x.id)}">${chip(x.status)}<span>${esc(x.title)}</span></button></li>`).join('')}</ul></section>` : ''}
+      ${p ? runsHtml(p) : ''}`;
+    if (byId('exResult')) window.AgentoodleDeliveries?.show(state.run, byId('exResult'));
+  }
+  const post = path => api(path, { method: 'POST' });
+  async function act(name) {
+    const a = state.about, id = state.run, plan = a.plan?.id;
+    const say = t => { const el = byId('exSaid'); if (el) el.textContent = t; };
+    try {
+      if (name === 'more') { state.full = true; return renderJob(); }
+      if (name === 'lineage') { close(); window.AgentoodleLineage?.selectJob(id); return navigate('lineage'); }
+      if (name === 'build') { const wf = await api(`/api/v1/workflows/${a.id.split(':')[1]}`); close(); navigate('workflows'); return window.AgentoodleWorkflows?.openBuilder(wf); }
+      if (name === 'tell') { const text = (prompt('What should this job know or do differently? It hears it before its next step.') || '').trim(); if (!text) return; await api(`/api/v1/tasks/${id}/tell`, { method: 'POST', body: JSON.stringify({ text }) }); return say('It hears this before its next step.'); }
+      if (name === 'stop' && !confirm('Stop this job?')) return;
+      if (name === 'delete') { if (!confirm('Delete this run? This cannot be undone.')) return; await api(`/api/v1/tasks/${id}`, { method: 'DELETE' }); close(); return window.AgentoodleJobs?.refresh(); }
+      if (name === 'drop') { if (!confirm('Delete this plan? It will not run again; what it did stays.')) return; await api(`/api/v1/schedules/${plan}`, { method: 'DELETE' }); close(); return window.AgentoodleJobs?.refresh(); }
+      say('…');
+      if (['pause', 'resume', 'stop', 'retry'].includes(name)) await post(`/api/v1/tasks/${id}/${name}`);
+      if (name === 'run') await post(`/api/v1/jobs/${plan}/run`);
+      if (name === 'on' || name === 'off') await post(`/api/v1/jobs/${plan}/enabled?enabled=${name === 'on'}`);
+      if (name === 'leave') await post(`/api/v1/activities/${a.id.split(':')[1]}/stop`);
+      if (name === 'flow') { const r = await post(`/api/v1/workflows/${a.id.split(':')[1]}/run`); window.AgentoodleJobs?.refresh(); return open(r.task_id); }
+      await load(); say({ run: 'Started.', stop: 'Stopping.', retry: 'Started again.' }[name] || 'Done.');
+      window.AgentoodleJobs?.refresh();
+    } catch (error) { say(error.message); }
+  }
+  // What a job does while the panel is open: every step as it comes, and the panel anew when the job moves on.
+  let soon;
+  window.addEventListener('agentoodle:live', ({ detail: m }) => {
+    if (m.k === 'all') Object.entries(m.jobs).forEach(([j, items]) => state.live.set(j, items.filter(i => i.k === 'step').map(i => i.t)));
+    else if (m.k === 'step') { const l = state.live.get(m.j) || []; l.push(m.t); state.live.set(m.j, l); }
+    else if (m.k === 'over') setTimeout(() => state.live.delete(m.j), 60000);
+    if (byId('exDrawer').hidden || !state.card) return;
+    if (m.k === 'step' && m.j === state.run && byId('exDoing')) byId('exDoing').innerHTML = doing();
+    if (m.k === 'board' && state.tab === 'job' && (!m.j || m.j === state.run || !state.run) && !byId('exBody').contains(document.activeElement?.matches('input,textarea') ? document.activeElement : null)) { clearTimeout(soon); soon = setTimeout(load, 120); }
+  });
 
   const pre = (label, value) => value == null || value === '' ? '' : `<details class="ex-io"><summary>${label}</summary><pre class="md-code"><code>${esc(typeof value === 'string' ? value : JSON.stringify(value, null, 2)).slice(0, 8000)}</code></pre></details>`;
 
@@ -104,7 +152,7 @@
     const t = d.trigger || {};
     byId('exTitle').textContent = d.title;
     byId('exSub').innerHTML = `${chip(d.status)} ${TRIG_ICON[t.type] || ''} ${esc(t.label)}${t.detail ? ` · ${esc(t.detail)}` : ''} · by ${esc(t.by || 'user')} · ${esc(dur(d.started_at, d.finished_at))}${d.leader ? ` · by ${esc(d.leader.name)}` : ''}`;
-    document.querySelectorAll('[data-ex-tab]').forEach(b => b.classList.toggle('active', b.dataset.exTab === state.tab));
+    tabs();
     let html = '';
     if (state.tab === 'steps') {
       html = `<div class="trace-grid">
@@ -137,8 +185,6 @@
     } else if (state.tab === 'audit') {
       html = d.audit.length ? `<table class="trace-table ex-audit"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Resource</th><th>Details</th></tr></thead><tbody>${d.audit.map(a => `
         <tr><td>${esc(formatTime(a.at))}</td><td>${esc(a.actor)}</td><td><code>${esc(a.action)}</code></td><td>${esc(a.resource)}</td><td><details><summary>view</summary><pre class="md-code"><code>${esc(JSON.stringify(a.details, null, 2).slice(0, 3000))}</code></pre></details></td></tr>`).join('')}</tbody></table>` : '<p class="empty-note">No audit records.</p>';
-    } else if (state.tab === 'output') {
-      html = d.final_output ? `<div class="msg-text">${typeof window.renderMarkdown === 'function' ? window.renderMarkdown(d.final_output) : `<pre class="md-code"><code>${esc(d.final_output)}</code></pre>`}</div>` : '<p class="empty-note">No final output yet.</p>';
     }
     const resumable = ['failed', 'cancelled', 'blocked'].includes(d.status) || (d.status === 'completed' && d.execution?.outcome === 'partial');
     byId('exBody').innerHTML = `${html}<div class="drawer-actions"><button class="small-button" data-ex-refresh>Refresh</button>${resumable && (d.nodes || []).length ? '<button class="small-button success" data-ex-resume title="Re-run only the agents that did not succeed">Resume from checkpoint</button>' : ''}<button class="small-button" data-ex-go-lineage>Open in Lineage</button>${(d.nodes || []).length ? '<button class="small-button" data-ex-save-wf title="Save this job as a reusable workflow">Save as workflow</button>' : ''}</div>`;
@@ -148,31 +194,34 @@
     body.querySelector('[data-ex-refresh]').addEventListener('click', load);
     body.querySelectorAll('[data-node-cancel]').forEach(b => b.addEventListener('click', async () => {
       if (!confirm(`Cancel ${b.dataset.nodeCancel}? Agents that depend on it are cancelled too; the rest of the job continues.`)) return;
-      try { await api(`/api/v1/executions/${state.open}/nodes/${encodeURIComponent(b.dataset.nodeCancel)}/cancel`, { method: 'POST' }); await load(); }
+      try { await api(`/api/v1/executions/${state.run}/nodes/${encodeURIComponent(b.dataset.nodeCancel)}/cancel`, { method: 'POST' }); await load(); }
       catch (error) { alert(error.message); }
     }));
     body.querySelector('[data-ex-save-wf]')?.addEventListener('click', async () => {
       const name = prompt('Name for the saved workflow', d.title || '');
       if (name === null) return;
-      try { const wf = await api(`/api/v1/workflows/from-task/${state.open}?name=${encodeURIComponent(name)}`, { method: 'POST' }); close(); navigate('workflows'); window.AgentoodleWorkflows?.openBuilder(await api(`/api/v1/workflows/${wf.id}`)); }
+      try { const wf = await api(`/api/v1/workflows/from-task/${state.run}?name=${encodeURIComponent(name)}`, { method: 'POST' }); close(); navigate('workflows'); window.AgentoodleWorkflows?.openBuilder(await api(`/api/v1/workflows/${wf.id}`)); }
       catch (error) { alert(error.message); }
     });
     body.querySelector('[data-ex-resume]')?.addEventListener('click', async () => {
-      try { const r = await api(`/api/v1/executions/${state.open}/resume`, { method: 'POST' }); alert(`Resumed: ${r.restored} agent(s) restored, ${r.to_run} to run.`); await load(); refresh(); }
+      try { const r = await api(`/api/v1/executions/${state.run}/resume`, { method: 'POST' }); alert(`Resumed: ${r.restored} agent(s) restored, ${r.to_run} to run.`); await load(); }
       catch (error) { alert(error.message); }
     });
-    body.querySelector('[data-ex-go-lineage]').addEventListener('click', () => { const id = state.open; close(); window.AgentoodleLineage?.selectJob(id); navigate('lineage'); });
+    body.querySelector('[data-ex-go-lineage]').addEventListener('click', () => { const id = state.run; close(); window.AgentoodleLineage?.selectJob(id); navigate('lineage'); });
   }
 
   byId('exClose').addEventListener('click', close);
   byId('exDrawer').addEventListener('click', e => { if (e.target.id === 'exDrawer') close(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !byId('exDrawer').hidden) close(); });
-  document.querySelectorAll('[data-ex-tab]').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.exTab; renderDetail(); }));
-  let timer;
-  byId('exSearch').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(refresh, 300); });
-  ['exStatus', 'exTrigger'].forEach(id => byId(id).addEventListener('change', refresh));
-  window.addEventListener('hashchange', () => { if (location.hash.startsWith('#/executions')) refresh(); });
-  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
-  window.AgentoodleExecutions = { refresh, open };
-  refresh();
+  byId('exTabs').addEventListener('click', e => { const b = e.target.closest('[data-ex-tab]'); if (!b) return; state.tab = b.dataset.exTab; tabs(); if (state.tab !== 'job' && state.detail) renderDetail(); load(); });
+  byId('exBody').addEventListener('click', async e => {
+    const b = e.target.closest('[data-ex-act],[data-ex-card],[data-ex-option]');
+    if (!b) return;
+    if (b.dataset.exCard) return openCard(b.dataset.exCard);
+    if (b.dataset.exAct) return act(b.dataset.exAct);
+    b.disabled = true;
+    try { await api(`/api/v1/activities/${state.about.id.split(':')[1]}/answer`, { method: 'POST', body: JSON.stringify({ option: Number(b.dataset.exOption) }) }); close(); window.AgentoodleJobs?.refresh(); }
+    catch (error) { b.disabled = false; b.textContent = error.message; }
+  });
+  window.AgentoodleExecutions = { open, openCard };
 })();

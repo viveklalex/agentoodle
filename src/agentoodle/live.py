@@ -61,6 +61,31 @@ def _steps(session: Session, _context: Any) -> None:
                 ear.heard(told)
 
 
+@event.listens_for(Session, "after_flush")
+def _moves(session: Session, _context: Any) -> None:
+    """A job that begins, ends, waits for the person or is planned anew: whoever has the Jobs page open sees its card move when it is saved."""
+    from sqlalchemy import inspect
+
+    from agentoodle.activities import Activity
+    from agentoodle.models import AgentSchedule, ApprovalRequest, ChatMessage, Task
+
+    told, chats = {}, set()
+    for o in [*session.new, *session.dirty, *session.deleted]:
+        if isinstance(o, ChatMessage) and (o.payload or {}).get("from_task"):            # a watch brings its news into the chat it was asked in
+            chats.add(str(o.session_id))
+        if not isinstance(o, (Task, AgentSchedule, ApprovalRequest, Activity)):
+            continue
+        whole = o in session.new or o in session.deleted
+        if isinstance(o, AgentSchedule) or whole or inspect(o).attrs.status.history.has_changes():
+            told[str(o.id) if isinstance(o, Task) else ""] = o.status if isinstance(o, Task) else ""
+    said = [{"k": "board", "j": j, "s": s} for j, s in (told.items() if len(told) <= 20 else [("", "")])] + [{"k": "chat", "j": c} for c in chats]      # many at once: the page looks at everything anew
+    for m in said:
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(text("SELECT pg_notify(:c, :t)"), {"c": CHANNEL, "t": json.dumps(m)})
+        else:
+            ear.heard(m)
+
+
 # ------------------------------------------------------------------ in the program that works
 _out: queue.SimpleQueue = queue.SimpleQueue()
 _start = threading.Lock()
@@ -146,7 +171,9 @@ class Ear:
 
     def heard(self, m: dict[str, Any]) -> None:
         with self._lock:
-            if m["k"] == "over":
+            if m["k"] in {"board", "chat"}:
+                pass
+            elif m["k"] == "over":
                 self.jobs.pop(m["j"], None)
             else:
                 got = self.jobs.setdefault(m["j"], [])

@@ -177,10 +177,11 @@ def pending_outbound(db: Session, conn) -> tuple[list[dict[str, Any]], dict[str,
                 tasks = tasks[:n]
                 break
             icon = "✅" if task.status == "completed" else "⚠️"
-            if begun.get("told_there") or begun.get("read"):            # answered where it was asked
+            if begun.get("told_there") or begun.get("read") or begun.get("quiet"):            # answered where it was asked, or nothing to tell
                 continue
             answer = str((task.result or {}).get("final_output") or task.error or "")
-            out.append({"text": f"{icon} Job {task.status}: {task.prompt[:200]}\n\n{answer}", "upto": {"task_at": _aware(task.finished_at).isoformat()}})
+            head = f"👁 {begun.get('schedule_name')}" if begun.get("type") == "watch" and task.status == "completed" else f"{icon} Job {task.status}: {task.prompt[:200]}"
+            out.append({"text": f"{head}\n\n{answer}", "upto": {"task_at": _aware(task.finished_at).isoformat()}})
         if tasks:
             cur["task_at"] = _aware(tasks[-1].finished_at).isoformat()
         # 4. investigations (child agents) that finished

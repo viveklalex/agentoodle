@@ -18,9 +18,9 @@ SELDOM = 5                                      # with a bell that works, lookin
 
 @event.listens_for(Session, "after_flush")
 def _ring(session, _context) -> None:
-    from agentoodle.models import ApprovalRequest, Task
+    from agentoodle.models import AgentSchedule, ApprovalRequest, Task
 
-    if any(isinstance(o, Task) and o.status in {"queued", "cancel_requested"} or isinstance(o, ApprovalRequest) and o.status != "pending" for o in [*session.new, *session.dirty]) and session.get_bind().dialect.name == "postgresql":
+    if any(isinstance(o, AgentSchedule) and o.cron_expression == "@watch" or isinstance(o, Task) and o.status in {"queued", "cancel_requested"} or isinstance(o, ApprovalRequest) and o.status != "pending" for o in [*session.new, *session.dirty]) and session.get_bind().dialect.name == "postgresql":
         session.execute(text(f"NOTIFY {WORK}"))            # inside the transaction: heard when it is saved, never before
 
 
@@ -33,6 +33,11 @@ async def next_ring(seconds: float) -> None:
         pass
     finally:
         _beside.discard(rung)
+
+
+def ring_here() -> None:
+    for other in _beside:
+        other.set()
 
 
 class Bell:

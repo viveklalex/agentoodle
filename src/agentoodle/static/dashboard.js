@@ -15,7 +15,7 @@
   const old = JSON.parse(localStorage.getItem('agentoodle.dashboard.v1') || 'null');
   let st = JSON.parse(localStorage.getItem(KEY) || 'null') || {
     views: { Main: old ? { cards: old.order.filter(k => KINDS[k] && !old.hidden.includes(k)).map(k => ({ id: k, kind: k })) } : fresh() },
-    current: 'Main', favAgents: [], pinnedJobs: [], shortcuts: [{ label: 'New job', href: '#/jobs' }, { label: 'Ask', href: '#/home' }],
+    current: 'Main', favAgents: [], pinnedJobs: [], shortcuts: [{ label: 'Jobs', href: '#/jobs' }, { label: 'Ask', href: '#/home' }],
   };
   if (!st.views[st.current]) st.current = Object.keys(st.views)[0];
   const save = () => localStorage.setItem(KEY, JSON.stringify(st));
@@ -223,7 +223,7 @@
 
   // command search (Ctrl+K): pages, agents and jobs; Enter on free text asks Agentoodle
   const PAGES = [['Overview', 'dashboard'], ['Chat', 'home'], ['Agents', 'agents'], ['Memory', 'memory'], ['Lineage', 'lineage'], ['Jobs', 'jobs'],
-    ['Deliveries', 'deliveries'], ['Run history', 'executions'], ['Job designer', 'workflows'], ['Reminders', 'schedules'], ['Knowledge', 'knowledge'],
+    ['Workflows', 'workflows'], ['Scheduled', 'schedules'], ['Knowledge', 'knowledge'],
     ['AI Boards', 'boards'], ['Plugins & tools', 'tools'], ['Watch', 'overseer'], ['Live events', 'overseer-live'], ['Briefings', 'briefings'],
     ['Metrics', 'overview'], ['Models', 'models'], ['Profile', 'profile'], ['Access', 'approvals']];
   function searchWire(root) {
@@ -235,7 +235,7 @@
       if (!q) { list.hidden = true; return; }
       items = [...PAGES.filter(([l]) => l.toLowerCase().includes(q)).map(([l, r]) => ({ l, sub: 'Page', go: '#/' + r })),
         ...(data.agents || []).filter(a => a.name.toLowerCase().includes(q)).slice(0, 5).map(a => ({ l: a.name, sub: 'Agent · ' + (a.role || ''), go: '#/agents' })),
-        ...(data.tasks || []).filter(t => (t.prompt || '').toLowerCase().includes(q)).slice(0, 4).map(t => ({ l: t.prompt.slice(0, 70), sub: 'Job · ' + t.status, go: '#/executions' })),
+        ...(data.tasks || []).filter(t => (t.prompt || '').toLowerCase().includes(q)).slice(0, 4).map(t => ({ l: t.prompt.slice(0, 70), sub: 'Job · ' + t.status, go: '#/jobs?open=run:' + t.id })),
         { l: `Ask Agentoodle: “${inp.value.trim()}”`, sub: 'Chat', ask: inp.value.trim() }];
       sel = Math.min(sel, items.length - 1);
       list.innerHTML = items.map((it, i) => `<li class="${i === sel ? 'on' : ''}" data-i="${i}"><b>${esc(it.l)}</b><small>${esc(it.sub)}</small></li>`).join('');

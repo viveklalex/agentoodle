@@ -62,6 +62,8 @@ def _due(s: AgentSchedule, kind: str) -> tuple[str, str]:
         return "scheduled", "Runs again and again"
     if kind == "after":
         return "scheduled", "Starts when another job ends"
+    if kind == "watch":
+        return "watching", "Watching"
     if kind == "manual":
         return "ready", "Starts when you say so"
     return "scheduled", "Scheduled"

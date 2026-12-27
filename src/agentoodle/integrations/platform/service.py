@@ -278,14 +278,16 @@ async def sync(db: Session, conn: IntegrationConnection, *, actor_type: str = "w
 
 
 def due_for_sync(db: Session) -> list[IntegrationConnection]:
-    due = []
+    from agentoodle.jobs.watch import rhythm_of
+
+    due, watched = [], rhythm_of(db)
     for conn in db.scalars(select(IntegrationConnection).where(IntegrationConnection.mode == "sync",
                                                                IntegrationConnection.status.in_(["connected", "error"]))):
         state = sync_state(db, conn)
         last = state.last_run_at
         if last is not None and last.tzinfo is None:
             last = last.replace(tzinfo=timezone.utc)
-        if last is None or (now() - last).total_seconds() >= conn.sync_interval_seconds:
+        if last is None or (now() - last).total_seconds() >= min(conn.sync_interval_seconds, watched.get(conn.namespace, conn.sync_interval_seconds)):
             due.append(conn)
     return due
 

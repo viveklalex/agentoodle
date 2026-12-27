@@ -1,5 +1,5 @@
 /* Small things added on 2026-12-26: a line when an app drops, the kept versions, what was found out about a plugin; and long lines no longer push a page wider than the window. */
-.main, .content, .page, .page > *, .table-wrap, #jbRoot, #jbBody, #apRoot, .jb-run { min-width: 0; }
+.main, .content, .page, .page > *, .table-wrap, #jbRoot, #apRoot { min-width: 0; }
 .page:not(.page-chat) { grid-template-columns: minmax(0, 1fr); }
 .table-wrap { overflow-x: auto; }
 
@@ -17,3 +17,5 @@
 .pl-vet b { display: block; font-size: 14px; } .pl-vet p { margin: 4px 0 0; } .pl-vet ul { margin: 6px 0; padding-left: 18px; } .pl-vet small { color: var(--muted); }
 .pl-vet.fine { border-color: color-mix(in srgb, var(--green) 40%, transparent); } .pl-vet.look_out { border-color: color-mix(in srgb, var(--amber) 55%, transparent); background: var(--amber-soft); }
 .pl-vet.dont { border-color: color-mix(in srgb, var(--red) 55%, transparent); background: var(--red-soft); }
+header.topbar { background: color-mix(in srgb, var(--bg) 96%, transparent) !important; }      /* what scrolls beneath it does not shine through its words */
+.msg-watch { margin-left: 6px; font-weight: 500; color: var(--muted); }

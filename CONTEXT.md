@@ -1,6 +1,6 @@
 # CONTEXT.md — Agentoodle: where things stand (read this first in a new session)
 
-Last updated: 2026-12-26 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
+Last updated: 2026-12-27 (IST). Owner: the person running this project on Windows 11 (RTX 3050 Laptop GPU, 4 GB).
 
 > **Newest status is §15 at the bottom (2026-12-26): one core runs everything; 15.3 is what was made faster and truer that afternoon, 15.4 the one agent, the new pages and what the check through the pages found, 15.5 every tab and button pressed, 15.6 measurements, audit and whether learning works. Update this file with every change.**
 > §§4-14 are history. Where they speak of a decider, planner, briefing, critic, reviewer, reporter, replanner, `engine.py`, `draft.py` or `agents/factory.py`: these were deleted on 2026-12-26.
@@ -1754,3 +1754,32 @@ The owner asked for the last message in a chat program and waited many minutes w
 - **Trial with the real model**, nothing carried out: three empty searches were taken as finished in 5 of 6 tries before, in 0 of 6 now. Of 8 questions about memory and jobs, 5 now go straight to `memory`, 0 before. The price: a search that is rightly empty is sometimes looked at again.
 - **Measured on the way.** 26 of 34 jobs that search the memory need one round; one `memory` call already asks all three stores. The wait for the safety check before the first tool is mostly 0.01-0.16 s since the quick look (3-5 s before); a request that needs the full check still waits for it, on purpose.
 - **Live**: 1,042 tests passed, no errors in the six logs. The same question now searches the memory and is answered from it: 27.6 s, 22 s of them the model (two calls, 39,000 tokens), 3.5 s the first question after the restart; two short questions after it 3.3 and 2.6 s, 0.2-0.35 s of each ours before the model begins.
+
+### 15.23 Links read in the background are saved without holding the jobs (2026-12-27)
+`taint.py _keep` writes what a job has read with a light session (no waiting for the disk at each write); same table, same meaning.
+
+### 15.24 Jobs that wait for something to happen: watches (2026-12-27)
+**What was missing.** A job could run at a time, without end or after another job, but not "the moment something changes". The person's example: here is a GitHub link, tell me of each new commit, 24/7.
+**Now.** A plan of the kind `watch` (`jobs/watch.py`; `cron_expression="@watch"`, `trigger_json = {"kind": "watch", "watch": {...}, "once", "chat"}`). What can be watched: `repository` (any git host, over the git
+protocol itself, no key, not only GitHub), `address` (page, feed or API; asks "changed since?" first, of a feed only new entries count), `path` (file or folder on the computer: told by the operating system, through the helper),
+`app` (what a connected app brings), `tool` + `arguments` (any tool that only reads). **Looking never uses the model**; a job starts only when something changed, and is given what is new. It says `NOTHING TO TELL` when
+that is not what the person wants to hear of: then nobody is told. `once` ends the watch after the first time it had something to tell.
+* The `Watcher` runs in the worker (one of several workers, by a lock in the database). State in `watch_states`; the state and the job it starts are written together, so a crash neither loses nor doubles news. News while a run is
+  still busy waits for it. A place that cannot be seen is asked less and less often (up to an hour) and after an hour the person is told once.
+* On the computer: `mcp_servers/watching.py` (tools `watch_path`, `stay_awake`; hidden from agents). While watches or 24/7 jobs stand, the computer is kept from going to sleep by itself (on battery only above 30 %).
+  Closing the lid still puts a laptop to sleep; nothing here can or should prevent that. After it, everything that changed meanwhile is found.
+* In the chat: the `schedule` tool takes `watch`, `once`, `pause`; the agent itself picks once, a time, a watch or 24/7 from what the person says. The first look is made at once, so a wrong address is said in the answer.
+  The news is told as a notification, on Telegram, and in the chat it was asked in.
+* Safety as before: a woken job has read outside content (`taint.py tainted_by`), addresses inside the own network are refused, robots.txt is kept.
+* Measured looks: GitHub 0.27-0.50 s, GitLab 0.44-0.50 s, Codeberg 0.23-0.32 s, a feed or API 0.04 s, a file on the computer 0.41 s after it changed. Usual rhythm: repository 10 s, address 30 s, app 30 s, tool 60 s, file at once.
+
+### 15.25 One page for all jobs, live (2026-12-27)
+**What was asked.** Like a board of ClickUp and a recording the owner gave: one page instead of Jobs, Deliveries, Run history and Job designer with tabs inside tabs; cards that move by themselves.
+**Now.** *Jobs* and *Scheduled* are the only two pages of that section. `static/jobs.js` + `jobs.css`: three tiles, a square for every job, jobs over time, the board (To do, In progress, Input needed, Done, Error), and the list with
+search over all jobs ever. `jobs/board.py` says the column of everything: runs, plans, watches, workflows, the platform's own ideas and rounds. `GET /api/v1/jobs/board?hours=`, `/jobs/card/{run|plan|flow|idea|round}:{id}`, `/jobs/search?q=`.
+* **Live:** `live.py _moves` tells every change of a job when it is saved (`{"k": "board"}` on the same line as the thoughts and steps); the page asks anew and the card flies to its new column. Measured from saving to lift-off: about
+  0.15 s; the board is built in 50 ms and given again in 15 ms while nothing changed. `{"k": "chat"}` brings the news of a watch into a chat that is open.
+* **One side panel for a job, over any page** (`static/executions.js`, `AgentoodleExecutions.open(run)` / `.openCard(card)`): what it does and when, what it does now, its result with files and the talk about it (`deliveries.js`), parts, runs, all
+  actions; further tabs: step by step, agents, approvals, audit log. Old links (`#/executions?task=`, `#/deliveries`) lead there. The workflow builder is opened by "New workflow" and from a workflow's card.
+* Gone from the page because the chat does it: the form "New job" and "Agent groups" (the API stays).
+* The bar at the top no longer lets what scrolls beneath it shine through. The web server no longer waits 20 s for open pages when it is restarted.

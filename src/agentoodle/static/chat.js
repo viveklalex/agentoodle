@@ -298,7 +298,7 @@
         : '<div class="typing"><i></i><i></i><i></i><span>Thinking…</span></div>')
       : (message.payload?.kind === 'error' ? '' : `<div class="msg-text">${markdown(message.content)}</div>`);
     return `<div class="msg assistant"><div class="msg-avatar" aria-hidden="true">✳</div>
-      <div class="msg-body"><div class="msg-name">Agentoodle</div>${body}${message.pending ? '' : payloadHtml(message)}</div></div>`;
+      <div class="msg-body"><div class="msg-name">Agentoodle${message.payload?.watch_name ? ` <span class="msg-watch">👁 ${esc(message.payload.watch_name)}</span>` : ''}</div>${body}${message.pending ? '' : payloadHtml(message)}</div></div>`;
   }
 
   function renderThread(scroll = false) {
@@ -391,6 +391,9 @@
     if (nearBottom) thread.scrollTop = thread.scrollHeight;
   }
   function hear(m) {
+    window.dispatchEvent(new CustomEvent('agentoodle:live', { detail: m }));       // one line to the platform for the whole page: jobs.js listens too
+    if (m.k === 'chat' && m.j === state.sessionId && !state.sending) openSession(m.j);
+    if (m.k === 'board' || m.k === 'chat') return;
     if (m.k === 'all') {
       Object.entries(m.jobs).forEach(([id, items]) => { liveOf(id).items = items; changed.add(id); });
     } else if (m.k === 'over') {

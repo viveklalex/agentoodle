@@ -68,11 +68,25 @@ ASK_FIRST = _spec("ask_first", "Lay something before the person in the middle of
                   "They want everything else done without being asked, and what needs their permission by the rules is asked for by itself. In a talk where nothing is begun yet, simply end your answer with the question instead. "
                   "They can say yes, say no and why, or change the text; you go on from what comes back, also when that is tomorrow.",
                   {"show": {"type": "string", "description": "what they are to decide on, complete: the steps of the plan, the whole draft, each way with what speaks for it"}, "question": {"type": "string"}}, ["show"])
-SCHEDULE = _spec("schedule", "Work that is to be done later or again and again, by an agent like you that starts at that time. For a plain reminder take the reminder of the tool message instead. Choose an action:\n"
-                 "- create: `task` is what is to be done each time, complete in itself; when: `cron` (minute hour day month weekday) for repeated work, or `at` (2026-12-31T18:00) for once.\n"
+SCHEDULE = _spec("schedule", "Work that is to be done later, again and again, all the time, or the moment something happens, by an agent like you that starts then, also at night and when this chat is closed. For a plain reminder take the reminder of the tool message instead. Choose an action:\n"
+                 "- create: `task` is what is to be done each time, complete in itself, with what the person wants to hear of and how they want to be told. When it starts follows from what they want, they need not say it; exactly one of:\n"
+                 "  `watch`: as soon as something changes: they want to know when something comes, appears, moves or is over (\"tell me when\", \"watch this\", \"keep an eye on\"). Nothing is spent as long as nothing changes, so it is better than looking by a plan. "
+                 "What is new is put into the hands of the agent that starts, whose answer goes to the person.\n"
+                 "  `cron` (minute hour day month weekday): at fixed times. - `at` (2026-12-31T18:00): once, at that time. - `pause`: work that never ends: it begins anew so many seconds after it was done; it uses the model all the time, so only when there is always something to do.\n"
+                 "  With `once` a watch ends when the person was told: for one thing they wait for; without it, it goes on until they stop it.\n"
                  "- list: what is planned, and the workflows the person saved. - stop: switch off the plan with this `id`. - run: start the plan or saved workflow with this `id` now, as a job of its own.\n"
                  "- jobs: what is at work, waits in line or is paused now. - pause / resume: hold the job with this `id` where it is, or let it go on from there. - end: stop it for good.",
                  {"action": {"type": "string", "enum": ["create", "list", "stop", "run", "jobs", "pause", "resume", "end"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
+                  "watch": {"type": "object", "description": "one place to look at, the one that tells it best: small, and changing only with what the person wants to know. It is looked at right away, and you are told what stands there.", "properties": {
+                      "repository": {"type": "string", "description": "a git repository, by the web address it is cloned from: every new commit, branch and tag, with who made it and its words"},
+                      "branch": {"type": "string", "description": "only this branch of the repository"},
+                      "address": {"type": "string", "description": "any web address. A feed (RSS, Atom) or an API (JSON) of what they want to know is better than a page made for reading, and most sites have one"},
+                      "path": {"type": "string", "description": "a file or folder on the person's computer; known within a second"},
+                      "app": {"type": "string", "description": "a connected app, by its name: new mails, messages, entries"},
+                      "tool": {"type": "string", "description": "one of your tools that only reads, asked again and again with `arguments`: for what needs a sign-in, or what no address tells"},
+                      "arguments": {"type": "object"},
+                      "every": {"type": "integer", "description": "seconds between two looks, when it should be other than usual (10 for a repository, 30 for an address or app, 60 for a tool)"}}},
+                  "once": {"type": "boolean"}, "pause": {"type": "integer"},
                   "timezone": {"type": "string", "description": "the person's own when not given"}, "id": {"type": "string"}}, ["action"])
 WINDOW_TEXT = _spec("window_text", "Read what a program on the person's computer shows, as text, at once: everything in its window, also what lies below the part one sees, and also when it is minimized or behind others. Nothing on their screen moves and no picture is taken. "
                     "The first way to anything that stands in an open program: a message, a name in a list, a value, what is chosen. Several windows of one program are all read. Some programs draw what they hold and tell little of it as text: when what you need is not in the text although it should show there, ask again with `picture`. "
@@ -134,7 +148,7 @@ class Hand:
         for spec in specs:
             if _copy_of(str(ten._fn(spec).get("name")), servers):
                 continue
-            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, desktop_loop.BEHIND, "mcp__computer_files__past_chats"} and (g := _group(spec)):
+            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, desktop_loop.BEHIND, desktop_loop.WATCH, desktop_loop.AWAKE, "mcp__computer_files__past_chats"} and (g := _group(spec)):
                 self.groups.setdefault(g, []).append(spec)
         names = self._names = {ten._fn(s).get("name") for s in specs}
         self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([HELPERS] if leads and helper else []), *([] if helper else [HELPERS, ASK_FIRST, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([WINDOW_TEXT] if desktop_loop.CUA + "get_window_state" in names else []), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]
@@ -428,13 +442,15 @@ def _changed(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------------------------ schedules
-def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool) -> dict[str, Any]:
+def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool, begun: dict[str, Any] | None = None, chat: str = "") -> dict[str, Any]:
+    """`begun`: the first look at what is to be watched (loop._first_look). `chat`: where the person asked for it, and where they are told."""
     from uuid import UUID
 
     from sqlalchemy import select
 
     from agentoodle.core import MODE
     from agentoodle.jobs import service as jobs
+    from agentoodle.jobs import watch
     from agentoodle.jobs.service import enqueue
     from agentoodle.models import AgentSchedule, Task, WorkflowTemplate
     from agentoodle.scheduling.natural_language import ONCE, natural_language_scheduler
@@ -446,7 +462,9 @@ def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool) -> dict[st
     if action == "list":
         rows = db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True)).order_by(AgentSchedule.next_run_at))
         return {"ok": True, "now": datetime.now(timezone.utc).isoformat(timespec="minutes"), "planned": [
-            {"id": str(s.id), "name": s.name, "task": s.prompt, "cron": s.cron_expression, "next": _local(s.next_run_at, s.timezone or zone()) if s.next_run_at else None} for s in rows],
+            {"id": str(s.id), "name": s.name, "task": s.prompt, "cron": s.cron_expression, "next": _local(s.next_run_at, s.timezone or zone()) if s.next_run_at and s.next_run_at.year < 9000 else None,
+             **({"watches": (s.trigger_json or {}).get("watch"), "looks": watch.rhythm(s.trigger_json["watch"]), **watch.standing(db, s.id)} if (s.trigger_json or {}).get("watch") else {}),
+             **({"pause": (s.trigger_json or {}).get("gap_seconds")} if s.cron_expression == jobs.CONTINUOUS else {})} for s in rows],
                 "saved_workflows": [{"id": str(w.id), "name": w.name, "what": w.description or w.objective} for w in templates.saved(db)]}
     if action == "stop":
         try:
@@ -483,13 +501,28 @@ def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool) -> dict[st
     if action != "create":
         return {"ok": False, "error": "action is one of: create, list, stop, run, jobs, pause, resume, end."}
     task, cron, at, tz = str(args.get("task") or "").strip(), str(args.get("cron") or "").strip(), str(args.get("at") or "").strip(), str(args.get("timezone") or "").strip() or zone()
-    if not task or not (cron or at):
-        return {"ok": False, "error": "create needs task, and cron or at."}
+    if not task or not (cron or at or args.get("watch") or args.get("pause")):
+        return {"ok": False, "error": "create needs task, and one of watch, cron, at, pause."}
+    name = str(args.get("name") or task)
+    if args.get("watch") or args.get("pause"):
+        said = begun or {}
+        row = jobs.define(db, name=name, prompt=task, kind="watch" if said else "continuous", timezone_name=tz, gap_seconds=int(args.get("pause") or 0), watch=said.get("watch"), once=bool(args.get("once")),
+                          retain_memory=retain, agent_ids=[str(agent.id)], number=UUID(said["number"]) if said else None)
+        if chat:
+            row.trigger_json = {**row.trigger_json, "chat": chat}
+        if said:
+            db.add(said["state"])
+        instead = replace_same(db, row)
+        db.commit()
+        return {"ok": True, "id": str(row.id), "name": row.name, **({"takes_the_place_of": instead} if instead else {}),
+                **({"watches": watch.in_words(said["watch"]), "looks": watch.rhythm(said["watch"]), "ends": "when the person was told once" if args.get("once") else "when the person stops it", "stands_there_now": said["sees"],
+                    **({"look_out": said["hint"]} if said["hint"] else {})} if said else {"runs": f"all the time, {row.trigger_json['gap_seconds']} seconds after the last run ended"}),
+                "note": "It is on. It works as long as the computer is on; what happens while it sleeps is seen as soon as it is awake. The person sees it under Jobs."}
     try:
         due = natural_language_scheduler.next_run(cron or ONCE, tz, at or None)
     except Exception as exc:  # noqa: BLE001 - a time nobody can read is told to the agent
         return {"ok": False, "error": f"This time cannot be read: {exc}"}
-    row = AgentSchedule(name=str(args.get("name") or task)[:140], cron_expression=cron or ONCE, timezone=tz, prompt=task, agent_ids=[str(agent.id)], execution_mode=MODE,
+    row = AgentSchedule(name=name[:140], cron_expression=cron or ONCE, timezone=tz, prompt=task, agent_ids=[str(agent.id)], execution_mode=MODE,
                         retain_memory=retain, enabled=True, next_run_at=due)
     db.add(row)
     db.flush()

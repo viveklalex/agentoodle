@@ -58,6 +58,17 @@ def describe(r: ExecutionEvent, job: str = "") -> dict:
             "at": r.created_at.isoformat() if r.created_at else None}
 
 
+def _name(job: Task | None) -> str:
+    return str((job.trigger_json or {}).get("schedule_name") or job.prompt or "")[:90] if job is not None else ""
+
+
+def _news(said: dict, r: ExecutionEvent, job: Task | None) -> dict:
+    """What a watching job found is the news itself, not that a job is finished."""
+    if r.event_type == "task.completed" and job is not None and (job.trigger_json or {}).get("type") == "watch" and (answer := str((job.result or {}).get("final_output") or "")):
+        said.update(title=_name(job), body=answer[:400], full=answer)
+    return said
+
+
 @router.get("")
 def notifications(since: str | None = None, limit: int = 30, db: Session = Depends(get_db)):
     try:
@@ -66,6 +77,7 @@ def notifications(since: str | None = None, limit: int = 30, db: Session = Depen
         after = datetime.now(timezone.utc) - timedelta(days=2)
     rows = list(db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type.in_(KINDS), ExecutionEvent.created_at > after)
                            .order_by(ExecutionEvent.created_at.desc()).limit(min(max(limit, 1), 100))))
-    titles = {t.id: t.prompt for t in db.scalars(select(Task).where(Task.id.in_({r.task_id for r in rows if r.task_id})))} if rows else {}
-    out = [describe(r, (titles.get(r.task_id) or "")[:90]) for r in rows]
+    jobs = {t.id: t for t in db.scalars(select(Task).where(Task.id.in_({r.task_id for r in rows if r.task_id})))} if rows else {}
+    rows = [r for r in rows if not (r.event_type == "task.completed" and r.task_id in jobs and (jobs[r.task_id].trigger_json or {}).get("quiet"))]      # it looked, and there was nothing to tell
+    out = [_news(describe(r, _name(jobs.get(r.task_id))), r, jobs.get(r.task_id)) for r in rows]
     return {"items": out, "now": datetime.now(timezone.utc).isoformat()}

@@ -101,6 +101,8 @@ def _calls(db: Session, family: list) -> list[dict[str, Any]]:
 def tainted_by(db: Session, task_id: Any) -> str | None:
     """The first tool through which this job, or one it belongs to, read outside content."""
     _, family = _family(db, task_id)
+    if any((t.trigger_json or {}).get("type") == "watch" for t in family):          # it began with what stood there (jobs/watch.py)
+        return "what was watched"
     return next((str(d.get("tool")) for d in (_calls(db, family) if family else []) if is_untrusted_source(str(d.get("tool")), d.get("arguments"))), None)
 
 
@@ -159,12 +161,12 @@ def _keep(urls: list[str]) -> None:
     """Known from now on, for other jobs and after a restart. A link from yesterday's job was refused as smuggled data (2026-12-23)."""
     from sqlalchemy import delete, update
 
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import LightSession
     from agentoodle.models import ShownAddress
     from agentoodle.timeutil import now
 
     try:
-        with SessionLocal() as own:             # a session of its own: the job's one stays open for minutes
+        with LightSession() as own:             # a session of its own: the job's one stays open for minutes. The disk is not waited for: 4 ms, now and then 270, in which the whole worker stood still (2026-12-27)
             if not _swept or _swept[0] != now().date():
                 _swept[:] = [now().date()]
                 own.execute(delete(ShownAddress).where(ShownAddress.at < now() - timedelta(days=KEPT_DAYS)))

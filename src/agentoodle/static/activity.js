@@ -85,7 +85,7 @@
     else if (s.acAnswer) send(b, `/api/v1/activities/${s.acAnswer}/answer`, { option: Number(s.option) });
     else if (s.acVote) send(b, `/api/v1/activities/${s.acVote}/feedback`, { useful: b.classList.contains('on') ? null : s.useful === '1' });
     else if (s.acMore) { open[s.acMore] += 20; shown = ''; render(); }
-    else if (s.acOpen) { location.hash = '#/executions'; setTimeout(() => window.AgentoodleExecutions?.open(s.acOpen), 50); }
+    else if (s.acOpen) window.AgentoodleExecutions?.open(s.acOpen);
   });
   window.AgentoodleActivity = { refresh };
   setTimeout(refresh, 1500);

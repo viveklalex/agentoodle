@@ -98,6 +98,7 @@ TIDY_SCHEMA = {"type": "object", "properties": {"places": {"type": "array", "ite
 
 
 MINIMIZE = "mcp__computer_files__minimize_window"     # the screen driver can bring a window up, and has nothing to put it away again
+WATCH, AWAKE = "mcp__computer_files__watch_path", "mcp__computer_files__stay_awake"     # the platform's own (jobs/watch.py)
 BEHIND = "mcp__computer_files__show_behind"           # nor to bring one back without taking the keyboard from the person
 
 
@@ -252,7 +253,7 @@ class DesktopLoop:
     PREFIX = CUA
     ACTION_SET = ACTIONS
     TOOL_NEEDS = NEEDS
-    PLATFORM_TOOLS: frozenset[str] = frozenset({MINIMIZE, BEHIND})
+    PLATFORM_TOOLS: frozenset[str] = frozenset({MINIMIZE, BEHIND, WATCH, AWAKE})
     KIND = "desktop"
     INTRO = "You operate the person's computer through a desktop driver"
     GUIDANCE = (

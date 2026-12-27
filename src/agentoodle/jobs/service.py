@@ -6,6 +6,7 @@ when it runs:
   schedule     cron or one time                          cron_expression = "0 9 * * *" | "@once"
   continuous   24/7: start again `gap_seconds` after the previous run finished      cron_expression = "@continuous"
   after        when other jobs finish (all or any; succeeded or just completed)      cron_expression = "@after"
+  watch        the moment something changes that is being watched (jobs/watch.py)    cron_expression = "@watch"
   manual       only when started by hand or by an agent                              cron_expression = "@manual"
 
 The trigger details live in agent_schedules.trigger_json. A job started by "after" receives the upstream results
@@ -34,8 +35,8 @@ from agentoodle.services.execution_events import add_execution_event
 from agentoodle.timeutil import now as _now
 from agentoodle.whereabouts import zone
 
-CONTINUOUS, AFTER, MANUAL = "@continuous", "@after", "@manual"
-EVENT_DRIVEN = {CONTINUOUS, AFTER, MANUAL}
+CONTINUOUS, AFTER, MANUAL, WATCH = "@continuous", "@after", "@manual", "@watch"
+EVENT_DRIVEN = {CONTINUOUS, AFTER, MANUAL, WATCH}
 FAR_FUTURE = datetime(9999, 1, 1, tzinfo=timezone.utc)   # keeps event-driven definitions out of the cron poll
 ACTIVE = ("queued", "planning", "running", "retrying", "awaiting_approval", "cancel_requested")
 MIN_CONTINUOUS_GAP = 30
@@ -56,7 +57,8 @@ class AgentGroup(Base):
 def define(db: Session, *, name: str, prompt: str, kind: str = "manual", plan: dict | None = None,
            cron: str | None = None, timezone_name: str = "UTC", after: list[str] | None = None,
            after_mode: str = "all", after_need: str = "succeeded", gap_seconds: int = 300,
-           group_id: str | None = None, retain_memory: bool = True) -> AgentSchedule:
+           group_id: str | None = None, retain_memory: bool = True, watch: dict | None = None, once: bool = False,
+           agent_ids: list[str] | None = None, number: uuid.UUID | None = None) -> AgentSchedule:
     """Create a job definition of any kind."""
     trigger: dict[str, Any] = {"kind": kind}
     if kind == "schedule":
@@ -72,14 +74,19 @@ def define(db: Session, *, name: str, prompt: str, kind: str = "manual", plan: d
         expr, next_run = AFTER, FAR_FUTURE
         trigger.update(jobs=[str(a) for a in after], mode="any" if after_mode == "any" else "all",
                        need="completed" if after_need == "completed" else "succeeded")
+    elif kind == "watch":
+        if not watch:
+            raise ValueError("a watching job needs what it is to watch")
+        expr, next_run = WATCH, FAR_FUTURE
+        trigger.update(watch=watch, once=bool(once))
     elif kind == "manual":
         expr, next_run = MANUAL, FAR_FUTURE
     else:
         raise ValueError(f"unknown job kind {kind}")
     if group_id:
         trigger["group_id"] = str(group_id)
-    job = AgentSchedule(name=name[:140], cron_expression=expr, timezone=timezone_name, prompt=prompt,
-                        agent_ids=[], execution_mode=MODE, retain_memory=retain_memory, enabled=True,
+    job = AgentSchedule(id=number or uuid.uuid4(), name=name[:140], cron_expression=expr, timezone=timezone_name, prompt=prompt,
+                        agent_ids=agent_ids or [], execution_mode=MODE, retain_memory=retain_memory, enabled=True,
                         next_run_at=next_run, plan_json=plan, trigger_json=trigger)
     db.add(job)
     db.flush()

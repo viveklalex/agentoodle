@@ -17,6 +17,7 @@ from agentoodle.config import get_settings
 from agentoodle.core.loop import Paused, execute
 from agentoodle.db import SessionLocal, init_db
 from agentoodle.jobs.service import settle_merged
+from agentoodle.jobs.watch import Watcher
 from agentoodle.llm.ollama import ModelOffline
 from agentoodle.models import ExecutionCheckpoint, ExecutionEvent, MemoryNode, Task
 from agentoodle.hitl.controller import withdraw_questions
@@ -359,6 +360,7 @@ class TaskWorker:
         self.bell = Bell()
         self.bell.listen()
         warm.begin()
+        watching = asyncio.create_task(Watcher().run(), name="watcher")
         try:
             while not self.stopping:
                 self.running = {t for t in self.running if not t.done()}
@@ -393,6 +395,9 @@ class TaskWorker:
             if self.running:
                 await asyncio.wait(self.running, timeout=7)          # Docker waits ten seconds
         finally:
+            watching.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watching
             await mcp_bridge.close()
 
 

@@ -21,7 +21,9 @@ router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"], dependencies=[Depends(r
 class JobIn(BaseModel):
     name: str
     prompt: str
-    kind: str = Field(default="manual", pattern="^(manual|schedule|continuous|after)$")
+    kind: str = Field(default="manual", pattern="^(manual|schedule|continuous|after|watch)$")
+    watch: dict = Field(default_factory=dict)      # one of repository, address, path, app, tool (jobs/watch.py)
+    once: bool = False
     cron: str | None = None
     timezone: str = "UTC"
     after: list[str] = Field(default_factory=list)
@@ -46,6 +48,31 @@ def _runs(db: Session, job_id, limit=10) -> list[dict]:
     return [{"id": str(t.id), "status": t.status, "created_at": t.created_at.isoformat() if t.created_at else None,
              "finished_at": t.finished_at.isoformat() if t.finished_at else None}
             for t in db.scalars(select(Task).where(Task.schedule_id == job_id).order_by(Task.created_at.desc()).limit(limit))]
+
+
+@router.get("/board")
+def the_board(hours: int = 24, db: Session = Depends(get_db)):
+    """The Jobs page: every card with the column it stands in, and how the last hours went."""
+    from agentoodle.jobs import board
+    from agentoodle.services import held
+
+    return held.answer(db, ("board", hours), lambda: board.board(db, hours), also=board.mark(db))
+
+
+@router.get("/search")
+def search(q: str, db: Session = Depends(get_db)):
+    from agentoodle.jobs import board
+
+    return board.search(db, q)
+
+
+@router.get("/card/{number}")
+def card(number: str, db: Session = Depends(get_db)):
+    from agentoodle.jobs import board
+
+    if (found := board.open_card(db, number)) is None:
+        raise HTTPException(404, "This job is not there any more")
+    return found
 
 
 @router.get("")
@@ -74,7 +101,7 @@ async def create_job(body: JobIn, db: Session = Depends(get_db)):
     try:
         job = jobs.define(db, name=body.name, prompt=body.prompt, kind=body.kind, cron=body.cron,
                           timezone_name=body.timezone, after=body.after, after_mode=body.after_mode,
-                          after_need=body.after_need, gap_seconds=body.gap_seconds, group_id=body.group_id)
+                          after_need=body.after_need, gap_seconds=body.gap_seconds, group_id=body.group_id, watch=body.watch, once=body.once)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     db.commit()

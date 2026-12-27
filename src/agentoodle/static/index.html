@@ -6,16 +6,17 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=121">
+  <link rel="stylesheet" href="/static/style.css?v=123">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/overseer.css?v=121">
-  <link rel="stylesheet" href="/static/theme.css?v=121">
-  <script src="/static/ambient.js?v=121"></script>
+  <link rel="stylesheet" href="/static/overseer.css?v=123">
+  <link rel="stylesheet" href="/static/theme.css?v=123">
+  <script src="/static/ambient.js?v=123"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
-  <link rel="stylesheet" href="/static/premium.css?v=121">
-  <link rel="stylesheet" href="/static/lineage_dash.css?v=121">
-  <link rel="stylesheet" href="/static/receipt.css?v=121">
-  <link rel="stylesheet" href="/static/ui.css?v=121">
+  <link rel="stylesheet" href="/static/premium.css?v=123">
+  <link rel="stylesheet" href="/static/lineage_dash.css?v=123">
+  <link rel="stylesheet" href="/static/receipt.css?v=123">
+  <link rel="stylesheet" href="/static/ui.css?v=123">
+  <link rel="stylesheet" href="/static/jobs.css?v=123">
 </head>
 <body>
   <!-- Icon sprite: referenced with <svg><use href="#i-name"/></svg> -->
@@ -258,27 +259,12 @@
           </article>
         </section>
 
-        <!-- ------------------------------ EXECUTIONS ------------------------------ -->
-        <section class="page" data-page="executions" id="executionsSection" data-title="Run history" data-subtitle="Every job: who started it, which agents and tools it used, and what happened step by step." hidden>
-          <div class="mem-toolbar card">
-            <input id="exSearch" type="search" placeholder="Search requests…" aria-label="Search executions">
-            <select id="exStatus" aria-label="Status"><option value="">All statuses</option><option>running</option><option>queued</option><option>awaiting_approval</option><option>scheduled</option><option>completed</option><option>failed</option><option>cancelled</option></select>
-            <select id="exTrigger" aria-label="Trigger"><option value="">All triggers</option><option value="chat">Chat</option><option value="workflow">New workflow</option><option value="cli">CLI</option><option value="schedule">Schedule</option><option value="api">API</option><option value="mcp">MCP client</option><option value="integration">Integration</option></select>
-            <span class="pill" id="exCount">—</span>
-          </div>
-          <article class="card flush">
-            <div class="table-wrap"><table class="data-table ex-table"><thead><tr><th>Job</th><th>Triggered by</th><th>Agent</th><th>Helpers</th><th>Tools used</th><th>Status</th><th>Duration</th><th>Model</th><th>Created</th><th></th></tr></thead><tbody id="exRows"><tr><td colspan="10" class="empty-note">Loading…</td></tr></tbody></table></div>
-          </article>
+        <!-- ------------------------------ JOBS ------------------------------ -->
+        <section class="page page-jobs" data-page="jobs" id="jobsSection" data-title="Jobs" data-subtitle="Everything that is to do, runs, needs you or is done, live. Click a job to see what it is and what came of it." hidden>
+          <div id="jbRoot" class="jb"></div>
         </section>
 
         <!-- ------------------------------ APPROVALS (HITL inbox) ------------------------------ -->
-        <section class="page" data-page="jobs" id="jobsSection" data-title="Jobs" data-subtitle="Everything your agents work on: running jobs with their sub-jobs, jobs that run on a schedule, 24/7 or after other jobs, and agent groups." hidden>
-          <div id="jbRoot">
-            <div class="seg"><button type="button" data-jb-tab="runs" class="active">Running &amp; recent</button><button type="button" data-jb-tab="defs">Job definitions</button><button type="button" data-jb-tab="new">New job</button><button type="button" data-jb-tab="groups">Agent groups</button></div>
-                        <div id="jbBody"><p class="empty-note">Loading…</p></div>
-          </div>
-        </section>
-
         <section class="page" data-page="approvals" id="approvalsInbox" data-title="Access" data-subtitle="One place for what agents may do: approvals waiting for you, every agent's grants and where they came from, folder rules, what agents are touching now, and the checks every action passes." hidden>
           <div id="apRoot">
             <div class="seg ap-tabs"><button type="button" data-ap-tab="pending" class="active">Waiting for you</button><button type="button" data-ap-tab="grants">Agents &amp; grants</button><button type="button" data-ap-tab="folders">Folders</button><button type="button" data-ap-tab="activity">Live activity</button><button type="button" data-ap-tab="checks">Checks</button><button type="button" data-ap-tab="history">Decision history</button><button type="button" data-ap-tab="evaluations">Output evaluations</button><button type="button" data-ap-tab="library">Rules &amp; schemas</button></div>
@@ -287,9 +273,6 @@
           </div>
         </section>
 
-        <section class="page page-deliveries" data-page="deliveries" id="deliveriesSection" data-title="Deliveries" data-subtitle="Everything your jobs delivered — reports, images, files, boards — with a follow-up chat for each." hidden>
-          <div id="dlRoot"></div>
-        </section>
         <section class="page page-knowledge" data-page="knowledge" id="knowledgeSection" data-title="Knowledge" data-subtitle="Every file and table your agents can use — structured, semi-structured and unstructured — with metadata and an ontology you can edit." hidden>
           <div id="kgRoot"><p class="empty-note">Loading…</p></div>
         </section>
@@ -326,7 +309,7 @@
         
 
         <!-- ------------------------------ SCHEDULES ------------------------------ -->
-        <section class="page" data-page="schedules" id="schedulesSection" data-title="Reminders" data-subtitle="Reminders and timed notifications (no agents involved). Scheduled and 24/7 jobs live in Jobs." hidden>
+        <section class="page" data-page="schedules" id="schedulesSection" data-title="Scheduled" data-subtitle="Everything with a time: jobs, reminders and notifications. What happens to them shows on Jobs." hidden>
           <article class="card">
             <header class="card-head"><div><h3>Schedules</h3><p>Ask in Chat, for example “every weekday at 9 AM”</p></div><span class="pill" id="scheduleListCount">0 schedules</span></header>
             <div id="scheduleList" class="ai-source-list"><p class="empty-note">No schedules configured.</p></div>
@@ -410,7 +393,7 @@
           <div id="plBody" class="pl-body"><p class="empty-note">Loading…</p></div>
         </section>
 
-        <section class="page page-workflows" data-page="workflows" id="workflowsSection" data-title="Job designer" data-subtitle="Lay out a job once, step by step or in one sentence, then run or schedule it." hidden>
+        <section class="page page-workflows" data-page="workflows" id="workflowsSection" data-title="Workflows" data-subtitle="Lay out a job once, step by step or in one sentence, then run or schedule it." hidden>
           <div id="wfRoot"><p class="empty-note">Loading…</p></div>
         </section>
         <section class="page page-integrations" data-page="integrations" id="integrationsSection" data-title="Connected account" data-subtitle="What this plugin keeps in memory, which agents may read it or act through it, and every call it made." hidden>
@@ -471,14 +454,14 @@
 
   <aside id="exDrawer" class="drawer" hidden aria-label="Execution trace">
     <div class="drawer-panel ex-panel" role="dialog" aria-modal="true" aria-labelledby="exTitle">
-      <header class="drawer-head"><div><p class="drawer-eyebrow">Execution trace</p><h2 id="exTitle">Execution</h2><p id="exSub"></p></div>
-        <button class="icon-button" id="exClose" type="button" aria-label="Close execution trace">✕</button></header>
-      <nav class="drawer-tabs" aria-label="Execution sections">
-        <button type="button" data-ex-tab="steps" class="active">Step by step</button>
+      <header class="drawer-head"><div><p class="drawer-eyebrow">Job</p><h2 id="exTitle">Job</h2><p id="exSub"></p></div>
+        <button class="icon-button" id="exClose" type="button" aria-label="Close">✕</button></header>
+      <nav class="drawer-tabs" id="exTabs" aria-label="Parts of the job">
+        <button type="button" data-ex-tab="job" class="active">Job</button>
+        <button type="button" data-ex-tab="steps">Step by step</button>
         <button type="button" data-ex-tab="agents">Agents</button>
         <button type="button" data-ex-tab="approvals">Approvals</button>
         <button type="button" data-ex-tab="audit">Audit log</button>
-        <button type="button" data-ex-tab="output">Output</button>
       </nav>
       <div id="exBody" class="drawer-body"></div>
     </div>
@@ -498,33 +481,33 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=121"></script>
-  <script src="/static/receipt.js?v=121"></script>
-  <script src="/static/chat.js?v=121"></script>
-  <script src="/static/viz.js?v=121"></script>
-  <script src="/static/knowledge.js?v=121"></script>
-  <script src="/static/board_sources.js?v=121"></script>
-  <script src="/static/lineage.js?v=121"></script>
-  <script src="/static/lineage_dash.js?v=121"></script>
-  <script src="/static/memory.js?v=121"></script>
-  <script src="/static/plugins.js?v=121"></script>
-  <script src="/static/capabilities.js?v=121"></script>
-  <script src="/static/models.js?v=121"></script>
-  <script src="/static/websearch.js?v=121"></script>
-  <script src="/static/access.js?v=121"></script>
-  <script src="/static/dashboard.js?v=121"></script>
-  <script src="/static/jobs.js?v=121"></script>
-  <script src="/static/approvals.js?v=121"></script>
-  <script src="/static/settings.js?v=121"></script>
-  <script src="/static/executions.js?v=121"></script>
-  <script src="/static/integrations.js?v=121"></script>
-  <script src="/static/deliveries.js?v=121"></script>
-  <script src="/static/workflows.js?v=121"></script>
-  <script src="/static/notifications.js?v=121"></script>
-  <script src="/static/overseer.js?v=121"></script>
-  <script src="/static/briefings.js?v=121"></script>
-  <script src="/static/activity.js?v=121"></script>
-  <script src="/static/versions.js?v=121"></script>
+  <script src="/static/app.js?v=123"></script>
+  <script src="/static/receipt.js?v=123"></script>
+  <script src="/static/chat.js?v=123"></script>
+  <script src="/static/viz.js?v=123"></script>
+  <script src="/static/knowledge.js?v=123"></script>
+  <script src="/static/board_sources.js?v=123"></script>
+  <script src="/static/lineage.js?v=123"></script>
+  <script src="/static/lineage_dash.js?v=123"></script>
+  <script src="/static/memory.js?v=123"></script>
+  <script src="/static/plugins.js?v=123"></script>
+  <script src="/static/capabilities.js?v=123"></script>
+  <script src="/static/models.js?v=123"></script>
+  <script src="/static/websearch.js?v=123"></script>
+  <script src="/static/access.js?v=123"></script>
+  <script src="/static/dashboard.js?v=123"></script>
+  <script src="/static/jobs.js?v=123"></script>
+  <script src="/static/approvals.js?v=123"></script>
+  <script src="/static/settings.js?v=123"></script>
+  <script src="/static/executions.js?v=123"></script>
+  <script src="/static/integrations.js?v=123"></script>
+  <script src="/static/deliveries.js?v=123"></script>
+  <script src="/static/workflows.js?v=123"></script>
+  <script src="/static/notifications.js?v=123"></script>
+  <script src="/static/overseer.js?v=123"></script>
+  <script src="/static/briefings.js?v=123"></script>
+  <script src="/static/activity.js?v=123"></script>
+  <script src="/static/versions.js?v=123"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>
 </body>
 </html>

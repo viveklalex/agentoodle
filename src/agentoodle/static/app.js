@@ -291,12 +291,13 @@ const DEFAULT_ROUTE = 'dashboard';
 const SECTIONS = {
   agents: [['agents', 'Agents'], ['memory', 'Memory'], ['lineage', 'Lineage']],
   profile: [['profile', 'Profile'], ['memory', 'Memory']],
-  jobs: [['jobs', 'Jobs'], ['deliveries', 'Deliveries'], ['executions', 'Run history'], ['workflows', 'Job designer'], ['schedules', 'Reminders']],
+  jobs: [['jobs', 'Jobs'], ['schedules', 'Scheduled']],
   tools: [['tools', 'Plugins & tools']],
   models: [['models', 'Models'], ['versions', 'Versions']],
   overseer: [['overseer', 'Watch'], ['overseer-live', 'Live events'], ['overview', 'Metrics']],
 };
 const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).flatMap(([sec, items]) => items.map(([r]) => [r, sec])));
+SECTION_OF.workflows = 'jobs';                   // the builder: opened by “New workflow” and from a workflow's card
 SECTION_OF.integrations = 'tools';               // one connected account of a plugin: opened from the list of plugins
 function renderSubnav(route) {
   let bar = document.getElementById('subnav');
@@ -318,6 +319,10 @@ function navigate(route) {
 function showRoute() {
   let route = (location.hash.match(/^#\/([\w-]+)/) || [])[1] || DEFAULT_ROUTE;
   if (route === 'permissions' || route === 'access') route = 'approvals';  // one Access page
+  if (route === 'executions' || route === 'deliveries') {                  // older links: every run and what it brought is a card on Jobs
+    const run = new URLSearchParams(location.hash.split('?')[1] || '').get('task');
+    history.replaceState(null, '', run ? `#/jobs?open=run:${run}` : '#/jobs'); route = 'jobs';
+  }
   const account = (location.hash.match(/^#\/integrations\/([\w-]+)/) || [])[1];
   if (route === 'integrations' && !account) route = 'tools';               // every app is a plugin: there is one list of them
   if (!pages.some(page => page.dataset.page === route)) route = DEFAULT_ROUTE;

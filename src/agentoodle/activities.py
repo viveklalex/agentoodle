@@ -128,7 +128,7 @@ def _used(db: Session, task: Any) -> int:
 
 def is_background(task: Any) -> bool:
     """Nobody sits in front of it: it began by itself, by a plan or by an event."""
-    return (task.trigger_json or {}).get("type") in {"overseer", "schedule", "event", "after", "continuous"} and (task.trigger_json or {}).get("by") != "user"
+    return (task.trigger_json or {}).get("type") in {"overseer", "schedule", "event", "after", "continuous", "watch"} and (task.trigger_json or {}).get("by") != "user"
 
 
 def today(db: Session, hours: int = 24) -> dict[str, Any]:
@@ -153,7 +153,7 @@ def _person(db: Session) -> str:
 def _plans(db: Session) -> list[Any]:
     from agentoodle.models import AgentSchedule
 
-    return list(db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True), AgentSchedule.execution_mode != "notify", AgentSchedule.cron_expression != "@manual").order_by(AgentSchedule.next_run_at)))
+    return list(db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True), AgentSchedule.execution_mode != "notify", AgentSchedule.cron_expression.not_in(("@manual", "@watch"))).order_by(AgentSchedule.next_run_at)))
 
 
 def _asked_lately(db: Session) -> list[str]:
