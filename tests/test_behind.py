@@ -47,7 +47,7 @@ def pc(monkeypatch):
 def test_a_page_opens_behind_or_in_front_as_it_is_wanted(pc):
     desk, started = pc
     said = apps.open_app("Brave", "https://a.example/search?q=norway+flag")
-    assert said["window"]["window_id"] == 2 and desk.front == 1 and started == ["https://a.example/search?q=norway+flag"] and "behind" in said["note"]
+    assert said["window"]["window_id"] == 2 and desk.front == 1 and started == ["https://a.example/search?q=norway+flag"] and "right so" in said["note"]          # where it is, and that this is no mistake
     assert [w["handle"] for w in desk.all] == [1, 2]          # it does not cover the window they are in either
     desk.all.pop()
     apps.open_app("Brave", "https://a.example", in_front=True)

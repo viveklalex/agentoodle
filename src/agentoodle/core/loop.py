@@ -407,7 +407,7 @@ class Loop:
             return False
         if not step:
             return False
-        if any(self.hand.real(c["function"]["name"], c["function"]["arguments"])[2] for c in step["calls"]):     # the tool is gone, or takes something else now
+        if any(self.hand.outdated(c["function"]["name"], c["function"]["arguments"]) for c in step["calls"]):     # the tool is gone, or takes something else now
             await off_loop(known.used, step, False)
             return False
         await self._may_begin()
@@ -441,7 +441,7 @@ class Loop:
 
         async def knows() -> Any:
             step = await known.meant(job.client, job.model, job.goal)
-            return ({"content": "", "tool_calls": step["calls"]}, step) if step and not any(self.hand.real(c["function"]["name"], c["function"]["arguments"])[2] for c in step["calls"]) else None
+            return ({"content": "", "tool_calls": step["calls"]}, step) if step and not any(self.hand.outdated(c["function"]["name"], c["function"]["arguments"]) for c in step["calls"]) else None
 
         async def plain() -> Any:
             call = await reflex.step(job.client, job.model, job.goal, self.asked[:-1], self.hand, job.where)

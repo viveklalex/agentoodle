@@ -209,6 +209,14 @@ class Hand:
         spec = next((s for s in [*self.own, *(x for specs in self.groups.values() for x in specs)] if ten._fn(s).get("name") == tool), None)
         return tool, ten.typed(args, ten._fn(spec).get("parameters") or {}) if spec else args, wrong
 
+    def outdated(self, name: str, arguments: Any) -> bool:
+        """Whether a call from earlier says something the tool does not take any more. The tool passed it over, but the model read it: "bring_to_front: true" in a step known by heart made it bring a program
+        to the front by hand, for two minutes (2026-12-27)."""
+        tool, args, wrong = self.real(name, arguments)
+        spec = next((s for s in [*self.own, *(x for specs in self.groups.values() for x in specs)] if ten._fn(s).get("name") == tool), None)
+        shape = (ten._fn(spec).get("parameters") or {}) if spec else {}
+        return bool(wrong) or bool(shape.get("properties")) and not shape.get("additionalProperties") and not set(args) <= set(shape["properties"])
+
     def _real(self, name: str, arguments: Any) -> tuple[str, dict[str, Any], str]:
         name = str(name or "").split(".")[-1]
         if isinstance(arguments, str):

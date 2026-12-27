@@ -295,3 +295,17 @@ def test_an_answer_is_not_kept_when_the_model_only_said_yes_to_another_one(monke
             return {"content": json.dumps({"reason": "", "only_this_time": ["after_ms"], "to_say": "One mail, it came from Anita.", "again": True})}
     assert not asyncio.run(known.keep_answer(Says(), "m", "new mail", step, [{"ok": True, "from": "Anita", "after_ms": 40}], "One mail, it came today from Anita."))
     assert held == [] and '"today"' in known.AGAIN
+
+
+def test_a_step_that_says_what_its_tool_does_not_take_any_more_is_thought_about_again(world):  # noqa: F811
+    _learned(world)
+    with SessionLocal() as db:
+        row = db.scalar(select(KnownStep))
+        call = row.calls[0]["function"]
+        row.calls = [{"function": {"name": call["name"], "arguments": {**call["arguments"], "in_front": True}}}]
+        db.commit()
+    model = Model(LOOK, "Three plans.")
+    got, _ = _run(ask("what is in my plans", **CHATTING), model)
+    assert got["final_output"] == "Three plans." and len(model.told) == 2          # the model chose the step itself
+    with SessionLocal() as db:
+        assert all("in_front" not in json.dumps(k.calls) for k in db.scalars(select(KnownStep)))

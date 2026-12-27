@@ -186,7 +186,8 @@ def open_app(name: str = "", address: str = "", in_front: bool = False, another:
             if busy:
                 out["note"] = f"{SEEN} The person was typing or clicking in another window just then, so it opened behind that. Tell them so."
             elif not in_front and front not in (0, shown["handle"]):
-                out["note"] = f"{SEEN} It is behind the window the person is in."
+                # Told only where it was, the agent took that for a mistake: it opened the program a second time, then brought it to the front by hand, 135 s (2026-12-27).
+                out["note"] = f"{SEEN} It stays behind the window the person is in, and that is right so: they did not say it should come to the front. Tell them where it is."
             else:
                 out["note"] = SEEN
             return {**out, "window": {"window_id": shown["handle"], "title": shown["title"], "pid": shown["pid"]}, "after_ms": round((time.monotonic() - began) * 1000)}
