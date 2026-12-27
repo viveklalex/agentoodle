@@ -121,3 +121,48 @@ def test_what_is_plainly_done_is_not_thought_about_and_what_is_not_is():
         looks.clear()
         done = answers[-1]
         assert asyncio.run(loop.judge("open the chat"))["done"] is done and looks == wanted
+
+
+def test_a_program_that_starts_slowly_is_waited_for_and_never_looked_for_by_the_agent(pc, monkeypatch):
+    """WhatsApp stood on the screen while the agent asked for it again and again, for three minutes (2026-12-27)."""
+    desk, _ = pc
+    calls = []
+    monkeypatch.setattr(apps, "_start", lambda app, address: None)
+    monkeypatch.setattr(apps, "WINDOW", 0.05)
+
+    def running(app):
+        calls.append(1)
+        if len(calls) == 3:
+            desk.all.append({"handle": 2, "pid": 2, "title": "", "minimized": False})
+        return True
+    monkeypatch.setattr(apps, "_running", running)
+    assert apps.open_app("Brave")["window"]["window_id"] == 2 and len(calls) >= 3
+    desk.all.pop()
+    monkeypatch.setattr(apps, "COMING", 0.1)
+    said = apps.open_app("Brave")
+    assert said["running"] and "is done" in said["note"]          # it sits beside the clock: open all the same
+    monkeypatch.setattr(apps, "_running", lambda app: False)
+    assert "not running" in apps.open_app("Brave")["note"]
+
+
+def test_an_app_of_the_store_is_known_by_its_family():
+    app = {"by": "527A.WhatsAppDesktop_cv1g1gv!App", "program": ""}
+    assert apps._is_of(r"C:\Program Files\WindowsApps\527A.WhatsAppDesktop_2.26.1.0_x64__cv1g1gv\WhatsApp.Root.exe", app)
+    assert not apps._is_of(r"C:\Program Files\WindowsApps\527A.WhatsAppDesktop_2.26.1.0_x64__other\WhatsApp.exe", app) and not apps._is_of("", app) and not apps._is_of(r"C:\a.exe", {"by": "a", "program": ""})
+
+
+def test_a_session_of_the_screen_that_ran_out_is_begun_again_without_the_agent():
+    from agentoodle.integrations.mcp_bridge import OWN_UPKEEP, MCPBridge
+
+    asked, over = [], [True]
+
+    async def call_tool(name, arguments):
+        asked.append((name, arguments.get("session")))
+        ended = name == "list_apps" and over[0]
+        over[0] = over[0] and name != "start_session"
+        return SimpleNamespace(isError=ended, structuredContent=None, content=[SimpleNamespace(text="session has ended\nNext: start it again" if ended else "two apps")])
+    b = MCPBridge()
+    b.external_tools["mcp__cua__list_apps"] = {"server": "cua", "remote_name": "list_apps", "config": {"not_offered": OWN_UPKEEP}}
+    b._sessions["cua"] = SimpleNamespace(call_tool=call_tool)
+    said = asyncio.run(b.call("mcp__cua__list_apps", {"session": "one"}))
+    assert said["ok"] and said["content"] == ["two apps"] and asked == [("list_apps", "one"), ("start_session", "one"), ("list_apps", "one")]

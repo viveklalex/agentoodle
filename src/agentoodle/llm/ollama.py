@@ -326,7 +326,8 @@ class OllamaClient:
                 if away and attempt < attempts:
                     retry_after = exc.response.headers.get("retry-after", "")
                     pause = float(retry_after) if retry_after.replace(".", "", 1).isdigit() else (
-                        2 * attempt if not remote else (8 * attempt if exc.response.status_code == 429 else (1, 4, 12, 30)[min(attempt, 4) - 1]))
+                        2 * attempt if not remote else ((1, 4, 15, 45) if exc.response.status_code == 429 else (1, 4, 12, 30))[min(attempt, 4) - 1]          # refused for a moment is often over in the next: eight seconds were waited for an answer of 1.8 (2026-12-27)
+                       )
                     await asyncio.sleep(min(pause, 60))
                     continue
                 server = target.provider if target is not None else ('llama.cpp' if str(self.settings.llm_backend).lower() == 'llamacpp' else 'Ollama')

@@ -19,7 +19,9 @@ FRESH = 600                  # seconds after which the list is read again, besid
 AGAIN = 1.0                  # seconds in which a program that is open already shows something new, if it does
 SETTLE = 0.6                # so long a program may push itself to the front after its window has come
 HANDS = 2.0                                               # seconds since the last key or movement of the mouse: the person is at work
-WINDOW = 4.0                 # seconds to wait for the window; it is told as soon as it is there
+WINDOW = 4.0                 # seconds to wait for the window of a program that is not even running; it is told as soon as it is there
+SEEN = "It is open: its window was seen on the screen. Opening it is done, and there is nothing left to check."
+COMING = 25.0                # and of one that runs: it is still starting. WhatsApp needed more than four seconds, and the agent looked for it for three minutes while it stood on the screen (2026-12-27)
 
 _known: dict[str, dict[str, str]] = {}      # name -> what the system opens it by, and its program where there is one
 _read_at = 0.0
@@ -159,7 +161,7 @@ def open_app(name: str = "", address: str = "", in_front: bool = False) -> dict[
     if desk is None or app is None:
         return {**out, "note": "The system was told to open it."}
     started = time.monotonic()
-    while time.monotonic() - started < WINDOW:
+    while (gone := time.monotonic() - started) < WINDOW or gone < COMING and _running(app):
         now = desk.windows()
         shown = next((w for w in now if its(w) and (w["handle"] not in before or before[w["handle"]] and not w["minimized"] or address and w["title"] != titles.get(w["handle"])
                                                     or w["handle"] == desk.user32.GetForegroundWindow() != front)), None)
@@ -170,32 +172,56 @@ def open_app(name: str = "", address: str = "", in_front: bool = False) -> dict[
             else:
                 _stay_with(desk, front, shown["handle"], before)
             if busy:
-                out["note"] = "The person was typing or clicking in another window just then, so it opened behind that. Tell them it is open."
+                out["note"] = f"{SEEN} The person was typing or clicking in another window just then, so it opened behind that. Tell them so."
             elif not in_front and front not in (0, shown["handle"]):
-                out["note"] = "It is open behind the window the person is in."
+                out["note"] = f"{SEEN} It is behind the window the person is in."
+            else:
+                out["note"] = SEEN
             return {**out, "window": {"window_id": shown["handle"], "title": shown["title"], "pid": shown["pid"]}, "after_ms": round((time.monotonic() - began) * 1000)}
         if time.monotonic() - started > AGAIN and any(w["handle"] in before and its(w) for w in now):
             break                                             # it was open and shows nothing new: a second window does not come any more
-        time.sleep(0.02)
+        time.sleep(0.02 if gone < WINDOW else 0.1)
     there = [w for w in desk.windows() if its(w)]
     if there:                                                 # it was open already and showed nothing new
         if in_front:
             _to_front(desk, there[0]["handle"])
         return {**out, "window": {"window_id": there[0]["handle"], "title": there[0]["title"], "pid": there[0]["pid"]},
-                "note": ("The address was handed to it" if address else "It was open already") + ("; its window is in front now." if in_front else "; it was left where it is.")}
-    return {**out, "note": f"It was started; no window of it was seen within {WINDOW:.0f} seconds. Some programs take longer."}
+                "note": SEEN + (" The address was handed to it" if address else " It was open already") + ("; its window is in front now." if in_front else "; it was left where it is.")}
+    if _running(app):
+        return {**out, "running": True, "note": "It is open and running; it has not shown a window yet, as programs do that sit beside the clock or start slowly. Its window comes by itself. Opening it is done: tell them so."}
+    return {**out, "note": f"It was started, but it is not running and showed no window within {WINDOW:.0f} seconds."}
 
 
 def _windows_of(desk: Any, app: dict[str, str] | None, name: str) -> Any:
     """Tells of a window whether it is one of this program: by the program that drew it, else by its title. Edge writes its name there with a character nobody sees, "Microsoft\u200b Edge"."""
     if desk is None:
         return None
-    program = os.path.normcase((app or {}).get("program") or "")
     words = _seen(name)
 
     def its(window: dict[str, Any]) -> bool:
-        return bool(program) and os.path.normcase(_program_of(window["pid"])) == program or words in _seen(window["title"])
+        return _is_of(_program_of(window["pid"]), app or {}) or words in _seen(window["title"])
     return its
+
+
+def _is_of(path: str, app: dict[str, str]) -> bool:
+    """Whether a program file belongs to this app: the file itself, or for an app of the store, whose entry names only its family, a file in the folder of that family."""
+    path = os.path.normcase(path)
+    if app.get("program"):
+        return path == os.path.normcase(app["program"])
+    name, _, maker = app.get("by", "").partition("!")[0].rpartition("_")
+    return bool(name and maker) and f"\\{name}_".casefold() in path and f"__{maker}\\".casefold() in path
+
+
+def _running(app: dict[str, str] | None) -> bool:
+    if os.name != "nt" or not app:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    numbers, used = (wintypes.DWORD * 8192)(), wintypes.DWORD()
+    if not ctypes.WinDLL("psapi").EnumProcesses(ctypes.byref(numbers), ctypes.sizeof(numbers), ctypes.byref(used)):
+        return False
+    return any(_is_of(p, app) for n in numbers[:used.value // ctypes.sizeof(wintypes.DWORD)] if n and (p := _program_of(n)))
 
 
 def _seen(text: str) -> str:

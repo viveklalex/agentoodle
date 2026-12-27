@@ -607,6 +607,10 @@ class MCPBridge:
         finally:
             self._asked[server_name] -= 1
             self._used[server_name] = time.monotonic()
+        if getattr(result, "isError", False) and "start_session" in (item["config"].get("not_offered") or []) and any("session has ended" in str(getattr(p, "text", "")) for p in result.content or []):
+            # Nothing was done yet. Agents are not shown the upkeep of sessions, so an old one cost them a step and a thought each time.
+            await asyncio.wait_for(session.call_tool("start_session", {"session": str((arguments or {}).get("session") or "default")}), timeout=limit)
+            result = await asyncio.wait_for(session.call_tool(item["remote_name"], arguments), timeout=limit)
         text_parts: list[str] = []
         images: list[dict[str, str]] = []
         for part in (result.content or []):

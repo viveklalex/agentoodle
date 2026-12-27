@@ -1789,3 +1789,11 @@ search over all jobs ever. `jobs/board.py` says the column of everything: runs, 
 **Now.** With every watch the agent decides who tells the person (`watch.as_it_is`, a required field of the `schedule` tool): `true`, the platform tells each change itself, in the words of the place (`jobs/watch.py _tell`: a job that is
 completed the moment it begins, so the pop-up, Telegram, the chat and the board work as for any other); `false`, an agent starts and judges or works on it. As an optional switch described in the text of the tool it was overlooked in the first real
 try, so it is asked for now. Pictures in such words are not fetched. A job woken by a watch no longer stands aside for other requests; it is still reviewed as background work (`activities.is_background`).
+
+### 15.27 Opening a program is one step, also when it starts slowly (2026-12-27)
+**What was seen.** "Can you open WhatsApp app?" took almost six minutes although the window stood on the screen: `open_app` looked for a window for four seconds and said "not seen", so the agent searched for it; the session of the screen
+program had run out; the hosted model refused calls (HTTP 429) and the first new try came only after 8 s; and after the window was seen the agent looked once more.
+**Now.** `mcp_servers/apps.py`: as long as the program runs, its window is waited for (up to 25 s; told the moment it is there); an app of the store is known by the family of its folder; what comes back says that opening is done and nothing
+is left to check. `integrations/mcp_bridge.py`: a session of the screen that ran out is begun again by the platform, and the call is made once more. `llm/ollama.py`: after a refusal the tries come after 1, 4, 15 and 45 s.
+**Measured of the hosted model** (27 Dec, all answers of the jobs, by hour): half of them took 18-38 s, one in ten 86-121 s. With a question of 100 tokens the same model answers in 0.3-1.2 s, when it does not refuse.
+The owner decided against a second, smaller model for small questions: one model everywhere.
