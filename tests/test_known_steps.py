@@ -165,3 +165,98 @@ def test_the_closest_one_is_taken_only_when_it_is_the_same(monkeypatch):
             return {"content": json.dumps({"closest": 1, "its_step": "opens Notepad", "wanted_now": "opens Calculator", "same": self.same})}
     assert asyncio.run(known.meant(Says(False), "m", "Open Calculator")) is None
     assert asyncio.run(known.meant(Says(True), "m", "open notpad"))["id"] == "1"
+
+
+# ------------------------------------------------------------------ the same words, the same step, the same result: the same answer, without the model (2026-12-27)
+FILES = "mcp__computer_files__files"
+
+
+def _answers():
+    with SessionLocal() as db:
+        return [a["said"] for k in db.scalars(select(KnownStep)) for a in k.answers or []]
+
+
+def _told(world, back, again=("after_ms",), says="Three plans.", reader=None):  # noqa: F811
+    """Once asked, answered and read over."""
+    world[1][FILES] = back
+    model = Model(LOOK, says, "STANDS")
+    model.always, model.again = True, list(again) if again is not None else None
+    if reader:
+        model.reader = reader
+    _run(ask("what is in my plans", **CHATTING), model)
+    world[0].clear()
+    return model
+
+
+def test_the_same_that_comes_back_is_answered_without_the_model(world):  # noqa: F811
+    _told(world, {"ok": True, "plans": ["a", "b", "c"], "after_ms": 812})
+    assert _answers() == ["Three plans."]
+    world[1][FILES] = {"ok": True, "plans": ["a", "b", "c"], "after_ms": 97}
+    model = Model()
+    got, _ = _run(ask("What is in my plans", **CHATTING), model)
+    assert got["final_output"] == "Three plans." and len(world[0]) == 1
+    assert not (model.told or model.read or model.asked_plain or model.asked_known or model.asked_again)
+
+
+def test_anything_else_that_comes_back_is_thought_about(world):  # noqa: F811
+    _told(world, {"ok": True, "plans": ["a", "b", "c"], "after_ms": 812})
+    world[1][FILES] = {"ok": True, "plans": ["a", "b", "d"], "after_ms": 812}
+    model = Model("Another three.")
+    got, _ = _run(ask("what is in my plans", **CHATTING), model)
+    assert got["final_output"] == "Another three." and len(model.told) == 1 and len(model.read) == 1
+
+
+@pytest.mark.parametrize("why", [{"again": None}, {"reader": "Wrong.\nFAULTS: it is two"}, {"reader": "nothing one can use"}, {"says": "It took 812 ms."}])
+def test_an_answer_somebody_doubted_or_that_says_what_changes_is_not_kept(world, why):  # noqa: F811
+    _told(world, {"ok": True, "plans": ["a"], "after_ms": 812}, **why)
+    assert _answers() == []
+
+
+def test_a_step_that_failed_is_never_answered_from_before(world):  # noqa: F811
+    _told(world, {"ok": True, "plans": ["a"]}, again=())
+    world[1][FILES] = {"ok": False, "error": "gone"}
+    got, _ = _run(ask("what is in my plans", **CHATTING), Model("The folder is gone."))
+    assert got["final_output"] == "The folder is gone."
+
+
+def test_what_took_more_than_one_step_is_not_answered_from_before(world):  # noqa: F811
+    model = Model(LOOK, [("files", {"action": "read", "path": "C:/plans/all.txt"})], "Three plans.")
+    model.always, model.again = True, []
+    _run(ask("what is in my plans", **CHATTING), model)
+    assert _known() and _answers() == [] and model.asked_again == []
+
+
+def test_a_text_that_holds_json_is_compared_by_what_it_says():
+    a, b = ([{"ok": True, "content": [f'{{"note": "open", "window": {{"window_id": {n}}}, "after_ms": {n}}}']}] for n in (1, 2))
+    assert known._mark(a, ["window_id", "after_ms"]) == known._mark(b, ["window_id", "after_ms"]) and known._mark(a, ["after_ms"]) != known._mark(b, ["after_ms"])
+
+
+def _rate(right):
+    from agentoodle import receipt
+    from agentoodle.models import Task
+
+    with SessionLocal() as db:
+        receipt.rate(db, db.scalars(select(Task).order_by(Task.created_at.desc())).first(), right)
+
+
+def test_what_the_person_calls_not_right_is_forgotten_until_they_say_right(world):  # noqa: F811
+    from agentoodle.models import ExecutionEvent
+
+    with SessionLocal() as db:
+        db.execute(delete(ExecutionEvent).where(ExecutionEvent.event_type == "answer.rated"))
+        db.commit()
+    back = {"ok": True, "plans": ["a"]}
+    _told(world, back)
+    with SessionLocal() as db:                                   # the same step under other words goes too
+        db.add(KnownStep(key="other", words="my plans?", calls=db.scalars(select(KnownStep)).first().calls))
+        db.commit()
+    _rate(False)
+    assert _known() == []
+    _told(world, back, says="One plan.")                         # thought about, and not kept
+    assert _known() == []
+    _rate(True)
+    _told(world, back, says="One plan.")
+    assert _answers() == ["One plan."]
+    with SessionLocal() as db:
+        db.execute(delete(ExecutionEvent).where(ExecutionEvent.event_type == "answer.rated"))
+        db.commit()

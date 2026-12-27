@@ -230,6 +230,9 @@ class Loop:
         self.seen: set[str] = set()
         self.one_step = False                              # so far there was one step, and somebody waits: perhaps that was all
         self.went_well = False                             # whether every call of the last step worked
+        self.brought: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []      # each step of this run with what came back
+        self.known_answer = ""                             # what was said when the very same had come back before (core/known.py)
+        self.was_read, self.faults, self.resumed = False, "", False      # whether somebody has read the answer, and what they found; whether an earlier run began this job
         self.steps: list[list[dict[str, Any]]] = []        # the calls of each step that worked: one of them may be known by heart from now on (core/known.py)
         self.browser = False
         self.was_begun = True                              # whether the call it was cut off at had been made
@@ -255,6 +258,7 @@ class Loop:
         if not self.helper:
             self.job.refused, self.job.made, self.job.used, self.job.usage, self.job.shown = kept["refused"], kept["made"], kept["used"], kept["usage"], kept.get("shown") or []
             self.job.told, self.job.screen, self.job.born = set(kept.get("told") or []), kept.get("screen") or {}, kept.get("born") or []
+        self.resumed = True
         self._event("agent.resumed", f"{self.name} goes on where it was", {})
         return kept["open_calls"]
 
@@ -286,7 +290,7 @@ class Loop:
         cut_off = self._resume()
         fresh = self.messages is beginning and not self.helper and not self.kept
         begun = fresh and await self._by_heart()
-        if self.messages is beginning:                            # not after a restart: there it stands already
+        if self.messages is beginning and not self.known_answer:  # not after a restart: there it stands already
             self.messages[0] = {**self.messages[0], "content": self.messages[0]["content"] + await off_loop(self._learned)}
         if cut_off:
             await self._may_begin()
@@ -294,13 +298,16 @@ class Loop:
         try:
             while True:
                 stopped(self.job.task_id)
-                await self._hear()
+                if await self._hear():
+                    self.known_answer = ""
                 self._keep([])
                 if self.job.alone:
                     await self._stand_aside()
                 shown, known_one = self.hand.shown(self.job.task_id), None
                 first, fresh = fresh and not begun, False
-                if first:
+                if self.known_answer:
+                    reply = {"content": self.known_answer}
+                elif first:
                     reply, known_one = await self._begin(shown)
                 else:
                     reply = await (self._end(shown) if self.one_step and self.went_well else self._think(shown))
@@ -409,6 +416,9 @@ class Loop:
         self.one_step = self.job.waits
         if self.went_well:
             self.steps.append(step["calls"])
+            if self.job.waits and (said := known.answer(step, self.brought[-1][1])):
+                self.known_answer, self.unseen = said, []          # the same had come back before, and this answer had been read over
+                self._event("quick.answer", "Known from before: the same words, the same step, the same result", {})
         await off_loop(known.used, step, self.went_well)
         return True
 
@@ -530,6 +540,7 @@ class Loop:
         self._count(reply)
         self._event("llm.response", "The second reader answered", {k: (reply.get("_telemetry") or {}).get(k, 0) for k in ("prompt_tokens", "completion_tokens", "total_tokens", "latency_ms", "model")})
         said = (reply.get("content") or "").rpartition("FAULTS:")
+        self.was_read = bool(said[1])
         found = said[2].strip() if said[1] and said[2].strip(" .*\n").lower() != "none" else ""
         number = re.findall(r"SURE:\D{0,5}(\d{1,3})", reply.get("content") or "")
         sure = min(100, int(number[-1])) if number else -1
@@ -544,6 +555,7 @@ class Loop:
         """The answer is out; now somebody else reads it. (What it has to be instead, or "".) Waiting for this had taken four minutes after an answer that was right, with the person in
         front of it (2026-12-26). It is still done, because it finds slips; only nobody waits for it any more."""
         said, self.sure = await self._second_reader(text)
+        self.faults = said
         if not said:
             return ""
         reply = await self.job.client.chat(messages=[*self.messages, {"role": "assistant", "content": text}, {"role": "user", "content": READ_AFTER.format(what=said)}], model=self.job.model, think=True)
@@ -567,10 +579,12 @@ class Loop:
         client, model = self.job.client, self.job.model
         voice = live.Voice(self.job.task_id, "" if not self.helper else self.name)
         hears = llamacpp.HEARD.set(voice)
+        busy = llamacpp.BUSY.set(lambda: self._event("model.busy", "The model's service is overloaded and refuses for the moment; it is asked again every few seconds", {}))
         try:
             reply = await unless_stopped(self.job.task_id, client.chat(messages=talk, model=model, tools=shown, think=True))
         finally:
             llamacpp.HEARD.reset(hears)
+            llamacpp.BUSY.reset(busy)
             await off_loop(voice.through)
         if shown and not reply.get("tool_calls") and reply.get("_done_reason") == "length":       # an answer that reached its budget is not finished
             rest = await unless_stopped(self.job.task_id, client.chat(messages=[*talk, {"role": "assistant", "content": reply.get("content") or ""},
@@ -588,7 +602,7 @@ class Loop:
     async def _do(self, calls: list[dict[str, Any]], after_restart: bool = False) -> bool:
         """Run them, put what came back into the talk. Whether anything came that was not known before."""
         meant = [self.hand.real((c.get("function") or {}).get("name"), (c.get("function") or {}).get("arguments") or {}) for c in calls]
-        news, n, well = False, 0, True
+        news, n, well, back = False, 0, True, []
         while n < len(calls):
             try:
                 stopped(self.job.task_id)
@@ -602,11 +616,13 @@ class Loop:
                     side += 1
             unsure = after_restart and n == 0 and self._changes(*meant[0]) and not working_state.was_asking(self.job.task_id, None)
             results = [dict(working_state.UNSURE)] if unsure else await asyncio.gather(*(fair(self._one(*m)) for m in meant[n:n + side]))
+            back += results
             well = well and all(r.get("ok") is not False for r in results)
             for call, (name, args, _), result in zip(calls[n:n + side], meant[n:n + side], results):
                 news = await self._back(str((call.get("function") or {}).get("name")), name, args, result) or news
             n += side
         self.went_well = well
+        self.brought.append((calls, back))
         return news
 
     def _changes(self, name: str, args: dict[str, Any], wrong: str) -> bool:
@@ -1085,6 +1101,8 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
     from agentoodle.llm.priority import llm_priority
 
     task_id = main.job.task_id
+    if main.known_answer:                                  # said before, and read over then
+        return
     if main.steps and main.job.remember:
         try:
             with llm_priority("low"):
@@ -1094,6 +1112,8 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
     try:
         with llm_priority("low"):                          # whoever waits for an answer comes first
             better = await main.read_after(answer)
+            if not better and main.job.remember and main.was_read and main.went_well and not (main.resumed or main.heard or main.faults) and len(main.brought) == 1:
+                await known.keep_answer(main.job.client, main.job.model, main.job.goal, *main.brought[0], answer)
         if not better:
             return
         with SessionLocal() as db:

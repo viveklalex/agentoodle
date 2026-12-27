@@ -906,6 +906,7 @@ class KnownStep(Base):
     why: Mapped[str] = mapped_column(Text, default="")
     used: Mapped[int] = mapped_column(Integer, default=0)
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    answers: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)      # what was said when exactly this came back
 
 
 class KnowledgeQuery(Base):

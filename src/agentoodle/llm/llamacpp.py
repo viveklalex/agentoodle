@@ -176,6 +176,7 @@ def _schema_in_prompt(body: dict[str, Any]) -> dict[str, Any]:
     return {**body, "messages": [*body["messages"], {"role": "system", "content": rule}]}
 
 
+BUSY: ContextVar[Any] = ContextVar("who_hears_that_it_is_refused", default=None)      # called once when a question keeps being refused (HTTP 429)
 HEARD: ContextVar[Any] = ContextVar("who_hears_it_think", default=None)      # called with (line, "think" or "say", the words) as they come (live.py)
 SIGN: ContextVar[Any] = ContextVar("a_sign_of_the_model", default=None)      # called with everything that comes from a hosted model, thought as well
 

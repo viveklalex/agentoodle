@@ -121,6 +121,18 @@ async def _on_two_lines(client: httpx.AsyncClient, base_url: str, payload: dict[
         await asyncio.gather(*lines, return_exceptions=True)
 
 
+TURN, REFUSED_FOR = 2.0, 240.0      # a model that refuses (HTTP 429) is asked again this often, by all questions of this program together, and for so long
+_TURNS: dict[str, float] = {}
+
+
+async def _next_turn(target: Any) -> None:
+    """A service that is overloaded refuses in thirty milliseconds and takes a question whenever it has a moment. Pauses that grew to 45 seconds slept through those moments: 65 of the 74 seconds
+    of "open WhatsApp" were pauses (2026-12-27). So it is asked at an even pace instead, and all who wait take turns, so that waiting never uses up the calls of a minute."""
+    name, now = f"{target.provider}/{target.model}", perf_counter()
+    mine = _TURNS[name] = max(now + TURN / 2, _TURNS.get(name, 0.0) + TURN)
+    await asyncio.sleep(mine - now + (0 if current() == "high" else 3 * TURN if current() == "normal" else 6 * TURN))
+
+
 FIRST = 4.0                # seconds of silence after which it is asked once more, as long as nothing is known of this model's ways
 SILENCE = 180.0            # seconds without a single word from a hosted model before the line counts as dead
 _CONSIDER = ("Think it through first, as briefly or as fully as the matter needs: what is really the case here, what speaks for and what against each possible answer. "
@@ -272,7 +284,9 @@ class OllamaClient:
         # Ollama restarts its model runner under load (HTTP 500 "health resp … connectex") or briefly refuses
         # connections; one such blip must not fail a whole multi-agent job, so transient errors are retried.
         attempts = attempts or (5 if remote else 3)
-        for attempt in range(1, attempts + 1):
+        attempt, refusals = 0, 0
+        while attempt < attempts:
+            attempt += 1
             try:
                 await registry.take(target)    # the provider's shared requests-per-minute budget
                 async with _client(timeout, remote) as client:
@@ -318,6 +332,12 @@ class OllamaClient:
                     options["seed"] = attempt * 7919
                     continue
                 away = exc.response.status_code >= 500 or exc.response.status_code == 429
+                if remote and exc.response.status_code == 429 and not exc.response.headers.get("retry-after") and perf_counter() - started < REFUSED_FOR:
+                    attempt, refusals = attempt - 1, refusals + 1         # it says no at once and means "not now": no fault of the question
+                    if refusals == 3 and (told := llamacpp.BUSY.get()):
+                        told()
+                    await _next_turn(target)
+                    continue
                 if exc.response.status_code >= 500 and 1 < attempt < attempts and len(payload["messages"]) > 1 and any(m.get("images") for m in payload["messages"]):
                     # The service cannot look at pictures just now: go on with everything else that is known. (A lone question about a picture has nothing else.)
                     payload["messages"] = [{**{k: v for k, v in m.items() if k != "images"}, "content": f"{m.get('content') or ''}\n(The picture that belongs here could not be looked at.)"}
@@ -326,8 +346,7 @@ class OllamaClient:
                 if away and attempt < attempts:
                     retry_after = exc.response.headers.get("retry-after", "")
                     pause = float(retry_after) if retry_after.replace(".", "", 1).isdigit() else (
-                        2 * attempt if not remote else ((1, 4, 15, 45) if exc.response.status_code == 429 else (1, 4, 12, 30))[min(attempt, 4) - 1]          # refused for a moment is often over in the next: eight seconds were waited for an answer of 1.8 (2026-12-27)
-                       )
+                        2 * attempt if not remote else (1, 4, 12, 30)[min(attempt, 4) - 1])
                     await asyncio.sleep(min(pause, 60))
                     continue
                 server = target.provider if target is not None else ('llama.cpp' if str(self.settings.llm_backend).lower() == 'llamacpp' else 'Ollama')

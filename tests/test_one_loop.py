@@ -42,6 +42,7 @@ class Model:
         self.script, self.told, self.shown = list(script), [], []
         self.reader, self.read = "It fits.\nFAULTS: none", []                       # whoever reads the answer over
         self.always_step = 1
+        self.again, self.asked_again = None, []                                     # the fields that may differ when an answer may be said again; None: it may not
         self.always, self.same, self.asked_known = False, 0, []                    # whether a first step may be known by heart; which known request is the same (core/known.py)
 
         self.plain, self.whole, self.asked_plain = None, "", []                    # (tool, arguments) when the request is plainly one call; what is said when one step was all (core/reflex.py)
@@ -57,6 +58,9 @@ class Model:
             if self.reader is None:
                 raise RuntimeError("away")
             return {"content": self.reader}
+        if messages[0]["content"] == known.AGAIN:
+            self.asked_again.append(json.loads(messages[1]["content"]))
+            return {"content": json.dumps({"reason": "r", "again": self.again is not None, "only_this_time": self.again or []})}
         if messages[0]["content"] in (known.ALWAYS, known.SAME):
             self.asked_known.append(messages[1]["content"])
             return {"content": json.dumps({"step": self.always_step, "always": self.always, "reason": "r"} if messages[0]["content"] == known.ALWAYS else {"closest": self.same, "its_step": "", "wanted_now": "", "same": self.same > 0})}

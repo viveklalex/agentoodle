@@ -1797,3 +1797,13 @@ program had run out; the hosted model refused calls (HTTP 429) and the first new
 is left to check. `integrations/mcp_bridge.py`: a session of the screen that ran out is begun again by the platform, and the call is made once more. `llm/ollama.py`: after a refusal the tries come after 1, 4, 15 and 45 s.
 **Measured of the hosted model** (27 Dec, all answers of the jobs, by hour): half of them took 18-38 s, one in ten 86-121 s. With a question of 100 tokens the same model answers in 0.3-1.2 s, when it does not refuse.
 The owner decided against a second, smaller model for small questions: one model everywhere.
+
+### 15.28 The same request with the same result is answered without the model (2026-12-27)
+**Asked for:** as fast as freefall, without any loss of accuracy. That project (read only, nothing of it is used) skips the model for a fixed list of commands. Agentoodle learns them instead.
+**Now** (`core/known.py`, `core/loop.py`): a step known by heart was done at once already, but what to say was still asked of the model. The answer is now kept with the step (`known_steps.answers`) when the job was this one step, a second reader found
+nothing wrong with it, and the model says it would be right again on any other day. It is said again only when the same words led to the same step and the very same came back; the model names the fields that only number or time a run (window id,
+milliseconds), and a field whose value stands in the answer is never left out. Anything else that comes back is thought about as before. The review of the goal and the supervisor are unchanged.
+**Not right** under an answer (`receipt.rate`) removes the step, its answers and the same step under other words at once; nothing about these words is kept again until the person says Right.
+**Refusals (HTTP 429)** (`llm/ollama.py`): 65 of the 74 s of "Can you open WhatsApp app?" were our own growing pauses. A refused question is now asked again every 2 s, all questions of a program taking turns (background work later), for up to
+4 minutes, and the page is told (`model.busy`). Measured at 15 calls a minute: the 120B refused 41 of 45, another model with the same key 0 of 9. So new requests stay slow while NVIDIA refuses.
+**Decided by the owner:** the main model only; no smaller one for small questions and none that stands in when it is refused.

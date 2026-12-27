@@ -81,6 +81,10 @@ def rate(db: Session, task: Task, right: bool, words: str = "") -> None:
     words = " ".join(words.split())
     add_execution_event(db, RATED, f"The person says this answer was {'right' if right else 'NOT right'}" + (f": {words}" if words else ""), task_id=task.id, details={"right": right, "words": words})
     reasoning.turned_out(db, str(task.id), right)
+    if not right:                                              # what was known by heart for these words is forgotten at once
+        from agentoodle.core import known
+
+        known.reject(db, str(task.prompt or ""))
     db.commit()
 
 

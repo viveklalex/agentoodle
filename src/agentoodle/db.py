@@ -239,6 +239,7 @@ def _ensure_compat_columns() -> None:
         # One access model: delegation chains with cascading revoke, and folder allow/deny rules per agent.
         "agent_permissions": {"parent_grant_id": "UUID", "task_id": "UUID", "revoked_at": "TIMESTAMP WITH TIME ZONE",
                               "revoked_by": "VARCHAR(120)"},
+        "known_steps": {"answers": "JSON"},
         "fs_grants": {"mode": "VARCHAR(8) NOT NULL DEFAULT 'allow'", "agent_id": "UUID"},
     }
     with engine.begin() as connection:

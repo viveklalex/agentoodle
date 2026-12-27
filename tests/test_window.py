@@ -109,3 +109,30 @@ def test_a_picture_the_service_cannot_look_at_does_not_stop_the_work(monkeypatch
     with pytest.raises(ollama.ModelAway):                              # only the picture was asked about: no answer is made up
         asyncio.run(ollama.OllamaClient().chat([seen], model="m"))
 
+
+
+def test_a_model_that_refuses_is_asked_again_at_an_even_pace_and_in_turns(monkeypatch):
+    """65 of the 74 seconds of "open WhatsApp" were pauses that grew (2026-12-27)."""
+    from agentoodle.llm import llamacpp
+    from agentoodle.llm.priority import llm_priority
+
+    slept, answers, told = [], [429] * 7 + [200], []
+
+    async def nap(seconds):
+        slept.append(seconds)
+
+    async def send(self, request, **kw):
+        code = answers.pop(0)
+        return httpx.Response(code, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}} if code == 200 else {"status": 429}, request=request)
+    monkeypatch.setattr(ollama.registry, "target_for", lambda _m: TARGET)
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setattr(ollama.asyncio, "sleep", nap)
+    monkeypatch.setattr(ollama, "_TURNS", {})
+    heard = llamacpp.BUSY.set(lambda: told.append(1))
+    try:
+        with llm_priority("high"):
+            assert asyncio.run(ollama.OllamaClient().chat([{"role": "user", "content": "q"}], model="m"))["content"] == "ok"
+    finally:
+        llamacpp.BUSY.reset(heard)
+    waits = [round(b - a) for a, b in zip([0, *slept], slept)]
+    assert len(slept) == 7 and waits == [1, 2, 2, 2, 2, 2, 2] and told == [1]
