@@ -1714,6 +1714,20 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 .file-card:hover { border-color: var(--accent, #2f6fde); }
 .file-picture { display: block; max-width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text-3, inherit); cursor: pointer; text-align: left; }
 .file-picture img { display: block; max-width: 100%; max-height: 420px; border-radius: 6px; margin-bottom: 4px; }
+.picture-cards, .md-pictures:has(> :nth-child(2)) { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin: 10px 0 4px; }
+.picture-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 6px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text-3, inherit); cursor: pointer; text-align: left; }
+.picture-card:hover, .file-picture:hover { border-color: var(--accent, #2f6fde); }
+.picture-card img, .md-pictures:has(> :nth-child(2)) .md-img { display: block; width: 100%; height: 130px; object-fit: contain; border-radius: 6px; }
+.picture-card small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md-pictures { margin: 8px 0; }
+.msg-text .md-img { cursor: zoom-in; }
+.msg.user .picture-cards { width: min(560px, 100%); margin: 0 0 8px; }
+.msg.user .file-picture { margin-bottom: 8px; }
+.msg.user .file-picture img { max-height: 260px; }
+.file-picture img[src$=".svg"] { width: min(480px, 100%); }                 /* a drawing often has no size of its own */
+.msg.user .file-picture img[src$=".svg"] { width: 300px; }
+.att-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 5px; }
+.file-viewer-body .md-img { max-height: none; }
 .file-card-icon { font-size: 22px; }
 .file-card-main { display: flex; flex-direction: column; min-width: 0; }
 .file-card-main strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

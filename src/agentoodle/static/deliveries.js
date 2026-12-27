@@ -31,7 +31,7 @@
         ${d.error && !d.final_output ? `<div class="chat-error">${esc(d.error)}</div>` : ''}
         <div class="dl-output msg-text">${md(d.final_output || '_This job produced no final output._')}</div>
         ${images.length ? `<h4>Images</h4><div class="dl-images">${images.map(i => `<a href="${esc(i.src)}" target="_blank" rel="noopener"><img src="${esc(i.src)}" alt="${esc(i.name)}" loading="lazy"><span>${esc(i.name)}</span></a>`).join('')}</div>` : ''}
-        ${d.files.length ? `<h4>Files</h4><div class="file-cards">${d.files.map(f => window.AgentoodleFiles ? window.AgentoodleFiles.fileCardHtml(f) : `<a href="${esc(fileUrl(f.path))}" target="_blank" rel="noopener">${esc(f.name)}</a>`).join('')}</div>` : ''}
+        ${d.files.length ? `<h4>Files</h4>${window.AgentoodleFiles ? window.AgentoodleFiles.filesHtml(d.files) : `<div class="file-cards">${d.files.map(f => `<a href="${esc(fileUrl(f.path))}" target="_blank" rel="noopener">${esc(f.name)}</a>`).join('')}</div>`}` : ''}
         ${d.boards.length ? `<h4>AI Boards</h4><div class="dl-boards">${d.boards.map(b => `<button class="small-button" data-dl-board="${esc(b.id)}">▦ ${esc(b.name)}</button>`).join('')}</div>` : ''}
         ${d.evaluation ? `<details class="dl-more"><summary>Output evaluation: ${esc(d.evaluation.passed === false ? 'failed' : 'passed')}</summary><pre class="viz-pre">${esc(JSON.stringify(d.evaluation, null, 2))}</pre></details>` : ''}
         ${d.outputs.length ? `<details class="dl-more"><summary>What each agent delivered (${d.outputs.length})</summary>${d.outputs.map(o => `

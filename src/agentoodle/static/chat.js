@@ -94,7 +94,13 @@
     const lines = block.split('\n');
     const out = [];
     let para = [];
-    const endPara = () => { if (para.length) { out.push(`<p>${para.map(mdInline).join('<br>')}</p>`); para = []; } };
+    const endPara = () => {
+      if (!para.length) return;
+      // Lines that hold pictures and nothing else: one stands as it is, several stand side by side as cards.
+      const pictures = para.every(line => /^\s*(!\[[^\]]*\]\([^)\s]+\)\s*)+$/.test(line));
+      out.push(pictures ? `<div class="md-pictures">${para.map(mdInline).join('')}</div>` : `<p>${para.map(mdInline).join('<br>')}</p>`);
+      para = [];
+    };
     const LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -129,7 +135,7 @@
       } else para.push(line);
     }
     endPara();
-    return out.join('');
+    return out.join('').replaceAll('</div><div class="md-pictures">', '');
   }
   function renderList(items) {
     let html = '';
@@ -264,11 +270,12 @@
   // -------------------------------- attachments ---------------------------
   function attIcon(category) { return { structured: '▦', semi_structured: '{ }', unstructured: '¶', binary: '◧' }[category] || '📄'; }
   function sizeText(n) { return n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`; }
+  function isPicture(a) { return Boolean(a.path) && /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(a.path); }
   function renderAttachments() {
     const box = byId('chatAttachments');
     box.hidden = !state.attachments.length;
     box.innerHTML = state.attachments.map((a, i) => `<span class="att-chip ${a.error ? 'err' : a.uploading ? 'busy' : 'done'}" title="${esc(a.error || a.path || '')}">
-      ${a.uploading ? '<i class="att-spin"></i>' : attIcon(a.category)} ${esc(a.filename)} <small>${a.error ? esc(a.error) : a.uploading ? 'uploading…' : `${esc((a.category || '').replace('_', '-'))} · ${sizeText(a.size_bytes || 0)}`}</small>
+      ${a.uploading ? '<i class="att-spin"></i>' : isPicture(a) ? `<img class="att-thumb" src="${esc(wsFile(a.path))}" alt="">` : attIcon(a.category)} ${esc(a.filename)} <small>${a.error ? esc(a.error) : a.uploading ? 'uploading…' : `${esc((a.category || '').replace('_', '-'))} · ${sizeText(a.size_bytes || 0)}`}</small>
       <button type="button" data-att-remove="${i}" aria-label="Remove ${esc(a.filename)}">×</button></span>`).join('');
     box.querySelectorAll('[data-att-remove]').forEach(b => b.addEventListener('click', () => { state.attachments.splice(Number(b.dataset.attRemove), 1); renderAttachments(); }));
   }
@@ -289,8 +296,10 @@
 
   function messageHtml(message) {
     if (message.role === 'user') {
-      const files = (message.payload?.attachments || []).map(a => `<span class="att-chip done" title="${esc(a.path)}">${attIcon(a.category)} ${esc(a.filename)}</span>`).join('');
-      return `<div class="msg user"><div class="msg-bubble">${files ? `<div class="msg-files">${files}</div>` : ''}${esc(message.content).replace(/\n/g, '<br>')}</div></div>`;
+      const sent = message.payload?.attachments || [];
+      const pictures = picturesHtml(sent.filter(isPicture).map(a => ({ name: a.filename, path: a.path })));
+      const files = sent.filter(a => !isPicture(a)).map(a => `<span class="att-chip done" title="${esc(a.path)}">${attIcon(a.category)} ${esc(a.filename)}</span>`).join('');
+      return `<div class="msg user"><div class="msg-bubble">${pictures}${files ? `<div class="msg-files">${files}</div>` : ''}${esc(message.content).replace(/\n/g, '<br>')}</div></div>`;
     }
     const body = message.pending
       ? (message.live
@@ -467,7 +476,7 @@
       ? `<div class="job-result"><div class="msg-text">${markdown(answer)}</div>${graph.put_right ? '<small class="muted">Read over once more and put right after you first saw it.</small>' : ''}${loadMore}</div>` : '';
     const draft = graph.draft ? `<div class="job-result"><small>First version. A second reader is checking it, so it may still change.</small><div class="msg-text">${markdown(graph.draft)}</div></div>` : '';
     const drawings = (graph.shown || []).map(card => window.AgentoodleViz?.analysisCard(card) || '').join('');
-    const files = (entry.files || []).length ? `<div class="file-cards">${entry.files.map(fileCardHtml).join('')}</div>` : '';
+    const files = (entry.files || []).length ? filesHtml(entry.files) : '';
     const error = graph.error ? `<div class="chat-error">${esc(graph.error)}</div>` : '';
     const runNow = job.status === 'scheduled' && !pending.length ? `<button class="small-button" data-run-job="${esc(id)}">Run now</button>` : '';
     const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button" data-tell-job="${esc(id)}">Add something</button>${job.status === 'awaiting_approval' ? '' : `<button class="small-button" data-hold-job="${esc(id)}" data-hold="pause">Pause</button>`}<button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : job.status === 'blocked' ? `<button class="small-button success" data-hold-job="${esc(id)}" data-hold="resume">Resume</button><button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
@@ -602,10 +611,20 @@
   function fileCardHtml(f) {
     const ext = String(f.name || '').split('.').pop().toLowerCase();
     const where = f.on_computer || f.path;
-    if (f.image && f.bytes) return `<button type="button" class="file-picture" data-view-file="${esc(where)}" title="${esc(where)}"><img src="${esc(wsFile(f.path))}" alt="${esc(f.name)}" loading="lazy"><small>${esc(f.name)}</small></button>`;
+    if (f.image && f.bytes) return picturesHtml([f]);
     return `<button type="button" class="file-card" data-view-file="${esc(f.on_computer || f.path)}" title="${esc(where)}">
       <span class="file-card-icon">${FILE_ICON[ext] || '📄'}</span><span class="file-card-main"><strong>${esc(f.name)}</strong>
       <small>${esc(ext.toUpperCase())}${f.bytes != null ? ` · ${sizeText(f.bytes)}` : ''}${f.by ? ` · ${esc(f.by)}` : ''}</small></span></button>`;
+  }
+  // One picture stands large in the chat, several stand side by side as cards; each opens in the viewer.
+  function picturesHtml(pictures) {
+    if (!pictures.length) return '';
+    const card = f => { const where = f.on_computer || f.path; return `<button type="button" class="${pictures.length > 1 ? 'picture-card' : 'file-picture'}" data-view-file="${esc(where)}" title="${esc(where)}"><img src="${esc(wsFile(f.path))}" alt="${esc(f.name)}" loading="lazy"><small>${esc(f.name)}</small></button>`; };
+    return pictures.length > 1 ? `<div class="picture-cards">${pictures.map(card).join('')}</div>` : card(pictures[0]);
+  }
+  function filesHtml(files) {
+    const pictures = files.filter(f => f.image && f.bytes), others = files.filter(f => !(f.image && f.bytes));
+    return picturesHtml(pictures) + (others.length ? `<div class="file-cards">${others.map(fileCardHtml).join('')}</div>` : '');
   }
   function csvTable(text) {
     const rows = [];
@@ -624,7 +643,7 @@
     return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>
       <tbody>${body.map(r => `<tr>${head.map((_, j) => `<td>${esc(r[j] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   }
-  async function openFileViewer(path) {
+  function viewerPanel(name) {
     let panel = byId('fileViewer');
     if (!panel) {
       document.body.insertAdjacentHTML('beforeend', `<aside id="fileViewer" class="file-viewer" aria-label="File viewer">
@@ -635,9 +654,17 @@
       byId('fileViewerClose').addEventListener('click', () => panel.classList.remove('open'));
     }
     panel.classList.add('open');
-    byId('fileViewerName').textContent = path.split(/[\\/]/).pop();
+    byId('fileViewerName').textContent = name;
     byId('fileViewerWhere').textContent = '';
     byId('fileViewerActions').innerHTML = '';
+  }
+  function openPicture(src, name) {                       // a picture that stands in the text of an answer
+    viewerPanel(name || 'Picture');
+    byId('fileViewerActions').innerHTML = `<a class="small-button" href="${esc(src)}" target="_blank" rel="noopener noreferrer">Open</a>`;
+    byId('fileViewerBody').innerHTML = `<img class="md-img" src="${esc(src)}" alt="${esc(name || '')}">`;
+  }
+  async function openFileViewer(path) {
+    viewerPanel(path.split(/[\\/]/).pop());
     byId('fileViewerBody').innerHTML = '<div class="job-loading">Opening…</div>';
     try {
       const f = await api(`/api/v1/deliveries/view?path=${encodeURIComponent(path)}`);
@@ -675,7 +702,7 @@
       byId('fileViewerBody').innerHTML = `<div class="chat-error">${esc(error.message)}</div>`;
     }
   }
-  window.AgentoodleFiles = { openFileViewer, fileCardHtml };
+  window.AgentoodleFiles = { openFileViewer, fileCardHtml, filesHtml };
 
   // -------------------------------- send ----------------------------------
   function setBoardTarget(id) {
@@ -763,6 +790,15 @@
   ['dragenter', 'dragover'].forEach(ev => composer.addEventListener(ev, e => { e.preventDefault(); composer.classList.add('drop'); }));
   ['dragleave', 'drop'].forEach(ev => composer.addEventListener(ev, e => { e.preventDefault(); composer.classList.remove('drop'); }));
   composer.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+  byId('chatInput').addEventListener('paste', e => {      // a screenshot from the clipboard; copied text goes its usual way
+    const files = e.clipboardData?.files;
+    if (files?.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); addFiles(files); }
+  });
+  byId('chatThread').addEventListener('click', e => {
+    const sent = e.target.closest('.msg.user [data-view-file]'), shown = e.target.closest('.msg-text img.md-img');
+    if (sent) openFileViewer(sent.dataset.viewFile);
+    else if (shown) { e.preventDefault(); openPicture(shown.getAttribute('src'), shown.alt); }
+  });
   window.renderMarkdown = markdown;
   window.AgentoodleChat = { syncBoards, newChat, openSession, messageHtml };
   loadSessions().then(() => {
