@@ -6,17 +6,17 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=124">
+  <link rel="stylesheet" href="/static/style.css?v=125">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/overseer.css?v=124">
-  <link rel="stylesheet" href="/static/theme.css?v=124">
-  <script src="/static/ambient.js?v=124"></script>
+  <link rel="stylesheet" href="/static/overseer.css?v=125">
+  <link rel="stylesheet" href="/static/theme.css?v=125">
+  <script src="/static/ambient.js?v=125"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
-  <link rel="stylesheet" href="/static/premium.css?v=124">
-  <link rel="stylesheet" href="/static/lineage_dash.css?v=124">
-  <link rel="stylesheet" href="/static/receipt.css?v=124">
-  <link rel="stylesheet" href="/static/ui.css?v=124">
-  <link rel="stylesheet" href="/static/jobs.css?v=124">
+  <link rel="stylesheet" href="/static/premium.css?v=125">
+  <link rel="stylesheet" href="/static/lineage_dash.css?v=125">
+  <link rel="stylesheet" href="/static/receipt.css?v=125">
+  <link rel="stylesheet" href="/static/ui.css?v=125">
+  <link rel="stylesheet" href="/static/jobs.css?v=125">
 </head>
 <body>
   <!-- Icon sprite: referenced with <svg><use href="#i-name"/></svg> -->
@@ -40,6 +40,7 @@
       <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
       <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol>
+      <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z"/></symbol>
       <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13h4l2 3h4l2-3h4M5 5h14l1 8v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6z"/></symbol>
       <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></symbol>
     </defs>
@@ -67,6 +68,7 @@
         <a href="#/models" data-route="models"><svg><use href="#i-spark"/></svg>Models</a>
         <a href="#/briefings" data-route="briefings"><svg><use href="#i-inbox"/></svg>Briefings<span class="nav-badge" id="navBriefBadge" hidden>0</span></a>
         <a href="#/overseer" data-route="overseer"><svg><use href="#i-pulse"/></svg>Observability<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
+        <a href="#/together" data-route="together"><svg><use href="#i-heart"/></svg>Together</a>
         <a href="#/profile" data-route="profile"><svg><use href="#i-brain"/></svg>Profile</a>
         <a href="#/approvals" data-route="approvals"><svg><use href="#i-shield"/></svg>Access<span class="nav-badge" id="navHitlBadge" hidden>0</span></a>
       </nav>
@@ -185,6 +187,19 @@
             <div id="placeBody" class="int-access"><p class="empty-note">Loading…</p></div></article>
           <article class="card"><header class="card-head"><div><h3>Learned from working with you</h3><p>From your messages and corrections. Every agent follows it. It never gives an agent more rights.</p></div></header>
             <div id="learnedBody" class="int-access"><p class="empty-note">Loading…</p></div></article>
+        </section>
+
+        <section class="page" data-page="together" id="togetherSection" data-title="Together" data-subtitle="Our diary, your last sign of life, and what I thought of for you." hidden>
+          <div class="tg">
+            <div class="tg-main">
+              <form id="tgWrite" class="card tg-write"><label for="tgText">What should we remember?</label>
+                <textarea id="tgText" rows="3" placeholder="A good moment, a bad day, something funny…"></textarea>
+                <footer><button class="button primary small" type="submit">Write it down</button><button class="button ghost small" type="button" id="tgToday">Let Agentoodle write about today</button><span id="tgSays" class="muted small" aria-live="polite"></span></footer></form>
+              <div id="tgDiary"><p class="empty-note">Loading…</p></div>
+              <button class="button ghost small" type="button" id="tgOlder" hidden>Show earlier days</button>
+            </div>
+            <aside id="tgSide" class="tg-side"></aside>
+          </div>
         </section>
 
         <section class="page" data-page="dashboard" id="dashboardSection" data-title="Overview" data-subtitle="Your agent workspace at a glance." hidden>
@@ -483,33 +498,34 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=124"></script>
-  <script src="/static/receipt.js?v=124"></script>
-  <script src="/static/chat.js?v=124"></script>
-  <script src="/static/viz.js?v=124"></script>
-  <script src="/static/knowledge.js?v=124"></script>
-  <script src="/static/board_sources.js?v=124"></script>
-  <script src="/static/lineage.js?v=124"></script>
-  <script src="/static/lineage_dash.js?v=124"></script>
-  <script src="/static/memory.js?v=124"></script>
-  <script src="/static/plugins.js?v=124"></script>
-  <script src="/static/capabilities.js?v=124"></script>
-  <script src="/static/models.js?v=124"></script>
-  <script src="/static/websearch.js?v=124"></script>
-  <script src="/static/access.js?v=124"></script>
-  <script src="/static/dashboard.js?v=124"></script>
-  <script src="/static/jobs.js?v=124"></script>
-  <script src="/static/approvals.js?v=124"></script>
-  <script src="/static/settings.js?v=124"></script>
-  <script src="/static/executions.js?v=124"></script>
-  <script src="/static/integrations.js?v=124"></script>
-  <script src="/static/deliveries.js?v=124"></script>
-  <script src="/static/workflows.js?v=124"></script>
-  <script src="/static/notifications.js?v=124"></script>
-  <script src="/static/overseer.js?v=124"></script>
-  <script src="/static/briefings.js?v=124"></script>
-  <script src="/static/activity.js?v=124"></script>
-  <script src="/static/versions.js?v=124"></script>
+  <script src="/static/app.js?v=125"></script>
+  <script src="/static/receipt.js?v=125"></script>
+  <script src="/static/chat.js?v=125"></script>
+  <script src="/static/viz.js?v=125"></script>
+  <script src="/static/knowledge.js?v=125"></script>
+  <script src="/static/board_sources.js?v=125"></script>
+  <script src="/static/lineage.js?v=125"></script>
+  <script src="/static/lineage_dash.js?v=125"></script>
+  <script src="/static/memory.js?v=125"></script>
+  <script src="/static/plugins.js?v=125"></script>
+  <script src="/static/capabilities.js?v=125"></script>
+  <script src="/static/models.js?v=125"></script>
+  <script src="/static/websearch.js?v=125"></script>
+  <script src="/static/access.js?v=125"></script>
+  <script src="/static/dashboard.js?v=125"></script>
+  <script src="/static/jobs.js?v=125"></script>
+  <script src="/static/approvals.js?v=125"></script>
+  <script src="/static/settings.js?v=125"></script>
+  <script src="/static/executions.js?v=125"></script>
+  <script src="/static/integrations.js?v=125"></script>
+  <script src="/static/deliveries.js?v=125"></script>
+  <script src="/static/workflows.js?v=125"></script>
+  <script src="/static/notifications.js?v=125"></script>
+  <script src="/static/overseer.js?v=125"></script>
+  <script src="/static/briefings.js?v=125"></script>
+  <script src="/static/activity.js?v=125"></script>
+  <script src="/static/together.js?v=125"></script>
+  <script src="/static/versions.js?v=125"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>
 </body>
 </html>

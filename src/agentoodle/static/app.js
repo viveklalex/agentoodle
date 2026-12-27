@@ -352,6 +352,7 @@ function showRoute() {
   if (route === 'approvals') window.AgentoodleApprovals?.refresh().catch(console.warn);
   if (route === 'jobs') window.AgentoodleJobs?.refresh().catch(console.warn);
   if (route === 'activity') window.AgentoodleActivity?.refresh();
+  if (route === 'together') window.AgentoodleTogether?.refresh();
 }
 window.addEventListener('hashchange', showRoute);
 

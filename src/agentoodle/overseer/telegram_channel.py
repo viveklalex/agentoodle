@@ -148,9 +148,9 @@ def pending_outbound(db: Session, conn) -> tuple[list[dict[str, Any]], dict[str,
                            .order_by(OverseerMessage.created_at).limit(20)))
     for m in msgs:
         head = "" if m.thread in {"telegram", "main"} else f"[{m.thread}] "
-        out.append({"text": m.text if m.thread == "apps" else (f"🛰 {head.strip()}\n" if head else "") + m.text, "upto": {"msg_at": _aware(m.created_at).isoformat()},
+        out.append({"text": m.text if m.thread in {"apps", "together"} else (f"🛰 {head.strip()}\n" if head else "") + m.text, "upto": {"msg_at": _aware(m.created_at).isoformat()},
                     "mood": str((m.refs or {}).get("mood") or ""),
-                    **({"buttons": [("👍 Useful", f"w:{m.id}:1"), ("👎 Not important", f"w:{m.id}:0")]} if (m.refs or {}).get("watch") else {})})
+                    **({"buttons": [("👍 Useful", f"w:{m.id}:1"), ("👎 Not important", f"w:{m.id}:0")]} if (m.refs or {}).get("watch") or (m.refs or {}).get("thought") else {})})
     if msgs:
         cur["msg_at"] = _aware(msgs[-1].created_at).isoformat()
     # 2. approvals the owner must decide
@@ -225,7 +225,13 @@ def _decide(db: Session, data: str, chat_id: int) -> str:
             db.commit()
             return f"{'Approved' if approve else 'Rejected'} ({res.get('status', 'done')})."
         if kind == "w":
+            from agentoodle import together
+            from agentoodle.overseer.models import OverseerMessage
             from agentoodle.overseer.watch import react
+
+            message = db.get(OverseerMessage, uuid.UUID(ref))
+            if message is not None and (thought := (message.refs or {}).get("thought")):
+                return together.react(db, uuid.UUID(thought), approve)
             return react(db, uuid.UUID(ref), approve)
         if kind == "h":
             req = db.get(ApprovalRequest, uuid.UUID(ref))

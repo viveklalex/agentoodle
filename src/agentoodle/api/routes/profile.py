@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from agentoodle import whereabouts
+from agentoodle import together, whereabouts
 from agentoodle.agents import owner_model
 from agentoodle.agents.fundamentals import PROFILE_FIELDS, load_profile, save_profile
 from agentoodle.db import get_db
@@ -25,6 +25,7 @@ def place(payload: dict[str, Any], behind: BackgroundTasks, db: Session = Depend
     """The owner's browser says which time zone it is in, each time a page is opened."""
     changed = whereabouts.seen(db, str(payload.get("timezone") or ""))
     behind.add_task(whereabouts.follow)
+    behind.add_task(together.opened)
     return {"timezone": whereabouts.zone(), "country": whereabouts.country(whereabouts.zone()), "changed": changed}
 
 

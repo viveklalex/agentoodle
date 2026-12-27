@@ -494,6 +494,9 @@ class Brain:
         self._history = asyncio.create_task(live_history())     # coding-agent history live sync, every minute
         self._apps = asyncio.create_task(attend_forever())      # what is new in the owner's apps and jobs, and what the owner showed
         self._core = asyncio.create_task(think_forever())       # the cognitive core, never behind news, findings or a briefing
+        from agentoodle.together import run_forever as together
+
+        self._together = asyncio.create_task(together())        # when the person was last there, what it should do for them now, and the diary
         while True:
             try:
                 await self.tick()

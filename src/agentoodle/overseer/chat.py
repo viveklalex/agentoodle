@@ -200,7 +200,7 @@ async def answer(db: Session, text: str, thread: str = "main", reply_to: str | N
     from agentoodle.overseer import hands
 
     earlier = []                             # what the platform wrote since the owner last did: the main agent's own chat does not hold it
-    for m in db.scalars(select(OverseerMessage).where(OverseerMessage.thread == thread).order_by(OverseerMessage.created_at.desc()).limit(50)):
+    for m in db.scalars(select(OverseerMessage).where(OverseerMessage.thread.in_((thread, "together") if thread == "telegram" else (thread,))).order_by(OverseerMessage.created_at.desc()).limit(50)):
         if m.role == "owner":
             break
         if not (m.refs or {}).get("order"):

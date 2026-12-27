@@ -688,6 +688,13 @@ def build_server():
         return await asyncio.to_thread(here.now)
 
     @mcp.tool()
+    async def last_touch() -> dict:
+        """For the platform itself: how many seconds ago somebody last touched keyboard or mouse (together.py)."""
+        from agentoodle.mcp_servers import touch
+
+        return touch.last()
+
+    @mcp.tool()
     async def open_app(name: str = "", address: str = "", front_asked_with: str = "", another_window: bool = False) -> dict:
         """Open a program by its name, a web address in a browser, or both, on the user's screen in one step. Whether it is installed or open already need not be looked up before: this finds it out itself, a program that is open stays as it is, and the answer says how it is. The `name` is the one in the start menu; an `address` without a name opens in the browser they use.
         The address can lead straight to what is wanted: the results of a search with its words, a video, a product, a place on a map. Then nothing has to be typed or clicked there afterwards. It opens behind the

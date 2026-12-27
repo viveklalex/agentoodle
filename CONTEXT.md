@@ -1863,3 +1863,17 @@ networks around; no page has to be open and no browser asked, which matters beca
 Off: what was known is deleted, also when the answer of the computer is still on its way, the tool is not offered and refuses. When the computer cannot say, the last place is told with its time and the reason. The helper's own tool `position` is hidden from
 agents, like `past_chats`. What agents looked up while it was on stands in the records of those jobs. Only Windows so far. API: `GET/PUT /api/v1/profile/position`.
 Seen live: "Which three coffee places are closest to me?" asked for the exact place by itself and answered with distances (199 s, most of it waiting for the model's service). The exact numbers went into a web search too; the card says so.
+
+
+### 15.31 Together: the last sign of life, one thought over everything, and a diary (2026-12-27)
+The owner asked why an autonomous agent does not think of "is my person all right?" by itself. It could not: nothing told it that they had gone quiet. `together.py` gives it that, and one question over the whole picture instead of a function for each case.
+**Signs of life** (`note`, every minute in the Overseer; table `life_hours`, one row for each hour in which the platform ran, with the last sign in it): keyboard or mouse (`mcp_servers/touch.py`, only the seconds since the last touch; the helper's hidden tool
+`last_touch`), chat, Telegram, a page opened. Only the time, never what was done. A touch while an agent worked on the screen does not count. What they wrote before this existed is read once, so the usual days are known from the start.
+**The thought** (`think`, table `together_thoughts`): time, place, last sign, usual days, what lies ahead (calendar, reminders, mails with a date), what is open, what they asked lately, their diary, what it thought and said before and how they took it.
+No case and no threshold is in the code. The model answers with nothing (mostly), `say` (chat bell and Telegram, with Useful / Not important) or `find_out`: a job for an agent that may only read, whose answer comes back to the thought and to nobody else,
+and then it decides. It also says when it wants to look again; between that only something new wakes it (at most every 30 minutes), and the person's own requests go first. It writes to the person only, to nobody else.
+**The diary** (table `together_diary`): both write. When a day is over it writes a few lines about it, only from what happened, and none about a day on which they were not there. An entry of the person is answered within a minute or so and goes into the
+memory like everything they say. **Page:** `#/together`, a fourteenth section the owner asked for; `GET/PUT /api/v1/together`, `/diary`, `/thoughts/{id}/feedback`. Switched off: the signs are deleted, it does not think ahead; the diary stays.
+**Not there:** contacts who are told when the person does not answer, and anything while the computer is off. `leave on time` needs a time and a place it can see: a connected calendar, a mail, a reminder, or that they said so.
+**Seen in the trial with the real model:** asked without thinking first, it stayed quiet after two and a half days of silence and said it had asked already, which was not so. Two things were changed: it thinks before it answers (nobody waits for this answer), and the picture says in plain words
+whether it has written since the last sign (`SAID_SINCE_THEN`) and that nothing came before when that is so. The time to leave now has room for what can go wrong on the way.
