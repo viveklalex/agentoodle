@@ -37,9 +37,11 @@ class Settings(BaseSettings):
     telegram_api_base: str = "https://api.telegram.org"
     api_key: str | None = None
     workspace_dir: Path = Path("./workspace")
-    # Desktop automation is done by the TryCua CUA Driver ("cua-driver mcp"). When the binary is installed it is registered
-    # as MCP server "cua", switched OFF until a person switches it on in MCP & tools (or CUA_AUTO=true here).
-    # Install it from MCP & tools → Built-in tools; CUA_DRIVER_PATH points at it when it is not on PATH.
+    # Desktop automation backend: "omni" (default, built-in cross-platform Omni Desktop MCP server)
+    # or "cua" (legacy TryCua CUA Driver binary, kept intact in cua_setup.py).
+    desktop_backend: str = "omni"
+    # Desktop automation is registered as MCP server "cua", switched OFF until a person switches it on in MCP & tools
+    # (or CUA_AUTO=true here). Legacy CUA_DRIVER_PATH points at cua-driver when DESKTOP_BACKEND=cua.
     cua_auto: bool = False
     cua_driver_path: str = ""
     # Docker installs: the containers have no screen, so CUA runs on the host through the desktop host helper

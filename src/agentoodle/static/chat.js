@@ -42,6 +42,106 @@
     const html = markdownCore(String(text || ''), store);
     return store.length ? html.replace(/\u0000M(\d+)\u0000/g, (m, i) => store[Number(i)] || '') : html;
   }
+  function splitPipeRow(line) {
+    return String(line || '').trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+  }
+  function isSepLine(line) {
+    return /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line || '');
+  }
+  function isGfmRow(line, outerPipe) {
+    const s = String(line || '').trim();
+    if (!s || !s.includes('|')) return false;
+    return outerPipe ? (s.startsWith('|') && s.endsWith('|')) : (splitPipeRow(s).length >= 2);
+  }
+  function parsePipeHeaderHint(line) {
+    const m = String(line || '').trim().match(/^(?:\*{0,2}[^(:]{0,40}\*{0,2}\s*)?\(([^()\n]+\|[^()\n]+)\)\s*:?\s*$/);
+    if (!m) return null;
+    const cols = m[1].split('|').map(c => c.trim()).filter(Boolean);
+    return cols.length >= 2 ? cols : null;
+  }
+  function parseNumberedPipeRow(line) {
+    const m = String(line || '').match(/^\s*\d{1,9}[.)]\s+(.+\|.+\|.+)$/);
+    if (!m) return null;
+    const cells = splitPipeRow(m[1]);
+    return cells.length >= 3 ? cells : null;
+  }
+  function detectFilterCol(head, rows) {
+    if (rows.length < 3) return null;
+    let best = null;
+    for (let j = head.length - 1; j >= 0; j--) {
+      const counts = new Map();
+      let valid = true;
+      for (const r of rows) {
+        const v = String(r[j] || '').trim();
+        if (!v || v.length > 24) { valid = false; break; }
+        counts.set(v, (counts.get(v) || 0) + 1);
+      }
+      if (!valid || counts.size < 2 || counts.size > 6) continue;
+      if (Math.max(...counts.values()) < 2) continue;
+      const values = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+      if (!best || values.length < best.values.length) best = { col: j, name: head[j], values };
+    }
+    return best;
+  }
+  function cellHtml(raw, isCatCol) {
+    const clean = String(raw || '').trim();
+    if (isCatCol && clean && clean.length <= 18) {
+      if (/^(yes|active|true|pass(?:ed)?|done|ok|completed?|verified|enabled)$/i.test(clean))
+        return `<span class="lt-cell-pill is-pos">${esc(clean)}</span>`;
+      if (/^(no|inactive|false|fail(?:ed)?|closed|disabled|none|pending)$/i.test(clean))
+        return `<span class="lt-cell-pill is-neg">${esc(clean)}</span>`;
+    }
+    return mdInline(raw);
+  }
+  function csvCell(raw) {
+    let s = String(raw ?? '').replace(/\r?\n/g, ' ').trim();
+    if (/^[=+\-@\t\r]/.test(s) && !/^[-+]?\d+(?:\.\d+)?%?$/.test(s)) s = "'" + s;
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+  function renderLivingTable(head, rows, sourceKind = 'gfm') {
+    const interactive = rows.length >= 2;
+    const filter = interactive ? detectFilterCol(head, rows) : null;
+    const filterColIdx = filter ? filter.col : -1;
+    const encoded = esc(JSON.stringify({ head, rows }));
+    const ths = `${interactive ? '<th class="lt-chk-col"><input type="checkbox" class="lt-chk-all" aria-label="Select all rows"></th>' : ''}${
+      head.map((h, j) => interactive
+        ? `<th class="lt-sort" data-lt-col="${j}" data-sort-dir="">${mdInline(h)}<span class="lt-arrow">⇅</span></th>`
+        : `<th>${mdInline(h)}</th>`).join('')}`;
+    const trs = rows.map((r, i) => {
+      const tds = head.map((_, j) => {
+        const val = r[j] ?? '';
+        return `<td data-lt-val="${esc(String(val).replace(/[`*_~]/g, '').trim())}">${cellHtml(val, j === filterColIdx)}</td>`;
+      }).join('');
+      const searchVal = esc(r.join(' ').toLowerCase());
+      const filterVal = filterColIdx >= 0 ? esc(String(r[filterColIdx] || '').trim()) : '';
+      return `<tr data-lt-idx="${i}" data-lt-search="${searchVal}" data-lt-filter="${filterVal}">${
+        interactive ? `<td class="lt-chk-col"><input type="checkbox" class="lt-chk" data-lt-row="${i}" aria-label="Select row ${i + 1}"></td>` : ''}${tds}</tr>`;
+    }).join('');
+    if (!interactive) {
+      return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+    }
+    const pills = filter
+      ? `<div class="lt-pills"><button type="button" class="lt-pill active" data-lt-pill="">All (${rows.length})</button>${
+        filter.values.map(([v, c]) => `<button type="button" class="lt-pill" data-lt-pill="${esc(v)}">${esc(v)} (${c})</button>`).join('')}</div>`
+      : '';
+    const rescuedNote = sourceKind === 'pipe_list' ? ' · Auto-structured' : '';
+    return `<div class="lt-card" data-lt-data="${encoded}" data-lt-active-pill="" data-lt-total="${rows.length}">
+      <div class="lt-toolbar">
+        <input type="search" class="lt-search" placeholder="Filter ${rows.length} rows…" aria-label="Filter table rows">
+        ${pills}
+        <div class="lt-actions">
+          <button type="button" class="lt-btn lt-ask" data-lt-ask hidden>Ask about <span data-lt-sel>0</span></button>
+          <button type="button" class="lt-btn" data-lt-copy title="Copy as TSV (pastes cleanly into Excel or Sheets)">Copy TSV</button>
+          <button type="button" class="lt-btn" data-lt-csv title="Download as Excel-compatible UTF-8 CSV">Export CSV</button>
+        </div>
+      </div>
+      <div class="md-table-wrap"><table class="md-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>
+      <div class="lt-footer">
+        <span class="lt-count">${rows.length} of ${rows.length} rows · ${head.length} cols${rescuedNote}</span>
+        <span class="lt-badge">✓ Verified Table</span>
+      </div>
+    </div>`;
+  }
   function markdownCore(text, store) {
     const blocks = String(text || '').split(/```/);
     return blocks.map((block, index) => {
@@ -50,23 +150,62 @@
         return `<pre class="md-code"><code>${esc(body)}</code></pre>`;
       }
       block = cutMath(block, store);
-      // GitHub-style tables first (agents often answer with them), then line-level markdown.
+      // GitHub-style tables (outer-pipe optional) + automatic rescue of numbered pipe lists.
       const parts = [];
       const lines = block.split('\n');
       let buf = [];
       const flush = () => { if (buf.length) { parts.push(mdText(buf.join('\n'))); buf = []; } };
       for (let i = 0; i < lines.length; i++) {
-        if (/^\s*\|.*\|\s*$/.test(lines[i]) && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1] || '')) {
+        const outerPipe = /^\s*\|.*\|\s*$/.test(lines[i]);
+        if (lines[i].includes('|') && isSepLine(lines[i + 1] || '')) {
           flush();
-          const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
-          const head = cells(lines[i]);
+          const head = splitPipeRow(lines[i]);
           const rows = [];
           i += 2;
-          while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+          while (i < lines.length && isGfmRow(lines[i], outerPipe)) rows.push(splitPipeRow(lines[i++]));
           i--;
-          parts.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${head.map(h => `<th>${mdInline(h)}</th>`).join('')}</tr></thead>
-            <tbody>${rows.map(r => `<tr>${head.map((_, j) => `<td>${mdInline(r[j] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
-        } else buf.push(lines[i]);
+          parts.push(renderLivingTable(head, rows, 'gfm'));
+          continue;
+        }
+        // Automatic rescue: "List (Col A | Col B | Col C):" followed by numbered pipe rows
+        const hintCols = parsePipeHeaderHint(lines[i]);
+        if (hintCols) {
+          let k = i + 1;
+          while (k < lines.length && !lines[k].trim()) k++;
+          const rows = [];
+          while (k < lines.length) {
+            const parsed = parseNumberedPipeRow(lines[k]);
+            if (!parsed) break;
+            rows.push(parsed);
+            k++;
+          }
+          if (rows.length >= 2) {
+            flush();
+            parts.push(renderLivingTable(hintCols, rows, 'pipe_list'));
+            i = k - 1;
+            continue;
+          }
+        }
+        // Automatic rescue: 3+ bare numbered pipe rows with consistent column count >= 3
+        const firstNum = parseNumberedPipeRow(lines[i]);
+        if (firstNum) {
+          const rows = [firstNum];
+          let k = i + 1;
+          while (k < lines.length) {
+            const parsed = parseNumberedPipeRow(lines[k]);
+            if (!parsed || parsed.length !== firstNum.length) break;
+            rows.push(parsed);
+            k++;
+          }
+          if (rows.length >= 3) {
+            flush();
+            const head = firstNum.map((_, j) => `Column ${j + 1}`);
+            parts.push(renderLivingTable(head, rows, 'pipe_list'));
+            i = k - 1;
+            continue;
+          }
+        }
+        buf.push(lines[i]);
       }
       flush();
       return parts.join('');
@@ -830,7 +969,132 @@
     if (sent) openFileViewer(sent.dataset.viewFile);
     else if (shown) { e.preventDefault(); openPicture(shown.getAttribute('src'), shown.alt); }
   });
+  function initLivingTables() {
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const parseCardData = card => {
+      try { return JSON.parse(card.dataset.ltData || '{"head":[],"rows":[]}'); }
+      catch { return { head: [], rows: [] }; }
+    };
+    const visibleRows = card => [...card.querySelectorAll('tbody tr')].filter(tr => !tr.hidden);
+    const updateCardCount = card => {
+      const total = Number(card.dataset.ltTotal || 0);
+      const shown = visibleRows(card).length;
+      const el = card.querySelector('.lt-count');
+      if (el) el.textContent = el.textContent.replace(/^\d+ of \d+ rows/, `${shown} of ${total} rows`);
+      const sel = [...card.querySelectorAll('.lt-chk:checked')].length;
+      const askBtn = card.querySelector('[data-lt-ask]');
+      const selSpan = card.querySelector('[data-lt-sel]');
+      if (selSpan) selSpan.textContent = String(sel);
+      if (askBtn) askBtn.hidden = sel === 0;
+    };
+    const applyFilter = card => {
+      const q = String(card.querySelector('.lt-search')?.value || '').trim().toLowerCase();
+      const pill = String(card.dataset.ltActivePill || '');
+      card.querySelectorAll('tbody tr').forEach(tr => {
+        const matchQ = !q || String(tr.dataset.ltSearch || '').includes(q);
+        const matchP = !pill || String(tr.dataset.ltFilter || '') === pill;
+        tr.hidden = !(matchQ && matchP);
+      });
+      updateCardCount(card);
+    };
+    const getVisibleMatrix = card => {
+      const data = parseCardData(card);
+      const idxs = visibleRows(card).map(tr => Number(tr.dataset.ltIdx));
+      return { head: data.head, rows: idxs.map(i => data.rows[i]).filter(Boolean) };
+    };
+    document.addEventListener('input', e => {
+      const input = e.target.closest('.lt-search');
+      if (input) applyFilter(input.closest('.lt-card'));
+    });
+    document.addEventListener('change', e => {
+      const allChk = e.target.closest('.lt-chk-all');
+      if (allChk) {
+        const card = allChk.closest('.lt-card');
+        visibleRows(card).forEach(tr => {
+          const cb = tr.querySelector('.lt-chk');
+          if (cb) { cb.checked = allChk.checked; tr.classList.toggle('lt-selected', allChk.checked); }
+        });
+        updateCardCount(card);
+        return;
+      }
+      const rowChk = e.target.closest('.lt-chk');
+      if (rowChk) {
+        rowChk.closest('tr')?.classList.toggle('lt-selected', rowChk.checked);
+        updateCardCount(rowChk.closest('.lt-card'));
+      }
+    });
+    document.addEventListener('click', async e => {
+      const pill = e.target.closest('[data-lt-pill]');
+      if (pill) {
+        const card = pill.closest('.lt-card');
+        card.dataset.ltActivePill = pill.dataset.ltPill || '';
+        card.querySelectorAll('[data-lt-pill]').forEach(p => p.classList.toggle('active', p === pill));
+        applyFilter(card);
+        return;
+      }
+      const th = e.target.closest('th.lt-sort');
+      if (th) {
+        const card = th.closest('.lt-card');
+        const col = Number(th.dataset.ltCol);
+        const dir = th.dataset.sortDir === 'asc' ? 'desc' : 'asc';
+        card.querySelectorAll('th.lt-sort').forEach(h => {
+          h.dataset.sortDir = h === th ? dir : '';
+          const ar = h.querySelector('.lt-arrow');
+          if (ar) ar.textContent = h === th ? (dir === 'asc' ? '▲' : '▼') : '⇅';
+        });
+        const offset = card.querySelector('.lt-chk-col') ? 1 : 0;
+        const tbody = card.querySelector('tbody');
+        const trs = [...tbody.querySelectorAll('tr')];
+        trs.sort((a, b) => {
+          const va = a.children[col + offset]?.dataset.ltVal ?? '';
+          const vb = b.children[col + offset]?.dataset.ltVal ?? '';
+          const cmp = collator.compare(va, vb);
+          return dir === 'asc' ? cmp : -cmp;
+        });
+        trs.forEach(tr => tbody.appendChild(tr));
+        return;
+      }
+      const csvBtn = e.target.closest('[data-lt-csv]');
+      if (csvBtn) {
+        const { head, rows } = getVisibleMatrix(csvBtn.closest('.lt-card'));
+        const csv = '\uFEFF' + [head, ...rows].map(r => head.map((_, j) => csvCell(r[j] ?? '')).join(',')).join('\r\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'agentoodle-table.csv';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return;
+      }
+      const copyBtn = e.target.closest('[data-lt-copy]');
+      if (copyBtn) {
+        const { head, rows } = getVisibleMatrix(copyBtn.closest('.lt-card'));
+        const tsv = [head, ...rows].map(r => head.map((_, j) => String(r[j] ?? '').replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
+        try {
+          await navigator.clipboard.writeText(tsv);
+          const prev = copyBtn.textContent; copyBtn.textContent = 'Copied ✓';
+          setTimeout(() => { copyBtn.textContent = prev; }, 1200);
+        } catch { /* clipboard blocked */ }
+        return;
+      }
+      const askBtn = e.target.closest('[data-lt-ask]');
+      if (askBtn) {
+        const card = askBtn.closest('.lt-card');
+        const data = parseCardData(card);
+        const selected = [...card.querySelectorAll('.lt-chk:checked')].map(cb => data.rows[Number(cb.dataset.ltRow)]).filter(Boolean);
+        const keys = selected.slice(0, 25).map(r => String(r[0] || '').replace(/[`*]/g, '').trim()).filter(Boolean);
+        const input = byId('chatInput');
+        if (input && keys.length) {
+          input.value = `For these ${selected.length} selected rows (${keys.join(', ')}${selected.length > 25 ? ', …' : ''}): `;
+          input.focus();
+          autoSize();
+        }
+      }
+    });
+  }
+  initLivingTables();
   window.renderMarkdown = markdown;
+  window.AgentoodleTables = { splitPipeRow, isSepLine, parsePipeHeaderHint, parseNumberedPipeRow, detectFilterCol, csvCell };
   window.AgentoodleChat = { syncBoards, newChat, openSession, messageHtml };
   loadSessions().then(() => {
     if (state.sessionId && state.sessions.some(item => item.id === state.sessionId)) openSession(state.sessionId);

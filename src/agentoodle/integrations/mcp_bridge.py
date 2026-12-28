@@ -205,9 +205,13 @@ class MCPBridge:
             builtins["cua"] = {"transport": "http", "url": self.settings.desktop_host_url.rstrip("/") + "/mcp/",
                                "headers": {"Authorization": f"Bearer {self.settings.desktop_host_token}"}}
         elif "cua" not in self.servers:
-            driver = find_cua_driver(self.settings.cua_driver_path)
-            if driver:
-                builtins["cua"] = {"transport": "stdio", "command": driver, "args": ["mcp"]}
+            if (self.settings.desktop_backend or "omni").strip().lower() != "cua":
+                builtins["cua"] = {"transport": "stdio", "command": "${PYTHON}",
+                                   "args": ["-m", "agentoodle.mcp_servers.omni_desktop"]}
+            else:
+                driver = find_cua_driver(self.settings.cua_driver_path)
+                if driver:
+                    builtins["cua"] = {"transport": "stdio", "command": driver, "args": ["mcp"]}
         if self.settings.terminal_exec and "terminal" not in self.servers and self.settings.desktop_host_url \
                 and self.settings.terminal_on_host:
             # Docker: run commands on the computer (its shells, git, installers), not inside the container.
@@ -533,6 +537,8 @@ class MCPBridge:
         config = self.servers[server_name]
         try:
             result = await self._open(server_name, config)
+            for stale in [n for n, item in self.external_tools.items() if item.get("server") == server_name]:
+                self.external_tools.pop(stale, None)
             for tool in _offered(result.tools, config):
                 public_name = f"mcp__{server_name}__{tool.name}"
                 self.external_tools[public_name] = {

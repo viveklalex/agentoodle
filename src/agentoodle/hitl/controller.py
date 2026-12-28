@@ -144,10 +144,13 @@ HIGH_RISK_PATTERNS = ("*send*", "*email*", "*mail_send*", "*post_message*", "*pu
                       # computer control: acting on the desktop (screenshots, listing windows and waiting are not risky)
                       "mcp__computer__click", "mcp__computer__drag", "mcp__computer__type_text",
                       "mcp__computer__press_keys", "mcp__computer__open_app", "mcp__computer_files__open_app", "mcp__computer_files__close_app", "mcp__computer_files__by_hand",
-                      # CUA Driver actions (reading the screen, windows and state is not risky)
+                      # Omni Desktop / CUA Driver actions (reading the screen, windows and state is not risky)
                       *(f"mcp__cua__{t}" for t in (
-                          "click", "double_click", "right_click", "drag", "type_text", "press_key", "hotkey", "set_value",
-                          "clipboard_write", "launch_app", "kill_app", "invoke_menu", "run_steps", "run_script",
+                          "click", "double_click", "right_click", "click_element", "drag", "drag_path", "move", "scroll",
+                          "type_text", "press_key", "hotkey", "set_value",
+                          "clipboard_write", "set_clipboard_image_base64", "execute_batch",
+                          "launch_app", "bring_to_front",
+                          "window_action", "kill_app", "invoke_menu", "run_steps", "run_script",
                           "browser_click", "browser_type", "browser_select", "browser_pointer", "browser_dialog",
                           "browser_set_input_files", "browser_download", "browser_navigate", "set_config",
                           "install_extension", "set_window_frame", "replay_trajectory", "start_recording", "install_ffmpeg",

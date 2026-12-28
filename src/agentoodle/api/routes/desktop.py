@@ -89,8 +89,34 @@ def cua_enabled() -> bool:
     return is_enabled("cua", load_toggles() or {})
 
 
+def register_omni_desktop() -> None:
+    """Record the built-in Omni Desktop MCP server under 'cua' and switch it on."""
+    from agentoodle.db import SessionLocal
+    from agentoodle.integrations.mcp_bridge import TOGGLES_KEY
+    from agentoodle.models import PlatformSetting
+
+    config = {"transport": "stdio", "command": "${PYTHON}", "args": ["-m", "agentoodle.mcp_servers.omni_desktop"]}
+    with SessionLocal() as db:
+        if "cua" not in mcp_bridge.env_servers:
+            plugin = db.scalar(select(PluginInstall).where(PluginInstall.name == "cua"))
+            if plugin is None:
+                db.add(PluginInstall(name="cua", title="Omni Desktop — cross-platform automation", source="catalog", catalog_id="cua",
+                                     description="Cross-platform desktop automation (Windows UIA/SendInput, macOS AX/CGEvent, Linux X11/Wayland).",
+                                     config=config, installed_by="user"))
+            else:
+                plugin.config, plugin.enabled = config, True
+        row = db.get(PlatformSetting, TOGGLES_KEY)
+        if row is None:
+            row = PlatformSetting(key=TOGGLES_KEY, value={})
+            db.add(row)
+        row.value = {**(row.value or {}), "cua": True}
+        add_execution_event(db, "omni_desktop.connected", "Omni Desktop MCP server connected")
+        db.commit()
+
+
 def _status(db: Session) -> dict[str, Any]:
     settings = get_settings()
+    backend = (settings.desktop_backend or "omni").strip().lower()
     driver = locate_driver()
     plugin = db.scalar(select(PluginInstall).where(PluginInstall.name == "cua"))
     cua_tools = sorted(n for n in mcp_bridge.external_tools if n.startswith("mcp__cua__"))
@@ -99,21 +125,33 @@ def _status(db: Session) -> dict[str, Any]:
     configured = "cua" in mcp_bridge.servers or plugin is not None
     has_desktop, desktop_note = desktop_session()
     host = None
+    omni_info: dict[str, Any] = {"installed": True, "path": "agentoodle.mcp_servers.omni_desktop", "running": bool(cua_tools) if backend != "cua" else False, "error": None}
     if settings.desktop_host_url:
         host = host_call("GET", "/status")
         if "unreachable" in host:
             has_desktop, desktop_note, driver = False, host["unreachable"], None
         else:
+            backend = str(host.get("backend") or backend).lower()
             has_desktop, desktop_note = host["desktop_session"], f"{host['os']} desktop on {host['host']} (desktop host helper)"
             driver = host["cua"]["path"] if host["cua"]["installed"] else None
-            cua_error = cua_error or host["cua"]["error"]
+            if host.get("omni_desktop"):
+                omni_info = host["omni_desktop"]
+            if backend != "cua":
+                cua_error = cua_error or omni_info.get("error")
+            else:
+                cua_error = cua_error or host["cua"]["error"]
+    installed = bool(omni_info.get("installed", True)) if backend != "cua" else bool(driver)
+    active_path = omni_info.get("path", "agentoodle.mcp_servers.omni_desktop") if backend != "cua" else driver
     out = {
         "os": SYSTEM, "desktop_session": has_desktop, "desktop_note": desktop_note,
+        "backend": backend,
+        "omni_desktop": omni_info,
         "cua": {
-            "installed": bool(driver), "path": driver, "configured": configured, "connected": bool(cua_tools),
+            "installed": installed, "path": active_path, "legacy_driver_installed": bool(driver), "legacy_driver_path": driver,
+            "configured": configured, "connected": bool(cua_tools),
             "tools": len(cua_tools), "error": cua_error, "auto_detect": settings.cua_auto,
             "install_command": INSTALL_SOURCES.get(SYSTEM), "docs": DOCS, "enabled": cua_enabled(),
-            "next_steps": (["cua-driver permissions grant  (allow Accessibility and Screen Recording)"] if SYSTEM == "Darwin" else []),
+            "next_steps": (["Allow Accessibility and Screen Recording permissions in System Settings"] if SYSTEM == "Darwin" else []),
             "needs_permissions": SYSTEM == "Darwin",
         },
         "installer": {"state": job.state, "started_at": job.started_at, "finished_at": job.finished_at,
@@ -179,22 +217,29 @@ async def _load_cua() -> None:
 
 @router.post("/cua/enable", status_code=202)
 async def enable_cua(db: Session = Depends(get_db)):
-    """The CUA switch: connect the driver if it is installed, otherwise install it and connect when done."""
-    if get_settings().desktop_host_url:
+    """Switch desktop automation on: uses Omni Desktop by default (no installer needed), or legacy CUA Driver when DESKTOP_BACKEND=cua."""
+    settings = get_settings()
+    backend = (settings.desktop_backend or "omni").strip().lower()
+    if settings.desktop_host_url:
         from agentoodle.api.routes.tools import save_toggle
 
         host = host_call("GET", "/status")
         if "unreachable" in host:
             raise HTTPException(503, host["unreachable"])
-        if not host["cua"]["installed"] and host["installer"]["state"] != "running":
+        host_backend = str(host.get("backend") or backend).lower()
+        if host_backend == "cua" and not host["cua"]["installed"] and host["installer"]["state"] != "running":
             started = host_call("POST", "/cua/install")
             if "error" in started or "unreachable" in started:
                 raise HTTPException(409, started.get("error") or started.get("unreachable"))
             record_audit(db, "cua.install_started", "system", "cua", {"on": "desktop host"}, actor_type="user", actor_id="user")
             add_execution_event(db, "cua.install_started", "CUA switched on: installing the CUA Driver on the desktop host")
         save_toggle(db, "cua", True)  # the worker connects as soon as the driver answers (retried every 30 s)
-        if host["cua"]["installed"]:
+        if host_backend != "cua" or host["cua"]["installed"]:
             await _load_cua()
+        return _status(db)
+    if backend != "cua":
+        register_omni_desktop()
+        await _load_cua()
         return _status(db)
     driver = locate_driver()
     if driver:

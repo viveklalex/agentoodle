@@ -50,6 +50,12 @@ def _told(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
     """target: a registry Target (any OpenAI-compatible provider); None = the local llama.cpp gateway."""
     options = payload.get("options") or {}
+    base_url = (getattr(target, "base_url", "") or "").lower() if target is not None else ""
+    is_google = "generativelanguage.googleapis.com" in base_url
+    strict_openai = any(
+        h in base_url
+        for h in ("generativelanguage.googleapis.com", "api.openai.com", "api.groq.com", "api.mistral.ai")
+    )
     messages: list[dict[str, Any]] = []
     waiting: list[str] = []         # ids of tool calls whose results have not come yet
     from agentoodle.config import get_settings
@@ -68,11 +74,22 @@ def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
                 {"type": "image_url", "image_url": {"url": img if str(img).startswith("data:") else f"data:image/png;base64,{img}"}}
                 for img in m["images"]]
         if m.get("tool_calls"):
-            item["tool_calls"] = [{
-                "id": c.get("id") or f"call_{len(messages)}_{i}", "type": "function",
-                "function": {"name": (c.get("function") or {}).get("name"),
-                             "arguments": json.dumps((c.get("function") or {}).get("arguments") or {})}}
-                for i, c in enumerate(m["tool_calls"])]
+            built = []
+            for i, c in enumerate(m["tool_calls"]):
+                tc: dict[str, Any] = {
+                    "id": c.get("id") or f"call_{len(messages)}_{i}",
+                    "type": "function",
+                    "function": {"name": (c.get("function") or {}).get("name"),
+                                 "arguments": json.dumps((c.get("function") or {}).get("arguments") or {})},
+                }
+                if is_google:
+                    # Gemini 3 thinking models require thought_signature on the first function call per turn.
+                    if c.get("extra_content"):
+                        tc["extra_content"] = c["extra_content"]
+                    elif i == 0:
+                        tc["extra_content"] = {"google": {"thought_signature": "skip_thought_signature_validator"}}
+                built.append(tc)
+            item["tool_calls"] = built
             waiting = [c["id"] for c in item["tool_calls"]]
         if m.get("role") == "tool":
             # This protocol needs every result to name the call it answers. The agent loop keeps results in call order,
@@ -84,7 +101,7 @@ def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
             else:
                 item["tool_call_id"] = call
                 waiting = [w for w in waiting if w != call]
-        if m.get("thinking") and m.get("role") == "assistant" and payload.get("think") and target is not None and target.provider != "llamacpp":
+        if not strict_openai and m.get("thinking") and m.get("role") == "assistant" and payload.get("think") and target is not None and target.provider != "llamacpp":
             item["reasoning_content"] = m["thinking"]       # what it thought in its earlier steps, in the field it came in
         messages.append(item)
     messages += [{"role": "tool", "tool_call_id": w, "content": "(no result: this call was not run)"} for w in waiting]
@@ -106,18 +123,22 @@ def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
         from agentoodle.llm.context import CHARS_PER_TOKEN
         said = len(json.dumps([{**m, "content": [p for p in m["content"] if p.get("type") == "text"]} if isinstance(m.get("content"), list) else m for m in messages] + (body.get("tools") or []),
                               ensure_ascii=False)) / CHARS_PER_TOKEN + 3000 * sum(isinstance(m.get("content"), list) for m in messages)
-        body["max_tokens"] = max(int(body["max_tokens"] or 0) + 4096, int(ctx - said))
+        cap = int(ctx - said)
+        if strict_openai:
+            cap = min(cap, 65536)            # Gemini/OpenAI reject max_tokens > model output limit
+        body["max_tokens"] = max(int(body["max_tokens"] or 0) + 4096, cap)
     fmt = payload.get("format")
     if fmt == "json":
         body["response_format"] = {"type": "json_object"}
     elif isinstance(fmt, dict):
         body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": fmt}}
-    # Qwen3: thinking only where a step asks for it (same rule as the Ollama path).
-    body["chat_template_kwargs"] = {"enable_thinking": bool(payload.get("think"))}
-    if any("reasoning_content" in m for m in messages):      # without this the model's own template drops them as soon as another message follows
-        body["chat_template_kwargs"]["truncate_history_thinking"] = False
+    if not strict_openai:
+        # Qwen3/vLLM/NVIDIA: thinking only where a step asks for it (rejected by strict OpenAI endpoints like Gemini/Groq/Mistral).
+        body["chat_template_kwargs"] = {"enable_thinking": bool(payload.get("think"))}
+        if any("reasoning_content" in m for m in messages):      # without this the model's own template drops them as soon as another message follows
+            body["chat_template_kwargs"]["truncate_history_thinking"] = False
     if remote and payload.get("think"):      # thinking runs as its maker set it: held to a low temperature it went round in circles
-        body.pop("temperature")
+        body.pop("temperature", None)
     if body["stream"]:
         body["stream_options"] = {"include_usage": True}
     if target and target.extra:
@@ -135,7 +156,10 @@ def _tool_calls(raw: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
                 args = json.loads(args or "{}")
             except ValueError:
                 args = {}
-        calls.append({"id": c.get("id"), "function": {"name": fn.get("name"), "arguments": args if isinstance(args, dict) else {}}})
+        item: dict[str, Any] = {"id": c.get("id"), "function": {"name": fn.get("name"), "arguments": args if isinstance(args, dict) else {}}}
+        if c.get("extra_content"):
+            item["extra_content"] = c["extra_content"]
+        calls.append(item)
     return calls
 
 
@@ -295,6 +319,9 @@ async def _streamed(client: httpx.AsyncClient, url: str, body: dict[str, Any], h
                     n = n if n is not None else len(calls) if piece.get("id") or not calls else max(calls)
                     call = calls.setdefault(n, {"id": None, "function": {"name": "", "arguments": ""}})
                     call["id"] = piece.get("id") or call["id"]
+                    if extra := piece.get("extra_content"):
+                        prev = call.get("extra_content")
+                        call["extra_content"] = {**prev, **extra} if isinstance(prev, dict) and isinstance(extra, dict) else extra
                     fn, args = piece.get("function") or {}, (piece.get("function") or {}).get("arguments")
                     call["function"]["name"] = call["function"]["name"] or fn.get("name") or ""
                     call["function"]["arguments"] += args if isinstance(args, str) else json.dumps(args) if args else ""

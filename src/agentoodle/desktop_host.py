@@ -72,6 +72,9 @@ class Upstream:
         return self.line.session if self.line else None
 
     async def run(self) -> None:
+        self.want = anyio.Event()
+        self.ready = anyio.Event()
+        self.lock = anyio.Lock()
         async with anyio.create_task_group() as tg:
             while True:
                 await self.want.wait()
@@ -102,7 +105,7 @@ class Upstream:
     def _renew(self) -> None:
         """An update of the platform reaches this helper's own servers at their next call, not only at the next logon. The old one finishes what it
         works on: a call that never came back once kept the old version for a day, and agents read files with a limit that was long gone."""
-        newest = max((p.stat().st_mtime for folder in ("mcp_servers", "files") for p in (Path(__file__).parent / folder).glob("*.py")), default=0.0)
+        newest = max((p.stat().st_mtime for folder in ("mcp_servers", "files", "omni_desktop") for p in (Path(__file__).parent / folder).glob("*.py")), default=0.0)
         if self.line is not None and self.own and newest > self.code:
             old, self.line = self.line, None
             old.retired = True
@@ -159,6 +162,31 @@ class Upstream:
                 if last:
                     raise
         raise RuntimeError("the MCP server does not answer")
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _env_value(key: str) -> str:
+    """From the environment, else from the project's .env (so the helper can start on its own, with no script)."""
+    if os.environ.get(key, "").strip():
+        return os.environ[key].strip()
+    env = PROJECT_ROOT / ".env"
+    if env.is_file():
+        for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+            k, sep, v = line.partition("=")
+            if sep and k.strip() == key:
+                return v.strip().strip('"').strip("'")
+    return ""
+
+
+def active_backend() -> str:
+    """Return 'omni' (default cross-platform module) or 'cua' (legacy TryCua driver)."""
+    return (os.environ.get("DESKTOP_BACKEND") or _env_value("DESKTOP_BACKEND") or "omni").strip().lower()
+
+
+def omni_desktop_params() -> StdioServerParameters:
+    return StdioServerParameters(command=sys.executable, args=["-m", "agentoodle.mcp_servers.omni_desktop"], env=dict(os.environ))
 
 
 def cua_params() -> StdioServerParameters:
@@ -226,17 +254,27 @@ def _has_chrome() -> bool:
                                            os.path.join(local, r"Google\Chrome\Application\chrome.exe")))
 
 
-upstream = Upstream(cua_params)
+omni_upstream = Upstream(omni_desktop_params, own=True)
+cua_upstream = Upstream(cua_params)
+upstream = omni_upstream if active_backend() != "cua" else cua_upstream
 SERVICES = {"terminal": Upstream(terminal_params), "files": Upstream(files_params, own=True), "browser": Upstream(browser_params)}
 terminal_upstream = SERVICES["terminal"]
 
 
 def status() -> dict[str, Any]:
+    backend = active_backend()
     driver = locate_driver()
     has_desktop, note = desktop_session()
     return {
         "os": SYSTEM, "host": platform.node(), "home": str(Path.home()), "desktop_session": has_desktop, "desktop_note": note,
-        "cua": {"installed": bool(driver), "path": driver, "running": upstream.session is not None, "error": upstream.error,
+        "backend": backend,
+        "omni_desktop": {
+            "installed": True,
+            "path": "agentoodle.mcp_servers.omni_desktop",
+            "running": omni_upstream.session is not None,
+            "error": omni_upstream.error,
+        },
+        "cua": {"installed": bool(driver), "path": driver, "running": cua_upstream.session is not None, "error": cua_upstream.error,
                 "install_command": INSTALL_SOURCES.get(SYSTEM), "docs": DOCS, "needs_permissions": SYSTEM == "Darwin"},
         "services": {name: {"running": up.session is not None, "error": up.error} for name, up in SERVICES.items()},
         "terminal": {"workspace": str(WORKSPACE), "running": terminal_upstream.session is not None, "error": terminal_upstream.error},
@@ -246,7 +284,8 @@ def status() -> dict[str, Any]:
 
 
 def build_app(token: str) -> Starlette:
-    manager = StreamableHTTPSessionManager(app=make_proxy("cua-desktop-host", upstream), stateless=True, json_response=True)
+    active_up = omni_upstream if active_backend() != "cua" else cua_upstream
+    manager = StreamableHTTPSessionManager(app=make_proxy("omni-desktop-host" if active_backend() != "cua" else "cua-desktop-host", active_up), stateless=True, json_response=True)
     managers = {name: StreamableHTTPSessionManager(app=make_proxy(f"{name}-desktop-host", up), stateless=True, json_response=True)
                 for name, up in SERVICES.items()}
 
@@ -416,7 +455,7 @@ def build_app(token: str) -> Starlette:
         except Exception:  # noqa: BLE001
             pass
         async with anyio.create_task_group() as tg:
-            tg.start_soon(upstream.run)
+            tg.start_soon(active_up.run)
             for up in SERVICES.values():
                 tg.start_soon(up.run)
             async with contextlib.AsyncExitStack() as stack:
@@ -437,22 +476,6 @@ def build_app(token: str) -> Starlette:
                              *[Mount(f"/{name}/mcp", app=guarded_asgi(mgr)) for name, mgr in managers.items()],
                              Mount("/mcp", app=guarded_asgi(manager))],
                      lifespan=lifespan)
-
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _env_value(key: str) -> str:
-    """From the environment, else from the project's .env (so the helper can start on its own, with no script)."""
-    if os.environ.get(key, "").strip():
-        return os.environ[key].strip()
-    env = PROJECT_ROOT / ".env"
-    if env.is_file():
-        for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
-            k, sep, v = line.partition("=")
-            if sep and k.strip() == key:
-                return v.strip().strip('"').strip("'")
-    return ""
 
 
 def _port_in_use(port: int) -> bool:
@@ -545,7 +568,7 @@ def main() -> None:
         raise SystemExit("Set DESKTOP_HOST_TOKEN (16+ characters, the same value as in Agentoodle's .env) before starting.")
     import uvicorn
 
-    print(f"Agentoodle desktop host on {args.host}:{args.port} ({SYSTEM}); CUA Driver: {locate_driver() or 'not installed yet'}")
+    print(f"Agentoodle desktop host on {args.host}:{args.port} ({SYSTEM}); backend: {active_backend()} (omni_desktop ready; legacy CUA Driver: {locate_driver() or 'not installed'})")
     uvicorn.run(build_app(token), host=args.host, port=args.port, log_level="warning")
 
 

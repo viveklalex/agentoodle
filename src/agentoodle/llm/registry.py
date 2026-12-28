@@ -262,7 +262,7 @@ def _chosen_for(data: dict[str, Any], model: str | None) -> Target | None:
     if not model:
         return None
     for r in (data.get("roles") or {}).values():
-        if r and r.get("model") == model:
+        if isinstance(r, dict) and r.get("model") == model:
             return _target(data, r.get("provider", ""), model)
     for m in data.get("models") or []:
         if m.get("name") == model:

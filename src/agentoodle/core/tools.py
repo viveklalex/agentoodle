@@ -96,11 +96,51 @@ WINDOW_TEXT = _spec("window_text", "Read what a program on the person's computer
                     {"window": {"type": "string", "description": "words of its title or the name of its program"},
                      "picture": {"type": "boolean", "description": "true: a picture of the window is taken and read too. Slower; only when the text was not enough, or when it is about how something looks"}}, [])
 READ_BY_WINDOW_TEXT = (desktop_loop.CUA + "get_window_state", desktop_loop.CUA + "list_windows")      # one way to read a window, not two
-SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's computer: click, type, read what comes. To read what a window shows already, take window_text: it is there in a second. When a program or a web page only has to be opened for the person, also the results of a search or a video in a browser they named, the screen tool does that at once with its address. Say in `goal` everything that is to be done there and how one sees that it is done. "
-                    "Give it the whole piece of work at once and as your first step: it finds the program, sees each window before it acts, and looks again at the end whether it was done. A look of your own before or after only makes the person wait. "
-                    "A program that is closed it starts, one that is minimized or behind others it brings up, so the person never has to open anything for you. It can take a picture of one program's window alone, and tells you the file and what is on it. "
-                    "It works in windows of its own behind what the person is doing, who can go on meanwhile, and in the end puts everything back as it was: closes what it opened, minimizes again what was minimized. "
-                    "Slower than any other way: take it when what is wanted is a program itself or its window, when there is no other way, or when the person wants it done on the screen. What another of your tools can do, such as sending a file or searching the web, is not part of the goal: do that yourself with what this brings back.", {"goal": {"type": "string"}}, ["goal"])
+SCREEN_WORK = _spec("screen_work", "Autonomous sub-loop for working inside a desktop program when you want the platform to plan & verify all UI clicks for you. "
+                    "For fast, exact control alongside `code` (recommended for precision drawing, math-computed coordinates, complex multi-step sequences, or checking live screenshots directly), prefer `screen_act`! "
+                    "Never use `code` with `pyautogui`/`win32gui`/`PIL` directly to pretend you drove the screen (Python runs inside a sandbox). Say in `goal` everything that is to be done and how one sees it is done.", {"goal": {"type": "string"}}, ["goal"])
+SCREEN_ACT = _spec(
+    "screen_act",
+    "Direct, cross-platform (Windows/macOS/Linux) desktop control right in this loop alongside `code`. Zero nested sub-loops — every result and screenshot comes straight back to you!\n"
+    "Best-practice Antigravity workflow for ANY desktop app:\n"
+    "  1) `window_state` (with `window` title/app and `include_screenshot=true`, `ruler=true`): returns compact UI controls with window-relative `@cx,cy`, large `areas` (canvas/document rects), `window_bounds`, `frame_scale`, and a pixel-ruler-annotated screenshot so you read exact real coordinates.\n"
+    "  2) For exact geometry, math, grids, multi-stroke drawings, or complex sequences, write a Python script with `code` to compute exact window-relative coords (e.g. `math.sin`/`math.cos`, equal bands, table cells) and save a JSON array of generic ops to a workspace file like `batch_ops.json`.\n"
+    "  3) `batch` (with `window` + `actions_file=\"batch_ops.json\"` or inline `actions=[...]`): converts window-relative coords to real screen pixels and runs ALL ops in ONE fast round-trip on Windows/macOS/Linux! NEVER guess toolbar, shape, menu, or colour coordinates — always use the exact `@cx,cy` shown on the control row in `window_state` (or `click_element` with the exact control label). Supported ops: `click`, `double_click`, `right_click`, `move`, `drag` (`from_x,from_y,to_x,to_y`), `drag_path` (`points: [[x,y],...]`), `scroll`, `type_text`, `press_key`, `hotkey` (`mod` = Cmd on macOS / Ctrl on Win+Linux), `clipboard_write`, `set_clipboard_image_file` (`path`), `click_element` (`name`), `sleep` (`seconds`).\n"
+    "  4) `window_state` (with `include_screenshot=true`, `ruler=false`) to inspect the clean rendered result and fix anything missing before answering.",
+    {
+        "action": {
+            "type": "string",
+            "enum": [
+                "list_windows", "window_state", "screenshot", "focus", "maximize", "resize",
+                "click", "double_click", "right_click", "drag", "drag_path",
+                "type_text", "press_key", "hotkey", "scroll",
+                "clipboard_write", "clipboard_image_file", "batch",
+            ],
+        },
+        "window": {"type": "string", "description": "Window title substring or app name (e.g. 'Paint', 'Calculator', 'Chrome')"},
+        "window_id": {"type": "integer", "description": "Optional exact window_id from list_windows"},
+        "x": {"type": "number"}, "y": {"type": "number"},
+        "from_x": {"type": "number"}, "from_y": {"type": "number"},
+        "to_x": {"type": "number"}, "to_y": {"type": "number"},
+        "width": {"type": "integer"}, "height": {"type": "integer"},
+        "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+        "button": {"type": "string", "enum": ["left", "right", "middle"]},
+        "text": {"type": "string"},
+        "key": {"type": "string"},
+        "keys": {"type": "array", "items": {"type": "string"}},
+        "modifiers": {"type": "array", "items": {"type": "string"}},
+        "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+        "amount": {"type": "integer"},
+        "path": {"type": "string", "description": "Workspace file path for clipboard_image_file"},
+        "actions": {"type": "array", "items": {"type": "object"}, "description": "Inline list of batch ops"},
+        "actions_file": {"type": "string", "description": "Workspace JSON file containing a list of batch ops (written by `code`)"},
+        "window_relative": {"type": "boolean", "description": "Shift x/y/from_x/from_y/to_x/to_y/points by window origin (default true when window is set)"},
+        "include_screenshot": {"type": "boolean"},
+        "ruler": {"type": "boolean", "description": "Overlay a window-relative pixel ruler on window_state screenshot (default true for window_state)"},
+        "stop_on_error": {"type": "boolean"},
+    },
+    ["action"],
+)
 
 
 def _group(spec: dict[str, Any]) -> str:
@@ -114,7 +154,7 @@ def _group(spec: dict[str, Any]) -> str:
 
 def desktop_loop_looks(name: str) -> bool:
     """Screen calls that only look, beside those the desktop loop itself counts as looking. To click and type is the work of screen_work, which keeps to its own windows."""
-    return name[len(desktop_loop.CUA):] in {"zoom", "get_screen_size", "clipboard_read", "get_cursor_position"}
+    return name[len(desktop_loop.CUA):] in {"zoom", "get_screen_size", "clipboard_read", "get_cursor_position", "get_backend_info", "wait_for_window"}
 
 
 def _copy_of(name: str, servers: set[str]) -> bool:
@@ -154,7 +194,7 @@ class Hand:
             if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, desktop_loop.HAND, desktop_loop.BEHIND, desktop_loop.PEEK, desktop_loop.WATCH, desktop_loop.AWAKE, inside.FIND, "mcp__computer_files__past_chats", "mcp__computer_files__position", "mcp__computer_files__last_touch"} and (g := _group(spec)):
                 self.groups.setdefault(g, []).append(spec)
         names = self._names = {ten._fn(s).get("name") for s in specs}
-        self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([HELPERS] if leads and helper else []), *([] if helper else [HELPERS, ASK_FIRST, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([WINDOW_TEXT] if desktop_loop.CUA + "get_window_state" in names else []), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]
+        self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([HELPERS] if leads and helper else []), *([] if helper else [HELPERS, ASK_FIRST, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([WINDOW_TEXT] if desktop_loop.CUA + "get_window_state" in names else []), *([SCREEN_ACT] if desktop_loop.CUA + "execute_batch" in names else []), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]
         self.searched = {g: many.Many(s) for g, s in self.groups.items() if room and len(s) > ten.MANY and many.length(s) > room}
         self._acts: dict[str, dict[str, tuple[str, str | None]]] = {}
         self._big: dict[str, str] = {}

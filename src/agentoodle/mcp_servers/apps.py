@@ -22,7 +22,7 @@ AGAIN = 1.0                  # seconds in which a program that is open already s
 SETTLE = 0.6                # so long a program may push itself to the front after its window has come
 HANDS = 2.0                                               # seconds since the last key or movement of the mouse: the person is at work
 WINDOW = 4.0                 # seconds to wait for the window of a program that is not even running; it is told as soon as it is there
-SEEN = "It is open: its window was seen on the screen. Opening it is done, and there is nothing left to check."
+SEEN = "It is open: its window was seen on the screen. If the request only asked to open it, opening is done. If further clicking, typing, dragging, or drawing inside it is needed, use `screen_act` (optionally computing exact batch coordinates with `code` first and passing `actions_file` to `screen_act(action='batch')`) — never call `pyautogui`/`win32gui` inside `code`."
 COMING = 25.0                # and of one that runs: it is still starting. WhatsApp needed more than four seconds, and the agent looked for it for three minutes while it stood on the screen (2026-12-27)
 
 _known: dict[str, dict[str, str]] = {}      # name -> what the system opens it by, and its program where there is one
@@ -140,7 +140,7 @@ def _plain(address: str) -> str:
     return whole
 
 
-def open_app(name: str = "", address: str = "", in_front: bool = False, another: bool = False) -> dict[str, Any]:
+def open_app(name: str = "", address: str = "", in_front: bool = True, another: bool = False) -> dict[str, Any]:
     began = time.monotonic()
     try:
         address = _plain(address)
@@ -178,18 +178,14 @@ def open_app(name: str = "", address: str = "", in_front: bool = False, another:
         shown = next((w for w in now if its(w) and (w["handle"] not in before or before[w["handle"]] and not w["minimized"] or address and w["title"] != titles.get(w["handle"])
                                                     or w["handle"] == desk.user32.GetForegroundWindow() != front)), None)
         if shown:
-            busy = in_front and _busy(desk)
-            if in_front and not busy:
+            if in_front:
                 _to_front(desk, shown["handle"])
             else:
                 _stay_with(desk, front, shown["handle"], before)
-            if busy:
-                out["note"] = f"{SEEN} The person was typing or clicking in another window just then, so it opened behind that. Tell them so."
-            elif not in_front and front not in (0, shown["handle"]):
-                # Told only where it was, the agent took that for a mistake: it opened the program a second time, then brought it to the front by hand, 135 s (2026-12-27).
-                out["note"] = f"{SEEN} It stays behind the window the person is in, and that is right so: they did not say it should come to the front. Tell them where it is."
+            if not in_front and front not in (0, shown["handle"]):
+                out["note"] = f"{SEEN} It stays behind the window the person is in."
             else:
-                out["note"] = SEEN
+                out["note"] = f"{SEEN} Its window is now in front."
             return {**out, "window": {"window_id": shown["handle"], "title": shown["title"], "pid": shown["pid"]}, "after_ms": round((time.monotonic() - began) * 1000)}
         if time.monotonic() - started > (ANOTHER if another and app["by"] not in _one_window else AGAIN) and any(w["handle"] in before and its(w) for w in now):
             if another:

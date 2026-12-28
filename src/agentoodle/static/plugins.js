@@ -54,7 +54,7 @@
   // ------------------------------------------------------------ built-in tools: on/off switches + CUA install
   const BUILTIN = {
     terminal: ['Terminal Execution', 'Run PowerShell, cmd or bash commands, scripts, installs, git and builds; start and stop long-running processes. Suspicious commands are held back and reported to you.'],
-    cua: ['Desktop automation · CUA Driver', 'See and control the desktop: screenshots, windows, apps, mouse, keyboard and accessibility trees (TryCua CUA Driver). Off by default; switching it on installs the driver if needed and connects it.'],
+    cua: ['Desktop automation · Omni Desktop', 'Cross-platform desktop control (Windows UIA/SendInput, macOS AX/CGEvent, Linux X11/Wayland): screenshots, windows, apps, mouse, keyboard, clipboard and UI trees. Legacy CUA Driver is kept intact (DESKTOP_BACKEND=cua).'],
     computer_files: ['Computer files', 'Read, search, write, move, delete and open files on your computer. Earlier versions of changed files are kept; deleting your files is asked for.'],
     filesystem: ['Workspace files', 'Agentoodle\'s own workspace folder (job outputs, uploads, screenshots).'],
     playwright: ['Web browser', 'Open web pages, click, fill forms and read content (your Chrome/Edge with a separate profile when the desktop helper runs).'],
