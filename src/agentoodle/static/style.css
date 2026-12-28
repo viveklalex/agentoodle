@@ -1676,6 +1676,24 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 .lt-cell-pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); }
 .lt-cell-pill.is-pos { color: var(--green, #22c55e); background: rgba(34, 197, 94, .12); border-color: rgba(34, 197, 94, .32); }
 .lt-cell-pill.is-neg { color: var(--muted); background: rgba(148, 163, 184, .12); }
+
+/* Show Me Once — Teach workflow button & compiled recipe card */
+.teach-btn { flex: none; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: border-color .15s, background .15s; }
+.teach-btn:hover { border-color: var(--accent, #8f84ff); }
+.teach-btn.is-recording { border-color: rgba(239, 68, 68, .65); background: rgba(239, 68, 68, .14); color: #ef4444; animation: teachPulse 1.4s ease-in-out infinite; }
+@keyframes teachPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, .28); } 50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); } }
+.teach-card { margin: 10px 0 12px; padding: 14px 16px; border: 1px solid var(--accent, #8f84ff); border-radius: 12px; background: var(--panel); box-shadow: 0 3px 14px rgba(0, 0, 0, .08); display: grid; gap: 10px; }
+.teach-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.teach-head strong { font-size: 14px; }
+.teach-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.teach-badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); }
+.teach-badge.is-fast { color: var(--green, #22c55e); border-color: rgba(34, 197, 94, .35); background: rgba(34, 197, 94, .10); }
+.teach-badge.is-lock { color: #f59e0b; border-color: rgba(245, 158, 11, .35); background: rgba(245, 158, 11, .10); }
+.teach-steps { margin: 0; padding-left: 20px; font-size: 12.5px; display: grid; gap: 4px; color: var(--text); }
+.teach-params { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; }
+.teach-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.teach-actions select { padding: 4px 8px; border-radius: 7px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 12px; }
+.teach-status { font-size: 12px; color: var(--green, #22c55e); font-weight: 500; }
 .md-img { max-width: 100%; max-height: 360px; border-radius: 8px; border: 1px solid var(--border); }
 .msg-text a { color: var(--accent, #8f84ff); word-break: break-word; }
 
@@ -1760,13 +1778,19 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 .file-card-main { display: flex; flex-direction: column; min-width: 0; }
 .file-card-main strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-card-main small { color: var(--muted, #6b7280); }
-.file-viewer { position: fixed; top: 0; right: 0; bottom: 0; width: min(720px, 92vw); background: var(--panel, #fff); border-left: 1px solid var(--line, #d9dee7); box-shadow: -8px 0 24px rgba(0,0,0,.12); transform: translateX(105%); transition: transform .2s ease; z-index: 1000; display: flex; flex-direction: column; }
+.file-viewer { position: fixed; top: 0; right: 0; bottom: 0; width: min(920px, 94vw); background: var(--panel, #fff); border-left: 1px solid var(--line, #d9dee7); box-shadow: -8px 0 24px rgba(0,0,0,.12); transform: translateX(105%); transition: transform .2s ease; z-index: 1000; display: flex; flex-direction: column; }
 .file-viewer.open { transform: none; }
 .file-viewer-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line, #d9dee7); }
 .file-viewer-head strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-viewer-where { padding: 6px 14px; color: var(--muted, #6b7280); font-size: 12px; word-break: break-all; }
 .file-viewer-body { flex: 1; overflow: auto; padding: 14px; }
 .file-viewer-frame { width: 100%; height: 100%; border: 0; min-height: 70vh; }
+.fv-sheets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.fv-sheet-tab { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; }
+.fv-sheet-tab:hover { border-color: var(--accent, #8f84ff); color: var(--text); }
+.fv-sheet-tab.active { background: var(--accent, #8f84ff); border-color: var(--accent, #8f84ff); color: #fff; }
+.fv-sheet-tab.active .muted { color: rgba(255,255,255,.85); }
+.fv-sheet-single { font-size: 13px; margin-bottom: 6px; }
 .msg-text .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 
 /* Markdown blocks in answers: headings, rules, quotes, nested and numbered lists, paragraphs. */

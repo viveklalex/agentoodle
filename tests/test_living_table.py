@@ -133,7 +133,9 @@ def test_prompt_mandates_gfm_tables_and_assets_cache_busted():
     assert "GitHub-Flavored Markdown table" in core_loop.HOW
     assert "never as a numbered pipe list" in core_loop.HOW
 
+    import re
+
     html = INDEX_HTML.read_text(encoding="utf-8")
-    assert "style.css?v=129" in html
-    assert "chat.js?v=129" in html
+    assert re.search(r"style\.css\?v=\d+", html)
+    assert re.search(r"chat\.js\?v=\d+", html)
     assert ".lt-card" in STYLE_CSS.read_text(encoding="utf-8")

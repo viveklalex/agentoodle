@@ -31,6 +31,9 @@
 | `src/agentoodle/omni_desktop/annotate.py` | Non-destructive cross-OS coordinate ruler overlay + large work-area detector. |
 | `src/agentoodle/omni_desktop/schema.py` | Canonical pre-flight batch validator (`normalize_op()`, `validate_batch()`) normalizing hotkey, sleep, click/move, and drag variants atomically before step 1. |
 | `src/agentoodle/omni_desktop/delta.py` | Pure-Pillow closed-loop `before/after` perceptual visual diff (`compute_visual_delta()`), cropped changed-region PNG, and window/modal/focus diff (`compute_window_delta()`). |
+| `src/agentoodle/omni_desktop/recorder.py` | Cross-OS **Show Me Once** semantic workflow recorder (NO audio, NO heavy video, NO raw passwords): captures active window/URL switches, focused accessibility controls (Windows UIA, macOS AX, Linux AT-SPI2), pointer clicks (Win32 / optional `pynput`), and lightweight visual-delta postconditions; masks secrets and ignores Agentoodle's own window. |
+| `src/agentoodle/core/macro_compiler.py` | Trace → resilient semantic recipe compiler: auto-upgrades spreadsheet/data files to `code_read_table` (fast Python), browser/LinkedIn flows to `browser_semantic` (direct URL/filter extraction, deduplication, login/2FA/CAPTCHA pause), desktop apps to `semantic_element`; locks irreversible actions (`Send`/`Submit`/`Apply`/`Delete`/`Pay`) via `recovery.is_irreversible()`; persists to `procedural.py` and schedules via `jobs.service.define()`. |
+| `src/agentoodle/files/preview.py` | Universal cross-OS readable file preview helper (zero extra dependencies): multi-sheet `.xlsx`/`.xlsm` via `openpyxl` (`read_spreadsheet`, `format_spreadsheet_markdown`), stdlib ZIP/XML `.docx` (`read_docx_markdown` preserving tables) & `.pptx` (`read_pptx_markdown`), and comprehensive `TEXT_KIND_MAP`. |
 | `src/agentoodle/core/procedural.py` | Outcome-verified procedural memory: OS/scope normalization, secret scrubber, coordinate-free `compile_semantic_recipe()`, Bayesian Laplace reliability + recency decay, hybrid scoring (+ optional embedding rerank), and atomic JSON persistence (`data/memory/procedures/ledger.json`). |
 | `src/agentoodle/core/recovery.py` | Transactional recovery state machine: 10-class `classify_failure()`, separator-normalized `is_irreversible()` gate, 5-stage modality escalation ladder, cross-OS `CheckpointManager` (`cmd+z` macOS / `ctrl+z` Windows & Linux), and secret-scrubbed `build_research_query()`. |
 
@@ -43,7 +46,10 @@
 | `tests/test_production_contracts.py` | Schema validator, hotkey normalization, duplicate-request guard, and model-selection contracts. |
 | `tests/test_state_delta.py` | Visual diff, resize diff, modal popup detection, `execute_batch(include_delta=True)`, `_unwrap_batch_delta()`, Windows safety, cross-OS parity (`WindowsDriver`/`MacDriver`/`LinuxDriver`), Linux `minimize`/`restore` without `wmctrl`, and Linux XTest/horizontal scroll. |
 | `tests/test_procedural_and_recovery.py` | Secret scrubbing, scope/OS normalization, coordinate-free recipe compilation, Bayesian demotion, failure taxonomy, separator-normalized irreversibility gate (`email__send_message`, `omni__kill_app`, etc.), cross-OS undo hotkeys & checkpoints, escalation ladder, one-shot research trigger, and `Loop` integration. |
-| `tests/test_living_table.py` | Real Node.js VM execution of production `chat.js` testing GFM tables, outer-pipe-optional tables, automatic rescue of numbered Excel pipe lists (`Auto-structured` + filter pills), XSS escaping, CSV formula-injection neutralization, `node --check`, `HOW` prompt contract, and `?v=129` cache-busting. |
+| `tests/test_living_table.py` | Real Node.js VM execution of production `chat.js` testing GFM tables, outer-pipe-optional tables, automatic rescue of numbered Excel pipe lists (`Auto-structured` + filter pills), XSS escaping, CSV formula-injection neutralization, `node --check`, `HOW` prompt contract, and `?v=130` cache-busting. |
+| `tests/test_teach_workflow.py` | Tests for `WorkflowRecorder` (secret/password masking, Agentoodle window ignore, delta postconditions), `compile_trace()` (Excel → Python fast-path + Send lock, LinkedIn URL/filter extraction + dedupe + CAPTCHA pause), `procedural.py` persistence, UI/API route wiring, and `node --check`. |
+| `tests/test_lineage_helpers.py` | Regression tests confirming `lineage.plan_of()` keeps multiple loop helpers distinct (both legacy events where `by` held the parent name and new events with `helper_name` + `helper_agent_id`). |
+| `tests/test_file_preview.py` | Tests for multi-sheet `.xlsx` parsing + embedded pipe escaping, `local_files.read_text()` spreadsheet mode, stdlib `.docx` (headings/paragraphs/tables) & `.pptx` slide extraction, `TEXT_KIND_MAP` coverage, and `node --check`. |
 
 ### Existing Files Modified
 | File | Summary of Changes |
@@ -89,6 +95,29 @@
 ---
 
 ## Chronological Change Log
+
+### `2026-12-28` — Universal Side-Card File Viewer (Excel, Word, PowerPoint, CSV/TSV, PDF, Code/Text)
+- **Root cause:** Clicking `.xlsx` / `.docx` / `.pptx` / extra code files returned `kind="binary"` in `deliveries.py` (showing *"This file type cannot be shown here"*) and fell into `_packed_text()` raw XML chunks in `local_files.py`.
+- **Added:** `src/agentoodle/files/preview.py` — multi-sheet `.xlsx`/`.xlsm` parser (`openpyxl`), stdlib `.docx` & `.pptx` Markdown extractors, and comprehensive `TEXT_KIND_MAP`.
+- **Modified:** `src/agentoodle/mcp_servers/local_files.py` — `read_text()` now formats `.xlsx`/`.xlsm` as clean GFM Markdown tables, `.docx` preserving tables, and `.pptx` as slide-by-slide Markdown.
+- **Modified:** `src/agentoodle/api/routes/deliveries.py` — `view_file()` returns structured multi-sheet `spreadsheet` JSON (workspace) or Markdown tables (host computer), `.docx`/`.pptx` Markdown, extracted `.pdf` text fallback on host, and expanded text/code support.
+- **Modified:** `src/agentoodle/static/chat.js`, `src/agentoodle/static/style.css`, `src/agentoodle/static/index.html` — added interactive sheet tabs (`fv-sheets`) + Living Interactive Table rendering for `.xlsx`/`.xlsm`/`.csv`/`.tsv` (with RFC-4180 quoted CSV parser), widened side card (`min(920px, 94vw)`), bumped cache-buster `?v=130 → ?v=131`.
+- **Added:** `tests/test_file_preview.py` (`3` tests); generalized cache-buster regex assertions in `test_living_table.py` & `test_teach_workflow.py`.
+
+### `2026-12-28` — Fixed Lineage Helper-Agent Collapse Bug
+- **Root cause:** In `core/loop.py`, `_event()` unconditionally overwrote `details["by"]` with the parent agent's name (`self.name`, e.g. `"Agentoodle"`), so `api/routes/lineage.py` collapsed both `ai_news_researcher` and `excel_news_writer` into one key (`"Agentoodle"`), showing `(1)` instead of `(3)` in Lineage (while graph-based jobs like `World watch` showed all `8` from `plan_json["agents"]`).
+- **Modified:** `src/agentoodle/core/loop.py` — `_event()` now preserves explicit `details["by"]` (`{"by": self.name, **details}`); `agent.started` / `agent.completed` / `agent.failed` emit `helper_name`, `helper_agent_id`, and `by: name`.
+- **Modified:** `src/agentoodle/api/routes/lineage.py` — added `_helper_name_from_row()` (prefers `helper_name`, falls back to parsing `"<name> started"` from `ExecutionEvent.message` so **existing** jobs like `c2b000f8` render all connected helpers immediately!), preserves real persistent `helper_agent_id`, and attributes `job_graph()` runtime state to the exact helper node.
+- **Added:** `tests/test_lineage_helpers.py` (`2` regression tests, passing `1.90s`).
+
+### `2026-12-28` — Bet #2: "Show Me Once" Semantic Workflow Recorder & Compiler (`● Teach`)
+- **Added:** `src/agentoodle/omni_desktop/recorder.py` — thread-safe cross-OS semantic recorder (Windows/macOS/Linux; NO audio, NO heavy video, NO raw passwords). Zero CPU overhead when idle.
+- **Added:** `src/agentoodle/core/macro_compiler.py` — deterministic trace-to-recipe compiler with automatic modality upgrade (`code_read_table` for spreadsheets, `browser_semantic` for web/LinkedIn, `semantic_element` for desktop GUIs), automatic parameter extraction, irreversibility safety locks, `procedural.py` persistence, and `schedule_compiled_recipe()`.
+- **Modified:** `src/agentoodle/desktop_host.py` — added token-protected `Route("/teach/{op}")` (`status`, `start`, `stop`, `mark`).
+- **Modified:** `src/agentoodle/api/routes/desktop.py` — added `/teach/status`, `/teach/start`, `/teach/stop`, `/teach/schedule` (routes cleanly to `desktop_host` in Docker mode or local `get_recorder()` natively).
+- **Modified:** `src/agentoodle/static/index.html`, `src/agentoodle/static/chat.js`, `src/agentoodle/static/style.css` — added `● Teach` pill button next to `📎` (pulses red while recording), Compiled Workflow Card (`Run now`, 1-click `Schedule` picker, modality & draft-only safety badges), cache-buster bump `?v=129 → ?v=130`.
+- **Added:** `tests/test_teach_workflow.py` (`4` tests). Updated `tests/test_living_table.py` version assertion (`?v=130`).
+- **Verified:** **`49/49` tests passing** (`38.46s`); rebuilt `agentoodle-app:latest`, restarted `agentoodle-api` (healthy) & `agentoodle-worker` (running), restarted `desktop_host` daemon on port `8765`, verified live `INDEX_TEACH_V130=True`, `JS_TEACH_OK=True`, and `/api/v1/desktop/teach/status`.
 
 ### `2026-12-28` — Living Interactive Table Mini-App ("Verified Mini-App" Wedge #1)
 - **Modified:** `src/agentoodle/core/loop.py` — updated `HOW` reply rule so all models format structured multi-column records as GFM Markdown tables with exact verified totals instead of numbered pipe lists.

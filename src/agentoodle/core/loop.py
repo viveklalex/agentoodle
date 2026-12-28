@@ -282,7 +282,7 @@ class Loop:
 
     def _event(self, kind: str, message: str, details: dict[str, Any], level: str = "info") -> None:
         with LightSession() as db:
-            activity_manager.record(db, kind, message, task_id=self.job.task_id, agent_id=self.job.agent_id, level=level, details={**details, "by": self.name})
+            activity_manager.record(db, kind, message, task_id=self.job.task_id, agent_id=self.job.agent_id, level=level, details={"by": self.name, **details})
             db.commit()
 
     def _detect_target_os(self) -> str:
@@ -1029,7 +1029,7 @@ class Loop:
                 job = replace(self.job, agent_id=kept.id, model=kept.model_name or self.job.model) if kept else self.job       # it works with its own permissions
                 name, itself = (kept.name, agents.own_words(db, kept)) if kept else (name, "")
             async with line:
-                self._event("agent.started", f"{name} started", {"role": "helper", "task": task, "model": job.model})
+                self._event("agent.started", f"{name} started", {"role": "helper", "helper_name": name, "helper_agent_id": str(kept.id) if kept else "", "by": name, "task": task, "model": job.model})
                 try:
                     said = await Loop(job, key[len(working_state._ITEM):], name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, {"role": "user", "content": task}], helper=True, kept=kept is not None, leads=bool(t.get("leads")) and not self.helper).run()
                     report = {"name": name, "ok": True, "report": said}
@@ -1039,7 +1039,7 @@ class Loop:
                     logger.warning("a helper failed: %s", exc, exc_info=True)
                     report = {"name": name, "ok": False, "error": str(exc)}
                 self.job.refused = self.job.refused or job.refused
-                self._event("agent.completed" if report["ok"] else "agent.failed", f"{name} {'is done' if report['ok'] else 'failed'}", {"output_preview": str(report.get("report") or report.get("error"))[:1600]})
+                self._event("agent.completed" if report["ok"] else "agent.failed", f"{name} {'is done' if report['ok'] else 'failed'}", {"helper_name": name, "helper_agent_id": str(kept.id) if kept else "", "by": name, "output_preview": str(report.get("report") or report.get("error"))[:1600]})
             working_state.item_done(self.job.task_id, key, report)
             return report
 

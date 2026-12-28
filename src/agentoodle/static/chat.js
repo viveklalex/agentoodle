@@ -833,6 +833,54 @@
     byId('fileViewerActions').innerHTML = `<a class="small-button" href="${esc(src)}" target="_blank" rel="noopener noreferrer">Open</a>`;
     byId('fileViewerBody').innerHTML = `<img class="md-img" src="${esc(src)}" alt="${esc(name || '')}">`;
   }
+  function parseCsvMatrix(text, isTsv) {
+    const delim = isTsv ? '\t' : ',';
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let quoted = false;
+    const s = String(text || '');
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (quoted) {
+        if (ch === '"') {
+          if (s[i + 1] === '"') { cell += '"'; i++; } else quoted = false;
+        } else cell += ch;
+      } else if (ch === '"') quoted = true;
+      else if (ch === delim) { row.push(cell.trim()); cell = ''; }
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && s[i + 1] === '\n') i++;
+        row.push(cell.trim()); cell = '';
+        if (row.some(c => c !== '')) rows.push(row);
+        row = [];
+      } else cell += ch;
+    }
+    row.push(cell.trim());
+    if (row.some(c => c !== '')) rows.push(row);
+    if (!rows.length) return { head: [], body: [] };
+    return { head: rows[0], body: rows.slice(1) };
+  }
+  function renderSpreadsheetInViewer(body, sheets) {
+    const list = Array.isArray(sheets) && sheets.length ? sheets : [];
+    if (!list.length) { body.innerHTML = '<p class="empty-note">This workbook has no sheets.</p>'; return; }
+    let active = 0;
+    const drawSheet = () => {
+      const sh = list[active] || list[0];
+      const tabs = list.length > 1
+        ? `<div class="fv-sheets">${list.map((s, i) => `<button type="button" class="fv-sheet-tab${i === active ? ' active' : ''}" data-fv-sheet="${i}">${esc(s.name || `Sheet ${i + 1}`)} <span class="muted">(${Number(s.total_rows ?? (s.rows || []).length)})</span></button>`).join('')}</div>`
+        : `<div class="fv-sheet-single"><strong>${esc(sh.name || 'Sheet 1')}</strong> <span class="muted">· ${Number(sh.total_rows ?? (sh.rows || []).length)} rows</span></div>`;
+      const trunc = sh.truncated ? `<p class="muted small">Showing first ${(sh.rows || []).length} of ${sh.total_rows} rows. Use Download for the full workbook.</p>` : '';
+      const tableHtml = (sh.columns || []).length
+        ? renderLivingTable(sh.columns, sh.rows || [], 'xlsx')
+        : '<p class="empty-note">This sheet is empty.</p>';
+      body.innerHTML = tabs + tableHtml + trunc;
+      body.querySelectorAll('[data-fv-sheet]').forEach(btn => btn.addEventListener('click', () => {
+        active = Number(btn.dataset.fvSheet);
+        drawSheet();
+      }));
+    };
+    drawSheet();
+  }
   async function openFileViewer(path) {
     viewerPanel(path.split(/[\\/]/).pop());
     byId('fileViewerBody').innerHTML = '<div class="job-loading">Opening…</div>';
@@ -842,14 +890,22 @@
       byId('fileViewerWhere').textContent = f.on_computer ? `On your computer: ${f.on_computer}` : '';
       if (f.url) byId('fileViewerActions').innerHTML = `<a class="small-button" href="${esc(f.url)}" target="_blank" rel="noopener">Open</a> <a class="small-button" href="${esc(f.url)}" download>Download</a>`;
       const body = byId('fileViewerBody');
-      if (['markdown', 'csv', 'text'].includes(f.kind) && f.content != null) {
+      if (f.kind === 'spreadsheet' && Array.isArray(f.sheets)) {
+        renderSpreadsheetInViewer(body, f.sheets);
+      }
+      else if (['markdown', 'csv', 'text'].includes(f.kind) && f.content != null) {
         // Long files come in pages; "Load more" fetches the next one. Nothing is ever cut off.
         const view = { text: f.content || '', next: f.next_offset, total: f.total_chars };
+        const isTsv = /\.tsv$/i.test(String(f.name || path || ''));
         const draw = () => {
           // While more is coming, a CSV shows whole rows only (a page can end mid-row).
           const text = view.next != null && f.kind === 'csv' ? view.text.slice(0, view.text.lastIndexOf('\n') + 1) : view.text;
-          const inner = f.kind === 'markdown' ? `<div class="msg-text">${markdown(text)}</div>`
-            : f.kind === 'csv' ? csvTable(text) : `<pre class="md-code"><code>${esc(text)}</code></pre>`;
+          let inner;
+          if (f.kind === 'markdown') inner = `<div class="msg-text">${markdown(text)}</div>`;
+          else if (f.kind === 'csv') {
+            const { head, body: rows } = parseCsvMatrix(text, isTsv);
+            inner = head.length ? renderLivingTable(head, rows, 'csv') : '<p class="empty-note">Empty table.</p>';
+          } else inner = `<pre class="md-code"><code>${esc(text)}</code></pre>`;
           const more = view.next != null ? `<div class="load-more-row"><button type="button" class="small-button" id="fileViewerMore">Load more</button>
             <small>${view.text.length.toLocaleString()} of ${Number(view.total || 0).toLocaleString()} characters shown</small></div>` : '';
           body.innerHTML = inner + more;
@@ -1092,9 +1148,111 @@
       }
     });
   }
+  function initTeachMode() {
+    const btn = byId('chatTeachBtn');
+    if (!btn) return;
+    let recording = false;
+    let timer = null;
+    let lastRecipe = null;
+
+    const setBtn = (on, elapsed = 0, count = 0) => {
+      recording = on;
+      btn.classList.toggle('is-recording', on);
+      btn.textContent = on ? `■ Stop (${Math.floor(elapsed)}s · ${count})` : '● Teach';
+    };
+
+    const poll = async () => {
+      try {
+        const st = await api('/api/v1/desktop/teach/status');
+        if (st && st.recording) setBtn(true, Number(st.elapsed_s || 0), Number(st.event_count || 0));
+        else if (recording) { clearInterval(timer); timer = null; setBtn(false); }
+      } catch { /* host temporarily unreachable */ }
+    };
+
+    const renderTeachCard = recipe => {
+      lastRecipe = recipe;
+      const thread = byId('chatThread');
+      if (!thread) return;
+      document.getElementById('activeTeachCard')?.remove();
+      const mods = (recipe.modalities || []).map(m => {
+        const fast = m === 'code_read_table' || m === 'hotkey';
+        const lbl = m === 'code_read_table' ? '⚡ Python Fast-Path' : m === 'browser_semantic' ? '🌐 Browser Semantic' : m === 'hotkey' ? '⌨ Shortcut' : '◎ UI Accessibility';
+        return `<span class="teach-badge${fast ? ' is-fast' : ''}">${lbl}</span>`;
+      }).join('');
+      const lockBadge = `<span class="teach-badge is-lock">🔒 Draft-Only Safety Lock</span>`;
+      const paramChips = Object.entries(recipe.params || {}).map(([k, v]) => `<span><code>${esc(k)}</code>: ${esc(String(v).slice(0, 60))}</span>`).join('');
+      const stepsHtml = (recipe.steps || []).slice(0, 12).map(s =>
+        `<li>${esc(s.description)} <span class="muted">(${esc(s.postcondition)})${s.requires_approval ? ' · 🔒 ask before executing' : ''}</span></li>`).join('');
+      const card = document.createElement('div');
+      card.id = 'activeTeachCard';
+      card.className = 'teach-card';
+      card.innerHTML = `
+        <div class="teach-head">
+          <strong>✦ Taught Workflow: ${esc(recipe.name || 'Untitled')}</strong>
+          <div class="teach-badges">${mods}${lockBadge}</div>
+        </div>
+        ${paramChips ? `<div class="teach-params">${paramChips}</div>` : ''}
+        ${stepsHtml ? `<ol class="teach-steps">${stepsHtml}</ol>` : '<p class="muted">No app actions were captured yet. Switch to any app/browser while recording and repeat your steps.</p>'}
+        <div class="teach-actions">
+          ${recipe.step_count ? '<button type="button" class="small-button primary" data-teach-run>Run now</button>' : ''}
+          ${recipe.step_count ? `<select data-teach-cron aria-label="Schedule">
+            <option value="30 8 * * *"${recipe.suggested_cron === '30 8 * * *' ? ' selected' : ''}>Daily 8:30 AM</option>
+            <option value="0 9 * * 1-5">Weekdays 9:00 AM</option>
+            <option value="0 9 * * 5"${recipe.suggested_cron === '0 9 * * 5' ? ' selected' : ''}>Fridays 9:00 AM</option>
+          </select>
+          <button type="button" class="small-button" data-teach-sched>Schedule</button>` : ''}
+          <button type="button" class="small-button" data-teach-dismiss>Dismiss</button>
+          <span class="teach-status" data-teach-status></span>
+        </div>`;
+      thread.appendChild(card);
+      thread.scrollTop = thread.scrollHeight;
+      card.querySelector('[data-teach-dismiss]')?.addEventListener('click', () => card.remove());
+      card.querySelector('[data-teach-run]')?.addEventListener('click', () => {
+        const input = byId('chatInput');
+        if (input && lastRecipe?.prompt) { input.value = lastRecipe.prompt; autoSize(); card.remove(); send(); }
+      });
+      card.querySelector('[data-teach-sched]')?.addEventListener('click', async b => {
+        const cron = card.querySelector('[data-teach-cron]')?.value || '0 9 * * 5';
+        const statusEl = card.querySelector('[data-teach-status]');
+        b.currentTarget.disabled = true;
+        try {
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+          const out = await api('/api/v1/desktop/teach/schedule', { method: 'POST', body: JSON.stringify({ recipe: lastRecipe, cron, timezone_name: tz }) });
+          if (statusEl) statusEl.textContent = `✓ Scheduled (${out.cron}) — visible in Jobs`;
+        } catch (err) {
+          if (statusEl) statusEl.textContent = `Could not schedule: ${err.message}`;
+          b.currentTarget.disabled = false;
+        }
+      });
+    };
+
+    btn.addEventListener('click', async () => {
+      if (!recording) {
+        try {
+          await api('/api/v1/desktop/teach/start', { method: 'POST', body: JSON.stringify({ label: '' }) });
+          setBtn(true, 0, 0);
+          timer = setInterval(poll, 1000);
+        } catch (err) {
+          alert(`Could not start Teach recording: ${err.message}`);
+        }
+      } else {
+        clearInterval(timer); timer = null;
+        btn.disabled = true;
+        try {
+          const out = await api('/api/v1/desktop/teach/stop', { method: 'POST', body: JSON.stringify({ name: '', persist: true }) });
+          setBtn(false);
+          if (out?.recipe) renderTeachCard(out.recipe);
+        } catch (err) {
+          setBtn(false);
+          alert(`Could not compile taught workflow: ${err.message}`);
+        } finally { btn.disabled = false; }
+      }
+    });
+  }
   initLivingTables();
+  initTeachMode();
   window.renderMarkdown = markdown;
-  window.AgentoodleTables = { splitPipeRow, isSepLine, parsePipeHeaderHint, parseNumberedPipeRow, detectFilterCol, csvCell };
+  window.AgentoodleTables = { splitPipeRow, isSepLine, parsePipeHeaderHint, parseNumberedPipeRow, detectFilterCol, csvCell, parseCsvMatrix };
   window.AgentoodleChat = { syncBoards, newChat, openSession, messageHtml };
   loadSessions().then(() => {
     if (state.sessionId && state.sessions.some(item => item.id === state.sessionId)) openSession(state.sessionId);

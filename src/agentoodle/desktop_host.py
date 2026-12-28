@@ -445,6 +445,28 @@ def build_app(token: str) -> Starlette:
             return JSONResponse({"error": str(exc)[:300]}, status_code=500)
         return JSONResponse({"error": "unknown"}, status_code=404)
 
+    async def teach(request: Request):
+        """Cross-OS semantic workflow recorder (`Show Me Once`) — no audio, no video, no passwords."""
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agentoodle.omni_desktop.recorder import get_recorder
+
+        op = request.path_params["op"]
+        body = await request.json() if request.method == "POST" else {}
+        rec = get_recorder()
+        try:
+            if op == "status":
+                return JSONResponse(rec.status())
+            if op == "start" and request.method == "POST":
+                return JSONResponse(rec.start(label=str(body.get("label") or "")))
+            if op == "stop" and request.method == "POST":
+                return JSONResponse(rec.stop())
+            if op == "mark" and request.method == "POST":
+                return JSONResponse(rec.mark_step(note=str(body.get("note") or ""), kind=str(body.get("kind") or "note")))
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=500)
+        return JSONResponse({"error": "unknown teach op"}, status_code=404)
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
         start_embedding_server()
@@ -470,6 +492,7 @@ def build_app(token: str) -> Starlette:
                              Route("/files/config", files_config, methods=["GET", "PUT"]),
                              Route("/history/{op}", history, methods=["GET", "POST"]),
                              Route("/fs/{op}", folders, methods=["POST"]),
+                             Route("/teach/{op}", teach, methods=["GET", "POST"]),
                              Route("/capabilities/status", caps_status),
                              Route("/capabilities/install-many", caps_install_many, methods=["POST"]),
                              Route("/capabilities/install/{cap_id}", caps_install, methods=["GET", "POST"]),

@@ -182,23 +182,53 @@ def _computer_path(rel: str) -> str | None:
     return host + "/" + rel[len("outputs/"):] if host and rel.startswith("outputs/") else None
 
 
-_TEXT_KINDS = {".md": "markdown", ".markdown": "markdown", ".csv": "csv", ".tsv": "csv", ".json": "text", ".txt": "text",
-               ".log": "text", ".py": "text", ".js": "text", ".html": "text", ".yaml": "text", ".yml": "text", ".sql": "text"}
+from agentoodle.files.preview import (
+    DOCX_SUFFIXES,
+    PPTX_SUFFIXES,
+    SPREADSHEET_SUFFIXES,
+    TEXT_KIND_MAP,
+    read_docx_markdown,
+    read_pptx_markdown,
+    read_spreadsheet,
+)
+
+_TEXT_KINDS = TEXT_KIND_MAP
 
 
 @router.get("/view")
 async def view_file(path: str, offset: int = 0):
-    """A file a job created, ready to show in the viewer panel: Markdown, CSV (as a table), text or an image.
-    Text comes in pages of VIEW_PAGE characters from `offset`; next_offset says where the rest starts."""
+    """A file ready to show in the side viewer card: Excel (.xlsx/.xlsm) as interactive multi-sheet tables,
+    CSV/TSV as interactive tables, Word/PowerPoint/Markdown rendered cleanly, PDF embedded or text-extracted,
+    code/text paged, and images rendered directly. Works for both container workspace and host computer files."""
     offset = max(0, offset)
     rel = _outputs_rel(path) or path
     target = _safe(rel)
     suffix = Path(path).suffix.lower()
-    kind = "image" if suffix in IMAGE_EXT else _TEXT_KINDS.get(suffix, "pdf" if suffix == ".pdf" else "binary")
+    if suffix in IMAGE_EXT:
+        kind = "image"
+    elif suffix in SPREADSHEET_SUFFIXES:
+        kind = "spreadsheet"
+    elif suffix in DOCX_SUFFIXES or suffix in PPTX_SUFFIXES:
+        kind = "markdown"
+    else:
+        kind = _TEXT_KINDS.get(suffix, "pdf" if suffix == ".pdf" else "binary")
     if target is not None:
-        out = {"name": target.name, "kind": kind, "bytes": target.stat().st_size, "url": "/api/v1/deliveries/files?path=" + quote(rel),
-               "on_computer": _computer_path(str(target.relative_to(_workspace())).replace("\\", "/"))}
-        if kind in {"markdown", "csv", "text"}:
+        out: dict[str, Any] = {
+            "name": target.name,
+            "kind": kind,
+            "bytes": target.stat().st_size,
+            "url": "/api/v1/deliveries/files?path=" + quote(rel),
+            "on_computer": _computer_path(str(target.relative_to(_workspace())).replace("\\", "/")),
+        }
+        if kind == "spreadsheet":
+            out.update(read_spreadsheet(target))
+        elif suffix in DOCX_SUFFIXES:
+            text = read_docx_markdown(target)
+            out.update(_page(text[offset:offset + VIEW_PAGE], offset, len(text)))
+        elif suffix in PPTX_SUFFIXES:
+            text = read_pptx_markdown(target)
+            out.update(_page(text[offset:offset + VIEW_PAGE], offset, len(text)))
+        elif kind in {"markdown", "csv", "text"}:
             text = target.read_text(encoding="utf-8", errors="replace")
             out.update(_page(text[offset:offset + VIEW_PAGE], offset, len(text)))
         return out
@@ -234,7 +264,10 @@ async def view_file(path: str, offset: int = 0):
         if "offset" not in res and offset:   # older helper: it cannot page, so say so instead of repeating page one
             raise HTTPException(409, "Restart the desktop helper to read further into this file.")
         out.update(_page(text, offset, total))
-        if kind == "binary":
+        # Host-returned spreadsheets/docs/presentations arrive as clean Markdown tables; host PDFs as extracted text.
+        if kind == "spreadsheet":
+            out["kind"] = "markdown"
+        elif kind in {"pdf", "binary"}:
             out["kind"] = "text"
     return out
 

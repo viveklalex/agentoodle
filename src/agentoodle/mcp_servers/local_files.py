@@ -173,7 +173,29 @@ def _packed_text(path: Path) -> tuple[str | None, str]:
 def read_text(path: Path) -> tuple[str | None, str]:
     """(text, how) — text is None for files that have no readable text."""
     suffix = path.suffix.lower()
+    if suffix in {".xlsx", ".xlsm"}:
+        try:
+            from agentoodle.files.preview import format_spreadsheet_markdown, read_spreadsheet
+
+            return format_spreadsheet_markdown(read_spreadsheet(path)), "spreadsheet"
+        except Exception:
+            pass
+    if suffix == ".pptx":
+        try:
+            from agentoodle.files.preview import read_pptx_markdown
+
+            return read_pptx_markdown(path), "pptx"
+        except Exception:
+            pass
     if suffix == ".docx":
+        try:
+            from agentoodle.files.preview import read_docx_markdown
+
+            md = read_docx_markdown(path)
+            if md:
+                return md, "docx"
+        except Exception:
+            pass
         return _docx_text(path), "docx"
     if suffix == ".pdf":
         text = _pdf_text(path)

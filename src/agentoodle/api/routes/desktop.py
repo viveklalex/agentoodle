@@ -356,3 +356,67 @@ def grant_cua_permissions(db: Session = Depends(get_db)):
     add_execution_event(db, "cua.permissions", "cua-driver permissions grant was run")
     db.commit()
     return {"ok": result.returncode == 0, "output": (result.stdout + result.stderr)[-4000:]}
+
+
+class TeachStartRequest(BaseModel):
+    label: str = ""
+
+
+class TeachStopRequest(BaseModel):
+    name: str = ""
+    persist: bool = True
+
+
+class TeachScheduleRequest(BaseModel):
+    recipe: dict[str, Any]
+    cron: str = ""
+    timezone_name: str = "UTC"
+
+
+def _teach_host_or_local(method: str, op: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Route semantic recording to `desktop_host` (Docker mode) or local `omni_desktop.recorder` (native mode)."""
+    settings = get_settings()
+    if settings.desktop_host_url:
+        res = host_call(method, f"/teach/{op}", body if method == "POST" else None)
+        if "unreachable" in res:
+            raise HTTPException(503, res["unreachable"])
+        return res
+    from agentoodle.omni_desktop.recorder import get_recorder
+
+    rec = get_recorder()
+    if op == "status":
+        return rec.status()
+    if op == "start":
+        return rec.start(label=str((body or {}).get("label") or ""))
+    if op == "stop":
+        return rec.stop()
+    raise HTTPException(404, f"Unknown teach op: {op}")
+
+
+@router.get("/teach/status")
+def teach_status():
+    return _teach_host_or_local("GET", "status")
+
+
+@router.post("/teach/start")
+def teach_start(payload: TeachStartRequest):
+    return _teach_host_or_local("POST", "start", {"label": payload.label})
+
+
+@router.post("/teach/stop")
+def teach_stop(payload: TeachStopRequest):
+    from agentoodle.core.macro_compiler import compile_trace
+
+    trace = _teach_host_or_local("POST", "stop")
+    recipe = compile_trace(trace, name=payload.name, persist=payload.persist)
+    return {"ok": True, "trace_summary": {k: v for k, v in trace.items() if k != "events"}, "recipe": recipe}
+
+
+@router.post("/teach/schedule")
+def teach_schedule(payload: TeachScheduleRequest, db: Session = Depends(get_db)):
+    from agentoodle.core.macro_compiler import schedule_compiled_recipe
+
+    res = schedule_compiled_recipe(db, payload.recipe, cron=payload.cron, timezone_name=payload.timezone_name)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error") or "Could not schedule workflow")
+    return res

@@ -108,14 +108,32 @@ def _tool_server(tool_name: str) -> str:
     return "built-in"
 
 
+def _helper_name_from_row(details: dict, message: str = "") -> str:
+    """Resolve the actual helper name (new events set `helper_name`; legacy events wrote parent name into `by`)."""
+    hn = str(details.get("helper_name") or "").strip()
+    if hn:
+        return hn
+    msg = str(message or "").strip()
+    if msg.endswith(" started"):
+        parsed = msg[: -len(" started")].strip()
+        if parsed:
+            return parsed
+    return str(details.get("by") or "").strip()
+
+
 def helpers_of(db: Session, tasks: list[Task]) -> dict[UUID, list[dict]]:
     """What was written down when each helper of these jobs began, asked for all of them together."""
     out: dict[UUID, list[dict]] = {t.id: [] for t in tasks if t.execution_mode == MODE and t.agent_ids}
     ids = list(out)
     for i in range(0, len(ids), 1000):
-        for job, d in db.execute(select(ExecutionEvent.task_id, ExecutionEvent.details).where(ExecutionEvent.task_id.in_(ids[i:i + 1000]), ExecutionEvent.event_type == "agent.started")
-                                 .order_by(ExecutionEvent.created_at)):
-            out[job].append(d or {})
+        for job, msg, d in db.execute(
+            select(ExecutionEvent.task_id, ExecutionEvent.message, ExecutionEvent.details)
+            .where(ExecutionEvent.task_id.in_(ids[i:i + 1000]), ExecutionEvent.event_type == "agent.started")
+            .order_by(ExecutionEvent.created_at)
+        ):
+            payload = dict(d or {})
+            payload.setdefault("_message", msg or "")
+            out[job].append(payload)
     return out
 
 
@@ -128,9 +146,27 @@ def plan_of(task: Task, helpers: dict[UUID, list[dict]] | None = None) -> dict:
 
         lead = [str(a) for a in task.agent_ids or []][:1]
         rows = (helpers if helpers is not None else helpers_of(object_session(task), [task])).get(task.id, [])
-        named = {str(d["by"]): d for d in rows if d.get("role") == "helper" and d.get("by")}
-        return {"summary": plan.get("summary"), "agents": [*({"key": a, "agent_id": a} for a in lead), *(
-            {"key": n, "agent_id": HELPER + n, "name": n, "role": "helper", "parent_key": lead[0], "lifecycle_type": "helper", "description": d.get("task") or ""} for n, d in named.items())]}
+        named: dict[str, dict] = {}
+        for d in rows:
+            if d.get("role") != "helper":
+                continue
+            hname = _helper_name_from_row(d, str(d.get("_message") or ""))
+            if hname:
+                named[hname] = d
+        helper_nodes = []
+        for n, d in named.items():
+            real_id = str(d.get("helper_agent_id") or "").strip()
+            aid = real_id if real_id and real_id not in lead else (HELPER + n)
+            helper_nodes.append({
+                "key": n,
+                "agent_id": aid,
+                "name": n,
+                "role": "helper",
+                "parent_key": lead[0] if lead else None,
+                "lifecycle_type": "persistent" if real_id else "helper",
+                "description": d.get("task") or "",
+            })
+        return {"summary": plan.get("summary"), "agents": [*({"key": a, "agent_id": a} for a in lead), *helper_nodes]}
     return plan if plan.get("agents") else {**plan, "agents": [{"key": str(a), "agent_id": str(a)} for a in task.agent_ids or []]}
 
 
@@ -220,8 +256,10 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
                                       "tokens": 0, "latency_ms": 0.0, "output": None, "events": []} for aid in [*agents, *(x for x in agent_ids if x.startswith(HELPER))]}
     for event in events:
         aid = str(event.agent_id) if event.agent_id else None
-        if HELPER + str((event.details or {}).get("by")) in runtime:
-            aid = HELPER + str(event.details["by"])
+        ev_details = event.details or {}
+        hkey = _helper_name_from_row(ev_details, event.message) if event.event_type in {"agent.started", "agent.completed", "agent.failed"} else str(ev_details.get("helper_name") or ev_details.get("by") or "")
+        if HELPER + hkey in runtime:
+            aid = HELPER + hkey
         if aid not in runtime:
             continue
         info = runtime[aid]
