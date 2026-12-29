@@ -86,7 +86,13 @@ The second: FAULTS: none   or   FAULTS: each real fault in a sentence, with the 
 READ = ("Before this goes out: somebody who did not do the work has read it beside the record of your steps and says:\n{what}\n\nThey may be wrong. Check it against what you have. Put right what is right, "
         "in the files you made as well as in the answer, and leave the rest as it is. Then write your whole answer anew, as the one answer they get and not as a correction of an earlier one, without a word about this note.")
 READ_AFTER = ("The person already has this answer. Somebody who did not do the work has read it beside the record of your steps and says:\n{what}\n\nThey may be wrong. Check it against what you have. "
-              "If your answer stands, reply with nothing but STANDS. If something in it would lead the person wrong, reply with your whole answer put right, as the one answer they get, without a word about this note.")
+              "You have NO tools in this step — do NOT promise to click, scroll, run code, or create a file later, and do NOT mention this reviewer or note. "
+              "If your answer stands, reply with nothing but STANDS. If something in it would lead the person wrong, reply with an honest, complete user-facing answer stating what IS done and what is still missing.")
+_LEAKED_MONOLOGUE_RE = re.compile(
+    r"(?i)^\s*(?:the\s+(?:reviewer|second\s+reader|checker)\s+is\s+right|"
+    r"i\s+(?:haven't|have\s+not)\s+(?:created|collected|confirmed|completed).{0,160}\blet\s+me\b|"
+    r"let\s+me\s+(?:make\s+a\s+genuine\s+final\s+attempt|scroll\s+down|try\s+again|check\s+again))",
+)
 AS_SET = ("Before this goes out: the person set up how the answer of this agent has to be, and yours is not so yet:\n{what}\n\nWrite your whole answer anew so that it is, without a word about this note.")
 WAITS = ("Not run yet. A call like this waits until the person has said yes, and they may be away for hours. If the same can be had without touching their computer, do it that way: a program of yours (code) "
          "runs tests, programs and shell commands beside their computer, and gets the files and folders you name by path. If it has to be this call, or they asked for exactly this, make it again: then they are asked.")
@@ -733,7 +739,13 @@ class Loop:
         reply = await self.job.client.chat(messages=[*self.messages, {"role": "assistant", "content": text}, {"role": "user", "content": READ_AFTER.format(what=said)}], model=self.job.model, think=True)
         self._count(reply)
         better = re.sub(r"<think>.*?</think>", "", reply.get("content") or "", flags=re.S).strip()
-        return "" if better.strip(" .*`\"").upper() == "STANDS" or len(better) < 2 else better
+        if better.strip(" .*`\"").upper() == "STANDS" or len(better) < 2:
+            return ""
+        # Never overwrite the user's final message with leaked reviewer/tool-planning monologue (READ_AFTER has no tools).
+        if _LEAKED_MONOLOGUE_RE.search(better):
+            logger.info("read_after rejected leaked monologue instead of overwriting user answer")
+            return ""
+        return better
 
     async def _may_begin(self) -> None:
         if self.job.allowed is not None:
@@ -1795,6 +1807,20 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
             if not better and main.job.remember and main.was_read and main.went_well and not (main.resumed or main.heard or main.faults) and len(main.brought) == 1:
                 await known.keep_answer(main.job.client, main.job.model, main.job.goal, *main.brought[0], answer)
         if not better:
+            if main.faults:
+                with SessionLocal() as db:
+                    task = db.get(Task, task_id)
+                    if task is not None and task.status == "completed":
+                        task.status = "completed_with_warnings"
+                        add_execution_event(
+                            db,
+                            "answer.unverified_fault",
+                            f"Reviewer flagged unresolved issue: {main.faults[:240]}",
+                            task_id=task_id,
+                            agent_id=main.job.agent_id,
+                            details={"faults": main.faults},
+                        )
+                        db.commit()
             return
         with SessionLocal() as db:
             task = db.get(Task, task_id)

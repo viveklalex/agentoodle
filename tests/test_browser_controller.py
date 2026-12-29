@@ -402,6 +402,19 @@ def test_deliveries_safe_maps_host_output_dir_only(monkeypatch, tmp_path):
     assert deliveries._safe("C:/Users/conne/Documents/Agentoodle/../../etc/passwd") is None
 
 
+def test_read_after_blocks_leaked_monologue():
+    from agentoodle.core import loop
+
+    leaked = (
+        "The reviewer is right: I haven't created the Excel file, haven't collected order IDs/items. "
+        "Let me make a genuine final attempt — scroll to confirm the December boundary."
+    )
+    assert loop._LEAKED_MONOLOGUE_RE.search(leaked) is not None
+    assert loop._LEAKED_MONOLOGUE_RE.search("I could not finish creating the Excel file because scrolling stopped at November.") is None
+    assert "NO tools in this step" in loop.READ_AFTER
+
+
+
 
 
 
