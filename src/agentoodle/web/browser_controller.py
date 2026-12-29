@@ -329,6 +329,12 @@ class BrowserController:
             return self._cdp_target is not None
         return self._context is not None and self._page is not None
 
+    def set_preferred_browser(self, browser_hint: str) -> None:
+        """Remember the user's last explicitly requested browser (only while not yet running)."""
+        if not self.is_running and browser_hint:
+            eng, ch = _resolve_engine_and_channel(browser_hint)
+            self.engine, self.channel = eng, ch
+
     def backend_info(self) -> dict[str, Any]:
         return {
             "engine": self.engine,

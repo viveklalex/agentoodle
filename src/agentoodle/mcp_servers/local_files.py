@@ -766,7 +766,16 @@ def build_server():
                             except OSError:
                                 return {"ok": False, "error": f"Could not resolve {raw_addr!r}. Pass a full domain/URL like https://{host}.com."}
                 # Open straight in the user's real, already-logged-in browser window (zero blank profile, zero extension).
-                return await asyncio.to_thread(apps.open_app, name, norm_url, not bool(in_background), another_window)
+                # Also remember the requested browser so a follow-up browser_navigate uses the same browser (not OS default).
+                if raw_name:
+                    browser_controller.get_browser_controller().set_preferred_browser(raw_name)
+                res = await asyncio.to_thread(apps.open_app, name, norm_url, not bool(in_background), another_window)
+                if isinstance(res, dict) and res.get("ok"):
+                    prev_note = str(res.get("note") or "").strip()
+                    res["note"] = (
+                        f"{prev_note} Do NOT also call browser_navigate for the same URL — that opens a separate Playwright browser window."
+                    ).strip()
+                return res
 
         return await asyncio.to_thread(apps.open_app, name, address, not bool(in_background), another_window)
 
