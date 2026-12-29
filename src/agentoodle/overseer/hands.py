@@ -134,7 +134,7 @@ def reach(db: Session, question: str) -> str:
     except Exception as exc:  # noqa: BLE001 - said without them
         logger.info("skills not looked up: %s", type(exc).__name__)
     try:
-        from agentoodle.memory.work_graph import search_work
+        from agentoodle.evomind.work import search_work
 
         found = search_work(db, question, 5, everything=True)
         if found:

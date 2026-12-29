@@ -144,7 +144,8 @@ def agent_trace(agent_id: UUID, limit: int = 300, db: Session = Depends(get_db))
     permission request/decision, delegation, memory write and audit record — newest last."""
     from sqlalchemy import or_
 
-    from agentoodle.models import (AgentDelegation, ApprovalRequest, AuditLog, ExecutionEvent, MemoryNode)
+    from agentoodle.evomind.storage import EvoAssertion
+    from agentoodle.models import (AgentDelegation, ApprovalRequest, AuditLog, ExecutionEvent)
 
     agent = db.get(Agent, agent_id)
     if not agent:
@@ -163,8 +164,9 @@ def agent_trace(agent_id: UUID, limit: int = 300, db: Session = Depends(get_db))
                                 .order_by(AgentInstance.started_at.desc()).limit(50)))
     audits = list(db.scalars(select(AuditLog).where(AuditLog.resource_id == aid).order_by(AuditLog.created_at.asc()).limit(200)))
     memory_counts: dict[str, int] = {}
-    for node in db.scalars(select(MemoryNode).where(MemoryNode.agent_id == agent.id).limit(2000)):
-        memory_counts[node.memory_type] = memory_counts.get(node.memory_type, 0) + 1
+    for row in db.scalars(select(EvoAssertion).where(EvoAssertion.agent_id == aid, EvoAssertion.status == "validated").limit(2000)):
+        mt = row.memory_tier or "wem"
+        memory_counts[mt] = memory_counts.get(mt, 0) + 1
     task_ids = {str(e.task_id) for e in events if e.task_id} | {str(i.task_id) for i in instances if i.task_id}
     tasks = {str(t.id): t for t in db.scalars(select(Task).where(Task.id.in_([UUID(x) for x in task_ids])))} if task_ids else {}
     parent = db.get(Agent, agent.parent_agent_id) if agent.parent_agent_id else None

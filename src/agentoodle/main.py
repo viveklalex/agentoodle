@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from agentoodle import __version__
 from agentoodle.api.routes import access as access_routes
 from agentoodle.api.routes import jobs as jobs_routes
-from agentoodle.api.routes import agents, approvals, activity, memory, ops, plans, schedules, system, tasks, tools, apps, data_sources, chat, lineage, lineage_dashboard, events, plugins, executions, settings as settings_routes, integrations as integrations_routes, workflows as workflows_routes, web_search as web_search_routes, hitl as hitl_routes, knowledge as knowledge_routes, deliveries as deliveries_routes, desktop as desktop_routes, capabilities as capabilities_routes, profile as profile_routes, notifications as notifications_routes, activities as activities_routes, receipt as receipt_routes, versions as versions_routes, together as together_routes
+from agentoodle.api.routes import agents, approvals, activity, memory, ops, plans, schedules, system, tasks, tools, apps, data_sources, chat, lineage, lineage_dashboard, events, plugins, executions, settings as settings_routes, integrations as integrations_routes, workflows as workflows_routes, web_search as web_search_routes, hitl as hitl_routes, knowledge as knowledge_routes, deliveries as deliveries_routes, desktop as desktop_routes, capabilities as capabilities_routes, profile as profile_routes, notifications as notifications_routes, activities as activities_routes, receipt as receipt_routes, versions as versions_routes, together as together_routes, evomind as evomind_routes
 from agentoodle.api.routes import overseer as overseer_routes
 from agentoodle.api.routes import signin as signin_routes
 from agentoodle.api.routes import cognition as cognition_routes
@@ -49,6 +49,12 @@ async def lifespan(_: FastAPI):
 
     resolve_ollama()
     init_db()
+    try:
+        from agentoodle.evomind.storage import ensure_schema as _ensure_evomind
+
+        _ensure_evomind()
+    except Exception:  # noqa: BLE001 - optional extension must never block API startup
+        pass
     with SessionLocal() as db:
         seed_default_agents(db)
         repair_board_ids(db)
@@ -161,6 +167,7 @@ app.include_router(activities_routes.router)
 app.include_router(together_routes.router)
 app.include_router(overseer_routes.router)
 app.include_router(cognition_routes.router)
+app.include_router(evomind_routes.router)
 app.include_router(model_registry_routes.router)
 configure_tracing(app)
 

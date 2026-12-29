@@ -87,64 +87,6 @@ class Task(Base, TimestampMixin):
     trigger_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
-class MemoryNode(Base):
-    __tablename__ = "memory_nodes"
-    __table_args__ = (
-        Index("ix_memory_nodes_agent_type", "agent_id", "memory_type"),
-        Index("ix_memory_nodes_scope_created", "scope", "created_at"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    agent_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("agents.id", ondelete="CASCADE"), nullable=True
-    )
-    task_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True
-    )
-    scope: Mapped[str] = mapped_column(String(16), default="private", index=True)  # private/shared
-    namespace: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)  # integration memory, e.g. telegram_001
-    memory_type: Mapped[str] = mapped_column(String(16), index=True)  # stm/wm/ltm/shared
-    node_type: Mapped[str] = mapped_column(String(60), default="fact")
-    label: Mapped[str] = mapped_column(String(240))
-    content: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    confidence: Mapped[float] = mapped_column(Float, default=1.0)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True)
-
-
-class MemoryVector(Base):
-    """A memory's meaning as a vector (local embedding model), for meaning-based recall. Recomputed when the
-    memory's text or the embedding model changes; removed with its memory."""
-    __tablename__ = "memory_vectors"
-
-    node_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("memory_nodes.id", ondelete="CASCADE"),
-                                               primary_key=True)
-    model: Mapped[str] = mapped_column(String(120))
-    text_hash: Mapped[str] = mapped_column(String(40))
-    vector: Mapped[list[float]] = mapped_column(JSON)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
-
-
-class MemoryEdge(Base):
-    __tablename__ = "memory_edges"
-    __table_args__ = (
-        Index("ix_memory_edges_source", "source_node_id"),
-        Index("ix_memory_edges_target", "target_node_id"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    source_node_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("memory_nodes.id", ondelete="CASCADE")
-    )
-    target_node_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("memory_nodes.id", ondelete="CASCADE")
-    )
-    relationship: Mapped[str] = mapped_column(String(100))
-    metadata_json: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
-
-
 class AgentSchedule(Base, TimestampMixin):
     __tablename__ = "agent_schedules"
     __table_args__ = (Index("ix_agent_schedules_enabled_due", "enabled", "next_run_at"),)
@@ -583,29 +525,6 @@ class IntegrationItem(Base):
     raw: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     extracted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
-
-
-class MemoryNamespace(Base, TimestampMixin):
-    __tablename__ = "memory_namespaces"
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    name: Mapped[str] = mapped_column(String(80), unique=True, index=True)
-    kind: Mapped[str] = mapped_column(String(24), default="integration")
-    connection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("integration_connections.id", ondelete="SET NULL"), nullable=True)
-    description: Mapped[str] = mapped_column(Text, default="")
-    retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
-
-
-class MemoryPermission(Base, TimestampMixin):
-    __tablename__ = "memory_permissions"
-    __table_args__ = (UniqueConstraint("namespace", "agent_id", "permission", name="uq_memory_permission"),)
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    namespace: Mapped[str] = mapped_column(String(80), index=True)
-    agent_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("agents.id", ondelete="CASCADE"), index=True)
-    permission: Mapped[str] = mapped_column(String(16), default="read")   # read | write
-    status: Mapped[str] = mapped_column(String(16), default="active")
-    granted_by: Mapped[str] = mapped_column(String(120), default="user")
 
 
 class ActivityEvent(Base):

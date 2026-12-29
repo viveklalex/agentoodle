@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from agentoodle.core.procedural import normalize_os, scrub_secrets
+from agentoodle.evomind.utils import normalize_os, scrub_secrets
 
 MODALITY_LADDER: tuple[str, ...] = (
     "api_cli_hotkey",

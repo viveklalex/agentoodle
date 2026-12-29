@@ -21,7 +21,10 @@ from sqlalchemy.orm import Session
 
 from agentoodle.integrations.platform.telegram import TelegramClient, TelegramError, author_of, chat_name, message_of
 from agentoodle.messages import parts
-from agentoodle.models import ActivityEvent, Agent, IntegrationConnection, IntegrationCredential, IntegrationItem, IntegrationSyncState, MemoryEdge, MemoryNamespace, MemoryNode, MemoryPermission
+from agentoodle.evomind.contracts import new_id
+from agentoodle.evomind.storage import EvoAssertion, EvoEdge, EvoEntity, EvoEvidence, EvoNamespace, EvoNamespacePermission
+from agentoodle.evomind.work import ensure_namespace, link_edge
+from agentoodle.models import ActivityEvent, Agent, IntegrationConnection, IntegrationCredential, IntegrationItem, IntegrationSyncState
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
 from agentoodle.timeutil import now
@@ -167,8 +170,8 @@ async def connect_telegram(db: Session, token: str, name: str = "", mode: str = 
     db.flush()
     _store_secret(db, conn, token)
     db.add(IntegrationSyncState(connection_id=conn.id))
-    db.add(MemoryNamespace(name=namespace, kind="integration", connection_id=conn.id,
-                           description=f"Telegram bot @{me.get('username')} — messages and extracted knowledge"))
+    ensure_namespace(db, namespace, kind="integration", connection_id=conn.id,
+                     description=f"Telegram bot @{me.get('username')} — messages and extracted knowledge")
     log_activity(db, conn, "api_call", f"{client.host}/getMe", latency_ms=latency, actor_type="user", actor=actor,
                  details={"method": "getMe"}, message=f"{namespace}: verified bot @{me.get('username')}")
     log_activity(db, conn, "connect", f"telegram @{me.get('username')}", actor_type="user", actor=actor,
@@ -318,33 +321,57 @@ _EXTRACT_SYSTEM = (
 )
 
 
-def _node(db: Session, conn: IntegrationConnection, node_type: str, label: str, content: dict[str, Any], provenance: dict[str, Any]) -> MemoryNode:
-    label = label.strip()[:240]
-    existing = db.scalar(select(MemoryNode).where(MemoryNode.namespace == conn.namespace, MemoryNode.node_type == node_type,
-                                                  func.lower(MemoryNode.label) == label.lower()).limit(1))
+def _node(db: Session, conn: IntegrationConnection, node_type: str, label: str, content: dict[str, Any], provenance: dict[str, Any]) -> EvoAssertion:
+    label = label.strip()[:200] or "entry"
+    existing = db.scalar(
+        select(EvoAssertion)
+        .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
+        .where(
+            EvoAssertion.namespace == conn.namespace,
+            EvoAssertion.kind == node_type[:64],
+            func.lower(EvoEntity.canonical_name) == label.lower(),
+            EvoAssertion.status == "validated",
+        )
+        .limit(1)
+    )
     if existing:
-        refs = list((existing.provenance or {}).get("source_items", []))
+        meta = dict(existing.metadata_json or {})
+        refs = list(meta.get("source_items", []))
         for ref in provenance.get("source_items", []):
             if ref not in refs:
                 refs.append(ref)
-        existing.provenance = {**(existing.provenance or {}), "source_items": refs[-200:], "mentions": len(refs)}
+        existing.metadata_json = {**meta, "source_items": refs[-200:], "mentions": len(refs)}
         return existing
-    node = MemoryNode(agent_id=None, task_id=None, scope="integration", memory_type="ltm", namespace=conn.namespace,
-                      node_type=node_type, label=label, content=content,
-                      provenance={"connection_id": str(conn.id), "provider": conn.provider, **provenance,
-                                  "mentions": len(provenance.get("source_items", []))})
+    ent = db.scalar(
+        select(EvoEntity).where(
+            EvoEntity.cell_id == "default",
+            EvoEntity.scope == "owner_private",
+            EvoEntity.entity_type == node_type[:64],
+            EvoEntity.canonical_name == label,
+        )
+    )
+    if ent is None:
+        ent = EvoEntity(entity_id=new_id(), cell_id="default", scope="owner_private", entity_type=node_type[:64], canonical_name=label, aliases_json=[], attributes_json={})
+        db.add(ent)
+        db.flush()
+    ev = EvoEvidence(evidence_id=new_id(), cell_id="default", source_id=f"app:{conn.namespace}", source_kind=f"integration:{conn.provider}", verifier="api_receipt", reliability=0.8, taint="external", summary=label[:240])
+    db.add(ev)
+    db.flush()
+    node = EvoAssertion(
+        assertion_id=new_id(), cell_id="default", scope="owner_private", taint="external",
+        entity_id=ent.entity_id, predicate=f"app:{node_type}"[:120], value_json=content,
+        source_id=f"app:{conn.namespace}:{new_id()[:8]}", evidence_ids_json=[ev.evidence_id],
+        confidence=0.8, version=1, status="validated", namespace=conn.namespace,
+        kind=node_type[:64], memory_tier="app",
+        metadata_json={"label": label, "connection_id": str(conn.id), "provider": conn.provider, **provenance, "mentions": len(provenance.get("source_items", []))},
+    )
     db.add(node)
     db.flush()
     return node
 
 
-def _edge(db: Session, source: MemoryNode, target: MemoryNode, relationship: str, metadata: dict[str, Any]) -> None:
-    if source.id == target.id:
-        return
-    exists = db.scalar(select(MemoryEdge.id).where(MemoryEdge.source_node_id == source.id, MemoryEdge.target_node_id == target.id,
-                                                   MemoryEdge.relationship == relationship[:100]))
-    if not exists:
-        db.add(MemoryEdge(source_node_id=source.id, target_node_id=target.id, relationship=relationship[:100], metadata_json=metadata))
+def _edge(db: Session, source: EvoAssertion, target: EvoAssertion, relationship: str, metadata: dict[str, Any]) -> None:
+    link_edge(db, source.assertion_id, target.assertion_id, relationship[:100], metadata)
 
 
 async def extract(db: Session, conn: IntegrationConnection, *, limit: int = 30, batch: int = 10,
@@ -396,9 +423,9 @@ async def extract(db: Session, conn: IntegrationConnection, *, limit: int = 30, 
             except (TypeError, ValueError):
                 return None
 
-        message_nodes: dict[str, MemoryNode] = {}
+        message_nodes: dict[str, EvoAssertion] = {}
 
-        def message_node(item: IntegrationItem) -> MemoryNode:
+        def message_node(item: IntegrationItem) -> EvoAssertion:
             if item.external_id not in message_nodes:
                 message_nodes[item.external_id] = _node(
                     db, conn, "message", f"{item.author}: {item.text[:120]}",
@@ -411,7 +438,7 @@ async def extract(db: Session, conn: IntegrationConnection, *, limit: int = 30, 
             if item.author and item.direction == "in":
                 wrote = _node(db, conn, "entity", item.author, {"type": "sender"}, {"source_items": [str(item.id)], "external_ids": [item.external_id]})
                 _edge(db, wrote, message_node(item), "wrote", {"item_id": str(item.id)})
-        entity_nodes: dict[str, MemoryNode] = {}
+        entity_nodes: dict[str, EvoAssertion] = {}
         for entity in (data.get("entities") or [])[:40]:
             name = str(entity.get("name") or "").strip()
             sources = [s for s in (ref(i) for i in entity.get("messages") or []) if s]
@@ -477,16 +504,27 @@ def search(db: Session, conn: IntegrationConnection, query: str = "", chat: str 
     items = list(db.scalars(stmt.order_by(IntegrationItem.occurred_at.desc().nulls_last()).limit(max(1, limit))))
     knowledge = []
     if words:
-        nodes = db.scalars(select(MemoryNode).where(MemoryNode.namespace == conn.namespace, MemoryNode.node_type == "entity",
-                                                    or_(*[MemoryNode.label.ilike(f"%{w}%") for w in words])).limit(10))
-        for node in nodes:
+        rows = db.execute(
+            select(EvoAssertion, EvoEntity.canonical_name)
+            .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
+            .where(
+                EvoAssertion.namespace == conn.namespace,
+                EvoAssertion.kind == "entity",
+                EvoAssertion.status == "validated",
+                or_(*[EvoEntity.canonical_name.ilike(f"%{w}%") for w in words]),
+            )
+            .limit(10)
+        ).all()
+        for node, nlabel in rows:
             facts = []
-            for edge in db.scalars(select(MemoryEdge).where(MemoryEdge.source_node_id == node.id, MemoryEdge.relationship.not_in(["mentioned_in", "stated_in"])).limit(8)):
-                target = db.get(MemoryNode, edge.target_node_id)
+            for edge in db.scalars(select(EvoEdge).where(EvoEdge.source_id == node.assertion_id, EvoEdge.relationship.not_in(["mentioned_in", "stated_in"])).limit(8)):
+                target = db.get(EvoAssertion, edge.target_id)
                 if target:
-                    facts.append(f"{node.label} {edge.relationship} {target.label} (source {edge.metadata_json.get('external_id', '')})")
-            knowledge.append({"entity": node.label, "type": (node.content or {}).get("type"),
-                              "mentions": (node.provenance or {}).get("mentions"), "facts": facts})
+                    tent = db.get(EvoEntity, target.entity_id)
+                    tlabel = (target.metadata_json or {}).get("label") or (tent.canonical_name if tent else "")
+                    facts.append(f"{nlabel} {edge.relationship} {tlabel} (source {(edge.metadata_json or {}).get('external_id', '')})")
+            knowledge.append({"entity": nlabel, "type": (node.value_json or {}).get("type") if isinstance(node.value_json, dict) else None,
+                              "mentions": (node.metadata_json or {}).get("mentions"), "facts": facts})
     looked = {"any_of_these_words": words, "since": begins.isoformat() if begins else None, "until": ends.isoformat() if ends else None}
     return {"namespace": conn.namespace, "searched_for": looked, "count": len(items), "matching": matching, **({"more": "Not all that match are here: ask with a higher limit."} if matching > len(items) else {}), "messages": [{
         "id": i.external_id, "chat": i.container_name, "chat_id": i.container_id, "from": i.author, "text": i.text,
@@ -661,24 +699,24 @@ def tool_schemas(conn: IntegrationConnection) -> dict[str, dict[str, Any]]:
 
 def has_memory_permission(db: Session, agent: Agent, namespace: str, permission: str) -> bool:
     wanted = ["write"] if permission == "write" else ["read", "write"]
-    return bool(db.scalar(select(MemoryPermission.id).where(MemoryPermission.namespace == namespace, MemoryPermission.agent_id == agent.id,
-                                                            MemoryPermission.permission.in_(wanted), MemoryPermission.status == "active")))
+    return bool(db.scalar(select(EvoNamespacePermission.perm_id).where(
+        EvoNamespacePermission.namespace == namespace, EvoNamespacePermission.agent_id == str(agent.id),
+        EvoNamespacePermission.permission.in_(wanted), EvoNamespacePermission.status == "active")))
 
 
-def ensure_memory_permission(db: Session, namespace: str, agent: Agent, permission: str, actor: str) -> MemoryPermission:
-    """One active row per (namespace, agent, permission). Also finds rows added earlier in this same unflushed session:
-    the session does not autoflush, so granting several tools of one app (search + list + sync) used to add the same
-    'read' row once per tool, and the commit failed on the unique constraint."""
+def ensure_memory_permission(db: Session, namespace: str, agent: Agent, permission: str, actor: str) -> EvoNamespacePermission:
+    aid = str(agent.id)
     for obj in db.new:
-        if isinstance(obj, MemoryPermission) and (obj.namespace, obj.agent_id, obj.permission) == (namespace, agent.id, permission):
+        if isinstance(obj, EvoNamespacePermission) and (obj.namespace, obj.agent_id, obj.permission) == (namespace, aid, permission):
             obj.status = "active"
             return obj
-    row = db.scalar(select(MemoryPermission).where(MemoryPermission.namespace == namespace, MemoryPermission.agent_id == agent.id,
-                                                   MemoryPermission.permission == permission))
+    row = db.scalar(select(EvoNamespacePermission).where(
+        EvoNamespacePermission.namespace == namespace, EvoNamespacePermission.agent_id == aid,
+        EvoNamespacePermission.permission == permission))
     if row:
         row.status, row.granted_by = "active", actor
         return row
-    row = MemoryPermission(namespace=namespace, agent_id=agent.id, permission=permission, granted_by=actor, status="active")
+    row = EvoNamespacePermission(perm_id=new_id(), namespace=namespace, agent_id=aid, permission=permission, granted_by=actor, status="active")
     db.add(row)
     return row
 
@@ -707,7 +745,7 @@ def grant(db: Session, conn: IntegrationConnection, agent: Agent, permission: st
 def revoke(db: Session, conn: IntegrationConnection, agent: Agent, actor: str) -> None:
     from agentoodle.plugins.service import revoke_tools
 
-    for row in db.scalars(select(MemoryPermission).where(MemoryPermission.namespace == conn.namespace, MemoryPermission.agent_id == agent.id)):
+    for row in db.scalars(select(EvoNamespacePermission).where(EvoNamespacePermission.namespace == conn.namespace, EvoNamespacePermission.agent_id == str(agent.id))):
         row.status = "revoked"
     revoke_tools(db, agent, tool_names(conn) + _own_tools(conn, "write"))
     log_activity(db, conn, "permission", agent.name, actor_type="user", actor=actor, agent_id=agent.id,
@@ -716,14 +754,20 @@ def revoke(db: Session, conn: IntegrationConnection, agent: Agent, actor: str) -
 
 
 def agents_with_access(db: Session, namespace: str) -> list[dict[str, Any]]:
-    rows = db.execute(select(MemoryPermission.agent_id, MemoryPermission.permission).where(
-        MemoryPermission.namespace == namespace, MemoryPermission.status == "active")).all()
-    perms: dict[UUID, str] = {}
+    rows = db.execute(select(EvoNamespacePermission.agent_id, EvoNamespacePermission.permission).where(
+        EvoNamespacePermission.namespace == namespace, EvoNamespacePermission.status == "active")).all()
+    perms: dict[str, str] = {}
     for agent_id, perm in rows:
-        perms[agent_id] = "write" if perm == "write" or perms.get(agent_id) == "write" else "read"
+        perms[str(agent_id)] = "write" if perm == "write" or perms.get(str(agent_id)) == "write" else "read"
     out = []
-    for agent in db.scalars(select(Agent).where(Agent.id.in_(list(perms)))) if perms else []:
-        out.append({"id": str(agent.id), "name": agent.name, "permission": perms[agent.id]})
+    uuids = []
+    for k in perms:
+        try:
+            uuids.append(UUID(k))
+        except ValueError:
+            pass
+    for agent in db.scalars(select(Agent).where(Agent.id.in_(uuids))) if uuids else []:
+        out.append({"id": str(agent.id), "name": agent.name, "permission": perms[str(agent.id)]})
     return out
 
 
@@ -742,7 +786,7 @@ def _given_with_the_work(db: Session, agent: Agent, name: str) -> None:
     """The platform's own agent holds the connected chat as the agents made for a job did before it: by the same policy, noted in the same place. It had none, and a picture the person
     asked for on Telegram was refused (2026-12-26). What the person set or took away themself stays as it is, and whether a message may go out is asked before this, for each one."""
     namespace = parse_tool(name)[0]
-    rows = list(db.scalars(select(MemoryPermission).where(MemoryPermission.namespace == namespace, MemoryPermission.agent_id == agent.id)))
+    rows = list(db.scalars(select(EvoNamespacePermission).where(EvoNamespacePermission.namespace == namespace, EvoNamespacePermission.agent_id == str(agent.id))))
     if agent.is_system and all(r.status == "active" and str(r.granted_by).startswith("policy:") for r in rows):
         sync_grant_from_tool_approval(db, agent, name, "policy:auto-grant")
         db.commit()
@@ -800,7 +844,7 @@ def connection_out(db: Session, conn: IntegrationConnection) -> dict[str, Any]:
     items = db.scalar(select(func.count()).select_from(IntegrationItem).where(IntegrationItem.connection_id == conn.id)) or 0
     pending = db.scalar(select(func.count()).select_from(IntegrationItem).where(IntegrationItem.connection_id == conn.id,
                                                                                IntegrationItem.extracted_at.is_(None))) or 0
-    nodes = db.scalar(select(func.count()).select_from(MemoryNode).where(MemoryNode.namespace == conn.namespace)) or 0
+    nodes = db.scalar(select(func.count()).select_from(EvoAssertion).where(EvoAssertion.namespace == conn.namespace, EvoAssertion.status == "validated")) or 0
     return {"id": str(conn.id), "provider": conn.provider, "name": conn.name, "namespace": conn.namespace, "account": conn.account,
             "mode": conn.mode, "sync_interval_seconds": conn.sync_interval_seconds,
             "only_read": bool((conn.config or {}).get("only_read")),

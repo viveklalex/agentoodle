@@ -12,9 +12,9 @@ from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
 from agentoodle.integrations.platform import apps, service
+from agentoodle.evomind.storage import EvoAssertion, EvoEdge, EvoEntity, EvoNamespace, EvoNamespacePermission
 from agentoodle.models import (
-    ActivityEvent, Agent, IntegrationConnection, IntegrationCredential, IntegrationItem, MemoryEdge, MemoryNamespace,
-    MemoryNode, MemoryPermission,
+    ActivityEvent, Agent, IntegrationConnection, IntegrationCredential, IntegrationItem,
 )
 from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
@@ -190,15 +190,20 @@ async def disconnect(ref: str, purge: bool = False, actor: str = "dashboard-user
         ended_there = await apps.disconnected(db, conn)
     for cred in db.scalars(select(IntegrationCredential).where(IntegrationCredential.connection_id == conn.id)):
         db.delete(cred)
-    holders = {p.agent_id for p in db.scalars(select(MemoryPermission).where(MemoryPermission.namespace == conn.namespace))}
-    for agent in db.scalars(select(Agent).where(Agent.id.in_(holders))) if holders else []:
+    holder_ids = []
+    for p in db.scalars(select(EvoNamespacePermission).where(EvoNamespacePermission.namespace == conn.namespace)):
+        try:
+            holder_ids.append(UUID(str(p.agent_id)))
+        except ValueError:
+            pass
+    for agent in db.scalars(select(Agent).where(Agent.id.in_(holder_ids))) if holder_ids else []:
         revoke_tools(db, agent, service.tool_names(conn))
-    for perm in db.scalars(select(MemoryPermission).where(MemoryPermission.namespace == conn.namespace)):
+    for perm in db.scalars(select(EvoNamespacePermission).where(EvoNamespacePermission.namespace == conn.namespace)):
         perm.status = "revoked"
     purged = {}
     if purge:
         purged["items"] = db.query(IntegrationItem).filter(IntegrationItem.connection_id == conn.id).delete()
-        purged["memory_nodes"] = db.query(MemoryNode).filter(MemoryNode.namespace == conn.namespace).delete()
+        purged["memory_nodes"] = db.query(EvoAssertion).filter(EvoAssertion.namespace == conn.namespace).delete()
     conn.status = "disconnected"
     service.log_activity(db, conn, "disconnect", conn.namespace, actor_type="user", actor=actor, details={"purge": purge, **purged},
                          message=f"{actor} disconnected {conn.namespace}{' and purged its data' if purge else ''}")
@@ -238,15 +243,22 @@ async def send(ref: str, payload: SendRequest, db: Session = Depends(get_db)):
 @router.get("/{ref}/graph")
 def graph(ref: str, limit: int = 150, db: Session = Depends(get_db)):
     conn = service.get_connection(db, ref)
-    nodes = list(db.scalars(select(MemoryNode).where(MemoryNode.namespace == conn.namespace)
-                            .order_by(MemoryNode.created_at.desc()).limit(max(1, min(limit, 500)))))
-    ids = {n.id for n in nodes}
-    edges = list(db.scalars(select(MemoryEdge).where(MemoryEdge.source_node_id.in_(ids), MemoryEdge.target_node_id.in_(ids)))) if ids else []
+    rows = db.execute(
+        select(EvoAssertion, EvoEntity.canonical_name)
+        .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
+        .where(EvoAssertion.namespace == conn.namespace, EvoAssertion.status == "validated")
+        .order_by(EvoAssertion.recorded_at.desc())
+        .limit(max(1, min(limit, 500)))
+    ).all()
+    ids = {a.assertion_id for a, _ in rows}
+    edges = list(db.scalars(select(EvoEdge).where(EvoEdge.source_id.in_(ids), EvoEdge.target_id.in_(ids)))) if ids else []
     return {"namespace": conn.namespace,
-            "nodes": [{"id": str(n.id), "type": n.node_type, "label": n.label, "entity_type": (n.content or {}).get("type"),
-                       "mentions": (n.provenance or {}).get("mentions", 1), "source_items": (n.provenance or {}).get("external_ids", [])[:20],
-                       "created_at": n.created_at} for n in nodes],
-            "edges": [{"source": str(e.source_node_id), "target": str(e.target_node_id), "relationship": e.relationship,
+            "nodes": [{"id": a.assertion_id, "type": a.kind, "label": (a.metadata_json or {}).get("label") or name,
+                       "entity_type": (a.value_json or {}).get("type") if isinstance(a.value_json, dict) else None,
+                       "mentions": (a.metadata_json or {}).get("mentions", 1),
+                       "source_items": (a.metadata_json or {}).get("external_ids", [])[:20],
+                       "created_at": a.recorded_at} for a, name in rows],
+            "edges": [{"source": e.source_id, "target": e.target_id, "relationship": e.relationship,
                        "source_message": (e.metadata_json or {}).get("external_id")} for e in edges]}
 
 
@@ -307,8 +319,8 @@ def revoke_access(ref: str, payload: AccessChange, db: Session = Depends(get_db)
 @router.get("/namespaces/all")
 def namespaces(db: Session = Depends(get_db)):
     out = []
-    for ns in db.scalars(select(MemoryNamespace).order_by(MemoryNamespace.created_at)):
-        nodes = db.scalar(select(func.count()).select_from(MemoryNode).where(MemoryNode.namespace == ns.name)) or 0
+    for ns in db.scalars(select(EvoNamespace).order_by(EvoNamespace.created_at)):
+        nodes = db.scalar(select(func.count()).select_from(EvoAssertion).where(EvoAssertion.namespace == ns.name, EvoAssertion.status == "validated")) or 0
         out.append({"name": ns.name, "kind": ns.kind, "description": ns.description, "memory_nodes": nodes,
                     "agents": service.agents_with_access(db, ns.name)})
     return out

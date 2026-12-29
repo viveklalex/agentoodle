@@ -15,6 +15,7 @@ from agentoodle.db import get_db
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.jobs.service import ACTIVE
 from agentoodle.llm import usage as model_use
+from agentoodle.evomind.storage import EvoAssertion
 from agentoodle.models import (
     Agent,
     AgentInstance,
@@ -22,7 +23,6 @@ from agentoodle.models import (
     ApprovalRequest,
     AuditLog,
     ExecutionEvent,
-    MemoryNode,
     Task,
 )
 from agentoodle.security import require_api_key
@@ -97,9 +97,11 @@ def operations_overview(db: Session = Depends(get_db)):
     task_counts = {status: count for status, count in db.execute(select(Task.status, func.count()).group_by(Task.status)).all()}
     agent_counts = {status: count for status, count in db.execute(select(Agent.status, func.count()).group_by(Agent.status)).all()}
     memory_counts = {
-        f"{scope}_{memory_type}": count
+        f"{scope}_{memory_type or 'wem'}": count
         for scope, memory_type, count in db.execute(
-            select(MemoryNode.scope, MemoryNode.memory_type, func.count()).group_by(MemoryNode.scope, MemoryNode.memory_type)
+            select(EvoAssertion.scope, EvoAssertion.memory_tier, func.count())
+            .where(EvoAssertion.status == "validated")
+            .group_by(EvoAssertion.scope, EvoAssertion.memory_tier)
         ).all()
     }
     return {
@@ -145,7 +147,7 @@ def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session | None
     grades = [g for g in db.scalars(select(ExecutionEvent.details["grade"].as_float()).where(ExecutionEvent.event_type == "experience.learned", ExecutionEvent.created_at >= now - timedelta(days=7))) if g is not None]
     word = {e.task_id: (e.details or {}).get("right") for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type == "answer.rated", ExecutionEvent.created_at >= now - timedelta(days=7)).order_by(ExecutionEvent.created_at))}
     task_status_counts = {status: count for status, count in db.execute(select(Task.status, func.count()).group_by(Task.status)).all()}
-    memory_breakdown = {kind: count for kind, count in db.execute(select(MemoryNode.memory_type, func.count()).group_by(MemoryNode.memory_type)).all()}
+    memory_breakdown = {kind or "wem": count for kind, count in db.execute(select(EvoAssertion.memory_tier, func.count()).where(EvoAssertion.status == "validated").group_by(EvoAssertion.memory_tier)).all()}
     # An agent works only while its job does: one left "running" by a job that ended long ago is not counted as working.
     instance_counts: Counter[str] = Counter()
     for state, job, count in db.execute(select(AgentInstance.state, Task.status, func.count()).outerjoin(Task, Task.id == AgentInstance.task_id).group_by(AgentInstance.state, Task.status)):
@@ -273,7 +275,7 @@ def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session | None
         for event in task_events[-80:]
     ]
 
-    all_memory_nodes = db.scalar(select(func.count()).select_from(MemoryNode)) or 0
+    all_memory_nodes = db.scalar(select(func.count()).select_from(EvoAssertion).where(EvoAssertion.status == "validated")) or 0
     mcp_online = sum(1 for server in mcp_servers if server["status"] == "online")
     return {
         "updated_at": now.isoformat(),

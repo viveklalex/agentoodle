@@ -12,14 +12,15 @@ from uuid import UUID
 from sqlalchemy import and_, delete, func, not_, or_, select
 
 from agentoodle.bell import Bell
-from agentoodle.memory import warm
+from agentoodle.evomind import work as warm
+from agentoodle.evomind.work import purge_expired
 from agentoodle.config import get_settings
 from agentoodle.core.loop import Paused, execute
 from agentoodle.db import SessionLocal, init_db
 from agentoodle.jobs.service import settle_merged
 from agentoodle.jobs.watch import Watcher
 from agentoodle.llm.ollama import ModelOffline
-from agentoodle.models import ExecutionCheckpoint, ExecutionEvent, MemoryNode, Task
+from agentoodle.models import ExecutionCheckpoint, ExecutionEvent, Task
 from agentoodle.hitl.controller import withdraw_questions
 from agentoodle.services.execution_events import add_execution_event
 from agentoodle.orchestration import working_state
@@ -325,7 +326,7 @@ class TaskWorker:
             from agentoodle.orchestration import desktop_lease
 
             self.holding.discard(task_id)
-            warm.begin(after_a_job=True)
+            warm.warm_begin(after_a_job=True)
             desktop_lease.release(task_id)
             heartbeat.cancel()
             try:
@@ -359,7 +360,7 @@ class TaskWorker:
                 loop.add_signal_handler(sig, self.stop)
         self.bell = Bell()
         self.bell.listen()
-        warm.begin()
+        warm.warm_begin()
         watching = asyncio.create_task(Watcher().run(), name="watcher")
         try:
             while not self.stopping:
@@ -378,7 +379,7 @@ class TaskWorker:
                     last_plugin_sync = loop.time()
                 if loop.time() - last_cleanup > 60:
                     with SessionLocal.begin() as db:
-                        db.execute(delete(MemoryNode).where(MemoryNode.expires_at.is_not(None), MemoryNode.expires_at <= datetime.now(timezone.utc)))
+                        purge_expired(db)
                         lifecycle_manager.cleanup_expired(db)
                     with contextlib.suppress(Exception):
                         from agentoodle.jobs import space

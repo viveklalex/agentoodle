@@ -338,20 +338,21 @@
         <section class="page page-memory" data-page="memory" id="memorySection" data-title="Memory" data-subtitle="What every agent remembers, who owns it, which job it came from and how it connects." hidden>
 
           <div id="memoryStats" class="mem-stats"></div>
+          <article id="memAssurance" class="card" style="padding:12px 16px;margin-bottom:12px"></article>
           <article class="card mem-explain">
             <div class="mem-legend">
-              <div><b class="mt mt-stm">STM</b><span>Short-term — the raw request/turn an agent just handled. Expires quickly.</span></div>
-              <div><b class="mt mt-wm">WM</b><span>Working memory — what the agent did and found during a job.</span></div>
-              <div><b class="mt mt-ltm">LTM</b><span>Long-term — durable learnings kept across jobs.</span></div>
-              <div><b class="mt mt-work">WORK</b><span>Shared work graph — results every agent can search and build on.</span></div>
+              <div><b class="mt mt-ltm">WEM</b><span>EvoMind World Evolution — bi-temporal owner &amp; world assertions.</span></div>
+              <div><b class="mt mt-work">CDM</b><span>EvoMind Decision Mesh — versioned causal patches &amp; outcomes.</span></div>
+              <div><b class="mt mt-wm">WORK</b><span>EvoMind Work Graph — job findings, decisions, and results linked by edges.</span></div>
+              <div><b class="mt mt-stm">APP</b><span>EvoMind App Memory — entities and facts extracted from connected integrations.</span></div>
             </div>
           </article>
           <div class="mem-toolbar card">
             <input id="memSearch" type="search" placeholder="Search memory text…" aria-label="Search memory">
             <select id="memAgent" aria-label="Filter by agent"><option value="">All agents</option></select>
             <select id="memJob" aria-label="Filter by job"><option value="">All jobs</option></select>
-            <select id="memType" aria-label="Filter by type"><option value="">All types</option><option value="stm">Short-term</option><option value="wm">Working</option><option value="ltm">Long-term</option><option value="shared">Shared work</option></select>
-            <select id="memScope" aria-label="Filter by visibility"><option value="">Private + shared</option><option value="private">Private to one agent</option><option value="shared">Shared with all agents</option><option value="integration">Integration memory (apps)</option></select>
+            <select id="memType" aria-label="Filter by type"><option value="">All types</option><option value="wem">WEM (owner/world)</option><option value="cdm">CDM (decision patches)</option><option value="work">Work graph</option><option value="app">App integrations</option></select>
+            <select id="memScope" aria-label="Filter by visibility"><option value="">All EvoMind scopes</option><option value="evomind">Owner docs &amp; patches</option><option value="owner_private">Owner private</option><option value="project">Project / shared work</option><option value="agent_private">Agent private</option><option value="collective">Collective</option><option value="app">Connected apps</option></select>
             <div class="seg" role="tablist"><button type="button" data-mem-view="graph" class="active">Graph</button><button type="button" data-mem-view="list">List</button></div>
             <button id="memClear" class="button ghost small" type="button">Clear filters</button>
           </div>
@@ -507,7 +508,7 @@
   <script src="/static/board_sources.js?v=128"></script>
   <script src="/static/lineage.js?v=128"></script>
   <script src="/static/lineage_dash.js?v=128"></script>
-  <script src="/static/memory.js?v=128"></script>
+  <script src="/static/memory.js?v=131"></script>
   <script src="/static/plugins.js?v=128"></script>
   <script src="/static/capabilities.js?v=128"></script>
   <script src="/static/models.js?v=128"></script>

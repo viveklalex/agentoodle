@@ -230,7 +230,6 @@ def _ensure_compat_columns() -> None:
         },
         "tasks": {"plan_json": "JSON", "trigger_json": "JSON"},
         "agent_schedules": {"plan_json": "JSON", "trigger_json": "JSON"},
-        "memory_nodes": {"namespace": "VARCHAR(80)"},
         "approval_requests": {"node_key": "VARCHAR(120)", "payload": "JSON", "expires_at": "TIMESTAMP WITH TIME ZONE",
                               "on_timeout": "VARCHAR(16)"},
         "kg_datasets": {"meta": "JSON"},

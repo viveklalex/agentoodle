@@ -1,0 +1,110 @@
+"""EvoMind Layer 4 — Unified Context Assembly Engine.
+
+Fuses Identity + Org/Owner + WEM World Assertions + CDM Decision Patches + Procedural Experience
+using one shared embedding pass (`local-embeddings` when available) under a strict token/char budget.
+"""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from agentoodle.evomind import cdm, wem
+from agentoodle.evomind.contracts import ContextBundle, IdentityContext
+from agentoodle.evomind.storage import embed_text, ensure_schema
+
+
+def assemble_context(
+    db: Session,
+    *,
+    query: str,
+    identity: IdentityContext | None = None,
+    scope_key: str = "",
+    os_family: str = "",
+    context_tags: set[str] | None = None,
+    cell_id: str = "default",
+    char_budget: int = 1600,
+    max_assertions: int = 5,
+    max_patches: int = 4,
+    max_experience: int = 3,
+    use_embeddings: bool = True,
+) -> ContextBundle:
+    """Compile governed, deduplicated, conflict-resolved context across WEM, CDM, and Procedural memory."""
+    t0 = time.perf_counter()
+    allowed_scopes = list(identity.allowed_scopes) if identity else ["agent_private", "owner_private", "project", "collective", "public_world"]
+    q_vec = embed_text(query) if (use_embeddings and query) else None
+
+    assertions = wem.current_assertions(
+        db,
+        query=query,
+        cell_id=cell_id,
+        allowed_scopes=allowed_scopes,
+        limit=max_assertions,
+        embedding=q_vec,
+    )
+    patches = cdm.find_applicable_patches(
+        db,
+        situation=query,
+        scope_key=scope_key,
+        os_family=os_family,
+        context_tags=context_tags,
+        allowed_scopes=allowed_scopes,
+        cell_id=cell_id,
+        limit=max_patches,
+        embedding=q_vec,
+    )
+
+    # Include top non-duplicate CDM patches/interventions directly (EvoMind-only, no legacy ledger).
+    exp_items: list[str] = []
+    for p in patches[:max_experience]:
+        detail = str(p.get("intervention") or "").strip()
+        if not detail:
+            continue
+        tag = "AVOID" if int(p.get("fail_count") or 0) > int(p.get("success_count") or 0) else "PATCH"
+        exp_items.append(f"[{tag} · {p.get('os_family', 'any')}] {detail[:180]}")
+
+    taint_warnings = []
+    if any(a.get("taint") == "external" for a in assertions):
+        taint_warnings.append("Some world assertions come from external untrusted sources — verify before acting.")
+
+    bundle = ContextBundle(
+        identity=identity,
+        world_assertions=assertions,
+        decision_patches=patches,
+        experience_items=exp_items,
+        taint_warnings=taint_warnings,
+        char_budget=char_budget,
+        assembly_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+    )
+    block = bundle.to_prompt_block()
+    bundle.chars_used = len(block)
+    return bundle
+
+
+def assemble_safe(
+    *,
+    query: str,
+    scope_key: str = "",
+    os_family: str = "",
+    cell_id: str = "default",
+    char_budget: int = 1000,
+) -> str:
+    """Non-fatal EvoMind-only context assembly helper for `core/loop.py`."""
+    try:
+        from agentoodle.db import SessionLocal
+
+        ensure_schema()
+        with SessionLocal() as db:
+            bundle = assemble_context(
+                db,
+                query=query,
+                scope_key=scope_key,
+                os_family=os_family,
+                cell_id=cell_id,
+                char_budget=char_budget,
+                use_embeddings=True,
+            )
+            return bundle.to_prompt_block()
+    except Exception:
+        return ""

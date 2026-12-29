@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from agentoodle.cognition.cass import _LazyMemory
-from agentoodle.memory.texts import Texts
+from agentoodle.evomind.texts import Texts
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -954,7 +954,7 @@ def search(db: Session, query: str, limit: int = 10, agent: str | None = None) -
 
     from agentoodle.cognition.models import Episode
     from agentoodle.llm import embeddings
-    from agentoodle.memory.listed import listed
+    from agentoodle.evomind.listed import listed
 
     words = [w for w in re.findall(r"\w{3,}", query.lower())]
     # written out and not given as values: so the database knows that its index of just these (db.py) answers this

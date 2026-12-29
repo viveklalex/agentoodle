@@ -15,7 +15,9 @@ import re
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from agentoodle.core import procedural, recovery
+from agentoodle.core import recovery
+from agentoodle.evomind import cdm as evomind_cdm
+from agentoodle.evomind.utils import normalize_os, scrub_secrets
 
 _DATA_FILE_RE = re.compile(r"([A-Za-z0-9_.\- ()]+\.(?:xlsx|xls|csv|tsv|json|pdf|docx))", re.I)
 _BROWSER_HINT_RE = re.compile(r"(?i)\b(chrome|edge|msedge|firefox|safari|brave|opera|vivaldi|chromium)\b")
@@ -32,7 +34,7 @@ def _extract_query_params(url: str) -> dict[str, str]:
         for k in ("keywords", "q", "query", "location", "f_TPR", "f_E", "f_WT", "sortBy"):
             vals = qs.get(k)
             if vals and str(vals[0]).strip():
-                out[k] = procedural.scrub_secrets(str(vals[0]).strip())[:80]
+                out[k] = scrub_secrets(str(vals[0]).strip())[:80]
     except Exception:
         pass
     return out
@@ -84,8 +86,8 @@ def _step_label(ev: dict[str, Any], modality: str) -> str:
 def compile_trace(trace: dict[str, Any], *, name: str = "", persist: bool = True) -> dict[str, Any]:
     """Compile a raw `WorkflowRecorder.stop()` trace into a durable semantic workflow recipe."""
     raw_events = trace.get("events") if isinstance(trace.get("events"), list) else []
-    os_family = procedural.normalize_os(str(trace.get("os_family") or ""))
-    label = procedural.scrub_secrets(str(name or trace.get("label") or "")).strip()[:100]
+    os_family = normalize_os(str(trace.get("os_family") or ""))
+    label = scrub_secrets(str(name or trace.get("label") or "")).strip()[:100]
 
     steps: list[dict[str, Any]] = []
     params: dict[str, str] = {}
@@ -120,7 +122,7 @@ def compile_trace(trace: dict[str, Any], *, name: str = "", persist: bool = True
             params.setdefault("url", url)
             for pk, pv in _extract_query_params(url).items():
                 params.setdefault(pk, pv)
-        val = procedural.scrub_secrets(str(ev.get("value") or "")).strip()
+        val = scrub_secrets(str(ev.get("value") or "")).strip()
         if val and val != "[REDACTED_PASSWORD]" and ev.get("role", "").lower() in {"edit", "textbox", "searchbox", "combobox", "entry"}:
             params.setdefault("search_term", val[:80])
 
@@ -150,7 +152,7 @@ def compile_trace(trace: dict[str, Any], *, name: str = "", persist: bool = True
             "scope": scope or "scope:general",
             "description": action_text,
             "role": str(ev.get("role") or ""),
-            "target_name": procedural.scrub_secrets(str(ev.get("name") or ""))[:80],
+            "target_name": scrub_secrets(str(ev.get("name") or ""))[:80],
             "postcondition": post,
             "requires_approval": locked,
         })
@@ -187,7 +189,7 @@ def compile_trace(trace: dict[str, Any], *, name: str = "", persist: bool = True
 
     if persist and steps:
         summary = f"Taught workflow '{label}': " + " -> ".join(s["description"] for s in steps[:5])
-        procedural.record_episode(
+        evomind_cdm.record_episode(
             scope=primary_scope,
             summary=summary,
             succeeded=True,

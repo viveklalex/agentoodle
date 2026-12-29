@@ -30,15 +30,15 @@ def save_profile(db, patch: dict[str, Any]) -> dict[str, Any]:
         elif key in PROFILE_FIELDS or key == "facts_replace":
             current[key if key != "facts_replace" else "facts"] = value
     try:
-        from agentoodle.memory.manager import memory_manager
+        from agentoodle.evomind import work as evomind_work
 
         for key in PROFILE_FIELDS:
             if current.get(key):
-                memory_manager.remember_shared(db, f"User profile: {key}", {"value": current[key]}, node_type="user_profile",
-                                               provenance={"source": "user_profile"})
+                evomind_work.remember_shared(db, f"User profile: {key}", {"value": current[key]}, node_type="user_profile",
+                                             provenance={"source": "user_profile"})
         for fact in current.get("facts", []):
-            memory_manager.remember_shared(db, f"User said: {fact[:200]}", {"fact": fact}, node_type="user_profile",
-                                           provenance={"source": "user_profile"})
+            evomind_work.remember_shared(db, f"User said: {fact[:200]}", {"fact": fact}, node_type="user_profile",
+                                         provenance={"source": "user_profile"})
     except Exception:  # memory mirroring never blocks saving the profile
         pass
     if row is None:

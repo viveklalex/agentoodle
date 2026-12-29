@@ -19,13 +19,13 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.memory.listed import listed
-from agentoodle.memory.manager import PLAYBOOK, version_of
-from agentoodle.models import Agent, ExecutionEvent, MemoryNode, Task
+from agentoodle.evomind.storage import EvoAssertion, EvoEntity
+from agentoodle.evomind.work import PLAYBOOK_KIND, remember_shared
+from agentoodle.models import Agent, ExecutionEvent, Task
 
 logger = logging.getLogger("agentoodle.overseer.playbook")
 
-NODE = PLAYBOOK
+NODE = PLAYBOOK_KIND
 ALIKE = 0.6                 # a request of the kind the book is about
 MORE = 1.1                  # the guide of a tool is written anew when it has a tenth more notes than it was written from
 TRIAL = 2                   # graded runs with a new guide before it is kept or taken back
@@ -94,42 +94,41 @@ def _blank(kind: str = "", tool: str = "") -> dict[str, Any]:
     return {"kind": kind, "tool": tool, "notes": [], "guide": {"text": "", "version": 0, "grades": []}, "before": None, "worse": [], "embedding": None}
 
 
-def _node(db: Session, kind: str = "", tool: str = "") -> MemoryNode | None:
-    return db.scalar(select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == NODE, MemoryNode.label == _label(kind, tool)).limit(1))
+def _node(db: Session, kind: str = "", tool: str = "") -> EvoAssertion | None:
+    label = _label(kind, tool)
+    return db.scalar(
+        select(EvoAssertion)
+        .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
+        .where(
+            EvoAssertion.scope == "project",
+            EvoAssertion.kind == NODE,
+            EvoAssertion.status == "validated",
+            EvoEntity.canonical_name == label[:200],
+        )
+        .limit(1)
+    )
 
 
 def _save(db: Session, book: dict[str, Any]) -> None:
-    from agentoodle.memory.manager import memory_manager
-
-    memory_manager.remember_shared(db, _label(book["kind"], book["tool"]), book, node_type=NODE, provenance={"source": "overseer.playbook"})
+    remember_shared(db, _label(book["kind"], book["tool"]), book, node_type=NODE, provenance={"source": "overseer.playbook"})
     db.flush()
 
 
 def books(db: Session) -> list[dict[str, Any]]:
-    return [dict(n.content or {}) for n in db.scalars(select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == NODE))]
+    return [
+        dict(n.value_json or {})
+        for n in db.scalars(select(EvoAssertion).where(EvoAssertion.scope == "project", EvoAssertion.kind == NODE, EvoAssertion.status == "validated"))
+    ]
 
 
 def adopt(db: Session) -> int:
-    """The lessons written before there was this book move into it."""
-    old = list(db.scalars(select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == "lesson")))
-    for n in old:
-        c = n.content or {}
-        node = _node(db, str(c.get("kind") or ""))
-        book = dict(node.content) if node else {**_blank(str(c.get("kind") or "")), "embedding": c.get("embedding")}
-        for line in str(c.get("lesson") or "").splitlines():
-            if text := line.strip(" -*•\t"):
-                add(book, text)
-        if book["kind"] and book["notes"]:
-            _save(db, book)
-        db.delete(n)
-    if old:
-        db.commit()
-    return len(old)
+    """No-op after EvoMind cutover (all legacy lessons migrated into EvoMind)."""
+    return 0
 
 
 def of_kind(db: Session, kind: str) -> dict[str, Any] | None:
     node = _node(db, kind)
-    return dict(node.content) if node else None
+    return dict(node.value_json or {}) if node else None
 
 
 def report(db: Session) -> list[dict[str, Any]]:
@@ -147,18 +146,24 @@ def closest(db: Session, prompt: str) -> dict[str, Any] | None:
     v = _embed(prompt or "")
     if not v:
         return None
-    of = select(MemoryNode).where(MemoryNode.scope == "shared", MemoryNode.node_type == NODE).order_by(MemoryNode.id)
-    marks = listed(db, "books", of.with_only_columns(MemoryNode.id, version_of(db).label("version")))
-    known, kinds = _KINDS[0]
-    if known is not marks:                        # all of them were read again for each question, to find one (2026-12-27)
-        found = [(n.id, np.asarray(n.content["embedding"], np.float64)) for n in db.scalars(of) if n.content and not n.content.get("tool") and n.content.get("embedding")]
-        kinds = [(i, e / size) for i, e in found if (size := float(np.linalg.norm(e)))]
-        _KINDS[0] = (marks, kinds)
+    all_books = [
+        b for b in books(db)
+        if b and not b.get("tool") and b.get("embedding")
+    ]
+    if not all_books:
+        return None
     asked = np.asarray(v, np.float64)
     asked = asked / (float(np.linalg.norm(asked)) or 1.0)
-    score, best = max(((float(e @ asked) if len(e) == len(asked) else 0.0, i) for i, e in kinds), key=lambda x: x[0], default=(0.0, None))
-    node = db.get(MemoryNode, best) if best is not None and score >= ALIKE else None
-    return dict(node.content or {}) if node else None
+    best_score, best_book = 0.0, None
+    for b in all_books:
+        vec = np.asarray(b["embedding"], np.float64)
+        size = float(np.linalg.norm(vec))
+        if not size or len(vec) != len(asked):
+            continue
+        score = float((vec / size) @ asked)
+        if score > best_score:
+            best_score, best_book = score, b
+    return dict(best_book) if best_book is not None and best_score >= ALIKE else None
 
 
 def _lines(notes: list[dict[str, Any]]) -> str:

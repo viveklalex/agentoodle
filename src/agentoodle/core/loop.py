@@ -30,7 +30,9 @@ from agentoodle.config import get_settings
 from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
-from agentoodle.core import MODE, agents, begin, gate, known, memory, procedural, recovery, reflex, show, table, talk, tools
+from agentoodle.core import MODE, agents, begin, gate, known, memory, recovery, reflex, show, table, talk, tools
+from agentoodle.evomind import cdm as evomind_cdm
+from agentoodle.evomind.utils import compile_semantic_recipe, normalize_os, normalize_scope, scrub_secrets
 from agentoodle.db import LightSession, SessionLocal, released
 from agentoodle.hitl import controller as hitl
 from agentoodle.jobs import watch
@@ -254,7 +256,7 @@ class Loop:
         self.screen_checks = 0
         self.target_os: str = ""
         self.recalled_scopes: set[str] = set()
-        self.recovery = recovery.RecoveryState(os_family=procedural.normalize_os())
+        self.recovery = recovery.RecoveryState(os_family=normalize_os())
         self.page: dict[str, tuple[dict[str, Any], Any, int]] = {}      # the last call of each tool with what it brought, and how many entries so far: does the next one ask for the page after it?
         self.workspace = Path(get_settings().workspace_dir)
 
@@ -298,10 +300,10 @@ class Loop:
 
                 st = host_call("GET", "/status")
                 if isinstance(st, dict) and st.get("os"):
-                    detected = procedural.normalize_os(str(st["os"]))
+                    detected = normalize_os(str(st["os"]))
         except Exception:
             detected = ""
-        resolved = detected or procedural.normalize_os()
+        resolved = detected or normalize_os()
         self.target_os = resolved
         rec = getattr(self, "recovery", None)
         if rec is not None:
@@ -323,11 +325,13 @@ class Loop:
         except Exception:  # noqa: BLE001 - the work goes on without it
             logger.exception("what was learned could not be given along")
         try:
-            proc = procedural.recall_for_context(query=goal, os_family=self._detect_target_os(), max_chars=800)
+            from agentoodle.evomind import context as evomind_context
+
+            proc = evomind_context.assemble_safe(query=goal, os_family=self._detect_target_os(), char_budget=900)
             if proc:
                 parts.append(proc)
-        except Exception:  # noqa: BLE001 - procedural recall must never block execution
-            logger.debug("procedural memory recall skipped", exc_info=True)
+        except Exception:  # noqa: BLE001 - unified recall must never block execution
+            logger.debug("evomind context assembly skipped", exc_info=True)
         return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
     async def _research_on_stuck(self, query: str) -> str:
@@ -337,7 +341,7 @@ class Loop:
         try:
             from agentoodle.web import service as web_service
 
-            res = await asyncio.wait_for(web_service.web_search(procedural.scrub_secrets(query), max_results=3), timeout=6.0)
+            res = await asyncio.wait_for(web_service.web_search(scrub_secrets(query), max_results=3), timeout=6.0)
             rows = (res or {}).get("results") or []
             if not rows:
                 return ""
@@ -807,7 +811,7 @@ class Loop:
         if not name.startswith("mcp__cua__"):
             rec = getattr(self, "recovery", None)
             if rec is not None:
-                scope = procedural.normalize_scope(tool=name)
+                scope = normalize_scope(tool=name)
                 sig = f"{name}:{args.get('action') or ''}"
                 if result.get("ok") is False and result.get("blocked_by") not in {"overseer", "owner"}:
                     advice = rec.record_and_advise(
@@ -825,7 +829,7 @@ class Loop:
                             if docs:
                                 result["live_docs_hint"] = docs
                         if advice.get("attempt", 0) >= 2 and not advice.get("irreversible"):
-                            procedural.record_episode(
+                            evomind_cdm.record_episode(
                                 scope=scope,
                                 summary=f"{sig} failed ({advice['failure_kind']})",
                                 succeeded=False,
@@ -1136,7 +1140,7 @@ class Loop:
                 job.screen = loop.windows_known() or job.screen
                 self.at_window = int((loop.current or {}).get("window_id") or 0)              # the next piece of work goes on where this one was
             if done["verified"] and job.remember:             # the next piece of work like this finds the steps that led there
-                from agentoodle.memory.work_graph import record_work
+                from agentoodle.evomind.work import record_work
 
                 record_work(db, agent, task, f"Steps on the screen that worked: {goal[:150]}", desktop_loop.procedure_summary(goal, loop.used), kind="note", data={"procedure": True}, source="desktop_loop")
                 db.commit()
@@ -1234,7 +1238,7 @@ class Loop:
         bounds = (win.get("bounds") or {}) if win else {}
         ox, oy = float(bounds.get("x") or 0), float(bounds.get("y") or 0)
         rel = bool(args.get("window_relative", bool(win))) if win else False
-        win_scope = procedural.normalize_scope(app=str((win or {}).get("app_name") or ""), title=str((win or {}).get("title") or "")) if win else "app:desktop"
+        win_scope = normalize_scope(app=str((win or {}).get("app_name") or ""), title=str((win or {}).get("title") or "")) if win else "app:desktop"
         target_os = self._detect_target_os()
 
         if act == "window_state":
@@ -1275,7 +1279,12 @@ class Loop:
             if win_scope not in recalled:
                 recalled.add(win_scope)
                 self.recalled_scopes = recalled
-                proc_hint = procedural.recall_for_context(scope=win_scope, os_family=target_os, max_chars=600)
+                try:
+                    from agentoodle.evomind import context as evomind_context
+
+                    proc_hint = evomind_context.assemble_safe(query=str((win or {}).get("title") or win_scope), scope_key=win_scope, os_family=target_os, char_budget=700)
+                except Exception:
+                    proc_hint = ""
                 if proc_hint:
                     out["procedural_memory"] = proc_hint
             if raw.get("images"):
@@ -1448,7 +1457,7 @@ class Loop:
         # Wire transactional recovery + outcome-verified procedural memory when scope is provided
         if scope and ops:
             rec = getattr(self, "recovery", None)
-            recipe = procedural.compile_semantic_recipe(ops, os_family=os_family)
+            recipe = compile_semantic_recipe(ops, os_family=os_family)
             sig = "->".join(recipe.get("steps") or ["step"])[:80]
             cur_mod = "visual_coordinate"
             mods = recipe.get("modalities") or []
@@ -1470,7 +1479,7 @@ class Loop:
                 if adv.get("failure_kind") != "none":
                     out["recovery"] = adv
                     if adv.get("attempt", 0) >= 2:
-                        procedural.record_episode(
+                        evomind_cdm.record_episode(
                             scope=scope,
                             summary=f"{sig} ({adv['failure_kind']})",
                             succeeded=False,
@@ -1486,7 +1495,7 @@ class Loop:
                     targets = list(recipe.get("semantic_targets") or [])
                     if isinstance(fc, dict) and fc.get("name"):
                         targets.append(f"{fc.get('role', '')}:{fc.get('name', '')}".strip(":"))
-                    procedural.record_episode(
+                    evomind_cdm.record_episode(
                         scope=scope,
                         summary=f"Verified {' -> '.join(recipe.get('steps') or [])}",
                         succeeded=True,
@@ -1496,6 +1505,21 @@ class Loop:
                         semantic_targets=targets,
                         postcondition=f"screen_changed ({delta.get('change_pct', 0)}%)",
                     )
+                    try:
+                        from agentoodle.evomind import ple as evomind_ple
+
+                        with SessionLocal() as _edb:
+                            evomind_ple.record_outcome(
+                                _edb,
+                                succeeded=True,
+                                verifier="delta",
+                                scope_key=scope,
+                                task_id=str(getattr(getattr(self, "job", None), "task_id", "")),
+                                diagnosis=f"screen_changed ({delta.get('change_pct', 0)}%)",
+                            )
+                            _edb.commit()
+                    except Exception:
+                        pass
         return out
 
     async def _verify_screen_result(self) -> dict[str, Any] | None:
@@ -1668,7 +1692,7 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
             task.result = {**task.result, "final_output": better, "put_right": True, "outputs": [{**o, "output": better} if o.get("output") == answer else o for o in task.result.get("outputs") or []]}
             add_execution_event(db, "answer.put_right", "Something in the answer was wrong; it is put right", task_id=task_id, agent_id=main.job.agent_id, details={"was": answer})
             if main.job.remember:
-                from agentoodle.memory.work_graph import record_work
+                from agentoodle.evomind.work import record_work
 
                 record_work(db, db.get(Agent, main.job.agent_id), task, f"Put right: {main.job.goal[:150]}", better, kind="result", source="agent_runtime")
             if elsewhere:                                  # they read it in Telegram or somewhere else, where it cannot be changed any more
@@ -1742,7 +1766,7 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     watch.ended(db, task)
     if answer and job.remember and not (task.trigger_json or {}).get("quiet"):
         try:
-            from agentoodle.memory.work_graph import done, record_work
+            from agentoodle.evomind.work import done, record_work
 
             record_work(db, agent, task, f"{name}: {job.goal[:150]}", answer, kind="result", data={"really_done": done(job.used)}, source="agent_runtime")
         except Exception:  # noqa: BLE001 - the work is done, whether it is remembered or not

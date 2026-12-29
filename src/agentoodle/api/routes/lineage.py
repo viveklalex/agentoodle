@@ -241,15 +241,16 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
     schedule = db.get(AgentSchedule, task.schedule_id) if task.schedule_id else None
     from sqlalchemy import func
 
-    from agentoodle.models import MemoryNode
+    from agentoodle.evomind.storage import EvoAssertion
     memory_by_agent: dict[str, dict[str, int]] = {}
     if agents:
         for agent_key, memory_type, count in db.execute(
-                select(MemoryNode.agent_id, MemoryNode.memory_type, func.count())
-                .where(MemoryNode.agent_id.in_([UUID(x) for x in agents])).group_by(MemoryNode.agent_id, MemoryNode.memory_type)):
-            memory_by_agent.setdefault(str(agent_key), {})[memory_type] = count
-    shared_work = db.scalar(select(func.count()).select_from(MemoryNode).where(
-        MemoryNode.task_id == task.id, MemoryNode.scope == "shared")) or 0
+                select(EvoAssertion.agent_id, EvoAssertion.memory_tier, func.count())
+                .where(EvoAssertion.agent_id.in_(list(agents)), EvoAssertion.status == "validated")
+                .group_by(EvoAssertion.agent_id, EvoAssertion.memory_tier)):
+            memory_by_agent.setdefault(str(agent_key), {})[memory_type or "wem"] = count
+    shared_work = db.scalar(select(func.count()).select_from(EvoAssertion).where(
+        EvoAssertion.task_id == str(task.id), EvoAssertion.scope == "project", EvoAssertion.status == "validated")) or 0
 
     # Per-agent runtime picture from the event stream.
     runtime: dict[str, dict] = {aid: {"state": "idle", "activity": None, "activity_at": None, "tools_used": {},

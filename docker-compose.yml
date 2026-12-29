@@ -2,7 +2,7 @@ name: agentoodle
 
 services:
   db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     container_name: agentoodle-db
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-agentoodle}

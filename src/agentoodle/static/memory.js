@@ -8,10 +8,10 @@
   const byId = id => document.getElementById(id);
   const esc = value => escapeHtml(value);
   const TYPE = {
-    stm: { short: 'STM', name: 'Short-term', cls: 'mt-stm' },
-    wm: { short: 'WM', name: 'Working', cls: 'mt-wm' },
-    ltm: { short: 'LTM', name: 'Long-term', cls: 'mt-ltm' },
-    shared: { short: 'WORK', name: 'Shared work', cls: 'mt-work' },
+    wem: { short: 'WEM', name: 'EvoMind WEM', cls: 'mt-ltm' },
+    cdm: { short: 'CDM', name: 'EvoMind CDM', cls: 'mt-work' },
+    work: { short: 'WORK', name: 'Work graph', cls: 'mt-wm' },
+    app: { short: 'APP', name: 'App memory', cls: 'mt-stm' },
   };
   const REL = { consolidates: 'consolidated into', part_of: 'part of job', builds_on: 'builds on', derived_from: 'derived from', related_to: 'related to' };
   const state = { data: null, view: 'graph', selected: null, filters: {}, busy: false, last: 0, agents: [], jobs: [] };
@@ -66,12 +66,20 @@
   function render() {
     const d = state.data;
     const counts = d.counts || {};
+    const evo = d.evomind || {};
     const owners = new Set(d.nodes.map(n => n.agent?.id || (n.namespace ? `ns:${n.namespace}` : 'shared')));
     const stat = (label, value, cls = '') => `<div class="mem-stat ${cls}"><b>${value}</b><span>${label}</span></div>`;
     byId('memoryStats').innerHTML = [
-      stat('memories shown', d.nodes.length), stat('connections', d.edges.length), stat('agents with memory', [...owners].filter(o => o !== 'shared' && !o.startsWith('ns:')).length),
-      stat('short-term', counts.stm || 0, 'mt-stm'), stat('working', counts.wm || 0, 'mt-wm'), stat('long-term', counts.ltm || 0, 'mt-ltm'), stat('shared work', counts.shared || 0, 'mt-work'),
+      stat('EvoMind active', evo.assertions_active ?? 0, 'mt-ltm'),
+      stat('Entities', evo.entities ?? 0, 'mt-ltm'),
+      stat('Edges', evo.edges ?? 0, 'mt-wm'),
+      stat('CDM patches', evo.patches ?? 0, 'mt-work'),
+      stat('Contradictions', evo.contradictions_open ?? 0, evo.contradictions_open ? 'mt-stm' : 'mt-wm'),
+      stat('If-Then rules', evo.rules_active ?? 0, 'mt-work'),
+      stat('Vector index', evo.pgvector_enabled ? 'pgvector' : 'json', evo.pgvector_enabled ? 'mt-work' : ''),
+      stat('Assurance', evo.assurance?.verdict || 'ready', evo.assurance?.verdict === 'attention' ? 'mt-stm' : 'mt-work'),
     ].join('');
+    renderAssurancePanel(evo);
     document.querySelectorAll('[data-mem-view]').forEach(b => b.classList.toggle('active', b.dataset.memView === state.view));
     byId('memGraph').hidden = state.view !== 'graph';
     byId('memList').hidden = state.view !== 'list';
@@ -192,6 +200,30 @@
       if (!confirm('Delete this memory and its connections? Agents will no longer recall it.')) return;
       try { await api(`/api/v1/memory/nodes/${b.dataset.memDelete}`, { method: 'DELETE' }); state.selected = null; refresh(true); } catch (e) { alert(e.message); }
     }));
+  }
+
+  function renderAssurancePanel(evo) {
+    const box = byId('memAssurance');
+    if (!box) return;
+    const latest = evo?.assurance;
+    const m = latest?.metrics || {};
+    const metricItems = Object.entries(m).map(([k, v]) => `<div class="mem-metric"><span>${esc(k.replace(/_/g, ' '))}</span><b>${esc(typeof v === 'number' ? v.toFixed(3).replace(/\.?0+$/, '') : String(v))}</b></div>`).join('');
+    box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div><strong>EvoMind Intelligence Assurance</strong> · <span class="muted">pgvector: <b>${evo?.pgvector_enabled ? 'native (pg16)' : 'fallback'}</b> · verdict: <b>${esc(latest?.verdict || 'not run yet')}</b> · rules: ${evo?.rules_active ?? 0}/${evo?.rules_total ?? 0} · open contradictions: ${evo?.contradictions_open ?? 0}</span></div>
+      <button id="memRunAssurance" type="button" class="button small">Run Assurance Check</button>
+    </div>${metricItems ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;margin-top:10px;font-size:12px">${metricItems}</div>` : ''}`;
+    byId('memRunAssurance')?.addEventListener('click', async () => {
+      const btn = byId('memRunAssurance');
+      if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }
+      try {
+        await api('/api/v1/evomind/assurance/run', { method: 'POST' });
+        await refresh(true);
+      } catch (e) {
+        alert(`Assurance check failed: ${e.message}`);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Run Assurance Check'; }
+      }
+    });
   }
 
   function chipHtml(status) {

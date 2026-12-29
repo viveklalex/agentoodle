@@ -51,7 +51,7 @@ async def upload_attachment(file: UploadFile = File(...), session_id: str | None
     from datetime import date
 
     from agentoodle.files.ingest import category_of, profile, safe_name
-    from agentoodle.memory.work_graph import record_work
+    from agentoodle.evomind.work import record_work
 
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:

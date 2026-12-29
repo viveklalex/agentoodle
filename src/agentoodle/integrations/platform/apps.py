@@ -27,7 +27,9 @@ from sqlalchemy.orm import Session
 from agentoodle.integrations import signin
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.integrations.platform import service
-from agentoodle.models import Agent, IntegrationConnection, IntegrationCredential, IntegrationItem, IntegrationSyncState, MemoryNamespace, PluginInstall
+from agentoodle.evomind.storage import EvoNamespace
+from agentoodle.evomind.work import ensure_namespace
+from agentoodle.models import Agent, IntegrationConnection, IntegrationCredential, IntegrationItem, IntegrationSyncState, PluginInstall
 from agentoodle.services.agents import main_agent
 from agentoodle.services.audit import record_audit
 from agentoodle.timeutil import now
@@ -61,7 +63,7 @@ async def connected(db: Session, app: dict[str, Any], secret: dict[str, Any], wh
         db.add(conn)
         db.flush()
         db.add(IntegrationSyncState(connection_id=conn.id))
-        db.add(MemoryNamespace(name=namespace, kind="integration", connection_id=conn.id, description=f"{app['title']}: what is new there, copied to this computer"))
+        ensure_namespace(db, namespace, kind="integration", connection_id=conn.id, description=f"{app['title']}: what is new there, copied to this computer")
         db.add(PluginInstall(name=namespace, title=app["title"], description=app.get("description") or "", source="signin", catalog_id=app["id"],
                              config={"transport": "http", "url": app["url"], "auth": {"type": "signin", "connection": str(conn.id)}}))
     row = db.scalar(select(IntegrationCredential).where(IntegrationCredential.connection_id == conn.id)) or IntegrationCredential(connection_id=conn.id, secret_enc="")
@@ -137,8 +139,7 @@ def adopt(db: Session) -> list[IntegrationConnection]:
             db.add(conn)
             db.flush()
             db.add(IntegrationSyncState(connection_id=conn.id))
-            if db.scalar(select(MemoryNamespace).where(MemoryNamespace.name == plugin.name)) is None:
-                db.add(MemoryNamespace(name=plugin.name, kind="integration", connection_id=conn.id, description=f"{conn.name}: what is new there, copied to this computer"))
+            ensure_namespace(db, plugin.name, kind="integration", connection_id=conn.id, description=f"{conn.name}: what is new there, copied to this computer")
         else:
             conn.status, conn.last_error, conn.config, conn.mode = "connected", None, config, "sync"
         service.log_activity(db, conn, "connect", conn.name, actor_type="user", actor=OWNER, message=f"{conn.name} is looked at for what is new")

@@ -23,7 +23,7 @@ from sqlalchemy import text as sql
 from sqlalchemy.orm import Session, undefer
 
 from agentoodle.cognition.models import Cursor, Entity, Episode, Fact, utcnow
-from agentoodle.memory.listed import listed
+from agentoodle.evomind.listed import listed
 
 EntityRef = "Entity | uuid.UUID | str | tuple[str, str] | tuple[str, str, str]"
 
@@ -459,7 +459,8 @@ def _since(c: Cursor, days: int = 30) -> datetime:
 def sync(db: Session, limit: int = 200) -> dict[str, int]:
     """Mirror the platform's other stores into the episodic log and graph (incremental, idempotent by content hash).
     The owner vault is NOT mirrored: it stays behind its own encryption and consent."""
-    from agentoodle.models import ChatMessage, MemoryNode, Task
+    from agentoodle.evomind.storage import EvoAssertion, EvoEntity
+    from agentoodle.models import ChatMessage, Task
 
     counts = {"jobs": 0, "chats": 0, "memories": 0, "profile": 0}
     owner = entity(db, "person", "owner", "You (owner)", touch=False)
@@ -501,11 +502,15 @@ def sync(db: Session, limit: int = 200) -> dict[str, int]:
     c = _cursor(db, "sync.memories")
     since = _since(c)
     last = since
-    for n in db.scalars(select(MemoryNode).where(MemoryNode.created_at > since, MemoryNode.memory_type.in_(["ltm", "shared"]))
-                        .order_by(MemoryNode.created_at).limit(limit)):
-        record(db, "agent", "memory.recorded", f"{n.label}: {json.dumps(n.content, ensure_ascii=False, default=str)[:600]}",
-               {"node_id": str(n.id), "node_type": n.node_type}, chash=content_hash("mem", str(n.id)), ts=_aware(n.created_at))
-        last = max(last, _aware(n.created_at))
+    for a, ent_name in db.execute(
+        select(EvoAssertion, EvoEntity.canonical_name)
+        .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
+        .where(EvoAssertion.recorded_at > since, EvoAssertion.status == "validated")
+        .order_by(EvoAssertion.recorded_at).limit(limit)
+    ).all():
+        record(db, "agent", "memory.recorded", f"{ent_name}: {json.dumps(a.value_json, ensure_ascii=False, default=str)[:600]}",
+               {"assertion_id": a.assertion_id, "kind": a.kind}, chash=content_hash("mem", a.assertion_id), ts=_aware(a.recorded_at))
+        last = max(last, _aware(a.recorded_at))
         counts["memories"] += 1
     c.position = last.isoformat()
 

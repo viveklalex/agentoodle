@@ -927,7 +927,7 @@ class ToolGateway:
     async def _work_memory_search(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID
 
-        from agentoodle.memory.work_graph import open_memory, search_work
+        from agentoodle.evomind.work import open_memory, search_work
 
         def run() -> dict[str, Any]:
             with SessionLocal() as db:
@@ -943,7 +943,7 @@ class ToolGateway:
     async def _work_memory_record(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID
 
-        from agentoodle.memory.work_graph import change_memory, record_work
+        from agentoodle.evomind.work import change_memory, record_work
         from agentoodle.models import Task
 
         with SessionLocal() as db:
@@ -959,7 +959,7 @@ class ToolGateway:
             node = record_work(db, agent, task, str(args.get("title") or ""), str(args.get("summary") or ""),
                                str(args.get("kind") or "finding"), related_to=list(args.get("related_to") or []))
             db.commit()
-            return {"ok": True, "id": str(node.id), "title": node.label}
+            return {"ok": True, "id": node.assertion_id, "title": (node.metadata_json or {}).get("label") or args.get("title")}
 
     async def _tool_create(self, args: dict[str, Any]) -> dict[str, Any]:
         from uuid import UUID

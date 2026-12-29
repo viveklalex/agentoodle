@@ -117,16 +117,17 @@ def poll_due_schedules() -> int:
 
 
 def _purge_memory() -> None:
-    """Expired short-term / working memories are deleted, so memory lookups stay fast as the platform is used."""
-    from agentoodle.memory.manager import purge_expired
+    """Run EvoMind consolidation sweep so stale assertions/patches expire cleanly."""
+    from agentoodle.evomind.work import purge_expired
 
     try:
         with SessionLocal() as db:
             removed = purge_expired(db)
+            db.commit()
         if removed:
-            logger.info("Removed %s expired memories", removed)
+            logger.info("EvoMind consolidation expired %s item(s)", removed)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Memory purge failed: %s", exc)
+        logger.warning("EvoMind consolidation failed: %s", exc)
 
 
 def run() -> None:

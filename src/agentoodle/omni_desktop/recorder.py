@@ -16,7 +16,7 @@ import threading
 import time
 from typing import Any
 
-from agentoodle.core.procedural import normalize_os, normalize_scope, scrub_secrets
+from agentoodle.evomind.utils import normalize_os, normalize_scope, scrub_secrets
 from agentoodle.omni_desktop.delta import compute_visual_delta
 
 MAX_EVENTS = 250

@@ -34,6 +34,8 @@
 | `src/agentoodle/omni_desktop/recorder.py` | Cross-OS **Show Me Once** semantic workflow recorder (NO audio, NO heavy video, NO raw passwords): captures active window/URL switches, focused accessibility controls (Windows UIA, macOS AX, Linux AT-SPI2), pointer clicks (Win32 / optional `pynput`), and lightweight visual-delta postconditions; masks secrets and ignores Agentoodle's own window. |
 | `src/agentoodle/core/macro_compiler.py` | Trace → resilient semantic recipe compiler: auto-upgrades spreadsheet/data files to `code_read_table` (fast Python), browser/LinkedIn flows to `browser_semantic` (direct URL/filter extraction, deduplication, login/2FA/CAPTCHA pause), desktop apps to `semantic_element`; locks irreversible actions (`Send`/`Submit`/`Apply`/`Delete`/`Pay`) via `recovery.is_irreversible()`; persists to `procedural.py` and schedules via `jobs.service.define()`. |
 | `src/agentoodle/files/preview.py` | Universal cross-OS readable file preview helper (zero extra dependencies): multi-sheet `.xlsx`/`.xlsm` via `openpyxl` (`read_spreadsheet`, `format_spreadsheet_markdown`), stdlib ZIP/XML `.docx` (`read_docx_markdown` preserving tables) & `.pptx` (`read_pptx_markdown`), and comprehensive `TEXT_KIND_MAP`. |
+| `src/agentoodle/evomind/` | Complete **EvoMind Unified Cognitive & Memory Architecture** (`contracts.py`, `storage.py`, `wem.py`, `cdm.py`, `ple.py`, `capabilities.py`, `context.py`, `consolidate.py`): bi-temporal append-only WEM assertion ledger, conditional CDM `DecisionPatch` registry with `procedural.py` migration bridge, anti-autophagy PLE eval gate + auto-rollback, HMAC-chained attenuated capability tokens, unified `ContextAssemblyEngine` (reusing `llm/embeddings.py`), PostgreSQL + optional `pgvector` + local/MinIO cold store, transactional idempotent outbox, and VoI consolidation engine. |
+| `src/agentoodle/api/routes/evomind.py` | FastAPI endpoints under `/api/v1/evomind/{status,migrate,assertions,patches,context,consolidate}`. |
 | `src/agentoodle/core/procedural.py` | Outcome-verified procedural memory: OS/scope normalization, secret scrubber, coordinate-free `compile_semantic_recipe()`, Bayesian Laplace reliability + recency decay, hybrid scoring (+ optional embedding rerank), and atomic JSON persistence (`data/memory/procedures/ledger.json`). |
 | `src/agentoodle/core/recovery.py` | Transactional recovery state machine: 10-class `classify_failure()`, separator-normalized `is_irreversible()` gate, 5-stage modality escalation ladder, cross-OS `CheckpointManager` (`cmd+z` macOS / `ctrl+z` Windows & Linux), and secret-scrubbed `build_research_query()`. |
 
@@ -50,6 +52,7 @@
 | `tests/test_teach_workflow.py` | Tests for `WorkflowRecorder` (secret/password masking, Agentoodle window ignore, delta postconditions), `compile_trace()` (Excel → Python fast-path + Send lock, LinkedIn URL/filter extraction + dedupe + CAPTCHA pause), `procedural.py` persistence, UI/API route wiring, and `node --check`. |
 | `tests/test_lineage_helpers.py` | Regression tests confirming `lineage.plan_of()` keeps multiple loop helpers distinct (both legacy events where `by` held the parent name and new events with `helper_name` + `helper_agent_id`). |
 | `tests/test_file_preview.py` | Tests for multi-sheet `.xlsx` parsing + embedded pipe escaping, `local_files.read_text()` spreadsheet mode, stdlib `.docx` (headings/paragraphs/tables) & `.pptx` slide extraction, `TEXT_KIND_MAP` coverage, and `node --check`. |
+| `tests/test_evomind.py` | Tests for WEM bi-temporal supersession & time-travel, CDM preconditions/exclusions/conflicts & idempotent procedural migration, PLE anti-autophagy (LLM self-report ignored, external taint blocked, eval gate, auto-rollback), HMAC attenuated capability tokens, unified Context Assembly, consolidation & cold-tier archival, and outbox idempotency. |
 
 ### Existing Files Modified
 | File | Summary of Changes |
@@ -95,6 +98,107 @@
 ---
 
 ## Chronological Change Log
+
+### `2026-12-29` — Native `pgvector/pgvector:pg16` + EvoMind Contradictions, If-Then Rule Engine & Continuous Intelligence Assurance
+- **PostgreSQL upgraded to native `pgvector/pgvector:pg16`:**
+  - Saved clean pre-swap backup: `data/evomind/cold/pg16_pre_pgvector_backup.sql.gz` (`339.7 MB`).
+  - Updated `docker-compose.yml` (`postgres:16-alpine` → `pgvector/pgvector:pg16`), enabled `CREATE EXTENSION IF NOT EXISTS vector;` (**`vector 1.0.0`** active; all `6,577` `evomind_assertions` intact).
+  - Added `pgvector_installed()` and per-bind caching (`_VERIFIED_BINDS` skipping `:memory:` SQLite to prevent `id(eng)` reuse collisions) in `src/agentoodle/evomind/storage.py`.
+- **Added 3 native engines directly inside `src/agentoodle/evomind/`:**
+  - `contradictions.py` (`evomind_contradictions`): detects & classifies all 8 types (`factual`, `temporal`, `contextual`, `logical`, `causal`, `policy`, `instructional`, `self_contradiction`), enforces `root_source_id` evidence independence, recalibrates confidence, and preserves unresolved conflicts without silently overwriting claims.
+  - `rules.py` (`evomind_rules`): Conditional Knowledge & If-Then Rule Engine supporting nested `AND`/`OR`/`NOT` AST, strict exception precedence, environment scoping, temporal validity/expiration, dependencies, conflict-group priority, immutable versioning, repeated-failure auto-suspension, governance blocking, and validation-gated activation.
+  - `assurance.py` (`evomind_assurance_runs`): Independent Continuous Intelligence Assurance (CIA) engine tracking all 12 Intelligence Stability metrics, Expected Calibration Error (ECE), policy oscillation detection (`A→B→A→B`), independent regression gating, and automatic suspension/rollback.
+- **API & Unified Memory UI:**
+  - Updated `src/agentoodle/evomind/__init__.py`, `src/agentoodle/api/routes/evomind.py` (`/assurance`, `/assurance/run`, `/contradictions`, `/rules`, `/rules/{id}/activate`, `/rules/evaluate`, enriched `/status`), `src/agentoodle/api/routes/memory.py`, `src/agentoodle/static/memory.js`, and `src/agentoodle/static/index.html` (`?v=131`) to display `Vector index: pgvector`, `pgvector: native (pg16)`, `Contradictions`, `If-Then rules`, `Assurance`, the 12 metrics grid, and the live **Run Assurance Check** button directly inside the EvoMind Memory UI.
+- **Bugs caught & fixed by validation suite:**
+  - `src/agentoodle/evomind/cdm.py`: `find_applicable_patches()` allowed Windows-only patches to leak to Linux (`SI_005`) → added strict OS-family filter (`p.os_family in {"any", target_os}`).
+  - `src/agentoodle/evomind/storage.py`: `_VERIFIED_BINDS` collided on reused Python `id(eng)` for SQLite `:memory:` engines → skipped cache for `:memory:` SQLite.
+- **Added `tests/evomind_validation/test_intelligence_evolution.py`** covering `SI_001..008`, `SC_001..007`, all 8 contradiction types + evidence independence, `RULE_001..012`, Section 14 learning failures (policy oscillation, ECE, contamination, regression), Section 16 epistemic reliability, Section 17 collective learning, Section 18 goal integrity, Section 21 Five Hard Tests (`A–E`), and CIA 12-metric assurance.
+- **Verified:**
+  - **`50/50` pytest passed** across `tests/test_evomind.py`, `tests/evomind_validation/` (including `test_intelligence_evolution.py` `4/4`), `tests/test_gemini_thought_signature.py`, `tests/test_antigravity_pillars.py`, `tests/test_production_contracts.py`, and `tests/test_state_delta.py`.
+  - Live API confirmed `pgvector_available: true`, `pgvector_enabled: true`, `verdict: healthy` (`6,559` active / `6,577` total assertions, `5,658` entities, `2,562` edges, `knowledge_contamination_rate: 0.0`, `goal_integrity: 1.0`).
+  - **Live Browser UI & Chat (`http://localhost:8001/` — zero console errors, zero 4xx/5xx):** `memory.js?v=131` loaded `200`, Memory UI displayed `Vector index: pgvector` / `pgvector: native (pg16)` + all 12 metrics, clicking **Run Assurance Check** returned `HTTP 200` and refreshed cleanly, and live Chat recalled *"Your preferred table style in EvoMind is dark-mode compact tables."* in `5s`.
+
+### `2026-12-29` — Complete Hard Cutover to EvoMind-Only (All Legacy Systems & Tables Deleted)
+- **Cold backup taken before drop:** `data/evomind/cold/legacy_cutover_backup_20261229T072108Z.json.gz` (`2.98 MB`: `2` namespaces, `34` permissions, `6,590` nodes, `2,596` edges).
+- **Added EvoMind-native replacements:**
+  - `src/agentoodle/evomind/utils.py` (`scrub_secrets`, `normalize_os`, `normalize_scope`, `compile_semantic_recipe`).
+  - `src/agentoodle/evomind/work.py` (`record_work`, `search_work`, `open_memory`, `change_memory`, `done`, `remember_shared`, `create_assertion_node`, `link_edge`, `traverse_graph`, `ensure_namespace`, `purge_expired`, `warm_begin`).
+  - `src/agentoodle/evomind/listed.py`, `src/agentoodle/evomind/texts.py` (pure indexing helpers moved cleanly into `evomind`).
+- **Expanded `src/agentoodle/evomind/storage.py`:**
+  - Added indexed metadata columns on `evomind_assertions` (`agent_id`, `task_id`, `namespace`, `kind`, `memory_tier`, `metadata_json`).
+  - Added `evomind_edges`, `evomind_namespaces`, `evomind_permissions`.
+  - **Bug fixed:** Guarded `ensure_schema()` DDL checks behind `_VERIFIED_BINDS` + `information_schema.columns` inspection so hot API/worker requests never issue `ALTER TABLE` locks!
+- **Added `cdm.record_episode()` in `src/agentoodle/evomind/cdm.py`** (removed `import_from_procedural()` & all `procedural.*` references).
+- **Rewired 100% of platform callers to EvoMind-only:** `core/memory.py` (zero flat `.md` files or `EVOMIND_PRIMARY` branch), `core/loop.py`, `core/macro_compiler.py`, `core/recovery.py`, `omni_desktop/recorder.py`, `evomind/{wem,cdm,context}.py`, `worker.py`, `scheduler.py`, `agents/fundamentals.py`, `tools/gateway.py`, `overseer/hands.py`, `overseer/playbook.py`, `cognition/histories.py`, `cognition/memory.py`, `integrations/platform/{apps,service}.py`, `api/routes/{agents,chat,evomind,integrations,lineage,memory,ops}.py`, `static/memory.js`, `static/index.html` (`?v=130`).
+- **Deleted ALL legacy platform memory modules, files, toggles, and PostgreSQL tables:**
+  - Removed `src/agentoodle/memory/` (entire folder), `src/agentoodle/core/procedural.py`, `src/agentoodle/evomind/migrate.py`, `data/memory/` (including `.earlier/`), `EVOMIND_PRIMARY` env flags in `docker-compose.yml`, `/api/v1/evomind/migrate`, and legacy ORM classes (`MemoryNode`, `MemoryEdge`, `MemoryVector`, `MemoryNamespace`, `MemoryPermission`) in `models.py` + `db.py`.
+  - Atomic PostgreSQL backfill: `6,537/6,537` active work-graph nodes (`source_id` cleaned: `legacy_node:`→`work_graph:`, `legacy_md:`→`owner_doc:`, `legacy_vault:`→`owner_fact:`), `2,559` remapped edges, `2` namespaces, `34` permissions.
+  - **`DROP TABLE IF EXISTS memory_vectors, memory_edges, memory_nodes, memory_permissions, memory_namespaces CASCADE;`** — confirmed `Did not find any relation named "memory*"`.
+- **Untouched safety note:** `overseer/vault/` (separate encrypted SQLite security/consent DB holding `1` sensitive `held` item) was deliberately left encrypted and intact so no user secret is destroyed or exposed.
+- **Verified:**
+  - **`46/46` pytest passed** (`tests/test_evomind.py`, `tests/evomind_validation/`, `tests/test_gemini_thought_signature.py`, `tests/test_antigravity_pillars.py`, `tests/test_production_contracts.py`, `tests/test_state_delta.py`, `31.17s`).
+  - Full Docker stack rebuilt & running (`api`, `worker`, `scheduler`, `guardian`, `gateway`, `overseer`); zero `ImportError`, `UndefinedTable`, or `Traceback` errors in logs.
+  - Live API checks: `engine=evomind`, `total=6,553` (`wem=4,117`, `work=2,346`, `app=90`), `edges=2,559`, `entities=5,652`, `patches=1`, `namespaces=2`, `lineage jobs=5`.
+  - **Live Browser UI & Chat (`http://localhost:8001/` — zero JS errors, zero HTTP 500s):** Legend shows ONLY `WEM`, `CDM`, `WORK`, `APP` (no `STM`/`WM`/`LTM`). Background job live-incremented `6,553→6,555` active, `5,652→5,654` entities, `2,559→2,560` edges, `3→4` outbox. Chat recalled `evomind_ui_check.md` straight from EvoMind WEM (*"Vivek prefers dark-mode compact tables for EvoMind reports."*, `5 steps · 15.4s`).
+
+### `2026-12-29` — EvoMind `EVOMIND_PRIMARY=1` Full Live Sync Across Every Step, Chat & Memory UI
+- **Modified:** `docker-compose.yml` — enabled `EVOMIND_PRIMARY: "1"` for `api`, `worker`, and `scheduler`.
+- **Modified:** `src/agentoodle/evomind/migrate.py` — added `evomind_primary_enabled()`, idempotent `sync_node_to_wem()` (mirrors create, update, expire, and `forgotten` → `revoked`), and savepoint-guarded `sync_node_safely()`.
+- **Modified:** `src/agentoodle/memory/service.py`, `src/agentoodle/memory/work_graph.py`, `src/agentoodle/memory/manager.py` — wired `sync_node_safely(db, node)` on every `MemoryNode` create/update so jobs, chat turns, shared facts, and API writes mirror into EvoMind WEM automatically in real time.
+- **Modified:** `src/agentoodle/core/memory.py` — synced `at_hand()`, `search` (`evomind_world` + `evomind_patches`), `open` (reads active EvoMind WEM documents, excluding revoked docs from `there_are`), `add`/`write` (writes directly to EvoMind WEM with versioned superseding, zero flat `.md` disk writes), and `forget` (marks `status="revoked"` + emits `world.assertion.revoked` in outbox).
+- **Modified:** `src/agentoodle/api/routes/memory.py` — added `_evomind_summary()` to `/api/v1/memory/stats` and `/api/v1/memory/explorer`, included EvoMind-native WEM assertions & CDM patches (`scope=evomind` filter), and extended `/expire` & `DELETE` to revoke EvoMind assertion IDs cleanly.
+- **Modified:** `src/agentoodle/static/memory.js`, `src/agentoodle/static/index.html` (`?v=129`) — surfaced live EvoMind KPI cards (`EvoMind active`, `EvoMind entities`, `CDM patches`, `PLE outcomes`, `WEM owner/docs`), `WEM`/`CDM` legend & type/scope filters (`EvoMind only`, `EvoMind + work graph`).
+- **Added:** `tests/evomind_validation/test_live_sync.py` (3 tests: `sync_node_to_wem` lifecycle idempotency, `core.memory` round-trip in `EVOMIND_PRIMARY=1` mode with zero flat files, and revoked doc exclusion from `there_are`).
+- **Bugs caught & fixed:**
+  - `core/memory.py` `open` branch listed revoked document names in `there_are` (fixed by joining active `EvoAssertion` rows) and caught missing `EvoAssertion` import in that branch.
+- **Verified:**
+  - **`28/28` pytest passed** (`tests/test_evomind.py`, `tests/evomind_validation/`, `tests/test_procedural_and_recovery.py`, `6.88s`).
+  - Rebuilt `agentoodle-app:latest` and restarted `agentoodle-api` (healthy), `agentoodle-worker`, and `agentoodle-scheduler`; confirmed `EVOMIND_PRIMARY=1` inside all 3 containers.
+  - Idempotent catch-up migration: `6,527/6,527` active work-graph nodes (`55` forgotten skipped), `29/29` non-`held` Vault rows (`1` held locked, `0` errors).
+  - **Live Browser UI + Chat Verification (`http://localhost:8001/`):** Zero JS console errors. Memory tab loaded `6,542` active / `5,643` entities / `1` CDM patch / `0` PLE outcomes with `WEM`/`CDM` legend and `EvoMind only` filter showing `notes.md`, `memory.md`, Vault `domain` rows, and CDM patch. Sent live chat (`NVIDIA · nvidia/nemotron-3-ultra-550b-a55b`, `34.1 s`) asking to save and read back `evomind_ui_check.md`; Memory UI immediately updated to **`6,547` active (`+5`) / `5,646` entities (`+3`)** showing `WEM evomind_ui_check.md · document` (`owner_private`, `taint: trusted`, `v1`, `92%`) plus the 2 auto-mirrored `WORK` nodes.
+  - **PostgreSQL Parity Check:** `FLAT FILE EXISTS: False` and **`active memory_nodes=6533 | mirrored evomind legacy_node=6533`** (exact 1:1 parity across live chats and tool calls).
+- **Known note:** Configured embedding model `nvidia/nemotron-3.5-embed-1b` returned `HTTP 400` on live calls; EvoMind transparently falls back to lexical + confidence hybrid scoring without failing writes/reads.
+
+### `2026-12-29` — Full Live Memory Migration to EvoMind + Legacy Flat-File Retirement
+- **Added:** `src/agentoodle/evomind/migrate.py` — idempotent bulk migration across all 4 legacy stores (`procedural`, `markdown`, `work_graph`, `vault`) with recursive `_scrub_obj()` secret scrubbing, cold backup to `data/evomind/cold/legacy_backup/<ts>/`, safe `held` Vault skip (never decrypts sensitive held items), and `retire_legacy_files()`.
+- **Modified:** `src/agentoodle/api/routes/evomind.py` (`POST /api/v1/evomind/migrate?retire_files=...`), `src/agentoodle/core/memory.py` (`at_hand()` reads directly from EvoMind WEM when flat files are retired), `src/agentoodle/core/procedural.py` (`record_episode()` writes directly to EvoMind CDM/PLE when `EVOMIND_PRIMARY=1`).
+- **Added:** `tests/evomind_validation/test_migration.py` (long 9,000-char JSON safety, secret scrubbing, backup, file retirement, idempotency).
+- **Bugs caught & fixed:**
+  - `migrate.py` sliced JSON strings mid-quote (`[:6000]` before `json.loads`) → replaced with recursive `_scrub_obj()`.
+  - `migrate_vault()` omitted `vdb` session argument in `decrypt(vdb, row.statement_enc)` → fixed (`errors: 0`).
+- **Live migration verified (`http://localhost:8001/api/v1/evomind/status`):**
+  - `procedural`: `1/1` migrated (`ledger.json` backed up & removed)
+  - `markdown`: `2/2` files (`4` sections — `memory.md`, `notes.md` backed up & removed)
+  - `work_graph`: `6,527/6,527` active migrated (`55` `forgotten` skipped; Run #2 `imported: 0`)
+  - `vault`: `29/29` non-`held` migrated (`1` `held` sensitive item kept safely encrypted; `errors: 0`)
+  - Final EvoMind PostgreSQL counts: `entities: 5,643`, `assertions_active: 6,542`, `assertions_total: 6,560`, `patches: 1`
+  - Runtime verified: `AT_HAND_FROM_EVOMIND=True` (`4,452` chars).
+- **Safety hold:** Legacy PostgreSQL tables (`memory_nodes`, `owner_memories`) and Python modules still imported by existing routes were **not** dropped destructively pending explicit user confirmation.
+
+### `2026-12-29` — EvoMind 10-Category Architecture Validation Framework & Bi-Temporal Fix
+- **Added:** `tests/evomind_validation/` (`test_wem_suite.py`, `test_cdm_suite.py`, `test_ple_suite.py`, `test_context_security_e2e.py`) covering `WEM_001..010` (incl. critical bi-temporal CEO A→B→learned-in-June test), `CDM_001..010` (identical situation with different constraints, expiry, revocation, conflict set, external taint), `PLE_001..010` (evidence integrity, LLM self-report ignored, eval gate, mutation budget, auto-rollback), `CA_001..010` (cross-tenant zero-leakage & budget), `DI_007` (outbox idempotency), `SEC_001..007` (multi-hop attenuated token security), `E2E` Golden Benchmark (`Baseline < WEM < WEM+CDM < WEM+CDM+PLE`), and 250-entity / 100-patch scale latency smoke.
+- **Bug caught & fixed (major):** In `src/agentoodle/evomind/wem.py` (`state_at()`), a superseded assertion's `valid_to` had been hiding what was believed *before* the superseding fact's `recorded_at`! Fixed to honor `valid_to` only when the superseding assertion's `recorded_at <= known_at` — making bi-temporal time-travel mathematically exact.
+- **Verified:** **`16/16`** EvoMind validation tests green (`4.98s`), **`70/70`** total tests green across all 12 suites; rebuilt `agentoodle-app:latest` (`agentoodle-api` healthy, `agentoodle-worker` running); live PostgreSQL checks verified (`SUPERSEDED_OK=True`, `CEO_NOW=Bob`, `CTX_OK=True MS=12.99ms`).
+
+### `2026-12-29` — EvoMind Unified Cognitive & Memory Architecture Migration
+- **Added:** `src/agentoodle/evomind/` package:
+  - `contracts.py` — frozen Pydantic v2 contracts (`TemporalProvenance`, `IdentityContext`, `GoalSpec`, `EntityRecord`, `EvidenceRecord`, `AssertionRecord`, `DecisionPatchRecord`, `OutcomeRecord`, `EvoEvent`, `ContextBundle`) + `ObjectStore` & `EventBus` protocols.
+  - `storage.py` — additive SQLAlchemy tables (`evomind_entities`, `evomind_evidence`, `evomind_assertions`, `evomind_decision_patches`, `evomind_outcomes`, `evomind_outbox`), PostgreSQL + optional `pgvector` auto-detection, SQLite test compatibility, `LocalObjectStore` (MinIO drop-in ready), and `embed_text()` reusing `agentoodle.llm.embeddings`.
+  - `wem.py` — bi-temporal append-only World Evolution Model (`record_entity`, `record_evidence`, `assert_fact` with supersession preserving history, `state_at` time-travel, hybrid `current_assertions`).
+  - `cdm.py` — Causal Decision Mesh (`propose_patch`, `find_applicable_patches` enforcing explicit preconditions/exclusions/expiry/taint/conflict sets, idempotent `import_from_procedural()`).
+  - `ple.py` — Policy Learning & Evolution with anti-autophagy defense (ignores `llm_self_report`, blocks `taint="external"` auto-promotion, requires `eval_suite` pass, enforces daily mutation budget, auto-rolls back degraded policies).
+  - `capabilities.py` — HMAC-SHA256 chained attenuated delegation tokens (child strictly ⊆ parent, `<1ms` verification outside LLM).
+  - `context.py` — unified `ContextAssemblyEngine` fusing WEM + CDM + `core/procedural.py` under strict char budget with shared embeddings + non-fatal `assemble_safe()` fallback.
+  - `consolidate.py` — expiry sweep, cold-tier archival to `ObjectStore`, and sanitized `collective` promotion.
+- **Added:** `src/agentoodle/api/routes/evomind.py` — `/api/v1/evomind/{status,migrate,assertions,patches,context,consolidate}` routes.
+- **Modified:** `src/agentoodle/main.py` (mounted `evomind_routes` + non-fatal `ensure_schema()` on startup), `src/agentoodle/core/loop.py` (wired `evomind.context.assemble_safe()` into `_learned()` and `_screen_act(window_state)`, and verified `delta` outcomes into `evomind.ple.record_outcome()`).
+- **Added:** `tests/test_evomind.py` (`5` comprehensive tests).
+- **Bugs caught & fixed:**
+  - In `consolidate.py`, changed `elif` to `if` so newly expired patches are archived to cold storage in the same consolidation pass.
+  - In `cdm.py`, `import_from_procedural()` now reads `procedural._load_unlocked()` directly (instead of OS-filtered `query_procedures()`) so cross-OS recipes migrate completely.
+  - Fixed 4-space indentation inside `main.py` `lifespan()` caught immediately by container startup.
+- **Verified:** **`59/59` tests green** (`54` existing + `5` new in `test_evomind.py`, `7.22s`). Rebuilt `agentoodle-app:latest`; `agentoodle-api` (**healthy**) & `agentoodle-worker` (**running**). Live PostgreSQL checks: `dialect=postgresql`, `pgvector_available=false` (JSON float vector fallback active; ready for `pgvector/pgvector`), `MIGRATE imported=1 skipped=0`, `CTX_OK=True MS=174.75`.
 
 ### `2026-12-28` — Universal Side-Card File Viewer (Excel, Word, PowerPoint, CSV/TSV, PDF, Code/Text)
 - **Root cause:** Clicking `.xlsx` / `.docx` / `.pptx` / extra code files returned `kind="binary"` in `deliveries.py` (showing *"This file type cannot be shown here"*) and fell into `_packed_text()` raw XML chunks in `local_files.py`.
