@@ -1675,8 +1675,8 @@ class DesktopLoop:
                     "missing": "",
                     "getting_on": True,
                 }
-        # Always force a fresh screenshot during verification so visual tasks cannot rubber-stamp done without pixels.
-        self.show = True
+        # Do not force a fresh screenshot on every judge check; verify from the lightweight observation
+        # (UI tree / window title / CDP state) unless the loop already explicitly requested pixels.
         obs = await self.observe()
         if said:
             self._ask_ahead(goal, said)
