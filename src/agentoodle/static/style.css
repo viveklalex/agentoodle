@@ -459,8 +459,12 @@ table { width: 100%; border-collapse: collapse; }
 .status-text.error { color: var(--red); }
 .source-row-actions, .schedule-row-actions, .memory-row-actions, .board-actions { display: flex; gap: 6px; flex-wrap: wrap; flex: none; }
 
-.registry-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
-.registry-card { display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: var(--r-lg); background: var(--bg-2); border: 1px solid var(--border); transition: border-color .15s, transform .2s var(--ease); flex-wrap: wrap; }
+.registry-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; align-items: stretch; }
+.registry-card { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border-radius: var(--r-lg); background: var(--bg-2); border: 1px solid var(--border); transition: border-color .15s, transform .2s var(--ease); height: 100%; min-width: 0; }
+.registry-card-top { display: flex; align-items: flex-start; gap: 12px; width: 100%; min-width: 0; }
+.registry-card-top .registry-info { flex: 1; min-width: 0; }
+.registry-card .source-row-actions { margin-top: auto; width: 100%; padding-top: 2px; }
+#agentEarlier { margin-top: 14px; display: inline-flex; width: auto; }
 .registry-card:hover { border-color: var(--border-2); transform: translateY(-1px); }
 .registry-avatar { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-size: 17px; background: var(--blue-soft); color: var(--blue); flex: none; }
 .registry-card:nth-child(4n+2) .registry-avatar { background: var(--green-soft); color: var(--green); }

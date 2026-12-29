@@ -171,9 +171,12 @@ def _runs(rows: list) -> dict[str, dict]:
     return out
 
 
-def _flow(t: Task, nodes: list[dict], rows: list, names: dict[str, str]) -> dict:
+def _flow(t: Task, nodes: list[dict], rows: list, names: dict[str, str], helper_runs: dict[str, dict] | None = None) -> dict:
     """The agents of one job in the order they depend on each other, with the time each one really took."""
     runs, stage = _runs(rows), {}
+    if helper_runs:
+        for hid, hrun in helper_runs.items():
+            runs.setdefault(hid, hrun)
     by_key = {n.get("key"): n for n in nodes}
 
     def level(key, seen=()) -> int:
@@ -263,18 +266,47 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
     tasks_of = [chosen] if chosen else period
     member: dict[str, Task] = {}
     plan_edges: dict[tuple[str, str], dict] = {}
+    helper_runs: dict[str, dict] = {}
+    if chosen is not None:
+        for ev_type, ev_at, ev_msg, ev_det in db.execute(
+            select(E.event_type, E.created_at, E.message, E.details)
+            .where(E.task_id == chosen.id, E.event_type.in_(("agent.started", "agent.completed", "agent.failed")))
+            .order_by(E.created_at)
+        ):
+            d = ev_det or {}
+            hn = str(d.get("helper_name") or "").strip()
+            if not hn and ev_type == "agent.started" and str(ev_msg or "").endswith(" started"):
+                hn = str(ev_msg)[: -len(" started")].strip()
+            if not hn or str(d.get("helper_agent_id") or "").strip():
+                continue
+            hk = f"helper:{hn}"
+            item = helper_runs.setdefault(hk, {"start": None, "end": None, "state": "waiting", "tools": 0})
+            if ev_type == "agent.started":
+                item["start"], item["end"], item["state"] = item["start"] or ev_at, None, "running"
+            elif ev_type == "agent.completed":
+                item["end"], item["state"] = ev_at, "completed"
+            elif ev_type == "agent.failed":
+                item["end"], item["state"] = ev_at, "failed"
     for t in tasks_of:
         nodes = plan_agents(t)
         ids = {n.get("key"): n["agent_id"] for n in nodes}
         for n in nodes:
-            if n["agent_id"] in names:
-                member[n["agent_id"]] = t
+            aid = n["agent_id"]
+            if chosen is not None and aid.startswith("helper:") and aid not in names:
+                names[aid] = str(n.get("name") or aid.removeprefix("helper:"))
+            if aid in names:
+                member[aid] = t
             links = [(d, "data") for d in [*(n.get("depends_on") or []), *(n.get("optional_dependencies") or [])]] + [(n.get("parent_key"), "control")]
             for other, kind in links:
-                a, b = ids.get(other), n["agent_id"]
+                a, b = ids.get(other), aid
                 if a in names and b in names and a != b:
                     plan_edges.setdefault((a, b), {"from": a, "to": b, "count": 0, "kinds": defaultdict(int)})["kinds"][kind] += 1
     present = _agents(shown, names) | (set(member) if chosen else set())
+    if chosen is not None:
+        for hk, hrun in helper_runs.items():
+            if hk in names:
+                states.setdefault(hk, "active" if hrun["state"] == "running" else hrun["state"])
+                member.setdefault(hk, chosen)
     calls, slow, last_seen = defaultdict(lambda: [0, 0]), defaultdict(list), {}
     for r in shown:
         a = str(r.agent_id) if r.agent_id else ""
@@ -316,6 +348,13 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
                     role_of[a["id"]] = a["role"]
                     slots.setdefault(a["role"], len(slots))
         present = set(extra)
+    if chosen is not None:
+        for aid in list(present):
+            role_of.setdefault(aid, "helper" if aid.startswith("helper:") else "agent")
+            if aid in helper_runs and (h_last := helper_runs[aid].get("end") or helper_runs[aid].get("start")):
+                last_seen.setdefault(aid, h_last)
+        if any(role_of[a] == "helper" for a in present):
+            slots.setdefault("helper", len(slots))
     size = defaultdict(int)
     for a in present:
         size[role_of[a]] += 1
@@ -378,7 +417,7 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
               "from_group": group.get(p["from"], CENTER), "to_group": group.get(p["to"], CENTER),
               "latency": round(m, 2) if (m := _mean(slow[p["to"]])) is not None else None} for p in sorted(pairs.values(), key=lambda p: -p["count"])]
     flow_task = chosen or next((t for t in latest if t.status in LIVE and plan_agents(t)), None) or next((t for t in latest if len(plan_agents(t)) > 1), None)
-    flow = _flow(flow_task, plan_agents(flow_task), shown if chosen else _events(db, None, flow_task.id), names) if flow_task else None
+    flow = _flow(flow_task, plan_agents(flow_task), shown if chosen else _events(db, None, flow_task.id), names, helper_runs=helper_runs if chosen else None) if flow_task else None
     if chosen:
         start, end = _aware(chosen.started_at or chosen.created_at), _aware(chosen.finished_at) or now
     else:

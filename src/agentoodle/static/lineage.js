@@ -177,7 +177,7 @@
       return `<div class="ln-top"><span class="ln-kind">Job</span>${chip(job.status || node.status)}</div>
         <strong class="ln-name" title="${esc(job.prompt || node.label)}">${esc(node.label)}</strong>
         <div class="ln-activity">${job.schedule ? `⏱ ${esc(scheduleText(job.schedule))}` : `Started ${esc(job.started_at ? formatTime(job.started_at) : 'not yet')} · ${esc(duration(job.started_at, job.finished_at))}`}</div>
-        <div class="ln-meta"><span>♙ ${job.agent_count ?? '—'} agents</span>${job.leader ? `<span>★ ${esc(job.leader)}</span>` : ''}</div>`;
+        <div class="ln-meta"><span>♙ ${job.agent_count ?? '—'} agent${job.agent_count === 1 ? '' : 's'}</span>${job.leader ? `<span>★ ${esc(job.leader)}</span>` : ''}</div>`;
     }
     if (node.type === 'server') {
       const tools = Array.from(node.tools.values());
@@ -503,7 +503,7 @@
       <button type="button" class="job-item ${state.selected === job.id ? 'active' : ''}" data-job="${esc(job.id)}">
         <span class="job-item-dot s-${esc(job.status)}"></span>
         <span class="job-item-main"><strong>${esc(job.title)}</strong>
-          <small>${job.agent_count} agents · ${esc(String(job.status).replace(/_/g, ' '))}${job.schedule ? ` · ⏱ ${esc(job.schedule.description || job.schedule.cron)}` : ''}</small>
+          <small>${job.agent_count} agent${job.agent_count === 1 ? '' : 's'} · ${esc(String(job.status).replace(/_/g, ' '))}${job.schedule ? ` · ⏱ ${esc(job.schedule.description || job.schedule.cron)}` : ''}</small>
           <small>${esc(formatDate(job.created_at))}</small></span>
       </button>`).join('') : `<p class="empty-note">${filter ? 'No jobs match.' : 'No jobs yet.'}</p>`;
     byId('jobList').querySelectorAll('[data-job]').forEach(button => button.addEventListener('click', () => selectJob(button.dataset.job)));

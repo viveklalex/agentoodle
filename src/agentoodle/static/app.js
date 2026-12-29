@@ -153,13 +153,13 @@ function renderAgents(data) {
   $('agentEarlier').onclick = () => { showEarlierAgents = !showEarlierAgents; renderAgents(data); };
   $('agentRegistry').innerHTML = agents.length ? agents.map(agent => {
     const runtime = current.get(agent.id);
-    const state = agent.is_system && agent.status === 'created' ? 'ready' : runtime?.state || agent.status;
+    const state = agent.is_system && (agent.status === 'created' || (runtime?.state === 'queued' && agent.status === 'active')) ? 'ready' : runtime?.state || agent.status;
     const cls = stateClass(state);
     const actions = agent.is_system ? '<span class="subtle-pill">You talk to this one</span>' : agent.status === 'retired' ? '<span class="subtle-pill">Kept as a record</span>' :
       `${agent.status === 'active' ? `<button class="small-button danger" data-agent-stop="${escapeHtml(agent.id)}">Stop</button>` : `<button class="small-button success" data-agent-resume="${escapeHtml(agent.id)}">Resume</button>`}
        <button class="small-button" data-agent-settings="${escapeHtml(agent.id)}" title="Human-in-the-Loop and Output Evaluation">⚙ Settings</button>
        <button class="small-button danger" data-agent-delete="${escapeHtml(agent.id)}">Delete</button>`;
-    return `<div class="registry-card" data-agent-open="${escapeHtml(agent.id)}" role="button" tabindex="0" title="Open full agent trace"><div class="registry-avatar">♙</div><div class="registry-info"><strong>${escapeHtml(agent.name)}</strong><small>${escapeHtml(agent.role)} · ${escapeHtml(agent.lifecycle_type)}</small></div><span class="registry-state ${cls}">${escapeHtml(state)}</span><div class="source-row-actions">${actions}</div></div>`;
+    return `<div class="registry-card" data-agent-open="${escapeHtml(agent.id)}" role="button" tabindex="0" title="Open full agent trace"><div class="registry-card-top"><div class="registry-avatar">♙</div><div class="registry-info"><strong>${escapeHtml(agent.name)}</strong><small>${escapeHtml(agent.role)} · ${escapeHtml(agent.lifecycle_type)}</small></div><span class="registry-state ${cls}">${escapeHtml(state)}</span></div><div class="source-row-actions">${actions}</div></div>`;
   }).join('') : '<p class="empty-note">No agents registered.</p>';
   $('agentRegistry').querySelectorAll('[data-agent-open]').forEach(card => {
     card.addEventListener('click', event => { if (!event.target.closest('button')) window.openAgentTrace?.(card.dataset.agentOpen); });
