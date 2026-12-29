@@ -373,6 +373,18 @@ def test_format_dom_items_announces_open_overlay():
     assert '[e1] button "Detect my location"' in text
 
 
+def test_known_steps_contract_hash_and_fuzzy_safety():
+    from agentoodle.core import known
+
+    h = known._contracts_hash()
+    assert len(h) == 12
+    assert known._key("Open  GitHub") == known._key("open github")
+    assert known._is_fuzzy_safe([{"function": {"name": "open_app", "arguments": {"address": "https://x.com"}}}]) is False
+    assert known._is_fuzzy_safe([{"function": {"name": "screen", "arguments": {"action": "open_app"}}}]) is False
+    assert known._is_fuzzy_safe([{"function": {"name": "web", "arguments": {"action": "fetch", "url": "https://x.com"}}}]) is True
+
+
+
 
 
 
