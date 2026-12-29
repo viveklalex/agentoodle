@@ -441,6 +441,110 @@ def test_prune_stale_large_tool_outputs_preserves_recent_two_and_metadata():
     assert pruned[3]["content"] == big_new
 
 
+def test_lossless_compaction_dedups_state_strips_thinking_and_archives_to_shelf(monkeypatch, tmp_path):
+    import json
+    from uuid import uuid4
+
+    from agentoodle.core import loop
+    from agentoodle.orchestration import shelf
+
+    monkeypatch.setattr(shelf, "_root", lambda: tmp_path)
+    job_id = str(uuid4())
+    win1 = json.dumps({"ok": True, "windows": [{"window_id": 1, "title": "Old Edge"}]})
+    win2 = json.dumps({"ok": True, "windows": [{"window_id": 1, "title": "Blinkit - Edge"}]})
+    big_order_payload = json.dumps({"ok": True, "url": "https://blinkit.com/orders", "orders": [{"id": "ORD-991", "total": 482}] * 150})
+    msgs = [
+        {"role": "system", "content": "sys"},
+        {"role": "assistant", "content": "", "thinking": "old rambling thought " * 40, "tool_calls": [{"function": {"name": "list_windows", "arguments": {}}}]},
+        {"role": "tool", "tool_name": "mcp__cua__list_windows", "content": win1},
+        {"role": "tool", "tool_name": "web", "content": big_order_payload},
+        {"role": "assistant", "content": "", "thinking": "latest thought", "tool_calls": [{"function": {"name": "list_windows", "arguments": {}}}]},
+        {"role": "tool", "tool_name": "mcp__cua__list_windows", "content": win2},
+        {"role": "tool", "tool_name": "other", "content": json.dumps({"ok": True, "path": "outputs/dec.xlsx", "pad": "a" * 3500})},
+        {"role": "tool", "tool_name": "other2", "content": json.dumps({"ok": True, "pad": "b" * 3500})},
+    ]
+
+    compacted, ledger = loop._prune_stale_snapshots(msgs, job_id=job_id, made_files=["outputs/dec.xlsx"], return_ledger=True)
+    # Transcript must never be mutated.
+    assert msgs[1]["thinking"].startswith("old rambling")
+    assert msgs[2]["content"] == win1
+    assert msgs[3]["content"] == big_order_payload
+    # Earlier list_windows superseded; latest kept verbatim.
+    sup = json.loads(compacted[2]["content"])
+    assert sup["superseded"] is True
+    assert compacted[5]["content"] == win2
+    # Stale thinking removed; latest assistant thinking kept.
+    assert "thinking" not in compacted[1]
+    assert compacted[1]["tool_calls"] == msgs[1]["tool_calls"]
+    assert compacted[4]["thinking"] == "latest thought"
+    # Oversized older payload archived losslessly in shelf and readable verbatim via result_read!
+    stub = json.loads(compacted[3]["content"])
+    assert stub["pruned"] is True
+    ref = stub["ref"]
+    assert ref.startswith("r")
+    shelf.written()
+    restored = shelf.read(job_id, ref, find="ORD-991")
+    assert restored["ok"] is True and restored["found"] > 0
+    assert shelf.whole(job_id, ref) == big_order_payload
+    # Pinned Working Ledger keeps exact URL, file path, and archive ref.
+    assert "https://blinkit.com/orders" in ledger
+    assert "outputs/dec.xlsx" in ledger
+    assert ref in ledger
+
+
+def test_high_water_mark_compaction_triggers_for_many_medium_outputs(monkeypatch, tmp_path):
+    import json
+    from uuid import uuid4
+
+    from agentoodle.core import loop
+    from agentoodle.orchestration import shelf
+
+    monkeypatch.setattr(shelf, "_root", lambda: tmp_path)
+    job_id = str(uuid4())
+    msgs = [{"role": "system", "content": "sys"}]
+    for i in range(25):
+        msgs.append({"role": "tool", "tool_name": f"t{i}", "content": json.dumps({"ok": True, "url": f"https://ex.test/{i}", "body": "m" * 2200})})
+
+    compacted, ledger = loop._prune_stale_snapshots(msgs, job_id=job_id, return_ledger=True)
+    # Early medium outputs compacted; active tail (last 8) preserved verbatim.
+    assert json.loads(compacted[1]["content"])["pruned"] is True
+    assert compacted[-1]["content"] == msgs[-1]["content"]
+    assert compacted[-8]["content"] == msgs[-8]["content"]
+    assert "Archived full results" in ledger
+
+
+def test_desktop_loop_run_batch_applies_frame_scale():
+    import asyncio
+
+    from agentoodle.orchestration.desktop_loop import DesktopLoop
+
+    captured = {}
+
+    class DummyLoop(DesktopLoop):
+        def __init__(self):
+            self.scale = 0.5
+            self.show = False
+            self.wrote = set()
+
+        async def call(self, tool, args):
+            if tool == "list_windows":
+                return {"ok": True, "structured_content": {"windows": [{"window_id": 7, "bounds": {"x": 100, "y": 50}, "is_on_screen": True}]}}
+            captured["tool"] = tool
+            captured["args"] = args
+            return {"ok": True, "structured_content": {"ok": True, "completed": 1, "took_ms": 5}}
+
+        def _top(self, windows):
+            return 7
+
+    dl = DummyLoop()
+    res = asyncio.run(dl._run_batch([{"action": "click", "x": 200, "y": 100}], 7, 1234))
+    assert "Done batch" in res
+    assert captured["tool"] == "execute_batch"
+    # (100 + 200/0.5, 50 + 100/0.5) == (500.0, 250.0)
+    assert captured["args"]["actions"][0]["x"] == 500.0
+    assert captured["args"]["actions"][0]["y"] == 250.0
+
+
 
 
 

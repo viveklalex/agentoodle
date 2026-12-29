@@ -144,62 +144,269 @@ def _snapshot_meta(content: str) -> dict[str, Any] | None:
 
 _PRUNE_TOOL_CHARS = 3000
 _KEEP_RECENT_LARGE_TOOLS = 2
+_COMPACT_CHAR_THRESHOLD = 48_000
+_COMPACT_KEEP_TAIL = 8
+_COMPACT_TAIL_TOOL_CHARS = 600
+_SHELF_REF_RE = re.compile(r'ref\s+"?(r[0-9a-f]{10})"?')
+_URL_RE = re.compile(r'https?://[^\s"\'<>)\]]+')
 
 
-def _large_tool_stub(raw: str) -> str:
-    """Compact an older oversized tool output (e.g. web fetch, list_windows, DOM dump) without losing metadata."""
-    stub: dict[str, Any] = {"pruned": True, "original_chars": len(raw)}
+def _unwrap_tool_json(raw: str) -> dict[str, Any] | None:
+    """Parse tool JSON, unwrapping single-item MCP text envelopes when present."""
     try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, dict):
-            for k in ("ok", "url", "title", "result_id", "path", "saved", "error", "count"):
-                if k in parsed and parsed[k] is not None:
-                    stub[k] = parsed[k]
-    except ValueError:
-        pass
+        obj = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    content = obj.get("content")
+    if isinstance(content, list) and content and isinstance(content[0], str):
+        try:
+            inner = json.loads(content[0])
+            if isinstance(inner, dict):
+                return inner
+        except Exception:
+            pass
+    return obj
+
+
+def _state_snapshot_kind(m: dict[str, Any]) -> str | None:
+    """Identify idempotent read-only state snapshots that are superseded by a newer call of the same kind."""
+    raw = m.get("content")
+    if m.get("role") != "tool" or not isinstance(raw, str):
+        return None
+    tool_name = str(m.get("tool_name") or "")
+    tail = tool_name.rsplit("__", 1)[-1]
+    parsed = _unwrap_tool_json(raw)
+    if parsed is not None and parsed.get("ok") is False:
+        return None
+    if tail == "list_windows" or (parsed is not None and isinstance(parsed.get("windows"), list) and "tree_markdown" not in parsed):
+        return "list_windows"
+    if tail == "get_screen_size" or (parsed is not None and {"width", "height"}.issubset(parsed.keys()) and len(parsed) <= 6):
+        return "get_screen_size"
+    if tail == "browser_snapshot" or ("Interactive elements:" in raw and "URL:" in raw):
+        return "browser_snapshot"
+    if tail == "get_desktop_state":
+        return "get_desktop_state"
+    return None
+
+
+def _extract_shelf_ref(raw: str, parsed: dict[str, Any] | None) -> str:
+    if parsed:
+        for k in ("ref", "result_id"):
+            v = parsed.get(k)
+            if isinstance(v, str) and v:
+                return v
+    hit = _SHELF_REF_RE.search(raw)
+    return hit.group(1) if hit else ""
+
+
+def _large_tool_stub(raw: str, *, job_id: Any = None, tool_name: str = "") -> tuple[str, str]:
+    """Losslessly compact an older oversized tool output: archive full payload in shelf when possible
+    and emit a compact metadata stub pointing to result_read(ref=...). Returns (stub_json, ref)."""
+    parsed = _unwrap_tool_json(raw)
+    stub: dict[str, Any] = {"pruned": True, "original_chars": len(raw)}
+    if tool_name:
+        stub["tool"] = tool_name
+    if isinstance(parsed, dict):
+        for k in ("ok", "url", "title", "result_id", "path", "saved", "error", "count"):
+            if k in parsed and parsed[k] is not None:
+                stub[k] = parsed[k]
+    ref = _extract_shelf_ref(raw, parsed)
+    if not ref and job_id:
+        try:
+            ref = shelf.keep(raw, job_id)
+        except Exception:  # noqa: BLE001 - compaction must never fail a run
+            ref = ""
+    if ref:
+        stub["ref"] = ref
     stub["preview"] = raw[:320]
-    stub["note"] = "Earlier large tool output pruned from prompt; re-read via result_read if result_id is present."
-    return json.dumps(stub, ensure_ascii=False, default=str)
+    stub["note"] = (
+        f"Earlier large tool output archived losslessly; call result_read(ref=\"{ref}\") to inspect any part."
+        if ref
+        else "Earlier large tool output pruned from prompt; re-read via result_read if result_id is present."
+    )
+    return json.dumps(stub, ensure_ascii=False, default=str), ref
 
 
-def _prune_stale_snapshots(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Request-time OpenClaw/OpenCode-style pruning: keep only latest 1 desktop snapshot, latest 1 image,
-    and latest 2 large non-snapshot tool outputs intact; never mutates the underlying transcript."""
+def _superseded_stub(kind: str, tool_name: str, latest_idx: int, raw: str, *, job_id: Any = None) -> tuple[str, str]:
+    """1-line lossless replacement for an older idempotent state snapshot superseded by a newer call."""
+    ref = ""
+    if len(raw) > 1800 and job_id:
+        try:
+            ref = shelf.keep(raw, job_id)
+        except Exception:  # noqa: BLE001
+            ref = ""
+    stub: dict[str, Any] = {
+        "superseded": True,
+        "kind": kind,
+        "superseded_by_msg": latest_idx,
+        "note": f"Older {kind} snapshot superseded by a newer call.",
+    }
+    if tool_name:
+        stub["tool"] = tool_name
+    if ref:
+        stub["ref"] = ref
+    return json.dumps(stub, ensure_ascii=False), ref
+
+
+def _build_working_ledger(
+    messages: list[dict[str, Any]],
+    *,
+    archived_refs: list[tuple[str, str, int]],
+    made_files: list[str] | tuple[str, ...] = (),
+) -> str:
+    """Deterministic, zero-LLM pinned ledger keeping exact URLs, files, shelf refs, and errors visible."""
+    urls: list[str] = []
+    files: list[str] = list(dict.fromkeys(str(p) for p in made_files if p))
+    errors: list[str] = []
+    for m in messages:
+        if m.get("role") != "tool" or not isinstance(m.get("content"), str):
+            continue
+        raw = m["content"]
+        for u in _URL_RE.findall(raw):
+            u = u.rstrip(".,;:")
+            if u not in urls:
+                urls.append(u)
+        parsed = _unwrap_tool_json(raw)
+        if isinstance(parsed, dict):
+            for k in ("path", "saved"):
+                val = parsed.get(k)
+                if isinstance(val, str) and val and val not in files:
+                    files.append(val)
+            if parsed.get("ok") is False and parsed.get("error"):
+                err = str(parsed["error"]).strip().replace("\n", " ")[:160]
+                if err and err not in errors:
+                    errors.append(err)
+    lines: list[str] = []
+    if urls:
+        lines.append("URLs seen: " + ", ".join(urls[-10:]))
+    if files:
+        lines.append("Files/paths: " + ", ".join(files[-10:]))
+    if archived_refs:
+        formatted = [f"{r} ({t or 'tool'}, {n} chars)" for t, r, n in archived_refs[-12:]]
+        lines.append("Archived full results (use result_read(ref=...)): " + "; ".join(formatted))
+    if errors:
+        lines.append("Earlier errors: " + " | ".join(errors[-5:]))
+    if not lines:
+        return ""
+    return "PINNED WORKING LEDGER (exact facts preserved from earlier steps):\n- " + "\n- ".join(lines)
+
+
+def _prune_stale_snapshots(
+    messages: list[dict[str, Any]],
+    *,
+    job_id: Any = None,
+    made_files: list[str] | tuple[str, ...] = (),
+    return_ledger: bool = False,
+) -> Any:
+    """Lossless request-time compaction (never mutates the underlying transcript):
+    1. Keep only the latest desktop snapshot, latest screenshot, and latest call per state-snapshot kind.
+    2. Strip stale `thinking` traces from all earlier assistant messages (keep latest 1 for step continuity).
+    3. Keep latest 2 large non-snapshot tool outputs verbatim; archive older ones in shelf with result_read refs.
+    4. High-water-mark compaction: when total chars exceed _COMPACT_CHAR_THRESHOLD, archive older (>600 char)
+       tool outputs before the last _COMPACT_KEEP_TAIL messages.
+    """
     last_snap = -1
     last_img = -1
+    last_thinking = -1
     snap_metas: dict[int, dict[str, Any]] = {}
+    state_kinds: dict[int, str] = {}
+    latest_by_kind: dict[str, int] = {}
     large_tools: list[int] = []
     for i, m in enumerate(messages):
         if m.get("images"):
             last_img = i
+        if m.get("role") == "assistant" and m.get("thinking"):
+            last_thinking = i
         if m.get("role") == "tool" and isinstance(m.get("content"), str):
             meta = _snapshot_meta(m["content"])
             if meta is not None:
                 snap_metas[i] = meta
                 last_snap = i
-            elif len(m["content"]) > _PRUNE_TOOL_CHARS:
+                continue
+            kind = _state_snapshot_kind(m)
+            if kind is not None:
+                state_kinds[i] = kind
+                latest_by_kind[kind] = i
+                continue
+            if len(m["content"]) > _PRUNE_TOOL_CHARS:
                 large_tools.append(i)
+    superseded = {i: k for i, k in state_kinds.items() if latest_by_kind.get(k) != i}
     keep_large = set(large_tools[-_KEEP_RECENT_LARGE_TOOLS:]) if _KEEP_RECENT_LARGE_TOOLS > 0 else set()
     prune_large = {i for i in large_tools if i not in keep_large}
-    if not snap_metas and last_img < 0 and not prune_large:
-        return messages
+    strip_thinking = {
+        i for i, m in enumerate(messages)
+        if m.get("role") == "assistant" and m.get("thinking") and i != last_thinking
+    }
+    total_in = sum(len(str(m.get("content") or "")) for m in messages)
+    if (
+        not snap_metas
+        and last_img < 0
+        and not prune_large
+        and not superseded
+        and not strip_thinking
+        and total_in <= _COMPACT_CHAR_THRESHOLD
+    ):
+        return (messages, "") if return_ledger else messages
     out: list[dict[str, Any]] = []
     changed = False
+    archived_refs: list[tuple[str, str, int]] = []
+    pruned_any = False
     for i, m in enumerate(messages):
         if i in snap_metas and i != last_snap:
             out.append({**m, "content": json.dumps(snap_metas[i], ensure_ascii=False)})
             changed = True
+            pruned_any = True
+        elif i in superseded:
+            stub_txt, ref = _superseded_stub(superseded[i], str(m.get("tool_name") or ""), latest_by_kind[superseded[i]], m["content"], job_id=job_id)
+            if ref:
+                archived_refs.append((str(m.get("tool_name") or superseded[i]), ref, len(m["content"])))
+            out.append({**m, "content": stub_txt})
+            changed = True
+            pruned_any = True
         elif i in prune_large:
-            out.append({**m, "content": _large_tool_stub(m["content"])})
+            stub_txt, ref = _large_tool_stub(m["content"], job_id=job_id, tool_name=str(m.get("tool_name") or ""))
+            if ref:
+                archived_refs.append((str(m.get("tool_name") or ""), ref, len(m["content"])))
+            out.append({**m, "content": stub_txt})
+            changed = True
+            pruned_any = True
+        elif i in strip_thinking:
+            out.append({k: v for k, v in m.items() if k != "thinking"})
             changed = True
         elif m.get("images") and i != last_img:
             kept = {k: v for k, v in m.items() if k != "images"}
             kept["content"] = f"{m.get('content') or ''}\n[Earlier screenshot pruned; see latest state.]".strip()
             out.append(kept)
             changed = True
+            pruned_any = True
         else:
             out.append(m)
-    return out if changed else messages
+
+    # High-water-mark pass: compact older medium/large tool outputs before the active tail.
+    total_chars = sum(len(str(m.get("content") or "")) for m in out)
+    if total_chars > _COMPACT_CHAR_THRESHOLD and len(out) > _COMPACT_KEEP_TAIL + 2:
+        cutoff = len(out) - _COMPACT_KEEP_TAIL
+        for i in range(cutoff):
+            m = out[i]
+            if m.get("role") != "tool" or not isinstance(m.get("content"), str):
+                continue
+            if i in snap_metas or i in superseded or i in prune_large:
+                continue
+            if len(m["content"]) > _COMPACT_TAIL_TOOL_CHARS:
+                stub_txt, ref = _large_tool_stub(m["content"], job_id=job_id, tool_name=str(m.get("tool_name") or ""))
+                if ref:
+                    archived_refs.append((str(m.get("tool_name") or ""), ref, len(m["content"])))
+                out[i] = {**m, "content": stub_txt}
+                changed = True
+                pruned_any = True
+
+    final_msgs = out if changed else messages
+    if return_ledger:
+        ledger = _build_working_ledger(messages, archived_refs=archived_refs, made_files=made_files) if (pruned_any or archived_refs) else ""
+        return final_msgs, ledger
+    return final_msgs
 
 
 class Stopped(Exception):
@@ -786,7 +993,14 @@ class Loop:
         self.job.usage["calls"] = self.job.usage.get("calls", 0) + 1
 
     async def _think(self, shown: list[dict[str, Any]] | None) -> dict[str, Any]:
-        talk = _prune_stale_snapshots(self.messages)
+        talk, ledger = _prune_stale_snapshots(
+            self.messages,
+            job_id=str(self.job.task_id),
+            made_files=self.job.made,
+            return_ledger=True,
+        )
+        if ledger:
+            talk = [*talk, {"role": "user", "content": ledger}]
         if self.notes and len(talk) > self.notes_at:
             talk = [*talk, {"role": "user", "content": f"YOUR NOTES, as you last wrote them:\n{self.notes}"}]
         if self.job.used or self.brought:

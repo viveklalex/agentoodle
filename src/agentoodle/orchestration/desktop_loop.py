@@ -987,8 +987,9 @@ class DesktopLoop:
         if self._top(there) != wid:
             await self.call("bring_to_front", {"pid": pid, "window_id": wid})
             await asyncio.sleep(0.15)
-        tx = lambda v: ox + float(v)  # noqa: E731
-        ty = lambda v: oy + float(v)  # noqa: E731
+        sc = self.scale if self.scale > 0 else 1.0
+        tx = lambda v: ox + float(v) / sc  # noqa: E731
+        ty = lambda v: oy + float(v) / sc  # noqa: E731
         converted: list[dict[str, Any]] = []
         for item in raw_actions:
             if not isinstance(item, dict):
@@ -1883,9 +1884,16 @@ class DesktopLoop:
             if action == "read_screen":
                 cur, self.look = self.current or {}, self.text_sig
                 self.show = True                    # next observe() fetches tree + screenshot in one single get_window_state call
-                if self.KIND == "desktop" and self._top(self.windows) != int(cur.get("window_id") or 0):
-                    await self.up(cur)
-                    await asyncio.sleep(0.4)
+                if self.KIND == "desktop":
+                    live_wins = _sc(await self.call("list_windows", {})).get("windows") or self.windows
+                    top_wid = self._top(live_wins)
+                    top_win = next((w for w in live_wins if int(w.get("window_id") or 0) == top_wid), None)
+                    cur_wid = int(cur.get("window_id") or 0)
+                    cur_pid = cur.get("pid")
+                    same_app_on_top = bool(top_win and cur_pid and top_win.get("pid") == cur_pid)
+                    if top_wid != cur_wid and not same_app_on_top:
+                        await self.up(cur)
+                        await asyncio.sleep(0.4)
                 note = "\n(Read again, as you asked.)"
                 continue
             if action == "type" and str(args.get("text") or "").strip()[:120] in self.confirmed:
