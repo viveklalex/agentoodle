@@ -292,7 +292,12 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
             first_seen[role] = a.created_at
     slots = {role: i for i, role in enumerate(sorted(first_seen, key=first_seen.get))}
     role_of = {str(a.id): (a.role or "agent").strip().lower() for a in everyone}
-    work = live_work.work(db, lambda t: [(n["agent_id"], names[n["agent_id"]], role_of[n["agent_id"]]) for n in plan_agents(t) if n["agent_id"] in names], since, _title, known=all_jobs)
+    def _members(t: Any) -> list[tuple[str, str, str]]:
+        if not isinstance(t, Task):
+            return [(str(aid), names[str(aid)], role_of[str(aid)]) for aid in (getattr(t, "agent_ids", None) or []) if str(aid) in names]
+        return [(n["agent_id"], names[n["agent_id"]], role_of[n["agent_id"]]) for n in plan_agents(t) if n["agent_id"] in names]
+
+    work = live_work.work(db, _members, since, _title, known=all_jobs)
     drawn, extra = [], {}
     if not chosen:                                             # drawn by job: what is active, or everything the period had
         drawn = [w for w in work if w["agents"] and (show == "all" or w["active"])][:MOST_JOBS]
