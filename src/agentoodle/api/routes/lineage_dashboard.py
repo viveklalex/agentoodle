@@ -295,7 +295,15 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
     def _members(t: Any) -> list[tuple[str, str, str]]:
         if not isinstance(t, Task):
             return [(str(aid), names[str(aid)], role_of[str(aid)]) for aid in (getattr(t, "agent_ids", None) or []) if str(aid) in names]
-        return [(n["agent_id"], names[n["agent_id"]], role_of[n["agent_id"]]) for n in plan_agents(t) if n["agent_id"] in names]
+        out_m: list[tuple[str, str, str]] = []
+        for n in plan_agents(t):
+            aid = str(n.get("agent_id") or "")
+            if aid in names:
+                out_m.append((aid, names[aid], role_of[aid]))
+            elif aid.startswith("helper:"):
+                hname = str(n.get("name") or aid.removeprefix("helper:"))
+                out_m.append((aid, hname, "helper"))
+        return out_m
 
     work = live_work.work(db, _members, since, _title, known=all_jobs)
     drawn, extra = [], {}
