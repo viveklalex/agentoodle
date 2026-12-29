@@ -42,6 +42,7 @@ def of(name: str) -> str:
     if name in {"mcp__computer_files__open_app", "mcp__computer_files__close_app"}:            # it stands in the files server, which is renewed with every update; what it does is done on the screen
         return "screen"
     if name in {
+        "mcp__computer_files__browser_navigate",
         "mcp__computer_files__browser_snapshot",
         "mcp__computer_files__browser_click",
         "mcp__computer_files__browser_type",

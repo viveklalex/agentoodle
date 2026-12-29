@@ -202,6 +202,57 @@ def detect_block(status: int | None, title: str = "") -> str:
     return ""
 
 
+_DOM_INTERACTIVE_JS = """(maxNodes) => {
+  const prev = document.querySelectorAll('[data-ag-ref]');
+  for (const p of prev) p.removeAttribute('data-ag-ref');
+  const sel = 'a,button,input:not([type="hidden"]),select,textarea,[role="button"],[role="link"],[role="tab"],[role="menuitem"],div,span';
+  const els = document.querySelectorAll(sel);
+  const found = [];
+  const seen = new Set();
+  for (const el of els) {
+    if (found.length >= maxNodes * 2) break;
+    const r = el.getBoundingClientRect();
+    if (!r || r.width < 12 || r.height < 12 || r.bottom < 0 || r.top > Math.max(window.innerHeight * 2.5, 1600)) continue;
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0' || st.pointerEvents === 'none') continue;
+    const tag = el.tagName.toLowerCase();
+    const isNative = ['a','button','input','select','textarea'].includes(tag) || el.hasAttribute('role');
+    if (!isNative && st.cursor !== 'pointer') continue;
+    if (!isNative && el.children.length > 3) continue;
+    const raw = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.textContent || el.value || '';
+    const label = String(raw).replace(/\\s+/g, ' ').trim();
+    if (!label && !['input','textarea','select'].includes(tag)) continue;
+    if (label.length > 100) continue;
+    const role = (el.getAttribute('role') || (tag === 'a' ? 'link' : tag)).toLowerCase();
+    const key = role + '|' + label.toLowerCase();
+    if (label && seen.has(key)) continue;
+    if (label) seen.add(key);
+    found.push({el, role, label, top: Math.round(r.top), left: Math.round(r.left)});
+  }
+  found.sort((a, b) => (a.top - b.top) || (a.left - b.left));
+  const picked = found.slice(0, maxNodes);
+  return picked.map((it, i) => {
+    const ref = 'e' + (i + 1);
+    it.el.setAttribute('data-ag-ref', ref);
+    return {ref, role: it.role, label: it.label};
+  });
+}"""
+
+
+def _format_dom_items(items: list[dict[str, Any]], *, url: str = "", title: str = "") -> str:
+    lines: list[str] = []
+    if url:
+        lines.append(f"URL: {url}")
+    if title:
+        lines.append(f"Title: {title}")
+    for it in items:
+        ref = str(it.get("ref") or "")
+        role = str(it.get("role") or "el")
+        label = str(it.get("label") or "").strip()
+        lines.append(f'[{ref}] {role} "{label}"' if label else f"[{ref}] {role}")
+    return "\n".join(lines)
+
+
 class BrowserController:
     """Warm, Agentoodle-managed browser controller: Playwright + CDP (Chromium), BiDi (Firefox), WebKit."""
 
@@ -502,7 +553,30 @@ class BrowserController:
         if page is None:
             return {"ok": False, "error": "no_active_page"}
 
-        # Chromium/Edge: use direct CDP Accessibility.getFullAXTree for lowest latency & backendDOMNodeId refs.
+        # Primary fast snapshot: visible semantic controls + clickable cursor:pointer div/span
+        # controls (React sites like Blinkit render header "Account"/"Login" as clickable <div>s
+        # that CDP's Accessibility.getFullAXTree omits!).
+        try:
+            info = await self.page_info()
+            items = await page.evaluate(_DOM_INTERACTIVE_JS, int(max_nodes))
+            if isinstance(items, list) and items:
+                self._refs = {}
+                self._ref_labels = {
+                    str(it["ref"]): (str(it.get("role") or ""), str(it.get("label") or ""))
+                    for it in items if it.get("ref")
+                }
+                return {
+                    "ok": True,
+                    "url": info.get("url", ""),
+                    "title": info.get("title", ""),
+                    "snapshot": _format_dom_items(items, url=info.get("url", ""), title=info.get("title", "")),
+                    "refs": {k: 0 for k in self._ref_labels},
+                    "driver": self._mode,
+                }
+        except Exception as exc:
+            logger.debug("DOM interactive snapshot failed, falling back to AX/ARIA: %s", exc)
+
+        # Chromium/Edge fallback: direct CDP Accessibility.getFullAXTree.
         if self._cdp_session is not None:
             try:
                 ax = await self._cdp_session.send("Accessibility.getFullAXTree")
@@ -563,8 +637,19 @@ class BrowserController:
         if page is None:
             return {"ok": False, "error": "no_active_page"}
 
-        # Ref click via direct CDP session on Chromium/Edge.
-        if raw in self._refs and self._cdp_session is not None:
+        # Fast exact ref click for DOM-tagged controls (including clickable React <div>/<span/>).
+        if re.fullmatch(r"e\d+", raw):
+            tagged = page.locator(f'[data-ag-ref="{raw}"]').first
+            try:
+                if await tagged.count() > 0:
+                    await tagged.scroll_into_view_if_needed(timeout=3000)
+                    await tagged.click(timeout=5000)
+                    return {"ok": True, "ref": raw, "driver": self._mode}
+            except Exception:
+                pass
+
+        # Ref click via direct CDP session on Chromium/Edge (when backendDOMNodeId exists).
+        if raw in self._refs and self._refs[raw] and self._cdp_session is not None:
             try:
                 resolved = await self._cdp_session.send("DOM.resolveNode", {"backendNodeId": self._refs[raw]})
                 obj_id = str(((resolved.get("object") or {}).get("objectId")) or "")

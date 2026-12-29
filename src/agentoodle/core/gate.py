@@ -45,6 +45,10 @@ def is_benign_cua_nav(name: str, arguments: dict[str, Any] | None) -> bool:
         return True
     if name == "mcp__computer_files__browser_snapshot":
         return True
+    if name == "mcp__computer_files__browser_navigate":
+        addr = str((arguments or {}).get("url") or "").strip().lower()
+        if addr and ("://" not in addr or addr.startswith(("http://", "https://"))):
+            return True
     if name == "mcp__computer_files__open_app":
         args = arguments or {}
         app_name = str(args.get("name") or "").strip().lower()

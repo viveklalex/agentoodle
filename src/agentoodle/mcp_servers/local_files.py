@@ -791,6 +791,21 @@ def build_server():
         return await asyncio.to_thread(apps.open_app, name, address, not bool(in_background), another_window)
 
     @mcp.tool()
+    async def browser_navigate(url: str) -> dict:
+        """Navigate the active warm BrowserController tab directly to ``url`` (http/https). Use this instead of opening a second browser or switching to screenshots."""
+        from urllib.parse import urlparse
+
+        from agentoodle.web import browser_controller
+
+        raw = (url or "").strip()
+        if not raw:
+            return {"ok": False, "error": "empty_url"}
+        norm = raw if "://" in raw else f"https://{raw}"
+        if (urlparse(norm).scheme or "").lower() not in {"http", "https"}:
+            return {"ok": False, "error": "Only http/https URLs are allowed"}
+        return await browser_controller.get_browser_controller().open_url(norm)
+
+    @mcp.tool()
     async def browser_snapshot(max_nodes: int = 80) -> dict:
         """Read a fast compact accessibility snapshot (interactive refs like [e1] button \"Account\") from the active BrowserController tab."""
         from agentoodle.web import browser_controller
