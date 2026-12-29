@@ -492,25 +492,6 @@ class BrowserController:
                 ),
             }
 
-        # Priority 0: Real already-open, already-logged-in Edge/Chrome via Extension Relay (ws://127.0.0.1:9223).
-        if self.engine == "chromium" and "PYTEST_CURRENT_TEST" not in os.environ:
-            try:
-                from agentoodle.web import extension_relay
-
-                relay = extension_relay.get_extension_relay()
-                try:
-                    await relay.start()
-                except OSError:
-                    pass
-                if relay.is_connected:
-                    opened = await relay.open_or_focus_url(target, reuse_host=reuse_host)
-                    if opened.get("ok"):
-                        self._mode = "extension_relay"
-                        self._blocked_hosts.pop(want_host, None)
-                        return {**opened, "engine": self.engine, "channel": self.channel}
-            except Exception as exc:
-                logger.debug("Extension relay unavailable: %s", exc)
-
         started = await self.ensure_started(browser_hint=browser_hint)
         if not started.get("ok"):
             return started
@@ -581,24 +562,6 @@ class BrowserController:
         }
 
     async def page_info(self) -> dict[str, Any]:
-        if self._mode == "extension_relay":
-            from agentoodle.web import extension_relay
-
-            try:
-                data = await extension_relay.get_extension_relay().eval_js(
-                    "({url: location.href, title: document.title, ready: document.readyState})"
-                )
-            except Exception as exc:
-                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            return {
-                "ok": True,
-                "url": str((data or {}).get("url") or ""),
-                "title": str((data or {}).get("title") or ""),
-                "ready": str((data or {}).get("ready") or ""),
-                "driver": self._mode,
-                "engine": self.engine,
-                "channel": self.channel,
-            }
         if self._mode == "cdp_fallback":
             ws_url = str((self._cdp_target or {}).get("ws_url") or "")
             if not ws_url:
@@ -624,27 +587,6 @@ class BrowserController:
 
     async def snapshot(self, *, max_nodes: int = 120) -> dict[str, Any]:
         """Return a tiny interactive accessibility snapshot (CDP AXTree on Chromium, ARIA on Firefox/WebKit)."""
-        if self._mode == "extension_relay":
-            from agentoodle.web import extension_relay
-
-            relay = extension_relay.get_extension_relay()
-            info = await self.page_info()
-            raw = await relay.eval_js(f"({_DOM_INTERACTIVE_JS})({int(max_nodes)})")
-            items = raw.get("items") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
-            overlay = bool(raw.get("overlay")) if isinstance(raw, dict) else False
-            self._ref_labels = {
-                str(it["ref"]): (str(it.get("role") or ""), str(it.get("label") or ""))
-                for it in items if isinstance(it, dict) and it.get("ref")
-            }
-            return {
-                "ok": True,
-                "url": info.get("url", ""),
-                "title": info.get("title", ""),
-                "overlay": overlay,
-                "snapshot": _format_dom_items(items, url=info.get("url", ""), title=info.get("title", ""), overlay=overlay),
-                "refs": {k: 0 for k in self._ref_labels},
-                "driver": self._mode,
-            }
         if self._mode == "cdp_fallback":
             ws_url = str((self._cdp_target or {}).get("ws_url") or "")
             if not ws_url:
@@ -742,36 +684,6 @@ class BrowserController:
                 raw = m_lbl.group(1).strip()
         if not raw:
             return {"ok": False, "error": "empty_target"}
-        if self._mode == "extension_relay":
-            from agentoodle.web import extension_relay
-
-            import json as _json
-
-            js = """(function(target){
-              const refMatch = /^e\\d+$/.test(target);
-              let el = refMatch ? document.querySelector('[data-ag-ref="' + target + '"]') : null;
-              if (!el) {
-                const q = target.toLowerCase();
-                const nodes = Array.from(document.querySelectorAll('a,button,input,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],div,span'));
-                el = nodes.find(n => {
-                  const st = getComputedStyle(n);
-                  if (st.visibility === 'hidden' || st.display === 'none') return false;
-                  const txt = (n.getAttribute('aria-label') || n.innerText || n.textContent || '').trim().toLowerCase();
-                  return txt === q;
-                }) || nodes.find(n => {
-                  const st = getComputedStyle(n);
-                  if (st.visibility === 'hidden' || st.display === 'none') return false;
-                  const txt = (n.getAttribute('aria-label') || n.innerText || n.textContent || '').trim().toLowerCase();
-                  return txt.includes(q) && n.children.length <= 3;
-                });
-              }
-              if (!el) return {ok:false, error:'element_not_found'};
-              el.scrollIntoView({block:'center'});
-              el.click();
-              return {ok:true, target};
-            })(""" + _json.dumps(raw) + ")"
-            res = await extension_relay.get_extension_relay().eval_js(js)
-            return {**(res if isinstance(res, dict) else {"ok": False}), "driver": self._mode}
         if self._mode == "cdp_fallback":
             ws_url = str((self._cdp_target or {}).get("ws_url") or "")
             if raw in self._refs:

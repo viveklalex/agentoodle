@@ -736,14 +736,12 @@ def build_server():
         }
         raw_addr = (address or "").strip()
         raw_name = (name or "").strip().lower()
-        if raw_addr and raw_name in _browser_names and not another_window and browser_controller.controller_enabled():
+        if raw_addr and raw_name in _browser_names and not another_window:
             norm_url = raw_addr if "://" in raw_addr else f"https://{raw_addr}"
             parsed = urlparse(norm_url)
             scheme = (parsed.scheme or "").lower()
             host = (parsed.hostname or "").strip().lower()
             if scheme in {"http", "https"} and host:
-                # If the model passed a bare site word like "blinkit" (no dot, not localhost),
-                # resolve it only if it's a real intranet host; otherwise try "<word>.com".
                 if "." not in host and host != "localhost":
                     try:
                         await asyncio.to_thread(socket.getaddrinfo, host, 443)
@@ -754,51 +752,7 @@ def build_server():
                                 norm_url = parsed._replace(netloc=f"{host}.com").geturl()
                             except OSError:
                                 return {"ok": False, "error": f"Could not resolve {raw_addr!r}. Pass a full domain/URL like https://{host}.com."}
-                # Exact Antigravity behavior for opening URLs in the user's REAL logged-in browser:
-                #   1) If the optional extension relay is already connected -> use it (real tab + CDP clicking).
-                #   2) Else if an external CDP port (e.g. 9222) is already listening -> attach via CDP.
-                #   3) Else -> hand the URL straight to the user's real OS browser via apps.open_app()
-                #      (< 0.5s, opens right inside your current logged-in Edge/Chrome/Brave/Opera window,
-                #      zero blank isolated profile, zero first-visit location popups, zero extension needed!).
-                from agentoodle.web import cdp_browser, extension_relay
-
-                t0 = time.monotonic()
-                relay = extension_relay.get_extension_relay()
-                if relay.is_connected:
-                    try:
-                        opened = await asyncio.wait_for(relay.open_or_focus_url(norm_url), timeout=15.0)
-                        if opened.get("ok"):
-                            return {
-                                "ok": True,
-                                "opened": name or "browser",
-                                "address": opened.get("url") or norm_url,
-                                "driver": "extension_relay",
-                                "reused": bool(opened.get("reused")),
-                                "window": {"title": opened.get("title") or "", "url": opened.get("url") or norm_url},
-                                "after_ms": round((time.monotonic() - t0) * 1000),
-                                "note": "Opened in your current logged-in browser tab via Extension Relay.",
-                            }
-                    except Exception:
-                        pass
-
-                if await cdp_browser.cdp_version(timeout=0.15):
-                    try:
-                        opened = await asyncio.wait_for(cdp_browser.open_or_focus_url(norm_url), timeout=15.0)
-                        if opened.get("ok"):
-                            return {
-                                "ok": True,
-                                "opened": name or "browser",
-                                "address": opened.get("url") or norm_url,
-                                "driver": "cdp",
-                                "reused": bool(opened.get("reused")),
-                                "window": {"title": opened.get("title") or "", "url": opened.get("url") or norm_url},
-                                "after_ms": round((time.monotonic() - t0) * 1000),
-                                "note": "Opened via CDP in your browser.",
-                            }
-                    except Exception:
-                        pass
-
-                # Default: open straight inside the user's real current browser window (no blank profile!).
+                # Open straight in the user's real, already-logged-in browser window (zero blank profile, zero extension).
                 return await asyncio.to_thread(apps.open_app, name, norm_url, not bool(in_background), another_window)
 
         return await asyncio.to_thread(apps.open_app, name, address, not bool(in_background), another_window)

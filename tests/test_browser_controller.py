@@ -373,17 +373,6 @@ def test_format_dom_items_announces_open_overlay():
     assert '[e1] button "Detect my location"' in text
 
 
-def test_extension_relay_tracks_connection_state():
-    from agentoodle.web.extension_relay import ExtensionRelay
-
-    relay = ExtensionRelay(port=19223)
-    assert relay.is_connected is False
-    st = asyncio.run(relay.status())
-    assert st["port"] == 19223 and st["connected"] is False
-    res = asyncio.run(relay.call("list_tabs"))
-    assert res == {"ok": False, "error": "extension_not_connected"}
-
-
 
 
 
