@@ -331,7 +331,7 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
         for n in plan_agents(t):
             aid = str(n.get("agent_id") or "")
             if aid in names:
-                out_m.append((aid, names[aid], role_of[aid]))
+                out_m.append((aid, names[aid], role_of.get(aid, "helper" if aid.startswith("helper:") else "agent")))
             elif aid.startswith("helper:"):
                 hname = str(n.get("name") or aid.removeprefix("helper:"))
                 out_m.append((aid, hname, "helper"))
