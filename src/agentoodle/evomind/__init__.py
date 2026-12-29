@@ -20,6 +20,7 @@ __all__ = [
     "context",
     "contradictions",
     "contracts",
+    "fast_path",
     "flywheel",
     "listed",
     "ple",

@@ -30,6 +30,24 @@ def changes(name: str, arguments: dict[str, Any] | None) -> bool:
     return _changes_things(name, arguments)
 
 
+_BENIGN_CUA_TOOLS = frozenset({"mcp__cua__bring_to_front", "mcp__cua__scroll", "mcp__cua__move"})
+_BENIGN_BATCH_OPS = frozenset({"scroll", "move", "sleep", "wait"})
+
+
+def is_benign_cua_nav(name: str, arguments: dict[str, Any] | None) -> bool:
+    """Strictly non-destructive navigation/scroll/focus calls that do not need a 2.7s Supervisor LLM check."""
+    if name in _BENIGN_CUA_TOOLS:
+        return True
+    if name == "mcp__cua__execute_batch":
+        acts = (arguments or {}).get("actions")
+        if isinstance(acts, list) and acts:
+            return all(
+                isinstance(a, dict) and str(a.get("action") or a.get("op") or "").strip().lower() in _BENIGN_BATCH_OPS
+                for a in acts
+            )
+    return False
+
+
 def _policy(db: Session, task: Task, cfg: Any, name: str, args: dict[str, Any], effs: list) -> tuple[str, str]:
     policy, why = hitl.effective_tool_policy(db, cfg, name, args)
     if why != "agent policy" and fsguard.free_use(db, effs):
@@ -56,6 +74,8 @@ async def call(db: Session, task_id: UUID, agent_id: UUID, name: str, arguments:
                 "error": f"Refused: earlier in this job something was not allowed ({refused_before}). Nothing may be built or installed to get around that. Say that it is blocked."}, arguments
     cfg, effs = hitl.hitl_config(db, agent.id), fsguard.effects(name, arguments)
     policy, why = _policy(db, task, cfg, name, arguments, effs)
+    if policy == "supervised" and is_benign_cua_nav(name, arguments) and not taint.needs_owner(db, task.id, name, arguments):
+        policy, why = "never", "benign desktop scroll/focus/navigation"
     if policy == "supervised":
         from agentoodle.agents.fundamentals import load_profile, profile_text
 

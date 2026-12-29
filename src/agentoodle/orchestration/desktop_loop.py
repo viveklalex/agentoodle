@@ -1668,6 +1668,8 @@ class DesktopLoop:
             "the request (never type the request itself). An action result that says CONFIRMED is proof; do not redo it. If an action fails twice, choose a different approach. Never repeat typing without first checking whether the text is already "
             "there (read_screen) — repeating creates duplicates. If a step already succeeded, do not redo it. Never type passwords or personal data, never pay. Send something only when the task says to send it and to whom: "
             "see first that exactly this one is open, and send it once. "
+            "Never guess or OCR-reconstruct a profile/account URL and type it into an address bar — handles often contain dots/underscores OCR drops; click the app's own logged-in Profile/Account control and verify the loaded page matches the logged-in user before reading personal lists. "
+            "Whenever a list, modal, inbox, or table has a Search/Filter field, ALWAYS click it, type the query, and inspect the filtered results in one batch BEFORE scrolling. "
             "Say done only when the observation shows the request is "
             "complete.\n\n" + context)
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}]

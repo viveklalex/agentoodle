@@ -99,6 +99,61 @@
 
 ## Chronological Change Log
 
+### `2026-12-29` — Auto-Rescue `xychart-beta` → Real `show` Card, Clean Chart Titles & Follow-Up Tool Memory
+- **Root causes found in `2d407ddd` & `2a251f4c`:**
+  1. Model emitted a raw Mermaid `xychart-beta` code block instead of calling `show` (rendered as plain grey code).
+  2. `talk.said()` dropped `result['shown']` and `outputs[0]['tools_used']`, so follow-up questions (`"what tool you sed to create this?"`) falsely denied creating the chart.
+  3. `show.make()` left raw Markdown links (`[Open-Meteo](https://...)`) inside chart titles.
+- **Modified:**
+  - `src/agentoodle/core/show.py` — added `_clean_title()` (strips raw Markdown link syntax) and `rescue_xychart()` (deterministically converts `xychart-beta` blocks into real interactive `show` chart cards with zero extra LLM calls).
+  - `src/agentoodle/core/loop.py` — updated `HOW` to explicitly forbid faking charts as `mermaid`/`xychart-beta`/ASCII blocks, and wired `show.rescue_xychart(answer)` in `_execute()` when `not job.shown`.
+  - `src/agentoodle/core/talk.py` — `said()` now appends `[Record from this turn — tools used: ...; interactive visuals shown: ...]` so follow-up questions always know what tools/visuals ran earlier.
+  - `tests/test_desktop_speed_and_accuracy.py` — added `test_show_clean_title_and_rescue_xychart` and `test_talk_said_preserves_tools_and_shown_visuals`.
+
+### `2026-12-29` — Interactive Charts Fix (`show`-first + Offline `plotly` in Sandbox)
+- **Root cause found in task `2c889e23` (`"I need interactive chart"`):** Agent generated HTML loading `https://cdn.jsdelivr.net/npm/chart.js`, which the Overseer blocked as an unrequested external CDN script; agent then gave up instead of calling native interactive `show` or writing zero-CDN HTML. Only `matplotlib` was installed in `/app/.python-sandbox`.
+- **Modified:**
+  - `src/agentoodle/core/loop.py` — updated `HOW` final-message rule to explicitly use built-in `show` first for interactive inline charts/diagrams in chat (`bar`, `line`, `pie`, `scatter`, `network`, `diagram`), and offline `plotly` (`fig.write_html(path, include_plotlyjs=True)`) or zero-CDN inline SVG/Canvas + vanilla JS for standalone `.html` charts (never external CDN `<script>` tags).
+  - `Dockerfile` & `src/agentoodle/capabilities/registry.py` — added `plotly` to `BASE_PY` (kept strictly in sync across Docker, Windows, macOS, and Linux).
+- **Verified:**
+  - `test_universal_assistant.py::test_dockerfile_base_python_matches_the_catalog` (`1/1` passed) and `test_desktop_speed_and_accuracy.py` (`6/6` passed).
+  - Rebuilt `agentoodle-app:latest`, restarted `api`/`worker`/`scheduler` (`/health: ok`), and synced the persistent `/app/.python-sandbox` Docker volume via `ensure_sandbox()`.
+  - Live check: `plotly 7.3.0` generated a standalone `4.72 MB` offline HTML chart (`include_plotlyjs=True`) with **`EXTERNAL_SCRIPT_TAGS: []`**; `HOW_HAS_SHOW_FIRST: True` & `HOW_HAS_PLOTLY: True`.
+
+### `2026-12-29` — 4 Desktop Speed & Accuracy Fixes (Instagram Trace `fde77db6` Post-Mortem)
+- **Root causes found in `fde77db6` (`8m 34s`, `34` LLM calls, `1.71M` prompt tokens, `20` Supervisor calls = `54.0s`):**
+  1. Blind visual judge mismatch (`supports_vision()` checked `reader_for` while `chat()` checked `target_for`, stripping images and causing fake `"empty desktop / 2025/6/12"` `done: false` verdicts twice → 3 restarts).
+  2. `HOW` rule #4 listed `"scroll lists"` before `"use search bars"` → 8 blind scrolls instead of searching `"pankaj"` in the followers modal (`pankaj24or_` OCR misread).
+  3. All `12` old `get_window_state` trees (`max_elements: 2500`) stayed permanently in `self.messages` (`17k → 75.5k` tokens/turn).
+  4. `core/gate.py` called the Supervisor LLM (`2.70s` avg) on every benign `scroll`, `move`, and `bring_to_front`.
+- **Modified:**
+  - `src/agentoodle/llm/ollama.py` — `supports(..., "vision")` now checks `registry.target_for(model)` (matching `chat()`) and honors `_unseen` provider cooldown.
+  - `src/agentoodle/core/loop.py` — added `_BLIND_JUDGE_RE` guard in `_verify_screen_result()` rejecting hallucinated `"no open window"` verdicts when `window_title` confirms an open app; upgraded `HOW` rule #4 to **Search before scrolling**; added ephemeral `_prune_stale_snapshots()` keeping only the latest `1` large desktop snapshot and latest `1` screenshot message in outgoing `_think()` calls (never mutates `self.messages`).
+  - `src/agentoodle/orchestration/desktop_loop.py` — added matching Search-before-scrolling guidance for lists, modals, inboxes, and tables.
+  - `src/agentoodle/core/gate.py` — added strict `is_benign_cua_nav()` allowlist bypassing the Supervisor LLM call ONLY for `bring_to_front`, `scroll`, `move`, and pure `scroll`/`move`/`sleep`/`wait` batches (when untainted); `click`, `type_text`, `set_value`, `hotkey`, `press_key`, `kill_app`, `open_app`, and all destructive actions remain strictly supervised/gated.
+- **Added:** `tests/test_desktop_speed_and_accuracy.py` (`6` regression tests).
+- **Verified:** **`58/58` pytest passed** (`28.70s`) including `test_desktop_speed_and_accuracy.py`, `test_evomind.py`, `tests/evomind_validation/`, `test_antigravity_pillars.py`, `test_production_contracts.py`, and `test_state_delta.py`.
+
+### `2026-12-29` — EvoMind Zero-LLM Compiled Fast-Path Runner & `list_windows` TTL Cache
+- **Added:** `src/agentoodle/evomind/fast_path.py` — compiles verified, safe, deterministic multi-step workflows into parameterized Fast-Paths stored natively in `evomind_decision_patches` (`mechanism="fastpath_v1"`):
+  - `register_fast_path()` enforces `recovery.is_irreversible()` and blocks unsafe credential keys (`password`, `token`, `secret`, `api_key`).
+  - `match_fast_path()` performs strict OS isolation (`windows` / `macos` / `linux` / `any`), skips `taint="external"`, requires `success_count >= 1` for `shadow` patches, and includes a `_MULTI_CLAUSE_RE` guard so compound requests (e.g., `"open X and find Y"`) are never hijacked by a single-step template.
+  - `execute_fast_path()` runs all bound steps locally with zero LLM calls / zero screenshots / zero OCR and sets `fallback_to_llm=True` on any miss or failure.
+  - `compile_from_verified_trace()` refuses blind pixel clicks (`click`, `execute_batch`, `get_window_state`) and window-handle/coordinate args (`window_id`, `pid`, `x`, `y`).
+- **Modified:**
+  - `src/agentoodle/evomind/__init__.py` — exported `fast_path`.
+  - `src/agentoodle/api/routes/evomind.py` — added `GET /api/v1/evomind/fastpaths`, `POST /api/v1/evomind/fastpaths`, and `POST /api/v1/evomind/fastpaths/match`.
+  - `src/agentoodle/core/loop.py` — wired `match_fast_path()` + `execute_fast_path()` + `ple.record_outcome(verifier="delta")` at the start of `Loop.run()` before `_by_heart()`, and completed the 2.5s `self._win_list_cache` TTL cache in `Loop._small()` (reads on back-to-back `list_windows()`, populates after successful calls, clears immediately on `open_app` or any mutating `mcp__cua__*` action).
+- **Added:** `tests/evomind_validation/test_fast_path.py` (`2` tests covering registration, OS isolation, compound-clause guard, `<50 ms` match latency, execution, fallback-to-LLM, irreversibility blocking, and fragile pixel trace rejection).
+- **Verified:**
+  - **`56/56` pytest passed** (`28.65s`) across `tests/test_evomind.py`, `tests/evomind_validation/`, `tests/test_gemini_thought_signature.py`, `tests/test_antigravity_pillars.py`, `tests/test_production_contracts.py`, and `tests/test_state_delta.py`.
+  - Rebuilt & restarted Docker stack (`agentoodle-api` healthy, `agentoodle-worker` & `agentoodle-scheduler` running).
+  - Live HTTP smoke test on `agentoodle-api` (`pgvector_enabled: true`): **`5.63 ms`** HTTP round-trip Fast-Path match, `os_isolation_blocked: true`, `compound_guard_blocked: true`, `irreversible_blocked: true`, temporary smoke-test patch cleaned up.
+
+### `2026-12-29` — Prevent Guessed Profile URLs From OCR (Generic Desktop & Main Loop Fix)
+- **Root cause found in task `b0c499b7`:** Agent read `"vivek alex."` via OCR on Instagram's logged-in page, dropped the dot/guessed `https://www.instagram.com/vivek_alex/`, and typed it into Edge's address bar via `mcp__cua__set_value` after Overseer blocked its direct click — navigating to a stranger's profile without checking ownership.
+- **Modified:** `src/agentoodle/core/loop.py` (added desktop rule #6) and `src/agentoodle/orchestration/desktop_loop.py` (generic rule: never guess/OCR-reconstruct profile/account URLs into an address bar; click the logged-in Profile/Account control and verify the loaded page belongs to the signed-in user before reading personal lists).
+
 ### `2026-12-29` — Deterministic Live Situation Frame (`PAST | NOW | NEXT`)
 - **Added:** `src/agentoodle/evomind/situation.py` — code-owned, secret-scrubbed, strictly budgeted `PAST | NOW | NEXT` frame compiled fresh before every multi-step LLM turn (verified tool receipts, duplicate-failure loop guard, live EvoMind open contradictions/OS/scope, applicable shadow/validated CDM patches, matching active If-Then `EvoRule`s, and `recovery.is_irreversible()` guard reminders).
 - **Modified:** `src/agentoodle/evomind/__init__.py` (exported `situation`), `src/agentoodle/core/loop.py` (non-fatal ephemeral injection inside `_think()` only when `self.job.used` or `self.brought` is non-empty — zero mutation of `self.messages` and zero overhead on simple 1-turn Q&A), `src/agentoodle/api/routes/evomind.py` (`POST /api/v1/evomind/situation` preview endpoint).

@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
-from agentoodle.evomind import assurance, cdm, consolidate, context, contradictions, flywheel, ple, rules, situation, wem
+from agentoodle.evomind import assurance, cdm, consolidate, context, contradictions, fast_path, flywheel, ple, rules, situation, wem
 from agentoodle.evomind.contracts import BlastRadius, Scope, TaintLevel, VerifierKind
 from agentoodle.evomind.storage import (
     EvoAssertion,
@@ -209,6 +209,44 @@ class SituationFrameRequest(BaseModel):
     available_tools: list[str] = []
     cell_id: str = "default"
     max_chars: int = 1400
+
+
+class RegisterFastPathRequest(BaseModel):
+    name: str
+    intent_template: str
+    steps: list[dict[str, Any]]
+    os_family: str = "any"
+    scope_key: str = ""
+    postcondition: str = ""
+    validate_immediately: bool = False
+    cell_id: str = "default"
+
+
+class MatchFastPathRequest(BaseModel):
+    goal: str
+    os_family: str = ""
+    cell_id: str = "default"
+
+
+@router.get("/fastpaths")
+def get_fastpaths(cell_id: str = "default", limit: int = 50, db: Session = Depends(get_db)):
+    ensure_schema(db.get_bind())
+    return {"ok": True, "fastpaths": fast_path.list_fast_paths(db, cell_id=cell_id, limit=limit)}
+
+
+@router.post("/fastpaths")
+def create_fastpath(payload: RegisterFastPathRequest, db: Session = Depends(get_db)):
+    ensure_schema(db.get_bind())
+    res = fast_path.register_fast_path(db, **payload.model_dump())
+    db.commit()
+    return res
+
+
+@router.post("/fastpaths/match")
+def test_match_fastpath(payload: MatchFastPathRequest, db: Session = Depends(get_db)):
+    ensure_schema(db.get_bind())
+    hit = fast_path.match_fast_path(db, goal=payload.goal, os_family=payload.os_family, cell_id=payload.cell_id)
+    return {"ok": True, "matched": hit is not None, "match": hit}
 
 
 @router.post("/situation")

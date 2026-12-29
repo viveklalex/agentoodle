@@ -508,8 +508,10 @@ class OllamaClient:
     async def supports(self, model: str | None, capability: str) -> bool:
         """Whether Ollama reports this capability ("vision", "thinking", "tools") for the model. Cached per model."""
         model = model or self.settings.ollama_model
-        target = registry.reader_for(model)
+        target = registry.target_for(model) if capability == "vision" else registry.reader_for(model)
         if target is not None and target.adapter == "openai":
+            if capability == "vision" and _unseen.get(target.provider, 0) > perf_counter():
+                return False
             return capability in target.kinds or (capability == "thinking" and "reasoning" in target.kinds)
         if model not in self._capabilities:
             try:

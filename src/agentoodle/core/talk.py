@@ -26,7 +26,28 @@ def said(db: Session, row: ChatMessage) -> str:
         return row.content or ""
     if task.status not in OVER:
         return f"(I am still at work on this: job {task.id}, {task.status.replace('_', ' ')}; no result yet)"
-    return str((task.result or {}).get("final_output") or f"(job {task.id} {task.status}: {task.error or 'no result'})")
+    res = task.result or {}
+    text = str(res.get("final_output") or f"(job {task.id} {task.status}: {task.error or 'no result'})")
+    meta_parts: list[str] = []
+    tools_used = []
+    for out in res.get("outputs") or []:
+        if isinstance(out, dict):
+            for u in out.get("tools_used") or []:
+                nm = str((u.get("name") or u.get("tool") or "") if isinstance(u, dict) else u).strip()
+                if nm and nm not in tools_used:
+                    tools_used.append(nm)
+    if tools_used:
+        meta_parts.append(f"tools used: {', '.join(tools_used[:12])}")
+    shown_cards = [
+        f"{c.get('question') or 'visual'} ({((c.get('result') or {}).get('chart') or {}).get('type') or 'chart'})"
+        for c in (res.get("shown") or [])
+        if isinstance(c, dict)
+    ]
+    if shown_cards:
+        meta_parts.append(f"interactive visuals shown: {', '.join(shown_cards[:6])}")
+    if meta_parts:
+        return f"{text}\n\n[Record from this turn — {'; '.join(meta_parts)}]"
+    return text
 
 
 def before(db: Session, session: Any, message: Any = None) -> list[dict[str, str]]:

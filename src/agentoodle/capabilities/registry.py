@@ -54,7 +54,7 @@ def C(id: str, title: str, category: str, capabilities: str, summary: str, *, le
 
 
 # ----------------------------------------------------------------------------- Level 1: base (installed by default)
-BASE_PY = ("pandas numpy openpyxl xlsxwriter pillow opencv-python-headless pymupdf pypdf duckdb matplotlib "
+BASE_PY = ("pandas numpy openpyxl xlsxwriter pillow opencv-python-headless pymupdf pypdf duckdb matplotlib plotly "
            "python-docx python-pptx tabulate sympy scipy nbformat nbclient ipykernel faster-whisper pyttsx3 requests "
            "beautifulsoup4 lxml markdown")
 

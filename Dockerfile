@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tesserac
 # The isolated Python sandbox with the base libraries (documents, spreadsheets, slides, images, PDFs, charts, math,
 # notebooks, speech). Built BEFORE the app code so code changes do not reinstall it. Keep this list equal to
 # agentoodle.capabilities.registry.BASE_PY (a test checks it). On-demand libraries are added at run time.
-ARG BASE_PY="pandas numpy openpyxl xlsxwriter pillow opencv-python-headless pymupdf pypdf duckdb matplotlib python-docx python-pptx tabulate sympy scipy nbformat nbclient ipykernel faster-whisper pyttsx3 requests beautifulsoup4 lxml markdown"
+ARG BASE_PY="pandas numpy openpyxl xlsxwriter pillow opencv-python-headless pymupdf pypdf duckdb matplotlib plotly python-docx python-pptx tabulate sympy scipy nbformat nbclient ipykernel faster-whisper pyttsx3 requests beautifulsoup4 lxml markdown"
 RUN python -m venv /app/.python-sandbox \
     && /app/.python-sandbox/bin/python -m pip install --disable-pip-version-check --quiet $BASE_PY \
     && python -c "import sys; print(' '.join(sorted(sys.argv[1].split())), end='')" "$BASE_PY" > /app/.python-sandbox/.agentoodle-packages

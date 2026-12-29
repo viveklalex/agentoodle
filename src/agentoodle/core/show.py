@@ -1,8 +1,70 @@
 """What an agent can put into the chat besides words: a chart, a network or a diagram the person can touch."""
 from __future__ import annotations
 
+import json
+import re
 import uuid
 from typing import Any
+
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://[^)\s]+)\)")
+_XYCHART_BLOCK_RE = re.compile(r"```(?:mermaid|xychart-beta)?\s*\n\s*xychart-beta\b(.*?)```", re.S | re.I)
+_XY_TITLE_RE = re.compile(r'^\s*title\s+"([^"]+)"', re.M | re.I)
+_XY_XAXIS_RE = re.compile(r"^\s*x-axis\s+(\[[^\]]+\])", re.M | re.I)
+_XY_YAXIS_RE = re.compile(r'^\s*y-axis\s+"([^"]+)"', re.M | re.I)
+_XY_SERIES_RE = re.compile(r'^\s*(line|bar)(?:\s+"([^"]+)")?\s+(\[[^\]]+\])', re.M | re.I)
+
+
+def _clean_title(title: str) -> str:
+    cleaned = _MD_LINK_RE.sub(r"\1", str(title or "")).strip()
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def rescue_xychart(text: str) -> tuple[str, list[dict[str, Any]]]:
+    """Convert raw `xychart-beta` code blocks into real interactive `show` chart cards."""
+    if not text or "xychart-beta" not in text.lower():
+        return text, []
+    cards: list[dict[str, Any]] = []
+
+    def _repl(match: re.Match[str]) -> str:
+        body = match.group(1) or ""
+        xm = _XY_XAXIS_RE.search(body)
+        series_matches = list(_XY_SERIES_RE.finditer(body))
+        if not xm or not series_matches:
+            return match.group(0)
+        try:
+            x_vals = json.loads(xm.group(1))
+        except Exception:
+            return match.group(0)
+        if not isinstance(x_vals, list) or not x_vals:
+            return match.group(0)
+        parsed_series: list[tuple[str, str, list[Any]]] = []
+        for idx, sm in enumerate(series_matches, start=1):
+            kind = sm.group(1).lower()
+            label = (sm.group(2) or f"Series {idx}").strip()
+            try:
+                y_vals = json.loads(sm.group(3))
+            except Exception:
+                continue
+            if isinstance(y_vals, list) and len(y_vals) == len(x_vals):
+                parsed_series.append((kind, label, y_vals))
+        if not parsed_series:
+            return match.group(0)
+        tm = _XY_TITLE_RE.search(body)
+        ym = _XY_YAXIS_RE.search(body)
+        title = _clean_title(tm.group(1) if tm else (ym.group(1) if ym else "Chart"))
+        x_col = "Label"
+        cols = [x_col, *[s[1] for s in parsed_series]]
+        rows = [[str(x_vals[i]), *[s[2][i] for s in parsed_series]] for i in range(len(x_vals))]
+        chart_kind = "bar" if all(s[0] == "bar" for s in parsed_series) else "line"
+        card, err = make({"kind": chart_kind, "title": title, "columns": cols, "rows": rows})
+        if card is None or err:
+            return match.group(0)
+        cards.append(card)
+        return ""
+
+    cleaned = _XYCHART_BLOCK_RE.sub(_repl, text)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned, cards
 
 CHARTS = ("bar", "line", "pie", "scatter", "network")
 SPEC = {"type": "function", "function": {
@@ -50,7 +112,7 @@ def chart(result: dict[str, Any], kind: str, title: str) -> tuple[dict[str, Any]
 
 def make(args: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
     """(the card for the chat, "") or (None, what is wrong)."""
-    kind, title = str(args.get("kind") or ""), str(args.get("title") or "").strip()
+    kind, title = str(args.get("kind") or ""), _clean_title(str(args.get("title") or ""))
     if kind == "diagram":
         nodes = {str(n.get("id")): {"group": "", **n, "id": str(n.get("id"))} for n in args.get("nodes") or [] if isinstance(n, dict) and n.get("id") and n.get("label")}
         edges = [{"label": "", **e, "from": str(e.get("from")), "to": str(e.get("to"))} for e in args.get("edges") or [] if isinstance(e, dict)]
