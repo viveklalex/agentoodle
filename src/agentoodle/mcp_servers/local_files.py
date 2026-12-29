@@ -734,7 +734,7 @@ def build_server():
         """Open a program by its name, a web address (full URL or domain like ``https://blinkit.com``) in a browser, or both, on the user's screen in one step. Whether it is installed or open already need not be looked up before: this finds it out itself, a program that is open stays as it is, and the answer says how it is. The `name` is the one in the start menu; an `address` without a name opens in the browser they use.
         The address can lead straight to what is wanted: the results of a search with its words, a video, a product, a place on a map. Then nothing has to be typed or clicked there afterwards. Always pass a full domain or URL (e.g. ``https://blinkit.com``, not bare ``blinkit``).
         By default it opens IN FRONT on the user's screen. Set `in_background=true` only if the user explicitly asks to keep it behind their current window. `front_asked_with` is kept for backwards compatibility.
-        `another_window`: true when a new, empty window is wanted beside one that is open already.
+        `another_window`: KEEP `false` (default) to open a URL as a new tab in the user's current browser window. Set `true` ONLY when the user explicitly asks for a "new window" or "separate window".
         It starts only what is installed already, or hands the address to a browser; it installs, changes and sends nothing. It stays open. Tells which window it is; if the name can mean several programs or none, which ones are installed."""
         import socket
         from urllib.parse import urlparse
