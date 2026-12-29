@@ -362,6 +362,29 @@ def test_browser_click_normalizes_snapshot_line_format():
     assert clicked == ["Login", '[data-ag-ref="e2"]']
 
 
+def test_format_dom_items_announces_open_overlay():
+    text = browser_controller._format_dom_items(
+        [{"ref": "e1", "role": "button", "label": "Detect my location"}, {"ref": "e2", "role": "div", "label": "Login"}],
+        url="https://blinkit.com/",
+        title="Blinkit",
+        overlay=True,
+    )
+    assert "NOTE: A modal/overlay is open" in text
+    assert '[e1] button "Detect my location"' in text
+
+
+def test_extension_relay_tracks_connection_state():
+    from agentoodle.web.extension_relay import ExtensionRelay
+
+    relay = ExtensionRelay(port=19223)
+    assert relay.is_connected is False
+    st = asyncio.run(relay.status())
+    assert st["port"] == 19223 and st["connected"] is False
+    res = asyncio.run(relay.call("list_tabs"))
+    assert res == {"ok": False, "error": "extension_not_connected"}
+
+
+
 
 
 

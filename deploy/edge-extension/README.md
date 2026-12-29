@@ -14,8 +14,10 @@ Optional env vars:
 - `AGENTOODLE_AUTO_CDP_EDGE=1` (auto-launches persistent Edge on URL tasks if port 9222 isn't open yet)
 - `AGENTOODLE_BROWSER_PROFILE_DIR` (override profile folder)
 
-## Option B — Control Your Existing Default Edge Profile (extension relay)
-Chromium 136+ blocks `--remote-debugging-port` on the default profile directory. To attach without restarting your everyday Edge window:
+## Option B — Control Your Existing Default Edge Profile (extension relay, Priority 0!)
+Chromium 136+ blocks `--remote-debugging-port` on the default profile directory. The Agentoodle extension relay connects straight to your **already-open, already-logged-in Edge window** via `ws://127.0.0.1:9223` (served automatically by `extension_relay.py` — zero new empty browser window, zero login walls!):
 1. Open `edge://extensions`
 2. Enable **Developer mode**
 3. Click **Load unpacked** and select `deploy/edge-extension`
+
+Once loaded, `BrowserController` detects it automatically as **Priority 0** (`driver: "extension_relay"`).
