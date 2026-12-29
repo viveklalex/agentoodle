@@ -66,9 +66,39 @@ def configured_channel(engine: str | None = None) -> str | None:
         return "msedge"
     if raw_engine == "chrome":
         return "chrome"
-    # Default to installed Edge on Windows if present, otherwise bundled Chromium.
-    if sys.platform == "win32" and cdp_browser._resolve_browser_binary("msedge"):
-        return "msedge"
+    # Default on Windows: honor the user's real OS default browser from the registry
+    # (MSEdgeHTM -> msedge, ChromeHTML -> chrome, BraveHTML -> brave, OperaStable -> opera),
+    # falling back to installed Edge, then bundled Chromium.
+    if sys.platform == "win32":
+        detected = _windows_default_browser_channel()
+        if detected:
+            return detected
+        if cdp_browser._resolve_browser_binary("msedge"):
+            return "msedge"
+    return None
+
+
+def _windows_default_browser_channel() -> str | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+        ) as key:
+            prog_id = str(winreg.QueryValueEx(key, "ProgId")[0] or "").lower()
+        if "msedge" in prog_id:
+            return "msedge"
+        if "brave" in prog_id:
+            return "brave"
+        if "opera" in prog_id:
+            return "opera"
+        if "chrome" in prog_id:
+            return "chrome"
+    except Exception:
+        pass
     return None
 
 
@@ -370,11 +400,16 @@ class BrowserController:
                     self._context = await launcher.launch_persistent_context(user_dir, **launch_kwargs)
                 except Exception as exc:
                     msg = str(exc).lower()
-                    # Fallback from channel/custom executable (e.g. missing msedge/chrome/brave/opera) to bundled Playwright Chromium.
-                    removed_ch = launch_kwargs.pop("channel", None)
-                    removed_exe = launch_kwargs.pop("executable_path", None)
+                    # Only fall back to bundled Chromium when the requested browser/channel is genuinely
+                    # missing/not installed — never silently hijack a real Edge/Chrome/Brave/Opera run
+                    # into "Google Chrome for Testing" on a transient lock or launch error.
+                    missing_browser = any(
+                        tok in msg for tok in ("executable doesn't exist", "not found", "cannot find", "no such file", "is not installed")
+                    )
+                    removed_ch = launch_kwargs.pop("channel", None) if missing_browser else None
+                    removed_exe = launch_kwargs.pop("executable_path", None) if missing_browser else None
                     if self.engine == "chromium" and (removed_ch or removed_exe):
-                        logger.info("Browser %s unavailable (%s); falling back to bundled Chromium", self.channel, exc)
+                        logger.info("Browser %s not installed (%s); falling back to bundled Chromium", self.channel, exc)
                         self.channel = None
                         try:
                             self._context = await launcher.launch_persistent_context(user_dir, **launch_kwargs)
@@ -625,6 +660,14 @@ class BrowserController:
     async def click(self, target: str) -> dict[str, Any]:
         """Click an element by ref (``e1``) or visible text (``Account``, ``My Orders``)."""
         raw = str(target or "").strip()
+        # Tolerate models copying snapshot lines like '[e2] div "Login"' or 'div "Login"'.
+        m_ref = re.match(r"^\[(e\d+)\]", raw)
+        if m_ref:
+            raw = m_ref.group(1)
+        else:
+            m_lbl = re.match(r'^[a-zA-Z_-]+\s+"([^"]+)"$', raw)
+            if m_lbl:
+                raw = m_lbl.group(1).strip()
         if not raw:
             return {"ok": False, "error": "empty_target"}
         if self._mode == "cdp_fallback":

@@ -327,5 +327,41 @@ def test_desktop_loop_caches_failed_show_behind_and_blocks_repeat_dead_click():
     assert len(behind_calls) == 1
 
 
+def test_browser_click_normalizes_snapshot_line_format():
+    clicked = []
+
+    class FakeLoc:
+        def __init__(self, key):
+            self.key = key
+            self.first = self
+
+        async def count(self):
+            return 1
+
+        async def scroll_into_view_if_needed(self, timeout=3000):
+            pass
+
+        async def click(self, timeout=5000):
+            clicked.append(self.key)
+
+    class FakePage:
+        def is_closed(self):
+            return False
+
+        def locator(self, sel):
+            return FakeLoc(sel)
+
+        def get_by_text(self, text, exact=False):
+            return FakeLoc(text)
+
+    ctrl = browser_controller.BrowserController(engine="chromium", channel="msedge")
+    ctrl._mode = "playwright+cdp"
+    ctrl._page = FakePage()
+    assert asyncio.run(ctrl.click('div "Login"'))["ok"] is True
+    assert asyncio.run(ctrl.click('[e2] div "Account"'))["ok"] is True
+    assert clicked == ["Login", '[data-ag-ref="e2"]']
+
+
+
 
 
