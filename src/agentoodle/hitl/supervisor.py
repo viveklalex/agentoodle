@@ -113,8 +113,21 @@ async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile
         there = tuple([their_folder().rstrip("/") + p[len("outputs"):] if p.startswith("outputs/") else p for p in part if "/_work/" not in p] for part in there)
     made = made if made is not None else MADE.get()
     own_copies, new, born = as_written[2:] if as_written else (None, None, None)
+    import asyncio
+
     for think in (False, True):
-        fine, why = await review(goal, tool, as_written[0] if as_written else arguments, profile, made, think, there, known, own_copies, new, born)
+        if think:
+            try:
+                fine, why = await asyncio.wait_for(
+                    review(goal, tool, as_written[0] if as_written else arguments, profile, made, True, there, known, own_copies, new, born),
+                    timeout=20.0,
+                )
+            except asyncio.TimeoutError:
+                logger.warning("supervisor think=True timed out after 20s for %s; keeping fast verdict", tool)
+                return False, last_why
+        else:
+            fine, why = await review(goal, tool, as_written[0] if as_written else arguments, profile, made, False, there, known, own_copies, new, born)
+            last_why = why
         if why == UNAVAILABLE:
             return None, why
         if fine:
@@ -127,7 +140,7 @@ def _own_words(tool: str) -> str:
     What a tool of somebody else says of itself is no fact and is not told."""
     from agentoodle.integrations.mcp_bridge import mcp_bridge
 
-    if not tool.startswith("mcp__computer_files__"):
+    if not tool.startswith(("mcp__computer_files__", "mcp__cua__")):
         return ""
     return " ".join(str((mcp_bridge.external_tools.get(tool) or {}).get("description") or "").split())
 

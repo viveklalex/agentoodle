@@ -1641,7 +1641,13 @@ class Loop:
                 try:
                     from agentoodle.evomind import context as evomind_context
 
-                    proc_hint = evomind_context.assemble_safe(query=str((win or {}).get("title") or win_scope), scope_key=win_scope, os_family=target_os, char_budget=700)
+                    proc_hint = await off_loop(
+                        evomind_context.assemble_safe,
+                        query=str((win or {}).get("title") or win_scope),
+                        scope_key=win_scope,
+                        os_family=target_os,
+                        char_budget=700,
+                    )
                 except Exception:
                     proc_hint = ""
                 if proc_hint:

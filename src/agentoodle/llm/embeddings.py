@@ -88,11 +88,11 @@ def embed_many(texts: list[str], *, input_type: str | None = None) -> list[list[
                 texts = [one_way(t) for t in texts]
             if time.monotonic() < _down_until.get(name, 0):
                 return None
-            registry.take_sync(target, max_wait=20)
+            registry.take_sync(target, max_wait=3)
             payload = {"model": target.model, "input": texts, "encoding_format": "float", **target.extra}
             if input_type and "input_type" in payload:
                 payload["input_type"] = input_type
-            r = net.post(target.url("embeddings"), headers=target.headers(), timeout=20, json=payload)
+            r = net.post(target.url("embeddings"), headers=target.headers(), timeout=5, json=payload)
             r.raise_for_status()
             vectors = [d.get("embedding") for d in sorted(r.json().get("data") or [], key=lambda d: d.get("index", 0))]
         else:
@@ -101,7 +101,7 @@ def embed_many(texts: list[str], *, input_type: str | None = None) -> list[list[
         return vectors if isinstance(vectors, list) and len(vectors) == len(texts) else None
     except Exception as exc:  # noqa: BLE001
         if target is not None and target.adapter == "openai":        # only now: who asked while another was still being answered was told that there are no vectors
-            _down_until[name] = time.monotonic() + 60
+            _down_until[name] = time.monotonic() + 300
         logger.warning("Embedding model %s failed (%s): using word search for now", name, str(exc)[:200] or type(exc).__name__)
         return None
 
