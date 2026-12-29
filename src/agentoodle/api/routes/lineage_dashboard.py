@@ -340,7 +340,30 @@ def dashboard(job: UUID | None = None, hours: int = 168, show: str = "active", d
     work = live_work.work(db, _members, since, _title, known=all_jobs)
     drawn, extra = [], {}
     if not chosen:                                             # drawn by job: what is active, or everything the period had
-        drawn = [w for w in work if w["agents"] and (show == "all" or w["active"])][:MOST_JOBS]
+        pool = [w for w in work if w["agents"] and (show == "all" or w["active"])]
+        if show == "all":
+            # Keep active work and recent multi-agent finished runs ahead of old paused schedules.
+            def _all_rank(w: dict) -> tuple[int, int]:
+                st = w.get("state") or ""
+                many = len(w.get("agents") or []) > 1
+                if st in {"running", "needs_you"}:
+                    tier = 0
+                elif st in {"watching", "scheduled"}:
+                    tier = 1
+                elif st == "finished" and many:
+                    tier = 2
+                elif st == "queued":
+                    tier = 3
+                elif st == "finished":
+                    tier = 4
+                elif st in {"failed", "stopped"}:
+                    tier = 5
+                else:
+                    tier = 6
+                return (tier, -len(w.get("agents") or []) if tier == 2 else 0)
+
+            pool.sort(key=_all_rank)
+        drawn = pool[:MOST_JOBS]
         for w in drawn:
             for a in w["agents"]:
                 extra.setdefault(a["id"], a)
