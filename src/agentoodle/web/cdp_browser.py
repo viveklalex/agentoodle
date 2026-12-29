@@ -83,10 +83,20 @@ def _resolve_browser_binary(browser: str = "msedge") -> str | None:
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         ]
-    elif key in {"brave"}:
+    elif key in {"brave", "brave browser"}:
+        local = os.getenv("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         candidates = [
             "brave",
             r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            str(Path(local) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe"),
+        ]
+    elif key in {"opera", "opera browser", "opera gx"}:
+        local = os.getenv("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        candidates = [
+            "opera",
+            str(Path(local) / "Programs" / "Opera" / "opera.exe"),
+            str(Path(local) / "Programs" / "Opera GX" / "opera.exe"),
+            r"C:\Program Files\Opera\opera.exe",
         ]
     else:
         candidates = [browser]

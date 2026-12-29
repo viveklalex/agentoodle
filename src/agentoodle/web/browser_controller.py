@@ -134,7 +134,7 @@ def playwright_available() -> bool:
 
 def _resolve_engine_and_channel(browser_hint: str = "") -> tuple[str, str | None]:
     hint = (browser_hint or "").strip().lower()
-    if hint in {"firefox"}:
+    if hint in {"firefox", "mozilla firefox"}:
         return "firefox", None
     if hint in {"webkit", "safari"}:
         return "webkit", None
@@ -142,6 +142,10 @@ def _resolve_engine_and_channel(browser_hint: str = "") -> tuple[str, str | None
         return "chromium", "msedge"
     if hint in {"chrome", "google chrome"}:
         return "chromium", "chrome"
+    if hint in {"brave", "brave browser"}:
+        return "chromium", "brave"
+    if hint in {"opera", "opera browser", "opera gx"}:
+        return "chromium", "opera"
     eng = configured_engine()
     return eng, configured_channel(eng)
 
@@ -283,16 +287,25 @@ class BrowserController:
                 launch_kwargs: dict[str, Any] = {"headless": self.headless}
                 if self.engine == "chromium":
                     launch_kwargs["args"] = ["--no-first-run", "--no-default-browser-check"]
-                    if self.channel:
+                    if self.channel in {"brave", "opera"}:
+                        exe = cdp_browser._resolve_browser_binary(self.channel)
+                        if exe:
+                            launch_kwargs["executable_path"] = exe
+                        else:
+                            logger.info("Executable for %s not found; falling back to bundled Chromium", self.channel)
+                            self.channel = None
+                    elif self.channel:
                         launch_kwargs["channel"] = self.channel
 
                 try:
                     self._context = await launcher.launch_persistent_context(user_dir, **launch_kwargs)
                 except Exception as exc:
                     msg = str(exc).lower()
-                    # Fallback from channel (e.g. missing msedge/chrome) to bundled Playwright Chromium.
-                    if self.engine == "chromium" and launch_kwargs.pop("channel", None):
-                        logger.info("Channel %s unavailable (%s); falling back to bundled Chromium", self.channel, exc)
+                    # Fallback from channel/custom executable (e.g. missing msedge/chrome/brave/opera) to bundled Playwright Chromium.
+                    removed_ch = launch_kwargs.pop("channel", None)
+                    removed_exe = launch_kwargs.pop("executable_path", None)
+                    if self.engine == "chromium" and (removed_ch or removed_exe):
+                        logger.info("Browser %s unavailable (%s); falling back to bundled Chromium", self.channel, exc)
                         self.channel = None
                         try:
                             self._context = await launcher.launch_persistent_context(user_dir, **launch_kwargs)

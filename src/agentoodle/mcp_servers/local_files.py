@@ -731,7 +731,8 @@ def build_server():
 
         _browser_names = {
             "", "browser", "edge", "msedge", "microsoft edge", "chrome", "google chrome",
-            "chromium", "firefox", "safari", "webkit", "brave",
+            "chromium", "firefox", "mozilla firefox", "safari", "webkit",
+            "brave", "brave browser", "opera", "opera browser", "opera gx",
         }
         raw_addr = (address or "").strip()
         raw_name = (name or "").strip().lower()

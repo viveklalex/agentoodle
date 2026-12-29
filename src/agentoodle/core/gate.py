@@ -34,7 +34,8 @@ _BENIGN_CUA_TOOLS = frozenset({"mcp__cua__bring_to_front", "mcp__cua__scroll", "
 _BENIGN_BATCH_OPS = frozenset({"scroll", "move", "sleep", "wait"})
 _BENIGN_BROWSER_NAMES = frozenset({
     "", "browser", "edge", "msedge", "microsoft edge", "chrome", "google chrome",
-    "chromium", "firefox", "safari", "webkit", "brave",
+    "chromium", "firefox", "mozilla firefox", "safari", "webkit",
+    "brave", "brave browser", "opera", "opera browser", "opera gx",
 })
 
 
