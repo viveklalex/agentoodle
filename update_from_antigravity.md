@@ -356,6 +356,32 @@
 - **Modal/Hang Hardening & Annotations:** Added `SMTO_ABORTIFHUNG` + `GetLastActivePopup` + `10s` UIA cap in `windows.py`, non-destructive ruler in `annotate.py`, inline `@cx,cy` / `rect=(x,y,wxh)` in `base.py`, canonical pre-flight validator in `schema.py`.
 - **Foreground App Launch & Planning Polish:** Changed `open_app` defaults (`in_front=True` / `in_background=False`), added independent pixel-only `_verify_screen_result()` check, tightened planning/thinking prompts (`HOW` / `_CONSIDER`), and wired `code → actions_file → batch` bridge.
 
+### `2026-12-29` — Unified `BrowserController`, Real-Browser `open_app`, `known_steps` Hygiene, `cass timeline` Recency, & Inline Chat Images
+- **Added:**
+  - `src/agentoodle/web/browser_controller.py` — Unified Playwright-backed `BrowserController` (`playwright+cdp` for Chromium/Edge/Chrome/Brave/Opera, `playwright+bidi` for Firefox, `playwright+webkit` for WebKit) with persistent per-engine profiles, automatic on-demand `playwright install <engine>` (`ensure_engine_installed`), OS default browser detection on Windows (`_windows_default_browser_channel`), compact top-to-bottom DOM interactive snapshot including clickable `cursor: pointer` `<div>`/`<span>` controls (`data-ag-ref="eN"`, **11 ms** live on Blinkit), modal/overlay detection + `blocked_by_overlay` click guidance, generic `[eN] role "label"` / `role "label"` target normalization, and hard anti-retry-loop `403`/`429`/`503`/challenge block guard with 120 s per-host cooldown.
+  - `src/agentoodle/web/cdp_browser.py` — Zero-extra-dependency stdlib RFC 6455 loopback CDP helper (binary path resolution for Edge/Chrome/Brave/Opera, host matching, AX snapshot formatting, fallback CDP actions).
+  - `tests/test_browser_controller.py` & `tests/test_cdp_browser_fastpath.py` — Full regression suite (`31` tests total with `test_desktop_speed_and_accuracy.py`).
+- **Modified:**
+  - `src/agentoodle/mcp_servers/local_files.py` — Added `browser_navigate`, `browser_snapshot`, `browser_click`, and `browser_type` MCP tools; simplified `open_app` to hand `http`/`https` URLs directly to the user's real already-logged-in browser (with DNS check for dot-less site words like `blinkit` → `blinkit.com`), avoiding blank isolated profiles.
+  - `src/agentoodle/mcp_servers/apps.py` — Changed `_start()` to open URLs as a **new tab in the current browser window by default**, passing `--new-window` only when `another_window=True`.
+  - `src/agentoodle/tools/ten.py` — Grouped `browser_navigate`/`browser_snapshot`/`browser_click`/`browser_type` under `"browser"`, hid duplicate headless `--isolated` `mcp__playwright__*` tools when unified `BrowserController` tools are active, and clarified intent-based tool contracts (`web` crawler first for public reads/logos, `BrowserController` for JS interaction/clicks/logins, `open_app` only when visibly opening on screen).
+  - `src/agentoodle/core/gate.py` — Fast-allowed safe read-only `browser_snapshot`, `http`/`https` `browser_navigate`, and browser-only `http`/`https` `open_app` to skip unnecessary 3–4 s Supervisor LLM calls.
+  - `src/agentoodle/core/known.py` — Versioned `known_steps` cache key with `sha256(ten.TEN)[:12]` (`_contracts_hash()`), added `30`-day TTL (`TTL_DAYS = 30`), blocked speculative fuzzy replay (`_is_fuzzy_safe`) of window-opening calls (`open_app`, `close_app`, `launch_app`, `kill_app`, `screen*`), skipped memorizing window-opening step 1 when later corrective steps ran, and added `clear_all(db)`.
+  - `src/agentoodle/cognition/cass.py` — Switched recency queries (`last`/`latest`/`recent` + agent name) from `cass search "*"` (0 hits) to `cass timeline --since ...` filtered by agent and sorted newest-first; mapped `"claude"` → `"claude_code"`.
+  - `src/agentoodle/orchestration/desktop_loop.py` — Wired `BrowserController`/CDP fast-path + deterministic `judge()` fast-verify, removed forced `self.show = True` screenshot inside `judge()`, cached failed `show_behind` windows (`_no_behind`), added cross-step repeat `(window_id, x, y)` click guard (`_click_tries`), and tightened fallback `launch_app` polling (`0.4s` → `0.15s` with title check before UIA walk).
+  - `src/agentoodle/api/routes/deliveries.py`, `src/agentoodle/static/chat.js`, & `src/agentoodle/core/loop.py` — Mapped `AGENTOODLE_OUTPUT_DIR` host paths strictly to `outputs/...` inside `_safe()`, rendered backticked host image paths and direct image URLs inline as `<img>` tags, and updated prompt guidance to embed images with `![alt](...)`.
+  - `src/agentoodle/config.py` — Lowered default `worker_poll_seconds` from `2.0` → `0.2`.
+  - `scripts/setup-windows.ps1`, `scripts/desktop-host.ps1`, & `scripts/desktop-host.sh` — Included `playwright` automatically across all install paths.
+- **Bugs caught & fixed:**
+  - Removed temporary extension relay (`extension_relay.py`, `deploy/edge-extension/`, `scripts/launch-edge-cdp.ps1`) to simplify stack (`-606` lines in `cd3c13a`).
+  - Eliminated split-browser Cloudflare 403 spirals caused by headless `--isolated` `mcp__playwright__*` sitting beside real `BrowserController` tools.
+  - Caught & resolved `open_app` always passing `--new-window`, `open_app` silently falling back to bundled Chromium on transient errors, `known_steps` replaying stale `open_app` calls via speculative `quick.answer`, `cass search "*"` returning 0 hits, `"claude"` missing `claude_code` (`1,330` sessions), `show_behind` spamming 8× failures on maximized windows, and `deliveries._safe()` ignoring `AGENTOODLE_OUTPUT_DIR` host paths.
+- **Verified:**
+  - Commits pushed on `origin/main`: `7bdbcab`, `2664eb8`, `68b76ab`, `eb51ba3`, `7d532ea`, `46c018f`, `96c3170`, `f4624f0`, `94dba71`, `eb21fab`, `921d06b`, `69b0fd7`, `cd3c13a`, `5601dd0`, `b4afc50`, `50fe60a`, `a23aa8a`, `206bc35`.
+  - `31 passed in 3.78s` (`tests/test_browser_controller.py`, `tests/test_cdp_browser_fastpath.py`, `tests/test_desktop_speed_and_accuracy.py`).
+  - Live checks: Edge/Chrome/Brave/Opera/Firefox all passed on `https://blinkit.com/` via `BrowserController` (Firefox auto-installed on first use; Blinkit DOM snapshot `11 ms`); `cass timeline` returned live `antigravity` & `claude_code` hits; `GET /api/v1/deliveries/files?path=C:/Users/conne/Documents/Agentoodle/openclaw_logo/openclaw_avatar.png` returned `HTTP 200 image/png`.
+  - Docker image `agentoodle-app:latest` rebuilt and restarted (`agentoodle-api` `/health` HTTP 200, `agentoodle-worker` healthy, `desktop_host` daemon on `:8765` HTTP 200).
+
 ---
 
 ## Template for Future Entries
