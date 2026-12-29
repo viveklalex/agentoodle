@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable
 from agentoodle.hitl import supervisor
 from agentoodle.mcp_servers.hand import HOW as HAND_LINES
 from agentoodle.tools import inside
+from agentoodle.web import browser_controller, cdp_browser
 
 logger = logging.getLogger(__name__)
 CUA = "mcp__cua__"
@@ -468,6 +469,9 @@ class DesktopLoop:
         self.words: Callable[[list[str]], Awaitable[str]] | None = None      # the words of a picture with their places, read on this computer
         self.find: Callable[[str, str], Awaitable[list[tuple[str, tuple[float, float, float, float]]]]] | None = None        # where something stands in a picture
         self.unseen = False                   # the last picture was not described to anybody
+        self._cdp_target: dict[str, Any] | None = None
+        self._cdp_hosts: list[str] = []
+        self._browser_ctrl: browser_controller.BrowserController | None = None
         self.hurried = False                  # the next step is planned already: nobody has to be told what the picture shows, its words are enough for the check of a click
         self.shown: list[str] = []            # the pictures of the newest look
         self.scale = 1.0                      # how much smaller than the window its newest picture is
@@ -1212,6 +1216,41 @@ class DesktopLoop:
     async def launch(self, args: dict[str, Any]) -> str:
         """Open an app or web address and find the window it really opened in. The process a launch returns is often not
         the one that owns the window (browsers, store apps), so compare the window list before and after."""
+        pages = [*(args.get("urls") or []), *(x for x in args.get("additional_arguments") or [] if re.match(r"https?://", x))]
+        hosts = [re.sub(r"^https?://(www\.)?", "", u).split("/")[0].lower() for u in pages]
+        # Tier-1 browser fast path managed internally by Agentoodle:
+        #   1) Attach immediately if an external CDP endpoint is already alive.
+        #   2) Otherwise launch/reuse the warm internal BrowserController
+        #      (Playwright + CDP for Chromium/Edge/Chrome, BiDi/Playwright for Firefox, WebKit).
+        if pages and not args.get("arguments"):
+            browser_name = str(args.get("name") or "")
+            cdp_ready = await cdp_browser.cdp_version(timeout=0.15)
+            if cdp_ready:
+                opened = await cdp_browser.open_or_focus_url(pages[0])
+                for extra_url in pages[1:]:
+                    await cdp_browser.open_or_focus_url(extra_url, reuse_host=False)
+                if opened.get("ok"):
+                    self._cdp_target = opened
+                    self._cdp_hosts = hosts
+                    self.event(f"{self.KIND}.cdp_fastpath", f"Opened via CDP: {pages[0]}", {"target": opened, "urls": pages})
+                    label = opened.get("title") or opened.get("url") or pages[0]
+                    return f"CONFIRMED (CDP fast path): {', '.join(pages)} is open in external browser ({label})."
+            elif browser_controller.controller_enabled():
+                ctrl = browser_controller.get_browser_controller()
+                opened = await ctrl.open_url(pages[0], browser_hint=browser_name)
+                for extra_url in pages[1:]:
+                    await ctrl.open_url(extra_url, browser_hint=browser_name, reuse_host=False)
+                if opened.get("ok"):
+                    self._browser_ctrl = ctrl
+                    self._cdp_hosts = hosts
+                    driver = opened.get("driver") or "playwright"
+                    self.event(
+                        f"{self.KIND}.browser_controller",
+                        f"Opened via {driver}: {pages[0]}",
+                        {"target": opened, "urls": pages},
+                    )
+                    label = opened.get("title") or opened.get("url") or pages[0]
+                    return f"CONFIRMED ({driver}): {', '.join(pages)} is open ({label})."
         got = await self.call("list_windows", {})
         before = _sc(got).get("windows") or []
         self._over(before)
@@ -1226,12 +1265,10 @@ class DesktopLoop:
         if not _ok(r):
             return _short(r)
         ready = (r.get("ready_window") if isinstance(r, dict) else None) or {}
-        pages = [*(args.get("urls") or []), *(x for x in args.get("additional_arguments") or [] if re.match(r"https?://", x))]
-        hosts = [re.sub(r"^https?://(www\.)?", "", u).split("/")[0].lower() for u in pages]
         path = str(args.get("name") or "").replace("\\", "/")
         document = os.path.splitext(path.rsplit("/", 1)[-1])[0].lower() if "/" in path and not path.lower().endswith((".exe", ".lnk", ".com")) else ""      # a program shows it in the empty window it has open, or in a new one
         restored = False
-        for _ in range(28):
+        for _ in range(70):
             got = await self.call("list_windows", {})
             now = [w for w in (_sc(got).get("windows") or []) if w.get("title")]
             fresh = [w for w in now if int(w.get("window_id") or 0) not in old]
@@ -1245,11 +1282,13 @@ class DesktopLoop:
                 wid = int(w.get("window_id") or 0)
                 if w in same and not restored:      # an address opened in a window that was minimized: nothing is drawn there until it is on screen
                     restored = await self.bring_up(w)
-                if hosts:      # the page itself, not just some window that changed its title
-                    page = _sc(await self.call("get_window_state", {"pid": w.get("pid"), "window_id": wid, "query": "|".join(hosts),
-                                                                    "include_screenshot": False}))
-                    if not any(h in str(page.get("tree_markdown") or "").lower() for h in hosts):
-                        continue
+                if hosts:      # fast cheap title match before falling back to full UIA tree query
+                    w_title_low = str(w.get("title") or "").lower()
+                    if not any(h in w_title_low for h in hosts):
+                        page = _sc(await self.call("get_window_state", {"pid": w.get("pid"), "window_id": wid, "query": "|".join(hosts),
+                                                                        "include_screenshot": False}))
+                        if not any(h in str(page.get("tree_markdown") or "").lower() for h in hosts):
+                            continue
                 self.current = {"pid": w.get("pid"), "window_id": wid, "title": w.get("title"), "app_name": w.get("app_name") or w.get("app")}
                 if hosts or document and w in fresh + changed:
                     self.own_place[wid] = str(w.get("title") or "")     # the tab or document it opened is the job's own place
@@ -1258,7 +1297,7 @@ class DesktopLoop:
                 elif (hosts or w in changed) and self.opened.get(wid) != "":
                     self.opened[wid] = str(w.get("title") or "")
                 return await self.confirm_window(f"{', '.join(pages) or args.get('name')} is open")
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.15)
         pid = _sc(r).get("pid")
         had = [w for w in now if pid and w.get("pid") == pid]
         if len(had) == 1 and not hosts and not document:          # it was running, and its one window did not move
@@ -1610,6 +1649,25 @@ class DesktopLoop:
 
     async def judge(self, goal: str, said: str = "") -> dict[str, Any]:
         """Verify strictly against a FRESH screenshot/observation of the current window (never trusting the actor's claim)."""
+        # Deterministic browser fast-verify: skip screenshot + vision LLM call for pure URL navigation tasks.
+        if (self._browser_ctrl or self._cdp_target) and self._cdp_hosts and cdp_browser.is_simple_navigation_goal(goal):
+            live = (
+                await self._browser_ctrl.verify_hosts(self._cdp_hosts)
+                if self._browser_ctrl is not None
+                else await cdp_browser.verify_hosts_live(
+                    self._cdp_hosts,
+                    target_ws=str((self._cdp_target or {}).get("ws_url") or ""),
+                )
+            )
+            if live:
+                title = str(live.get("title") or "")
+                url = str(live.get("url") or "")
+                return {
+                    "visible": f"Browser tab open at {url}" + (f" ({title})" if title else ""),
+                    "done": True,
+                    "missing": "",
+                    "getting_on": True,
+                }
         # Always force a fresh screenshot during verification so visual tasks cannot rubber-stamp done without pixels.
         self.show = True
         obs = await self.observe()
@@ -1725,7 +1783,12 @@ class DesktopLoop:
                 for m in messages:
                     m.pop("images", None)                    # how it looked before is told in words; the picture is of now
                 messages.append({"role": "user", "content": f"Task: {goal}\nStep {step}/{limit}.{note}\n\n{obs}", **({"images": self.shown} if self.shown else {})})
-                reply = await self.chat(messages, json_mode=True, schema=schema, think=True)
+                reply = await self.chat(
+                    messages,
+                    json_mode=True,
+                    schema=schema,
+                    think=not cdp_browser.is_simple_navigation_goal(goal),
+                )
                 text = reply.get("content") or ""
                 queue = _parse_many(text, self.ACTION_SET)
                 messages.append({"role": "assistant", "content": text})

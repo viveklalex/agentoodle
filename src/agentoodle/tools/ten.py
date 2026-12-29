@@ -16,8 +16,8 @@ TEN: dict[str, str] = {
     "files": "Files and folders, on the person's computer and in the workspace: list, find, read, write, move, delete. A report, letter or other document, also as PDF or "
              "Word, is made with the action document_write. Any format: what cannot be read here is opened with code",
     "code": "Calculate, work with tables and data, write a program and run it. What no other tool can do is done by a program you write",
-    "browser": "A real web browser of its own: open a page, click, type, fill in forms, take a picture of it. After each step you get the page as it is now. A page that asks whether you are a robot has said no: leave it alone and go another way. The person sees nothing of it: a page they want opened for themselves is opened in their own browser, which is on their screen and has what they are signed in to",
-    "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start or close a program, read the clipboard. To click, type, drag, draw, or interact inside an open program's window, call `screen_act` (fast direct control alongside `code` for computed coordinates and batch actions) or `screen_work` (autonomous sub-loop). A program or page opens with open_app and its address, which can lead straight to the results of a search, and brings its window to the front by default (set in_background=true only if explicitly asked). close_app closes a whole program just as directly. What you opened only to get something done you close again when you are done, never anything of the person",
+    "browser": "A real web browser managed by Agentoodle (Edge/Chrome via Playwright+CDP, Firefox, WebKit): after `open_app` opens a website, use `browser_snapshot`, `browser_click`, and `browser_type` on that same real visible tab (never switch to a blank headless tab or `mcp__cua__*` UI automation). A page that asks whether you are a robot has said no: leave it alone and go another way",
+    "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start or close a program, read the clipboard. To click, type, drag, draw, or interact inside an open native program's window, call `screen_act` or `screen_work`. A program or page opens with open_app and its full URL (e.g. `https://blinkit.com`), and brings its window to the front by default (set in_background=true only if explicitly asked). After `open_app` opens a website, use `browser_snapshot`, `browser_click`, and `browser_type` (NOT `mcp__cua__*` or headless Playwright). close_app closes a whole program just as directly. What you opened only to get something done you close again when you are done, never anything of the person",
     "terminal": "Run a command in the shell of the person's computer. What does more than look there waits until the person has said yes. What does not need their computer is done with code; for files, the screen and the clipboard there are tools of their own",
     "apps": "The person's connected accounts and apps, and their boards and records",
     "memory": "What was learned and done before: look it up, open it and follow its links, write down what later work needs, put right or forget what is wrong, read on in a long result that was cut",
@@ -41,6 +41,12 @@ def of(name: str) -> str:
     """Which of the ten a small tool belongs to."""
     if name in {"mcp__computer_files__open_app", "mcp__computer_files__close_app"}:            # it stands in the files server, which is renewed with every update; what it does is done on the screen
         return "screen"
+    if name in {
+        "mcp__computer_files__browser_snapshot",
+        "mcp__computer_files__browser_click",
+        "mcp__computer_files__browser_type",
+    }:
+        return "browser"
     if name.startswith("mcp__"):
         return _SERVERS.get(name.split("__")[1], "apps")
     return "code" if name.startswith("custom__") else _OWN.get(name, "apps")

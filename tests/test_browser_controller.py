@@ -1,0 +1,142 @@
+"""Tests for Agentoodle's unified BrowserController (Playwright + CDP / BiDi / WebKit)."""
+from __future__ import annotations
+
+import asyncio
+
+from agentoodle.orchestration import desktop_loop
+from agentoodle.web import browser_controller, cdp_browser
+
+
+def test_engine_and_channel_resolution(monkeypatch):
+    monkeypatch.delenv("AGENTOODLE_BROWSER_ENGINE", raising=False)
+    monkeypatch.delenv("AGENTOODLE_BROWSER_CHANNEL", raising=False)
+    assert browser_controller._resolve_engine_and_channel("edge") == ("chromium", "msedge")
+    assert browser_controller._resolve_engine_and_channel("chrome") == ("chromium", "chrome")
+    assert browser_controller._resolve_engine_and_channel("firefox") == ("firefox", None)
+    assert browser_controller._resolve_engine_and_channel("safari") == ("webkit", None)
+    assert browser_controller._driver_name_for("chromium") == "playwright+cdp"
+    assert browser_controller._driver_name_for("firefox") == "playwright+bidi"
+    assert browser_controller._driver_name_for("webkit") == "playwright+webkit"
+
+
+def test_parse_aria_snapshot_refs():
+    aria = """
+- document:
+  - banner:
+    - button "Account"
+    - link "My Orders"
+  - main:
+    - searchbox
+    - generic: ignored noise
+    - heading "Groceries"
+"""
+    out = browser_controller._parse_aria_snapshot_refs(
+        aria, url="https://blinkit.com/", title="Blinkit", max_nodes=10
+    )
+    assert "URL: https://blinkit.com/" in out
+    assert '[e1] button "Account"' in out
+    assert '[e2] link "My Orders"' in out
+    assert "[e3] searchbox" in out
+    assert '[e4] heading "Groceries"' in out
+    assert "ignored noise" not in out
+
+
+def test_controller_enabled_pytest_guard(monkeypatch):
+    monkeypatch.delenv("AGENTOODLE_USE_BROWSER_CONTROLLER", raising=False)
+    # Under pytest, default must be False so unrelated desktop tests never launch a browser.
+    assert browser_controller.controller_enabled() is False
+    monkeypatch.setenv("AGENTOODLE_USE_BROWSER_CONTROLLER", "1")
+    assert browser_controller.controller_enabled() is True
+    monkeypatch.setenv("AGENTOODLE_USE_BROWSER_CONTROLLER", "0")
+    assert browser_controller.controller_enabled() is False
+
+
+def test_desktop_loop_uses_internal_browser_controller(monkeypatch):
+    opened: list[tuple[str, str, bool]] = []
+    verified: list[list[str]] = []
+
+    class FakeController:
+        async def open_url(self, url, *, browser_hint="", reuse_host=True):
+            opened.append((url, browser_hint, reuse_host))
+            return {
+                "ok": True,
+                "url": url,
+                "title": "Blinkit",
+                "driver": "playwright+cdp",
+                "engine": "chromium",
+                "channel": "msedge",
+            }
+
+        async def verify_hosts(self, hosts):
+            verified.append(list(hosts))
+            return {"ok": True, "url": "https://blinkit.com/account/orders", "title": "Orders", "ready": "complete"}
+
+    async def no_cdp(base_url=None, timeout=0.2):
+        return None
+
+    class DummyGW:
+        async def call_tool(self, *a, **kw):
+            raise AssertionError("Should not invoke UIA gateway when BrowserController handles URL")
+
+    async def fake_chat(*a, **kw):
+        raise AssertionError("Should not invoke judge LLM when BrowserController verifies URL")
+
+    async def fake_read(*a, **kw):
+        return None
+
+    monkeypatch.setattr(cdp_browser, "cdp_version", no_cdp)
+    monkeypatch.setattr(browser_controller, "controller_enabled", lambda: True)
+    monkeypatch.setattr(browser_controller, "get_browser_controller", lambda: FakeController())
+
+    dl = desktop_loop.DesktopLoop(
+        DummyGW(), None, None, None, fake_chat, fake_read, lambda *a: None, lambda *a: None
+    )
+
+    async def scenario():
+        res = await dl.launch({"name": "msedge", "urls": ["https://blinkit.com/account/orders"]})
+        assert "CONFIRMED (playwright+cdp)" in res
+        verdict = await dl.judge("open https://blinkit.com/account/orders")
+        assert verdict["done"] is True
+        assert "blinkit.com/account/orders" in verdict["visible"]
+
+    asyncio.run(scenario())
+    assert opened == [("https://blinkit.com/account/orders", "msedge", True)]
+    assert verified == [["blinkit.com"]]
+
+
+def test_controller_falls_back_to_cdp_when_playwright_missing(monkeypatch):
+    ctrl = browser_controller.BrowserController(engine="chromium", channel="msedge")
+
+    async def fake_ver(base_url=None, timeout=0.15):
+        return {"Browser": "Edg/132.0", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser/1"}
+
+    async def fake_open(url, *, base_url=None, reuse_host=True, timeout=3.0):
+        return {"ok": True, "url": url, "title": "Blinkit", "ws_url": "ws://127.0.0.1:9222/devtools/page/1"}
+
+    monkeypatch.setattr(browser_controller, "playwright_available", lambda: False)
+    monkeypatch.setattr(cdp_browser, "cdp_version", fake_ver)
+    monkeypatch.setattr(cdp_browser, "open_or_focus_url", fake_open)
+
+    res = asyncio.run(ctrl.open_url("blinkit.com"))
+    assert res["ok"] is True
+    assert res["driver"] == "cdp_fallback"
+    assert res["url"] == "https://blinkit.com"
+
+
+def test_ten_routes_browser_tools_together_and_gate_fast_allows():
+    from agentoodle.core import gate
+    from agentoodle.tools import ten
+
+    assert ten.of("mcp__computer_files__browser_snapshot") == "browser"
+    assert ten.of("mcp__computer_files__browser_click") == "browser"
+    assert ten.of("mcp__computer_files__browser_type") == "browser"
+    assert ten.of("mcp__computer_files__open_app") == "screen"
+
+    assert gate.is_benign_cua_nav("mcp__computer_files__browser_snapshot", {}) is True
+    assert gate.is_benign_cua_nav("mcp__computer_files__open_app", {"name": "Microsoft Edge", "address": "https://blinkit.com"}) is True
+    assert gate.is_benign_cua_nav("mcp__computer_files__open_app", {"name": "edge", "address": "blinkit"}) is True
+    # Unsafe/non-browser open_app calls MUST stay supervised!
+    assert gate.is_benign_cua_nav("mcp__computer_files__open_app", {"name": "powershell", "address": ""}) is False
+    assert gate.is_benign_cua_nav("mcp__computer_files__open_app", {"name": "edge", "address": "file:///C:/secret.txt"}) is False
+    assert gate.is_benign_cua_nav("mcp__computer_files__browser_click", {"target": "Pay now"}) is False
+

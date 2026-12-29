@@ -718,14 +718,88 @@ def build_server():
 
     @mcp.tool()
     async def open_app(name: str = "", address: str = "", front_asked_with: str = "", another_window: bool = False, in_background: bool = False) -> dict:
-        """Open a program by its name, a web address in a browser, or both, on the user's screen in one step. Whether it is installed or open already need not be looked up before: this finds it out itself, a program that is open stays as it is, and the answer says how it is. The `name` is the one in the start menu; an `address` without a name opens in the browser they use.
-        The address can lead straight to what is wanted: the results of a search with its words, a video, a product, a place on a map. Then nothing has to be typed or clicked there afterwards.
+        """Open a program by its name, a web address (full URL or domain like ``https://blinkit.com``) in a browser, or both, on the user's screen in one step. Whether it is installed or open already need not be looked up before: this finds it out itself, a program that is open stays as it is, and the answer says how it is. The `name` is the one in the start menu; an `address` without a name opens in the browser they use.
+        The address can lead straight to what is wanted: the results of a search with its words, a video, a product, a place on a map. Then nothing has to be typed or clicked there afterwards. Always pass a full domain or URL (e.g. ``https://blinkit.com``, not bare ``blinkit``).
         By default it opens IN FRONT on the user's screen. Set `in_background=true` only if the user explicitly asks to keep it behind their current window. `front_asked_with` is kept for backwards compatibility.
         `another_window`: true when a new, empty window is wanted beside one that is open already.
         It starts only what is installed already, or hands the address to a browser; it installs, changes and sends nothing. It stays open. Tells which window it is; if the name can mean several programs or none, which ones are installed."""
+        import socket
+        from urllib.parse import urlparse
+
         from agentoodle.mcp_servers import apps
+        from agentoodle.web import browser_controller
+
+        _browser_names = {
+            "", "browser", "edge", "msedge", "microsoft edge", "chrome", "google chrome",
+            "chromium", "firefox", "safari", "webkit", "brave",
+        }
+        raw_addr = (address or "").strip()
+        raw_name = (name or "").strip().lower()
+        if raw_addr and raw_name in _browser_names and not another_window and browser_controller.controller_enabled():
+            norm_url = raw_addr if "://" in raw_addr else f"https://{raw_addr}"
+            parsed = urlparse(norm_url)
+            scheme = (parsed.scheme or "").lower()
+            host = (parsed.hostname or "").strip().lower()
+            if scheme in {"http", "https"} and host:
+                # If the model passed a bare site word like "blinkit" (no dot, not localhost),
+                # resolve it only if it's a real intranet host; otherwise try "<word>.com".
+                if "." not in host and host != "localhost":
+                    try:
+                        await asyncio.to_thread(socket.getaddrinfo, host, 443)
+                    except OSError:
+                        if re.fullmatch(r"[a-z0-9-]+", host):
+                            try:
+                                await asyncio.to_thread(socket.getaddrinfo, f"{host}.com", 443)
+                                norm_url = parsed._replace(netloc=f"{host}.com").geturl()
+                            except OSError:
+                                return {"ok": False, "error": f"Could not resolve {raw_addr!r}. Pass a full domain/URL like https://{host}.com."}
+                t0 = time.monotonic()
+                try:
+                    ctrl = browser_controller.get_browser_controller()
+                    opened = await asyncio.wait_for(ctrl.open_url(norm_url, browser_hint=name), timeout=20.0)
+                    if opened.get("ok"):
+                        return {
+                            "ok": True,
+                            "opened": name or opened.get("channel") or opened.get("engine") or "browser",
+                            "address": opened.get("url") or norm_url,
+                            "driver": opened.get("driver") or "playwright+cdp",
+                            "engine": opened.get("engine") or "chromium",
+                            "channel": opened.get("channel"),
+                            "reused": bool(opened.get("reused")),
+                            "window": {"title": opened.get("title") or "", "url": opened.get("url") or norm_url},
+                            "after_ms": round((time.monotonic() - t0) * 1000),
+                            "note": f"Opened via Agentoodle BrowserController ({opened.get('driver')}). You can inspect or click elements directly with browser_snapshot, browser_click, or browser_type.",
+                        }
+                    return {"ok": False, "error": str(opened.get("error") or "Failed to open URL")}
+                except Exception as exc:
+                    err = str(exc)
+                    if "ERR_NAME_NOT_RESOLVED" in err or isinstance(exc, asyncio.TimeoutError):
+                        return {"ok": False, "error": f"Could not open {norm_url}: {type(exc).__name__}: {err[:200]}"}
+                    # Only fall back to OS open_app for unexpected browser driver errors.
+                    pass
 
         return await asyncio.to_thread(apps.open_app, name, address, not bool(in_background), another_window)
+
+    @mcp.tool()
+    async def browser_snapshot(max_nodes: int = 80) -> dict:
+        """Read a fast compact accessibility snapshot (interactive refs like [e1] button \"Account\") from the active BrowserController tab."""
+        from agentoodle.web import browser_controller
+
+        return await browser_controller.get_browser_controller().snapshot(max_nodes=max(1, min(int(max_nodes or 80), 250)))
+
+    @mcp.tool()
+    async def browser_click(target: str) -> dict:
+        """Click an element by snapshot ref (e.g. \"e1\") or visible text (e.g. \"Account\", \"My Orders\") in the active BrowserController tab."""
+        from agentoodle.web import browser_controller
+
+        return await browser_controller.get_browser_controller().click(target)
+
+    @mcp.tool()
+    async def browser_type(target: str, text: str, submit: bool = False) -> dict:
+        """Type text into an input matching ``target`` (label, placeholder, or name) in the active BrowserController tab."""
+        from agentoodle.web import browser_controller
+
+        return await browser_controller.get_browser_controller().type_text(target, text, submit=submit)
 
     @mcp.tool()
     async def close_app(name: str) -> dict:

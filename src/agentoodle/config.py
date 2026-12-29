@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     terminal_max_seconds: int = 600
     knowledge_dir: Path = Path("./data/knowledge")  # DuckDB store + caches of the query engine
     knowledge_max_file_mb: int = 200
-    worker_poll_seconds: float = 2.0
+    worker_poll_seconds: float = 0.2
     scheduler_poll_seconds: float = 5.0
     task_lock_timeout_seconds: int = 300  # 5 missed 60 s heartbeats = the worker is gone
     max_parallel_agents: int = 0          # 0 = decided live from free memory, CPU and the model queue

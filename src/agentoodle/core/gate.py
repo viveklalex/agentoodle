@@ -32,12 +32,26 @@ def changes(name: str, arguments: dict[str, Any] | None) -> bool:
 
 _BENIGN_CUA_TOOLS = frozenset({"mcp__cua__bring_to_front", "mcp__cua__scroll", "mcp__cua__move"})
 _BENIGN_BATCH_OPS = frozenset({"scroll", "move", "sleep", "wait"})
+_BENIGN_BROWSER_NAMES = frozenset({
+    "", "browser", "edge", "msedge", "microsoft edge", "chrome", "google chrome",
+    "chromium", "firefox", "safari", "webkit", "brave",
+})
 
 
 def is_benign_cua_nav(name: str, arguments: dict[str, Any] | None) -> bool:
     """Strictly non-destructive navigation/scroll/focus calls that do not need a 2.7s Supervisor LLM check."""
     if name in _BENIGN_CUA_TOOLS:
         return True
+    if name == "mcp__computer_files__browser_snapshot":
+        return True
+    if name == "mcp__computer_files__open_app":
+        args = arguments or {}
+        app_name = str(args.get("name") or "").strip().lower()
+        addr = str(args.get("address") or "").strip()
+        if addr and app_name in _BENIGN_BROWSER_NAMES:
+            low = addr.lower()
+            if "://" not in low or low.startswith(("http://", "https://")):
+                return True
     if name == "mcp__cua__execute_batch":
         acts = (arguments or {}).get("actions")
         if isinstance(acts, list) and acts:
