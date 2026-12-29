@@ -140,3 +140,50 @@ def test_ten_routes_browser_tools_together_and_gate_fast_allows():
     assert gate.is_benign_cua_nav("mcp__computer_files__open_app", {"name": "edge", "address": "file:///C:/secret.txt"}) is False
     assert gate.is_benign_cua_nav("mcp__computer_files__browser_click", {"target": "Pay now"}) is False
 
+
+def test_auto_installs_missing_firefox_or_webkit(monkeypatch, tmp_path):
+    installed: list[str] = []
+    attempts = {"count": 0}
+
+    class FakePage:
+        def is_closed(self):
+            return False
+
+    class FakeContext:
+        pages = [FakePage()]
+
+    class FakeLauncher:
+        async def launch_persistent_context(self, user_dir, **kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RuntimeError("Executable doesn't exist at /ms-playwright/firefox. Please run playwright install firefox")
+            return FakeContext()
+
+    class FakePW:
+        firefox = FakeLauncher()
+
+        async def stop(self):
+            pass
+
+    class FakeAsyncPW:
+        async def start(self):
+            return FakePW()
+
+    import playwright.async_api as pw_api
+
+    async def fake_install(engine, *, timeout=300.0):
+        installed.append(engine)
+        return True
+
+    monkeypatch.setattr(pw_api, "async_playwright", lambda: FakeAsyncPW())
+    monkeypatch.setattr(browser_controller, "auto_install_enabled", lambda: True)
+    monkeypatch.setattr(browser_controller, "ensure_engine_installed", fake_install)
+    monkeypatch.setenv("AGENTOODLE_BROWSER_PROFILE_DIR", str(tmp_path / "ff"))
+
+    ctrl = browser_controller.BrowserController(engine="firefox")
+    res = asyncio.run(ctrl.ensure_started())
+    assert res["ok"] is True
+    assert res["driver"] == "playwright+bidi"
+    assert installed == ["firefox"]
+    assert attempts["count"] == 2
+

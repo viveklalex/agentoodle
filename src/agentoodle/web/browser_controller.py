@@ -83,6 +83,36 @@ def controller_enabled() -> bool:
     return "PYTEST_CURRENT_TEST" not in os.environ
 
 
+def auto_install_enabled() -> bool:
+    raw = os.getenv("AGENTOODLE_AUTO_INSTALL_BROWSERS")
+    if raw is not None:
+        return raw.strip().lower() not in {"0", "false", "no", "off"}
+    return "PYTEST_CURRENT_TEST" not in os.environ
+
+
+async def ensure_engine_installed(engine: str, *, timeout: float = 300.0) -> bool:
+    """Automatically install a missing Playwright browser engine (chromium/firefox/webkit) with no user script."""
+    eng = (engine or "").strip().lower()
+    if eng not in VALID_ENGINES:
+        return False
+    logger.info("Auto-installing Playwright browser engine: %s", eng)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "playwright",
+            "install",
+            eng,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        return proc.returncode == 0
+    except Exception as exc:
+        logger.warning("Auto-install for Playwright engine %s failed: %s", eng, exc)
+        return False
+
+
 def profile_dir_for(engine: str, channel: str | None = None) -> str:
     override = (os.getenv("AGENTOODLE_BROWSER_PROFILE_DIR") or "").strip()
     if override:
@@ -177,6 +207,7 @@ class BrowserController:
         self._cdp_target: dict[str, Any] | None = None
         self._refs: dict[str, int] = {}
         self._ref_labels: dict[str, tuple[str, str]] = {}
+        self._auto_install_tried: set[str] = set()
 
     @property
     def is_running(self) -> bool:
@@ -246,7 +277,7 @@ class BrowserController:
                     await self._attach_cdp_session(self._page)
                     return {"ok": True, **self.backend_info()}
 
-                launcher = getattr(self._pw, self.engine, self._pw.chromium)
+                launcher = getattr(self._pw, self.engine, None) or self._pw.chromium
                 user_dir = profile_dir_for(self.engine, self.channel)
                 Path(user_dir).mkdir(parents=True, exist_ok=True)
                 launch_kwargs: dict[str, Any] = {"headless": self.headless}
@@ -258,11 +289,36 @@ class BrowserController:
                 try:
                     self._context = await launcher.launch_persistent_context(user_dir, **launch_kwargs)
                 except Exception as exc:
+                    msg = str(exc).lower()
                     # Fallback from channel (e.g. missing msedge/chrome) to bundled Playwright Chromium.
                     if self.engine == "chromium" and launch_kwargs.pop("channel", None):
                         logger.info("Channel %s unavailable (%s); falling back to bundled Chromium", self.channel, exc)
                         self.channel = None
-                        self._context = await launcher.launch_persistent_context(user_dir, **launch_kwargs)
+                        try:
+                            self._context = await launcher.launch_persistent_context(user_dir, **launch_kwargs)
+                        except Exception as exc2:
+                            if (
+                                ("executable doesn't exist" in str(exc2).lower() or "playwright install" in str(exc2).lower())
+                                and auto_install_enabled()
+                                and self.engine not in self._auto_install_tried
+                            ):
+                                self._auto_install_tried.add(self.engine)
+                                if await ensure_engine_installed(self.engine):
+                                    self._context = await launcher.launch_persistent_context(user_dir, **launch_kwargs)
+                                else:
+                                    raise
+                            else:
+                                raise
+                    elif (
+                        ("executable doesn't exist" in msg or "playwright install" in msg)
+                        and auto_install_enabled()
+                        and self.engine not in self._auto_install_tried
+                    ):
+                        self._auto_install_tried.add(self.engine)
+                        if await ensure_engine_installed(self.engine):
+                            self._context = await launcher.launch_persistent_context(user_dir, **launch_kwargs)
+                        else:
+                            raise
                     else:
                         raise
 
