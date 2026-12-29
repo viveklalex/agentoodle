@@ -99,6 +99,18 @@
 
 ## Chronological Change Log
 
+### `2026-12-29` — Removed Split-Brain `core/reflex.py` Fast-Lane (Single Brain Architecture)
+- **Root cause found via live UI verification (task `218c2446`, `"what tool did you use to create this?"`):** Even after `talk.said()` passed `[Record from this turn — tools used: web, show; interactive visuals shown: Nagpur 10-Day High Temperature Forecast (°C) (line)]`, `reflex.step()` + `reflex.done()` hijacked the turn into a pointless `web` search for Nagpur weather instead of letting the main loop answer from turn history. (Turn 1 `9d9cda33` passed cleanly in UI, rendering the interactive SVG line chart directly via `web` + `show`.)
+- **Removed:** `src/agentoodle/core/reflex.py` and `tests/test_reflex.py` (replaced permanently by **EvoMind Fast-Paths** (`5 ms`) → `known.by_heart()` → single `Loop._think()` brain, zero parallel split-brain RPM calls).
+- **Modified:** `src/agentoodle/core/loop.py` (removed `reflex` import, `_wants_artifact` workaround, `plain()` in `_begin()`, and `reflex.done()` in `_end()` — keeping `known.meant()` and `show.rescue_xychart()`/`show.rescue_table_chart()` intact), `tests/test_one_loop.py`, `tests/test_desktop_speed_and_accuracy.py`.
+
+### `2026-12-29` — Prevent `reflex.done()` From Hijacking Chart/Artifact Jobs + Table→Chart Auto-Rescue
+- **Root cause found in task `97c67e4b` (`"Show me next 10 days of nagpur temperature here in line graph"`):** `core/reflex.py` (`reflex.done()`) ran inside `Loop._end()` after the 1st step (`web`), returned a plain Markdown table without tools, cancelled `self._think(shown)`, and prevented the agent from ever calling `show`.
+- **Modified:**
+  - `src/agentoodle/core/loop.py` — added `_wants_artifact(goal)` guard skipping `reflex.done()` whenever the request asks for a chart, graph, plot, diagram, visual, interactive output, HTML, spreadsheet, PDF, slide, doc, or image; wired `show.rescue_table_chart(job.goal, answer)` fallback in `_execute()` when `not job.shown`.
+  - `src/agentoodle/core/show.py` — added `rescue_table_chart()` deterministically converting numeric GFM Markdown tables into real interactive `show` chart cards when the user explicitly requested a chart/graph/plot.
+  - `tests/test_desktop_speed_and_accuracy.py` — added `test_reflex_artifact_guard_and_table_to_chart_rescue`.
+
 ### `2026-12-29` — Auto-Rescue `xychart-beta` → Real `show` Card, Clean Chart Titles & Follow-Up Tool Memory
 - **Root causes found in `2d407ddd` & `2a251f4c`:**
   1. Model emitted a raw Mermaid `xychart-beta` code block instead of calling `show` (rendered as plain grey code).

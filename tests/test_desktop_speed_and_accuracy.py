@@ -146,3 +146,21 @@ def test_talk_said_preserves_tools_and_shown_visuals():
     assert "tools used: web, show" in out
     assert "Nagpur Temps (line)" in out
 
+
+def test_reflex_removed_and_table_to_chart_rescue():
+    assert not hasattr(loop, "reflex")
+    md = (
+        "Here is the 10-day forecast:\n\n"
+        "| Date | Max Temp (°C) | Min Temp (°C) |\n"
+        "| :--- | :--- | :--- |\n"
+        "| 2026-12-29 | 30.0 | 18.2 |\n"
+        "| 2026-12-30 | 29.6 | 19.0 |\n"
+        "| 2026-12-31 | 29.5 | 18.5 |\n"
+    )
+    card = show.rescue_table_chart("Show me next 10 days of nagpur temperature here in line graph", md)
+    assert card is not None
+    spec = card["result"]["chart"]
+    assert spec["type"] == "line" and spec["y"] == ["Max Temp (°C)", "Min Temp (°C)"]
+    assert len(card["result"]["rows"]) == 3
+    assert show.rescue_table_chart("what is the current weather here?", md) is None
+

@@ -30,7 +30,7 @@ from agentoodle.config import get_settings
 from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
-from agentoodle.core import MODE, agents, begin, gate, known, memory, recovery, reflex, show, table, talk, tools
+from agentoodle.core import MODE, agents, begin, gate, known, memory, recovery, show, table, talk, tools
 from agentoodle.evomind import cdm as evomind_cdm
 from agentoodle.evomind.utils import compile_semantic_recipe, normalize_os, normalize_scope, scrub_secrets
 from agentoodle.db import LightSession, SessionLocal, released
@@ -617,7 +617,7 @@ class Loop:
             await asyncio.sleep(1)
 
     async def _begin(self, shown: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        """The first thought, and beside it two small questions: is this a request that is known in other words, and is it plainly one single call (core/reflex.py)?
+        """The first thought, and beside it one small question: is this a request that is known in other words (core/known.py)?
         Whichever is first counts. (The reply, the known step it came from)"""
         job = self.job
         if not job.waits:
@@ -627,25 +627,13 @@ class Loop:
             step = await known.meant(job.client, job.model, job.goal)
             return ({"content": "", "tool_calls": step["calls"]}, step) if step and not any(self.hand.outdated(c["function"]["name"], c["function"]["arguments"]) for c in step["calls"]) else None
 
-        async def plain() -> Any:
-            call = await reflex.step(job.client, job.model, job.goal, self.asked[:-1], self.hand, job.where)
-            return ({"content": "", "tool_calls": [call]}, None) if call else None
-
         async def thinks() -> Any:
             return await self._think(shown), None
-        return await self._first_of(thinks, knows, plain)
+        return await self._first_of(thinks, knows)
 
     async def _end(self, shown: list[dict[str, Any]]) -> dict[str, Any]:
-        """The one step worked. Was that all? The model says so without thinking, while it already thinks about what comes next."""
-        began = next((n for n in range(len(self.messages) - 1, -1, -1) if self.messages[n].get("tool_calls")), len(self.messages))
-        steps = [{**(c.get("function") or {}), "result": m.get("content")} for c, m in zip(self.messages[began].get("tool_calls") or [], self.messages[began + 1:])] if began < len(self.messages) else []
-
-        async def through() -> Any:
-            said = await reflex.done(self.job.client, self.job.model, self.job.goal, steps)
-            if said:
-                self.unseen = []                               # what came back shows it, or it would not be complete
-            return {"content": said} if said else None
-        return await (self._first_of(lambda: self._think(shown), through) if steps else self._think(shown))
+        """Always let the single main reasoning loop finish after tool calls so charts, visuals, and follow-ups are never hijacked."""
+        return await self._think(shown)
 
     async def _first_of(self, whole: Any, *quick: Any) -> Any:
         """`whole` always answers; each of `quick` may know it sooner, or say None. What is not needed any more is dropped."""
@@ -1884,6 +1872,11 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
             answer = rescued_text or "Here is the interactive chart:"
             job.shown.extend(rescued_cards)
             job.used.append({"name": "show", "ok": True, "auto_rescued": "xychart-beta"})
+        else:
+            tbl_card = show.rescue_table_chart(job.goal, answer)
+            if tbl_card is not None:
+                job.shown.append(tbl_card)
+                job.used.append({"name": "show", "ok": True, "auto_rescued": "markdown_table"})
     db.refresh(task)
     result = {"task_id": str(task_id), "execution_mode": MODE, "final_output": answer, "usage": job.usage, **({"shown": job.shown} if job.shown else {}),
               "outputs": [{"agent_id": str(agent.id), "agent_name": name, "role": agent.role, "output": answer, "tools_used": job.used}]}

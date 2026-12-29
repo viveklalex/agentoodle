@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from agentoodle.config import get_settings
-from agentoodle.core import MODE, gate, known, reflex, loop, memory, tools
+from agentoodle.core import MODE, gate, known, loop, memory, tools
 from agentoodle.db import SessionLocal
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.models import Agent, AgentSchedule, ChatMessage, ChatSession, ExecutionEvent, PlatformSetting, Task
@@ -45,14 +45,7 @@ class Model:
         self.again, self.asked_again = None, []                                     # the fields that may differ when an answer may be said again; None: it may not
         self.always, self.same, self.asked_known = False, 0, []                    # whether a first step may be known by heart; which known request is the same (core/known.py)
 
-        self.plain, self.whole, self.asked_plain = None, "", []                    # (tool, arguments) when the request is plainly one call; what is said when one step was all (core/reflex.py)
-
     async def chat(self, messages, model=None, tools=None, think=None, **_):
-        if messages[0]["content"] in (reflex.STEP, reflex.DONE):
-            self.asked_plain.append(json.loads(messages[1]["content"]))
-            if messages[0]["content"] == reflex.DONE:
-                return {"content": json.dumps({"complete": bool(self.whole), "answer": self.whole})}
-            return {"content": json.dumps({"tool": (self.plain or [""])[0], "arguments": (self.plain or ["", {}])[1], **{k: self.plain is None for k in reflex._ASIDE}})}
         if messages[0]["content"].startswith(loop.READER):
             self.read.append(messages[1]["content"])
             if self.reader is None:
