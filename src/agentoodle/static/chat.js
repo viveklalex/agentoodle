@@ -215,11 +215,15 @@
   function mdInline(raw) {
     return esc(raw)
       .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, '<img class="md-img" src="$2" alt="$1" loading="lazy">')
-      // Images in the agent workspace (screenshots/…, outputs/…) are served by the deliveries file route.
-      .replace(/!\[([^\]]*)\]\(((?![a-z]+:|\/)[^)\s]+\.(?:png|jpe?g|gif|webp))\)/gi,
+      // Images in the agent workspace (screenshots/…, outputs/…) or inside AGENTOODLE_OUTPUT_DIR (mapped safely server-side).
+      .replace(/!\[([^\]]*)\]\(((?![a-z]{2,}:|\/)[^)\s]+\.(?:png|jpe?g|gif|webp))\)/gi,
         (m, alt, p) => p.includes('..') ? m : `<a href="${wsFile(p)}" target="_blank" rel="noopener"><img class="md-img" src="${wsFile(p)}" alt="${alt}" loading="lazy"></a>`)
       .replace(/`((?:screenshots|outputs|uploads)\/[^`\s]+\.(?:png|jpe?g|gif|webp))`/gi,
         (m, p) => p.includes('..') ? m : `<code>${p}</code><br><a href="${wsFile(p)}" target="_blank" rel="noopener"><img class="md-img" src="${wsFile(p)}" alt="" loading="lazy"></a>`)
+      .replace(/`([A-Za-z]:[\\/][^`\r\n]+\.(?:png|jpe?g|gif|webp))`/gi,
+        (m, p) => p.includes('..') ? m : `<code>${p}</code><br><a href="${wsFile(p)}" target="_blank" rel="noopener"><img class="md-img" src="${wsFile(p)}" alt="" loading="lazy" onerror="this.remove()"></a>`)
+      .replace(/`(https?:\/\/[^`\s]+\.(?:png|jpe?g|gif|webp|svg)(?:\?[^`\s]*)?)`/gi,
+        '<img class="md-img" src="$1" alt="" loading="lazy" onerror="this.remove()">')
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
       .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
       .replace(/`([^`]+)`/g, '<code>$1</code>')

@@ -42,6 +42,9 @@ def _workspace() -> Path:
 
 def _safe(rel: str) -> Path | None:
     root = _workspace()
+    mapped = _outputs_rel(rel)
+    if mapped:
+        rel = mapped
     try:
         target = (root / rel.lstrip("/\\")).resolve() if not Path(rel).is_absolute() else Path(rel).resolve()
     except (OSError, ValueError):

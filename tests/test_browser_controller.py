@@ -384,6 +384,25 @@ def test_known_steps_contract_hash_and_fuzzy_safety():
     assert known._is_fuzzy_safe([{"function": {"name": "web", "arguments": {"action": "fetch", "url": "https://x.com"}}}]) is True
 
 
+def test_deliveries_safe_maps_host_output_dir_only(monkeypatch, tmp_path):
+    from agentoodle.api.routes import deliveries
+
+    outputs = tmp_path / "outputs"
+    logo = outputs / "openclaw_logo" / "openclaw_avatar.png"
+    logo.parent.mkdir(parents=True)
+    logo.write_bytes(b"\x89PNG")
+    outside = tmp_path / "secret.png"
+    outside.write_bytes(b"NO")
+
+    monkeypatch.setattr(deliveries, "_workspace", lambda: tmp_path)
+    monkeypatch.setenv("AGENTOODLE_OUTPUT_DIR", "C:/Users/conne/Documents/Agentoodle")
+
+    assert deliveries._safe("C:/Users/conne/Documents/Agentoodle/openclaw_logo/openclaw_avatar.png") == logo.resolve()
+    assert deliveries._safe("C:/Windows/System32/secret.png") is None
+    assert deliveries._safe("C:/Users/conne/Documents/Agentoodle/../../etc/passwd") is None
+
+
+
 
 
 
