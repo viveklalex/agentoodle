@@ -300,7 +300,7 @@
   const tip = $id('ldTip');
   root.addEventListener('pointermove', e => {
     const t = e.target.closest('[data-tip]'), g = e.target.closest('g[data-n]');
-    const text = t ? t.dataset.tip : g && g.dataset.n !== 'orchestrator' ? (n => n && `${n.label}\n${n.isJob ? when(n) : `${n.role}, ${WORD[n.state] || n.state}`}${n.note ? `\n${n.note}` : ''}\n${n.isJob ? `${n.agents} agents` : n.tasks || n.messages ? `${n.tasks} tasks, ${n.messages} messages, ${secs(n.latency)} average answer` : ''}`.trim())(nodeBy(g.dataset.n)) : '';
+    const text = t ? t.dataset.tip : g && g.dataset.n !== 'orchestrator' ? (n => n && `${n.label}\n${n.isJob ? when(n) : `${n.role}, ${WORD[n.state] || n.state}`}${n.note ? `\n${n.note}` : ''}\n${n.isJob ? `${n.agents} agent${n.agents === 1 ? '' : 's'}` : n.tasks || n.messages ? `${n.tasks} tasks, ${n.messages} messages, ${secs(n.latency)} average answer` : ''}`.trim())(nodeBy(g.dataset.n)) : '';
     tip.hidden = !text; if (text) { tip.textContent = text; const r = root.getBoundingClientRect(); tip.style.left = `${Math.min(e.clientX - r.left + 14, r.width - tip.offsetWidth - 8)}px`; tip.style.top = `${e.clientY - r.top + 14}px`; }
     if (!drag) glow(g && g.dataset.n !== 'orchestrator' ? g.dataset.n : null);
   });

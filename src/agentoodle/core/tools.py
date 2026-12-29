@@ -508,7 +508,17 @@ def _changed(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------------------------ schedules
-def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool, begun: dict[str, Any] | None = None, chat: str = "") -> dict[str, Any]:
+def schedule(
+    db: Any,
+    args: dict[str, Any],
+    agent: Any,
+    retain: bool,
+    begun: dict[str, Any] | None = None,
+    chat: str = "",
+    team_ids: list[str] | None = None,
+    helper_names: list[str] | None = None,
+    origin_task_id: str = "",
+) -> dict[str, Any]:
     """`begun`: the first look at what is to be watched (loop._first_look). `chat`: where the person asked for it, and where they are told."""
     from uuid import UUID
 
@@ -570,12 +580,17 @@ def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool, begun: dic
     if not task or not (cron or at or args.get("watch") or args.get("pause")):
         return {"ok": False, "error": "create needs task, and one of watch, cron, at, pause."}
     name = str(args.get("name") or task)
+    all_agent_ids = list(dict.fromkeys([str(agent.id), *(str(x) for x in (team_ids or []) if x)]))
+    extra_trigger = {
+        **({"helper_names": list(dict.fromkeys(str(n) for n in helper_names if n))} if helper_names else {}),
+        **({"origin_task_id": origin_task_id} if origin_task_id else {}),
+    }
     if args.get("watch") or args.get("pause"):
         said = begun or {}
         row = jobs.define(db, name=name, prompt=task, kind="watch" if said else "continuous", timezone_name=tz, gap_seconds=int(args.get("pause") or 0), watch=said.get("watch"), once=bool(args.get("once")), as_it_is=bool(said.get("as_it_is")),
-                          retain_memory=retain, agent_ids=[str(agent.id)], number=UUID(said["number"]) if said else None)
-        if chat:
-            row.trigger_json = {**row.trigger_json, "chat": chat}
+                          retain_memory=retain, agent_ids=all_agent_ids, number=UUID(said["number"]) if said else None)
+        if chat or extra_trigger:
+            row.trigger_json = {**(row.trigger_json or {}), **({"chat": chat} if chat else {}), **extra_trigger}
         if said:
             db.add(said["state"])
         instead = replace_same(db, row)
@@ -589,8 +604,8 @@ def schedule(db: Any, args: dict[str, Any], agent: Any, retain: bool, begun: dic
         due = natural_language_scheduler.next_run(cron or ONCE, tz, at or None)
     except Exception as exc:  # noqa: BLE001 - a time nobody can read is told to the agent
         return {"ok": False, "error": f"This time cannot be read: {exc}"}
-    row = AgentSchedule(name=name[:140], cron_expression=cron or ONCE, timezone=tz, prompt=task, agent_ids=[str(agent.id)], execution_mode=MODE,
-                        retain_memory=retain, enabled=True, next_run_at=due)
+    row = AgentSchedule(name=name[:140], cron_expression=cron or ONCE, timezone=tz, prompt=task, agent_ids=all_agent_ids, execution_mode=MODE,
+                        retain_memory=retain, enabled=True, next_run_at=due, trigger_json=extra_trigger or {})
     db.add(row)
     db.flush()
     instead = replace_same(db, row)

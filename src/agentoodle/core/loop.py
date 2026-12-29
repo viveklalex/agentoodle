@@ -1329,7 +1329,26 @@ class Loop:
             task = db.get(Task, self.job.task_id)
             if args.get("action") != "list" and (task.trigger_json or {}).get("read_only"):
                 return {"ok": False, "error": "This job may only read. Say in your answer what you would plan."}
-            result = tools.schedule(db, args, db.get(Agent, self.job.agent_id), self.job.remember, begun, str((task.trigger_json or {}).get("session_id") or ""))
+            team_ids: list[str] = []
+            helper_names: list[str] = []
+            if args.get("action") == "create":
+                for det in db.scalars(
+                    select(ExecutionEvent.details)
+                    .where(ExecutionEvent.task_id == self.job.task_id, ExecutionEvent.event_type == "agent.started")
+                ):
+                    if not isinstance(det, dict) or det.get("role") != "helper":
+                        continue
+                    hid = str(det.get("helper_agent_id") or "").strip()
+                    hname = str(det.get("helper_name") or det.get("by") or "").strip()
+                    if hid and hid not in team_ids:
+                        team_ids.append(hid)
+                    elif hname and hname not in helper_names:
+                        helper_names.append(hname)
+            result = tools.schedule(
+                db, args, db.get(Agent, self.job.agent_id), self.job.remember, begun,
+                str((task.trigger_json or {}).get("session_id") or ""),
+                team_ids=team_ids, helper_names=helper_names, origin_task_id=str(self.job.task_id),
+            )
         self._log("schedule", args, result)
         return result
 

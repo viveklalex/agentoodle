@@ -179,6 +179,10 @@ def work(db: Session, members, since: datetime | None = None, title=lambda t: (t
                 people.setdefault(a, _agent(a, name, role, ""))
         if not people and plan is not None:
             people = {a: _agent(a, name, role, "") for a, name, role in members(plan)}
+            for hname in (plan.trigger_json or {}).get("helper_names") or []:
+                hn = str(hname or "").strip()
+                if hn:
+                    people.setdefault(f"helper:{hn}", _agent(f"helper:{hn}", hn, "helper", "", "Helper agent in this scheduled workflow."))
         for i in [hired[x] for x in w["task_ids"] if x in hired]:
             if w["kind"] == "job" and i.task_id == w["run"]:
                 w["title"] = f"{i.title}: {i.objective}"[:140]
