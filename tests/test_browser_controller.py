@@ -212,14 +212,21 @@ def test_cass_recency_query_rewrite_and_sort(monkeypatch):
     assert agent == "antigravity"
     assert recent is True
 
-    fake_hits = [
-        {"agent": "antigravity", "created_at": "2026-11-10T10:00:00+00:00", "snippet": "old hit", "score": 99},
-        {"agent": "antigravity", "created_at": "2026-12-29T12:00:00+00:00", "snippet": "newest hit", "score": 1},
-    ]
-    monkeypatch.setattr(cass, "_kept", lambda **kw: {"hits": fake_hits})
-    monkeypatch.setattr(cass, "_run", lambda *a, **kw: {"hits": fake_hits})
+    fake_timeline = {
+        "groups": {
+            "2026-11-10 10:00": [
+                {"id": 1, "agent": "antigravity", "title": "old hit", "started_at": 1794304800000, "ended_at": 1794304801000, "source_path": "/a"},
+            ],
+            "2026-12-29 12:00": [
+                {"id": 2, "agent": "claude_code", "title": "wrong agent", "started_at": 1798545600000, "ended_at": 1798545605000, "source_path": "/b"},
+                {"id": 3, "agent": "antigravity", "title": "newest hit", "started_at": 1798545600000, "ended_at": 1798545602000, "source_path": "/c"},
+            ],
+        }
+    }
+    monkeypatch.setattr(cass, "_run", lambda sub, args, timeout=20.0: fake_timeline if sub == "timeline" else {"hits": []})
     out = cass.search("what was our last conversation in antigravity", limit=2)
     assert out[0]["text"] == "newest hit"
     assert out[1]["text"] == "old hit"
+    assert all(h["agent"] == "antigravity" for h in out)
 
 

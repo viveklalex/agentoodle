@@ -241,9 +241,61 @@ def _rewrite_recency_query(query: str, agent: str | None) -> tuple[str, str | No
     return raw or "*", inferred_agent, is_recent
 
 
+def _timeline_recent(agent: str | None = None, limit: int = 10, days: int | None = None) -> list[dict[str, Any]]:
+    """Fetch most recent sessions via ``cass timeline`` (since ``cass search '*'`` returns 0 hits)."""
+    from datetime import datetime, timedelta, timezone
+
+    windows = [days] if days else [7, 30, 365]
+    want_agent = (agent or "").strip().lower()
+    for d in windows:
+        since = (datetime.now(timezone.utc) - timedelta(days=int(d))).strftime("%Y-%m-%d")
+        try:
+            data = _run("timeline", ["--since", since], timeout=20.0)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("cass timeline failed: %s", str(exc)[:200])
+            return []
+        groups = (data or {}).get("groups") if isinstance(data, dict) else None
+        if not isinstance(groups, dict):
+            continue
+        items: list[dict[str, Any]] = []
+        for entries in groups.values():
+            if not isinstance(entries, list):
+                continue
+            for e in entries:
+                if not isinstance(e, dict):
+                    continue
+                e_agent = str(e.get("agent") or "").lower()
+                if want_agent and e_agent != want_agent:
+                    continue
+                ts = e.get("ended_at") or e.get("started_at")
+                items.append({
+                    "agent": e.get("agent"),
+                    "conversation": e.get("id") or e.get("source_path"),
+                    "workspace": e.get("workspace") or e.get("cwd"),
+                    "title": str(e.get("title") or ""),
+                    "when": _when(ts),
+                    "path": e.get("source_path"),
+                    "line": 1,
+                    "text": _scrub(str(e.get("title") or "")),
+                    "score": None,
+                    "source": "cass",
+                    "_ts": float(ts or 0) if ts is not None else 0.0,
+                })
+        if items:
+            items.sort(key=lambda x: x.pop("_ts", 0.0), reverse=True)
+            for it in items:
+                it.pop("_ts", None)
+            return items[:limit]
+    return []
+
+
 def search(query: str, limit: int = 10, agent: str | None = None, workspace: str | None = None, days: int | None = None,
            mode: str = "hybrid", timeout_ms: int = 15000, agents: list[str] | None = None) -> list[dict[str, Any]]:
     query, agent, sort_recent = _rewrite_recency_query(query, agent)
+    if sort_recent and query == "*":
+        recent = _timeline_recent(agent=agent or (agents[0] if agents else None), limit=limit, days=days)
+        if recent:
+            return recent
     fetch_limit = max(limit * 4, 40) if sort_recent else max(1, min(100, limit * 2))
     fetch_limit = min(100, fetch_limit)
     args = [query, "--limit", str(fetch_limit), "--mode", mode,
