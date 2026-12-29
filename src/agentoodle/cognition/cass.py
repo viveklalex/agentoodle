@@ -233,7 +233,12 @@ def _rewrite_recency_query(query: str, agent: str | None) -> tuple[str, str | No
             if tok in _KNOWN_AGENTS:
                 inferred_agent = _KNOWN_AGENTS[tok]
                 break
-    meaningful = [t for t in tokens if t not in _FILLER_WORDS and t != (inferred_agent or "").lower()]
+    meaningful = [
+        t for t in tokens
+        if t not in _FILLER_WORDS
+        and t != (inferred_agent or "").lower()
+        and _KNOWN_AGENTS.get(t) != inferred_agent
+    ]
     if is_recent and inferred_agent and not meaningful:
         # Pure "last conversation in <agent>" — query by agent wildcard with recency sort.
         return "*", inferred_agent, True

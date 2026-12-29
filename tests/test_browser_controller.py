@@ -235,3 +235,29 @@ def test_cass_recency_query_rewrite_and_sort(monkeypatch):
     assert all(h["agent"] == "antigravity" for h in out)
 
 
+def test_ten_hides_isolated_playwright_when_unified_browser_controller_present():
+    from agentoodle.tools import ten
+
+    def spec(name):
+        return {"type": "function", "function": {"name": name, "description": name, "parameters": {"type": "object", "properties": {}}}}
+
+    mixed = [
+        spec("mcp__computer_files__browser_snapshot"),
+        spec("mcp__computer_files__browser_click"),
+        spec("mcp__computer_files__browser_type"),
+        spec("mcp__playwright__browser_navigate"),
+        spec("mcp__playwright__browser_take_screenshot"),
+    ]
+    g = ten.groups(mixed)
+    names = [s["function"]["name"] for s in g["browser"]]
+    assert names == [
+        "mcp__computer_files__browser_snapshot",
+        "mcp__computer_files__browser_click",
+        "mcp__computer_files__browser_type",
+    ]
+    # Without unified BrowserController tools, Playwright MCP stays available as fallback.
+    pw_only = [spec("mcp__playwright__browser_navigate")]
+    assert [s["function"]["name"] for s in ten.groups(pw_only)["browser"]] == ["mcp__playwright__browser_navigate"]
+
+
+
