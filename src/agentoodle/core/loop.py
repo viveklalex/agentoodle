@@ -142,11 +142,33 @@ def _snapshot_meta(content: str) -> dict[str, Any] | None:
     return meta
 
 
+_PRUNE_TOOL_CHARS = 3000
+_KEEP_RECENT_LARGE_TOOLS = 2
+
+
+def _large_tool_stub(raw: str) -> str:
+    """Compact an older oversized tool output (e.g. web fetch, list_windows, DOM dump) without losing metadata."""
+    stub: dict[str, Any] = {"pruned": True, "original_chars": len(raw)}
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            for k in ("ok", "url", "title", "result_id", "path", "saved", "error", "count"):
+                if k in parsed and parsed[k] is not None:
+                    stub[k] = parsed[k]
+    except ValueError:
+        pass
+    stub["preview"] = raw[:320]
+    stub["note"] = "Earlier large tool output pruned from prompt; re-read via result_read if result_id is present."
+    return json.dumps(stub, ensure_ascii=False, default=str)
+
+
 def _prune_stale_snapshots(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ephemerally keep only the latest 1 large desktop snapshot and latest 1 screenshot message."""
+    """Request-time OpenClaw/OpenCode-style pruning: keep only latest 1 desktop snapshot, latest 1 image,
+    and latest 2 large non-snapshot tool outputs intact; never mutates the underlying transcript."""
     last_snap = -1
     last_img = -1
     snap_metas: dict[int, dict[str, Any]] = {}
+    large_tools: list[int] = []
     for i, m in enumerate(messages):
         if m.get("images"):
             last_img = i
@@ -155,13 +177,20 @@ def _prune_stale_snapshots(messages: list[dict[str, Any]]) -> list[dict[str, Any
             if meta is not None:
                 snap_metas[i] = meta
                 last_snap = i
-    if not snap_metas and last_img < 0:
+            elif len(m["content"]) > _PRUNE_TOOL_CHARS:
+                large_tools.append(i)
+    keep_large = set(large_tools[-_KEEP_RECENT_LARGE_TOOLS:]) if _KEEP_RECENT_LARGE_TOOLS > 0 else set()
+    prune_large = {i for i in large_tools if i not in keep_large}
+    if not snap_metas and last_img < 0 and not prune_large:
         return messages
     out: list[dict[str, Any]] = []
     changed = False
     for i, m in enumerate(messages):
         if i in snap_metas and i != last_snap:
             out.append({**m, "content": json.dumps(snap_metas[i], ensure_ascii=False)})
+            changed = True
+        elif i in prune_large:
+            out.append({**m, "content": _large_tool_stub(m["content"])})
             changed = True
         elif m.get("images") and i != last_img:
             kept = {k: v for k, v in m.items() if k != "images"}

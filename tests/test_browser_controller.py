@@ -414,6 +414,34 @@ def test_read_after_blocks_leaked_monologue():
     assert "NO tools in this step" in loop.READ_AFTER
 
 
+def test_prune_stale_large_tool_outputs_preserves_recent_two_and_metadata():
+    import json
+
+    from agentoodle.core import loop
+
+    big_old = json.dumps({"ok": True, "url": "https://github.com/openclaw/openclaw", "result_id": "r1", "text": "x" * 20000})
+    big_mid = json.dumps({"ok": True, "url": "https://example.com/2", "text": "y" * 6000})
+    big_new = json.dumps({"ok": True, "url": "https://example.com/3", "text": "z" * 6000})
+    msgs = [
+        {"role": "system", "content": "sys"},
+        {"role": "tool", "content": big_old},
+        {"role": "tool", "content": big_mid},
+        {"role": "tool", "content": big_new},
+    ]
+    pruned = loop._prune_stale_snapshots(msgs)
+    # Original transcript must never be mutated.
+    assert msgs[1]["content"] == big_old
+    stub = json.loads(pruned[1]["content"])
+    assert stub["pruned"] is True
+    assert stub["url"] == "https://github.com/openclaw/openclaw"
+    assert stub["result_id"] == "r1"
+    assert len(pruned[1]["content"]) < 600
+    # Most recent 2 large tool outputs remain intact.
+    assert pruned[2]["content"] == big_mid
+    assert pruned[3]["content"] == big_new
+
+
+
 
 
 
