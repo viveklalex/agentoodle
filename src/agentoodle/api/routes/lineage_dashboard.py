@@ -37,7 +37,7 @@ RUN_END = {"agent.completed": "completed", "agent.failed": "failed", "agent.life
 MANY = {*TOOL_DONE, "llm.response"}
 LIVE = {"running", "queued", "retrying", "cancel_requested"}
 OVER = {"completed", "failed", "cancelled"}
-MOST_JOBS = 24                                                 # drawn at once; the list beside the graph has them all
+MOST_JOBS = 60                                                 # drawn at once (keeps SVG responsive); the sidebar lists them all
 GROUPS = 7                                                     # more kinds of agents than this are shown together as "Other"
 
 

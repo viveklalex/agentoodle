@@ -152,7 +152,7 @@
     const badge = S.data.scope ? code(S.data.scope.job) : S.data.running ? `${S.data.running} running` : `${S.data.work.filter(w => w.active).length} active jobs`, bw = 20 + badge.length * 7;
     box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="group" aria-label="Agents and how they are connected"><g id="ldStage" transform="translate(${S.zoom.x} ${S.zoom.y}) scale(${S.zoom.k})">${halo}<g>${g.edges.map(line).join('')}</g>${S.spots.map(core).join('')}${g.nodes.map(dot).join('')}
       <g class="ld-hub s-${g.center.state} ${S.picked === 'orchestrator' ? 'on' : ''}" data-n="orchestrator" tabindex="0" role="button" aria-label="${esc(g.center.label)}" transform="translate(${CX} ${CY})"><circle class="glow" r="68"/><circle class="core" r="56"/><path class="mark" transform="translate(-12 -44)" d="${P.layers}"/>${half.map((t, i) => `<text y="${half.length > 1 ? -2 + i * 16 : 6}">${esc(t)}</text>`).join('')}<rect x="${-bw / 2}" y="24" width="${bw}" height="18" rx="9"/><text class="b" y="37">${esc(badge)}</text></g>
-      ${S.spots.map(tag).join('')}</g></svg>${g.left_out ? `<p class="ld-more-jobs">${g.left_out} more jobs are in the list</p>` : ''}`;
+      ${S.spots.map(tag).join('')}</g></svg>${g.left_out ? `<p class="ld-more-jobs">${big(g.left_out)} older jobs are in <b>View All Jobs</b> (capped at ${g.groups.length} clusters in SVG for smooth zoom/pan)</p>` : ''}`;
     glow();
   }
   function glow(id = null) {                                 // hovering or choosing a node lights its own lines
