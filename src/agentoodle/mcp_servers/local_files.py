@@ -771,6 +771,15 @@ def build_server():
                             "after_ms": round((time.monotonic() - t0) * 1000),
                             "note": f"Opened via Agentoodle BrowserController ({opened.get('driver')}). You can inspect or click elements directly with browser_snapshot, browser_click, or browser_type.",
                         }
+                    if opened.get("blocked"):
+                        return {
+                            "ok": False,
+                            "blocked": True,
+                            "status": opened.get("status"),
+                            "address": opened.get("url") or norm_url,
+                            "title": opened.get("title") or "",
+                            "error": str(opened.get("error") or "Site blocked or requires human verification."),
+                        }
                     return {"ok": False, "error": str(opened.get("error") or "Failed to open URL")}
                 except Exception as exc:
                     err = str(exc)

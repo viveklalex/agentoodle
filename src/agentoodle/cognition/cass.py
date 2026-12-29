@@ -200,9 +200,53 @@ def normalise(h: dict[str, Any]) -> dict[str, Any]:
             "text": _scrub(str(text)), "score": h.get("score"), "source": "cass"}
 
 
+_RECENCY_RE = r"\b(?:last|latest|recent|most\s+recent|newest|previous|earlier|yesterday|today)\b"
+_FILLER_WORDS = {
+    "what", "was", "were", "is", "are", "our", "my", "the", "a", "an", "in", "on", "with", "from", "of", "for",
+    "last", "latest", "recent", "most", "newest", "previous", "earlier", "conversation", "conversations",
+    "chat", "chats", "message", "messages", "session", "sessions", "history", "discussed", "talked", "about",
+}
+_KNOWN_AGENTS = {
+    "antigravity": "antigravity",
+    "claude": "claude",
+    "claude-code": "claude_code",
+    "codex": "codex",
+    "cursor": "cursor",
+    "gemini": "gemini",
+    "copilot": "copilot",
+    "aider": "aider",
+    "opencode": "opencode",
+}
+
+
+def _rewrite_recency_query(query: str, agent: str | None) -> tuple[str, str | None, bool]:
+    """Detect recency queries like 'last conversation in antigravity' and sort by timestamp DESC."""
+    import re
+
+    raw = (query or "").strip()
+    is_recent = bool(re.search(_RECENCY_RE, raw, re.I)) or not raw
+    inferred_agent = agent
+    tokens = re.findall(r"[a-zA-Z0-9_-]+", raw.lower())
+    if not inferred_agent:
+        for tok in tokens:
+            if tok in _KNOWN_AGENTS:
+                inferred_agent = _KNOWN_AGENTS[tok]
+                break
+    meaningful = [t for t in tokens if t not in _FILLER_WORDS and t != (inferred_agent or "").lower()]
+    if is_recent and inferred_agent and not meaningful:
+        # Pure "last conversation in <agent>" — query by agent wildcard with recency sort.
+        return "*", inferred_agent, True
+    if is_recent and meaningful and len(meaningful) < len(tokens):
+        return " ".join(meaningful), inferred_agent, True
+    return raw or "*", inferred_agent, is_recent
+
+
 def search(query: str, limit: int = 10, agent: str | None = None, workspace: str | None = None, days: int | None = None,
            mode: str = "hybrid", timeout_ms: int = 15000, agents: list[str] | None = None) -> list[dict[str, Any]]:
-    args = [query, "--limit", str(max(1, min(100, limit * 2))), "--mode", mode,
+    query, agent, sort_recent = _rewrite_recency_query(query, agent)
+    fetch_limit = max(limit * 4, 40) if sort_recent else max(1, min(100, limit * 2))
+    fetch_limit = min(100, fetch_limit)
+    args = [query, "--limit", str(fetch_limit), "--mode", mode,
             "--timeout", str(timeout_ms), "--no-maintenance", "--max-content-length", "1200"]
     for a in ([agent] if agent else agents or []):
         args += ["--agent", a]
@@ -212,7 +256,7 @@ def search(query: str, limit: int = 10, agent: str | None = None, workspace: str
         args += ["--days", str(days)]
     only = {"agents": [agent] if agent else agents or [], "workspaces": [workspace] if workspace else [], "created_from": int((time.time() - days * 86400) * 1000) if days else None}
     try:
-        data = _kept(op="search", query=query, limit=max(1, min(100, limit * 2)), filters={k: v for k, v in only.items() if v})
+        data = _kept(op="search", query=query, limit=fetch_limit, filters={k: v for k, v in only.items() if v})
     except Exception as exc:  # noqa: BLE001 - then as one program for this one question
         logger.info("CASS is asked the slow way: %s", str(exc)[:200])
         data = None
@@ -231,6 +275,8 @@ def search(query: str, limit: int = 10, agent: str | None = None, workspace: str
     hits = [normalise(h) for h in _hits(data)]
     if skip:   # automated sessions (memory observers etc.) are not the person's work
         hits = [h for h in hits if not re.search(skip, f"{h.get('path') or ''} {h.get('workspace') or ''}", re.I)]
+    if sort_recent:
+        hits.sort(key=lambda h: str(h.get("when") or ""), reverse=True)
     return hits[:limit]
 
 

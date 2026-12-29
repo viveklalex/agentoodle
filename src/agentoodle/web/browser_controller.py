@@ -185,6 +185,23 @@ def _parse_aria_snapshot_refs(aria_text: str, *, url: str = "", title: str = "",
     return "\n".join(lines)
 
 
+_BLOCK_TITLE_RE = re.compile(
+    r"\b(?:just\s+a\s+moment|attention\s+required|access\s+denied|sorry,\s*you\s+have\s+been\s+blocked|"
+    r"verify\s+you\s+are\s+human|are\s+you\s+a\s+robot|captcha|security\s+check)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_block(status: int | None, title: str = "") -> str:
+    """Return a concise block reason if the page returned a bot/rate-limit/challenge response."""
+    if status in {403, 429, 503}:
+        return f"HTTP {status}"
+    m = _BLOCK_TITLE_RE.search(title or "")
+    if m:
+        return f"challenge/block page ({m.group(0)})"
+    return ""
+
+
 class BrowserController:
     """Warm, Agentoodle-managed browser controller: Playwright + CDP (Chromium), BiDi (Firefox), WebKit."""
 
@@ -212,6 +229,7 @@ class BrowserController:
         self._refs: dict[str, int] = {}
         self._ref_labels: dict[str, tuple[str, str]] = {}
         self._auto_install_tried: set[str] = set()
+        self._blocked_hosts: dict[str, float] = {}  # host -> monotonic timestamp until which retries are refused
 
     @property
     def is_running(self) -> bool:
@@ -353,12 +371,29 @@ class BrowserController:
             return {"ok": False, "error": f"No browser backend available for engine={self.engine!r}"}
 
     async def open_url(self, url: str, *, browser_hint: str = "", reuse_host: bool = True) -> dict[str, Any]:
-        """Open or navigate to URL in the managed warm browser."""
+        """Open or navigate to URL in the managed warm browser (never retry-loops blocked hosts)."""
+        import time
+
         target = str(url or "").strip()
         if not target:
             return {"ok": False, "error": "empty_url"}
         if "://" not in target:
             target = "https://" + target
+        want_host = cdp_browser.normalize_host(target)
+
+        # Hard anti-retry-loop guard: refuse hammering a host that just returned 403/429/CAPTCHA.
+        blocked_until = self._blocked_hosts.get(want_host, 0.0)
+        if want_host and blocked_until > time.monotonic():
+            wait_s = max(1, int(blocked_until - time.monotonic()))
+            return {
+                "ok": False,
+                "blocked": True,
+                "url": target,
+                "error": (
+                    f"{want_host} recently blocked automation or required human verification "
+                    f"(cooldown {wait_s}s). Do not retry-loop or switch browsers; ask the user to complete it directly."
+                ),
+            }
 
         started = await self.ensure_started(browser_hint=browser_hint)
         if not started.get("ok"):
@@ -370,7 +405,6 @@ class BrowserController:
                 self._cdp_target = opened
             return {**opened, "driver": self._mode, "engine": self.engine, "channel": self.channel}
 
-        want_host = cdp_browser.normalize_host(target)
         page = None
         reused = False
         if reuse_host and want_host and self._context is not None:
@@ -386,8 +420,10 @@ class BrowserController:
         if self.engine == "chromium":
             await self._attach_cdp_session(page)
 
+        status: int | None = None
         if not reused or (page.url or "").rstrip("/") != target.rstrip("/"):
-            await page.goto(target, wait_until="domcontentloaded", timeout=30000)
+            resp = await page.goto(target, wait_until="domcontentloaded", timeout=30000)
+            status = getattr(resp, "status", None) if resp is not None else None
         try:
             await page.bring_to_front()
         except Exception:
@@ -397,9 +433,30 @@ class BrowserController:
             title = await page.title()
         except Exception:
             pass
+        reason = detect_block(status, title)
+        if reason:
+            if want_host:
+                self._blocked_hosts[want_host] = time.monotonic() + 120.0
+            return {
+                "ok": False,
+                "blocked": True,
+                "status": status,
+                "url": page.url or target,
+                "title": title,
+                "driver": self._mode,
+                "engine": self.engine,
+                "channel": self.channel,
+                "error": (
+                    f"{want_host or target} returned {reason}. Stop automating this page immediately — "
+                    "ask the user to complete login/verification in the visible browser window."
+                ),
+            }
+        if want_host:
+            self._blocked_hosts.pop(want_host, None)
         return {
             "ok": True,
             "reused": reused,
+            "status": status,
             "url": page.url or target,
             "title": title,
             "driver": self._mode,

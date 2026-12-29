@@ -187,3 +187,39 @@ def test_auto_installs_missing_firefox_or_webkit(monkeypatch, tmp_path):
     assert installed == ["firefox"]
     assert attempts["count"] == 2
 
+
+def test_detect_block_and_cooldown_prevents_retry_loop():
+    assert browser_controller.detect_block(403, "Blinkit") == "HTTP 403"
+    assert browser_controller.detect_block(429, "") == "HTTP 429"
+    assert "challenge/block" in browser_controller.detect_block(200, "Just a moment...")
+    assert browser_controller.detect_block(200, "30,000+ products delivered to your doorstep | Blinkit") == ""
+
+    import time
+
+    ctrl = browser_controller.BrowserController(engine="chromium", channel="msedge")
+    ctrl._blocked_hosts["blinkit.com"] = time.monotonic() + 60.0
+    res = asyncio.run(ctrl.open_url("https://blinkit.com/account/orders"))
+    assert res["ok"] is False
+    assert res["blocked"] is True
+    assert "Do not retry-loop" in res["error"]
+
+
+def test_cass_recency_query_rewrite_and_sort(monkeypatch):
+    from agentoodle.cognition import cass
+
+    q, agent, recent = cass._rewrite_recency_query("what was our last conversation in antigravity", None)
+    assert q == "*"
+    assert agent == "antigravity"
+    assert recent is True
+
+    fake_hits = [
+        {"agent": "antigravity", "created_at": "2026-11-10T10:00:00+00:00", "snippet": "old hit", "score": 99},
+        {"agent": "antigravity", "created_at": "2026-12-29T12:00:00+00:00", "snippet": "newest hit", "score": 1},
+    ]
+    monkeypatch.setattr(cass, "_kept", lambda **kw: {"hits": fake_hits})
+    monkeypatch.setattr(cass, "_run", lambda *a, **kw: {"hits": fake_hits})
+    out = cass.search("what was our last conversation in antigravity", limit=2)
+    assert out[0]["text"] == "newest hit"
+    assert out[1]["text"] == "old hit"
+
+
