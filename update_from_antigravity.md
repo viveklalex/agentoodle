@@ -99,6 +99,24 @@
 
 ## Chronological Change Log
 
+### `2026-12-29` — Closed-Loop EvoMind Flywheel (Execution → Outcome → Patch/Rule → Next-Run Context)
+- **Added:** `src/agentoodle/evomind/flywheel.py` — closes the compounding intelligence loop while strictly enforcing PLE anti-autophagy safety:
+  - `capture_task_outcome()` writes objective `evomind_outcomes` (trusted verifiers only, deduplicated per `(task_id, verifier)`), detects in-run self-corrections (tool failure → recovery sequence), mints candidate `EvoDecisionPatch` & deterministic safe `EvoRule` entries (`http_429_rate_limit`, `transient_timeout`, `schema_mismatch`, `missing_file_path`), and invokes `ple.evaluate_and_evolve()`.
+  - `capture_user_rating()` turns owner **`Right` / `Not right`** clicks into `human_approval` verifier proof and mints corrective patches when the owner supplies feedback.
+  - `backfill_historical_outcomes()` ingests real finished `Task` and `answer.rated` records into EvoMind.
+  - `auto_check_contradiction()` wires automatic contradiction detection for overlapping `(entity_id, predicate)` assertions.
+- **Modified:**
+  - `src/agentoodle/core/loop.py` — wired non-fatal `flywheel.capture_task_outcome()` on every non-quiet task completion/failure.
+  - `src/agentoodle/api/routes/receipt.py` — wired `flywheel.capture_user_rating()` on `POST /{task_id}/rate`.
+  - `src/agentoodle/evomind/contracts.py` & `src/agentoodle/evomind/context.py` — added `active_rules` to `ContextBundle` so active If-Then rules inject automatically alongside WEM assertions and CDM patches.
+  - `src/agentoodle/llm/embeddings.py` — passed `input_type="query"` for `question()` calls (preserving `passage` for indexing).
+  - `src/agentoodle/api/routes/evomind.py`, `src/agentoodle/static/memory.js`, `src/agentoodle/static/index.html` (`?v=132`) — added `POST /api/v1/evomind/flywheel/cycle`, `outcomes` / `validated patches` telemetry, and the **Run Flywheel Cycle** button inside `#memAssurance`.
+- **Added:** `tests/evomind_validation/test_flywheel.py` (2 tests covering failure → rule, recovery → patch, idempotency, owner correction rating, context rule injection, and auto contradiction detection).
+- **Verified:**
+  - **`26/26` pytest passed** (`tests/test_evomind.py`, `tests/evomind_validation/`, `5.20s`).
+  - Live `POST /api/v1/evomind/flywheel/cycle?limit=80` on PostgreSQL (`pgvector:pg16`, `vector 1.0.0`): **`outcomes: 0 → 90`** (`80` real finished tasks + `10` real owner ratings), **`patches: 1 → 50`** (`49` candidate patches compiled), `self_correction_rate: 0.9667`, `calibration_error: 0.3333 → 0.3135`, `verdict: healthy`.
+- **UI polish:** Spaced `#memAssurance` metric cells (`display:flex;justify-content:space-between;gap:8px`, tabular numerals) and bumped `memory.js?v=133`.
+
 ### `2026-12-29` — Native `pgvector/pgvector:pg16` + EvoMind Contradictions, If-Then Rule Engine & Continuous Intelligence Assurance
 - **PostgreSQL upgraded to native `pgvector/pgvector:pg16`:**
   - Saved clean pre-swap backup: `data/evomind/cold/pg16_pre_pgvector_backup.sql.gz` (`339.7 MB`).

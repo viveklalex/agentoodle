@@ -207,11 +207,26 @@
     if (!box) return;
     const latest = evo?.assurance;
     const m = latest?.metrics || {};
-    const metricItems = Object.entries(m).map(([k, v]) => `<div class="mem-metric"><span>${esc(k.replace(/_/g, ' '))}</span><b>${esc(typeof v === 'number' ? v.toFixed(3).replace(/\.?0+$/, '') : String(v))}</b></div>`).join('');
+    const metricItems = Object.entries(m).map(([k, v]) => `<div class="mem-metric" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;background:rgba(127,127,127,0.06)"><span>${esc(k.replace(/_/g, ' '))}</span><b style="font-variant-numeric:tabular-nums">${esc(typeof v === 'number' ? v.toFixed(3).replace(/\.?0+$/, '') : String(v))}</b></div>`).join('');
     box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-      <div><strong>EvoMind Intelligence Assurance</strong> · <span class="muted">pgvector: <b>${evo?.pgvector_enabled ? 'native (pg16)' : 'fallback'}</b> · verdict: <b>${esc(latest?.verdict || 'not run yet')}</b> · rules: ${evo?.rules_active ?? 0}/${evo?.rules_total ?? 0} · open contradictions: ${evo?.contradictions_open ?? 0}</span></div>
-      <button id="memRunAssurance" type="button" class="button small">Run Assurance Check</button>
+      <div><strong>EvoMind Intelligence Assurance</strong> · <span class="muted">pgvector: <b>${evo?.pgvector_enabled ? 'native (pg16)' : 'fallback'}</b> · verdict: <b>${esc(latest?.verdict || 'not run yet')}</b> · outcomes: <b>${evo?.outcomes ?? 0}</b> · validated patches: <b>${evo?.patches_validated ?? 0}/${evo?.patches ?? 0}</b> · rules: <b>${evo?.rules_active ?? 0}/${evo?.rules_total ?? 0}</b> · open contradictions: <b>${evo?.contradictions_open ?? 0}</b></span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button id="memRunFlywheel" type="button" class="button small">Run Flywheel Cycle</button>
+        <button id="memRunAssurance" type="button" class="button small">Run Assurance Check</button>
+      </div>
     </div>${metricItems ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;margin-top:10px;font-size:12px">${metricItems}</div>` : ''}`;
+    byId('memRunFlywheel')?.addEventListener('click', async () => {
+      const btn = byId('memRunFlywheel');
+      if (btn) { btn.disabled = true; btn.textContent = 'Compiling…'; }
+      try {
+        await api('/api/v1/evomind/flywheel/cycle', { method: 'POST' });
+        await refresh(true);
+      } catch (e) {
+        alert(`Flywheel cycle failed: ${e.message}`);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Run Flywheel Cycle'; }
+      }
+    });
     byId('memRunAssurance')?.addEventListener('click', async () => {
       const btn = byId('memRunAssurance');
       if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }

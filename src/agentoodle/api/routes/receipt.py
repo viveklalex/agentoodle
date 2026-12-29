@@ -53,7 +53,27 @@ async def prove(task_id: UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
 
 @router.post("/{task_id}/rate")
 def rate(task_id: UUID, body: Rating, db: Session = Depends(get_db)) -> dict[str, Any]:
-    receipt.rate(db, _task(db, task_id, over=True), body.right, body.words)
+    task = _task(db, task_id, over=True)
+    receipt.rate(db, task, body.right, body.words)
+    try:
+        from agentoodle.evomind import flywheel as evomind_flywheel
+
+        tools_used = []
+        if isinstance(task.result, dict):
+            for o in (task.result.get("outputs") or []):
+                if isinstance(o, dict) and isinstance(o.get("tools_used"), list):
+                    tools_used.extend(x for x in o["tools_used"] if isinstance(x, dict))
+        evomind_flywheel.capture_user_rating(
+            db,
+            task_id=str(task.id),
+            goal=str(task.prompt or ""),
+            right=bool(body.right),
+            words=str(body.words or ""),
+            tools_used=tools_used,
+        )
+        db.commit()
+    except Exception:  # noqa: BLE001 - rating itself already persisted
+        db.rollback()
     return {"ok": True}
 
 

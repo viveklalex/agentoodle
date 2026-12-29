@@ -164,6 +164,7 @@ class ContextBundle(BaseModel):
     org_preferences: list[str] = Field(default_factory=list)
     world_assertions: list[dict[str, Any]] = Field(default_factory=list)
     decision_patches: list[dict[str, Any]] = Field(default_factory=list)
+    active_rules: list[dict[str, Any]] = Field(default_factory=list)
     experience_items: list[str] = Field(default_factory=list)
     taint_warnings: list[str] = Field(default_factory=list)
     char_budget: int = 2400
@@ -178,6 +179,9 @@ class ContextBundle(BaseModel):
         if self.decision_patches:
             lines = [f"- [{str(p.get('status', 'candidate')).upper()} · {int(round(float(p.get('reliability', 0.5)) * 100))}% · {p.get('blast_radius', 'reversible_write')}] {p.get('intervention')} (when: {p.get('situation')})" for p in self.decision_patches]
             sections.append("[EvoMind CDM — applicable decision patches]\n" + "\n".join(lines))
+        if self.active_rules:
+            lines = [f"- [RULE {r.get('name')} v{r.get('version', 1)}] {r.get('action', {}).get('guidance') or r.get('action', {}).get('action')}" for r in self.active_rules]
+            sections.append("[EvoMind Rules — active conditional policies]\n" + "\n".join(lines))
         if self.experience_items:
             sections.append("[EvoMind Experience]\n" + "\n".join(f"- {x}" for x in self.experience_items))
         if self.taint_warnings:

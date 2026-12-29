@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
-from agentoodle.evomind import assurance, cdm, consolidate, context, contradictions, ple, rules, wem
+from agentoodle.evomind import assurance, cdm, consolidate, context, contradictions, flywheel, ple, rules, wem
 from agentoodle.evomind.contracts import BlastRadius, Scope, TaintLevel, VerifierKind
 from agentoodle.evomind.storage import (
     EvoAssertion,
@@ -197,6 +197,16 @@ def run_assurance(cell_id: str = "default", auto_suspend: bool = True, db: Sessi
     res = assurance.run_assurance_check(db, cell_id=cell_id, auto_suspend=auto_suspend)
     db.commit()
     return res
+
+
+@router.post("/flywheel/cycle")
+def run_flywheel_cycle(limit: int = 80, cell_id: str = "default", db: Session = Depends(get_db)):
+    """Backfill real historical task outcomes & ratings into EvoMind PLE/CDM/Rules and run CIA assurance."""
+    ensure_schema(db.get_bind())
+    fw = flywheel.backfill_historical_outcomes(db, limit=limit, cell_id=cell_id)
+    cia = assurance.run_assurance_check(db, cell_id=cell_id, auto_suspend=True)
+    db.commit()
+    return {"ok": True, "flywheel": fw, "assurance": cia}
 
 
 @router.post("/context")

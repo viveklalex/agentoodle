@@ -66,14 +66,14 @@ def question(text: str) -> list[list[float]] | None:
         if key in _asked:
             _asked.move_to_end(key)
             return _asked[key]
-        if made := embed_many([text]):
+        if made := embed_many([text], input_type="query"):
             _asked[key] = made
             if len(_asked) > ASKED:
                 _asked.popitem(last=False)
         return made
 
 
-def embed_many(texts: list[str]) -> list[list[float]] | None:
+def embed_many(texts: list[str], *, input_type: str | None = None) -> list[list[float]] | None:
     from agentoodle import net
     name = model()
     if not name or not texts:
@@ -89,8 +89,10 @@ def embed_many(texts: list[str]) -> list[list[float]] | None:
             if time.monotonic() < _down_until.get(name, 0):
                 return None
             registry.take_sync(target, max_wait=20)
-            r = net.post(target.url("embeddings"), headers=target.headers(), timeout=20,
-                           json={"model": target.model, "input": texts, "encoding_format": "float", **target.extra})
+            payload = {"model": target.model, "input": texts, "encoding_format": "float", **target.extra}
+            if input_type and "input_type" in payload:
+                payload["input_type"] = input_type
+            r = net.post(target.url("embeddings"), headers=target.headers(), timeout=20, json=payload)
             r.raise_for_status()
             vectors = [d.get("embedding") for d in sorted(r.json().get("data") or [], key=lambda d: d.get("index", 0))]
         else:

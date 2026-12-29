@@ -1771,6 +1771,24 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
             record_work(db, agent, task, f"{name}: {job.goal[:150]}", answer, kind="result", data={"really_done": done(job.used)}, source="agent_runtime")
         except Exception:  # noqa: BLE001 - the work is done, whether it is remembered or not
             logger.exception("a result was not remembered")
+    if not (task.trigger_json or {}).get("quiet"):
+        try:
+            from agentoodle.evomind import flywheel as evomind_flywheel
+
+            evomind_flywheel.capture_task_outcome(
+                db,
+                task_id=str(task_id),
+                goal=job.goal,
+                succeeded=(ending == "completed" and not error),
+                verifier="exit_code",
+                tools_used=job.used,
+                error_text=str(error or ""),
+                os_family=main._detect_target_os() if main is not None else "",
+                agent_id=str(agent.id),
+                latency_ms=float((job.usage or {}).get("latency_ms") or 0.0),
+            )
+        except Exception:  # noqa: BLE001 - flywheel capture must never fail task completion
+            logger.debug("evomind flywheel capture skipped", exc_info=True)
     record_audit(db, f"task.{ending}", "task", str(task_id), {"agent_count": 1, "outcome": "success" if answer else "stopped"})
     add_execution_event(db, f"task.{ending}", "Done" if answer else str(error), task_id=task_id, details={"agent_count": 1, "outcome": "success" if answer else "stopped", **job.usage})
     if merged:                                             # the same work goes on in another job; its answer comes here too

@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from agentoodle.evomind import cdm, wem
+from agentoodle.evomind import cdm, rules, wem
 from agentoodle.evomind.contracts import ContextBundle, IdentityContext
 from agentoodle.evomind.storage import embed_text, ensure_schema
 
@@ -64,6 +64,19 @@ def assemble_context(
         tag = "AVOID" if int(p.get("fail_count") or 0) > int(p.get("success_count") or 0) else "PATCH"
         exp_items.append(f"[{tag} · {p.get('os_family', 'any')}] {detail[:180]}")
 
+    # Evaluate active Conditional If-Then Rules relevant to the current context
+    rule_hits: list[dict[str, Any]] = []
+    try:
+        r_res = rules.evaluate_rules(
+            db,
+            {"query": query, "scope_key": scope_key, "os_family": os_family},
+            environment="any",
+            cell_id=cell_id,
+        )
+        rule_hits = [m for m in (r_res.get("matched") or []) if m.get("branch") == "then"][:3]
+    except Exception:
+        rule_hits = []
+
     taint_warnings = []
     if any(a.get("taint") == "external" for a in assertions):
         taint_warnings.append("Some world assertions come from external untrusted sources — verify before acting.")
@@ -72,6 +85,7 @@ def assemble_context(
         identity=identity,
         world_assertions=assertions,
         decision_patches=patches,
+        active_rules=rule_hits,
         experience_items=exp_items,
         taint_warnings=taint_warnings,
         char_budget=char_budget,
