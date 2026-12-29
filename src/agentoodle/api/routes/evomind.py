@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
-from agentoodle.evomind import assurance, cdm, consolidate, context, contradictions, flywheel, ple, rules, wem
+from agentoodle.evomind import assurance, cdm, consolidate, context, contradictions, flywheel, ple, rules, situation, wem
 from agentoodle.evomind.contracts import BlastRadius, Scope, TaintLevel, VerifierKind
 from agentoodle.evomind.storage import (
     EvoAssertion,
@@ -197,6 +197,37 @@ def run_assurance(cell_id: str = "default", auto_suspend: bool = True, db: Sessi
     res = assurance.run_assurance_check(db, cell_id=cell_id, auto_suspend=auto_suspend)
     db.commit()
     return res
+
+
+class SituationFrameRequest(BaseModel):
+    goal: str
+    step: int = 1
+    receipts: list[dict[str, Any]] = []
+    os_family: str = ""
+    scope_key: str = ""
+    active_window: str = ""
+    available_tools: list[str] = []
+    cell_id: str = "default"
+    max_chars: int = 1400
+
+
+@router.post("/situation")
+def preview_situation_frame(payload: SituationFrameRequest, db: Session = Depends(get_db)):
+    """Preview the deterministic Live Situation Frame (`PAST | NOW | NEXT`) compiled from EvoMind state."""
+    ensure_schema(db.get_bind())
+    frame = situation.build_situation_frame(
+        goal=payload.goal,
+        step=payload.step,
+        receipts=payload.receipts,
+        os_family=payload.os_family,
+        scope_key=payload.scope_key,
+        active_window=payload.active_window,
+        available_tools=payload.available_tools,
+        db=db,
+        cell_id=payload.cell_id,
+        max_chars=payload.max_chars,
+    )
+    return {"ok": True, "chars": len(frame), "frame": frame}
 
 
 @router.post("/flywheel/cycle")

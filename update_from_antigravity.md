@@ -99,6 +99,13 @@
 
 ## Chronological Change Log
 
+### `2026-12-29` — Deterministic Live Situation Frame (`PAST | NOW | NEXT`)
+- **Added:** `src/agentoodle/evomind/situation.py` — code-owned, secret-scrubbed, strictly budgeted `PAST | NOW | NEXT` frame compiled fresh before every multi-step LLM turn (verified tool receipts, duplicate-failure loop guard, live EvoMind open contradictions/OS/scope, applicable shadow/validated CDM patches, matching active If-Then `EvoRule`s, and `recovery.is_irreversible()` guard reminders).
+- **Modified:** `src/agentoodle/evomind/__init__.py` (exported `situation`), `src/agentoodle/core/loop.py` (non-fatal ephemeral injection inside `_think()` only when `self.job.used` or `self.brought` is non-empty — zero mutation of `self.messages` and zero overhead on simple 1-turn Q&A), `src/agentoodle/api/routes/evomind.py` (`POST /api/v1/evomind/situation` preview endpoint).
+- **Added:** `tests/evomind_validation/test_situation_frame.py` (`2` tests).
+- **Bug caught & fixed by test:** Naive end-truncation chopped off `NOW:`/`NEXT:` under tight `max_chars=400` → switched to **proportional section budgeting** reserving `header`, `GOAL`, `NOW`, `LOOP GUARD`, and `NEXT` first while trimming oldest `PAST` receipts.
+- **Verified:** **`54/54` pytest passed** (`53` in full suite + `2/2` `test_situation_frame.py` after budget fix).
+
 ### `2026-12-29` — Closed-Loop EvoMind Flywheel (Execution → Outcome → Patch/Rule → Next-Run Context)
 - **Added:** `src/agentoodle/evomind/flywheel.py` — closes the compounding intelligence loop while strictly enforcing PLE anti-autophagy safety:
   - `capture_task_outcome()` writes objective `evomind_outcomes` (trusted verifiers only, deduplicated per `(task_id, verifier)`), detects in-run self-corrections (tool failure → recovery sequence), mints candidate `EvoDecisionPatch` & deterministic safe `EvoRule` entries (`http_429_rate_limit`, `transient_timeout`, `schema_mismatch`, `missing_file_path`), and invokes `ple.evaluate_and_evolve()`.

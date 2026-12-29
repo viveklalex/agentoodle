@@ -670,6 +670,22 @@ class Loop:
         talk = self.messages
         if self.notes and len(talk) > self.notes_at:
             talk = [*talk, {"role": "user", "content": f"YOUR NOTES, as you last wrote them:\n{self.notes}"}]
+        if self.job.used or self.brought:
+            try:
+                from agentoodle.evomind import situation as evomind_situation
+
+                tool_names = [str((t.get("function") or {}).get("name") or "") for t in (shown or []) if isinstance(t, dict)]
+                frame = evomind_situation.build_frame_safe(
+                    goal=self.job.goal,
+                    step=len(self.brought) + 1,
+                    receipts=self.job.used,
+                    os_family=self._detect_target_os(),
+                    available_tools=[n for n in tool_names if n],
+                )
+                if frame:
+                    talk = [*talk, {"role": "user", "content": frame}]
+            except Exception:  # noqa: BLE001 - frame must never interrupt execution
+                logger.debug("evomind situation frame skipped", exc_info=True)
         client, model = self.job.client, self.job.model
         voice = live.Voice(self.job.task_id, "" if not self.helper else self.name)
         hears = llamacpp.HEARD.set(voice)
