@@ -43,7 +43,7 @@ if (-not (Test-Path '.venv')) {
 }
 $Python = Join-Path $ProjectRoot '.venv\Scripts\python.exe'
 & $Python -m pip install --upgrade pip setuptools wheel
-& $Python -m pip install -e '.[mcp,pdf,dev]'
+& $Python -m pip install -e '.[mcp,pdf,playwright,dev]'
 New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot 'workspace') | Out-Null
 
 $OllamaModel = 'qwen2.5:3b'
