@@ -669,6 +669,17 @@ The Brain runs a thinking cycle on its heartbeat. **Think now** and **Forecast n
 
 ---
 
+## Recent updates (2026-12-29)
+
+- **Unified `BrowserController`:** Playwright-backed browser control across Chromium/Edge/Chrome/Brave/Opera (`playwright+cdp`), Firefox (`playwright+bidi`), and WebKit (`playwright+webkit`) with on-demand engine auto-install, persistent profiles, fast DOM snapshots (`data-ag-ref`), overlay detection, and a hard anti-retry-loop block guard. `open_app` opens URLs as a new tab in the user's real browser by default.
+- **Lossless Request-Time Compaction:** Non-mutating compaction in `core/loop.py` that keeps only the latest snapshot per state tool (`list_windows`, `get_screen_size`, `browser_snapshot`, `get_desktop_state`, `window_state`), strips stale earlier `thinking` traces, archives evicted large tool outputs to `shelf` with retrievable `result_read(ref=...)` handles, appends a deterministic Pinned Working Ledger (URLs, files, refs, errors), and triggers high-water-mark compaction above `48,000` chars.
+- **Latency & Safety Hardening:** Capped dead/slow embedding fallback (`timeout=5s`, `300s` cooldown), added built-in `mcp__cua__` descriptions and a `20s` timeout cap on second-pass `supervisor.judged(..., think=True)` checks, offloaded sync EvoMind context assembly in `_screen_act` off the event loop, fixed `_run_batch` `frame_scale` conversion and `read_screen` focus churn, allowed requested tab switching inside shared browser windows, and guarded `playbook.about_tools()` against `EvoAssertion` rows.
+- **Chat & Caching Polish:** Inline rendering for host/URL images in Chat, `known_steps` contract-hash versioning + TTL + fuzzy-replay guard, `cass timeline` recency lookups (`antigravity` & `claude_code`), and `READ_AFTER` leaked-monologue guard.
+
+See [update_from_antigravity.md](update_from_antigravity.md) for the full chronological engineering log.
+
+---
+
 ## Further documentation
 
 - [docs/architecture.md](docs/architecture.md): modules and data model

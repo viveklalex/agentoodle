@@ -394,6 +394,20 @@
   - `32 passed in 3.08s` (`tests/test_browser_controller.py`, `tests/test_cdp_browser_fastpath.py`, `tests/test_desktop_speed_and_accuracy.py`).
   - Live services: `agentoodle-api` `/health` HTTP 200, `agentoodle-worker` restarted, `desktop_host` daemon running on `:8765`.
 
+### `2026-12-29` — Lossless Compaction, Latency Hardening & Shared-Window Tab-Switch Fix
+- **Modified:**
+  - `src/agentoodle/core/loop.py` — Implemented lossless, non-mutating request-time compaction inside `_prune_stale_snapshots()`: state-superseding dedup (`list_windows`, `get_screen_size`, `browser_snapshot`, `get_desktop_state`, `window_state`), stale `thinking` stripping (keeps latest 1 assistant message), lossless `shelf.keep()` archival + `result_read(ref=...)` handles on evicted large outputs, deterministic Pinned Working Ledger (`_build_working_ledger`), and high-water-mark compaction (`_COMPACT_CHAR_THRESHOLD = 48_000`, tail `8` messages). Offloaded `evomind_context.assemble_safe()` inside `_screen_act()` via `await off_loop(...)`.
+  - `src/agentoodle/hitl/supervisor.py` — Included built-in `mcp__cua__` tool descriptions in `_own_words()` and added a `20.0s` `asyncio.wait_for` timeout on the `think=True` second-look call (eliminated `101s` stall; observed `3.0s` / `<1s` allowed calls in live traces).
+  - `src/agentoodle/llm/embeddings.py` — Reduced OpenAI-compatible embedding `max_wait` `20→3`, `timeout` `20→5`, and raised `_down_until` circuit-breaker cooldown `60s→300s` (eliminated `21s` startup stall).
+  - `src/agentoodle/orchestration/desktop_loop.py` — Fixed `_run_batch()` coordinate scaling (`ox + float(v) / sc`, `oy + float(v) / sc`), updated `read_screen` to refresh live `list_windows` and skip `bring_to_front` when the same `pid` is already on top, and added a generic `0 ms` `may_change()` fast path for clicking a `tab`/`TabItem` whose label matches keywords from `self.goal` (without granting `own_place` over the whole window).
+  - `src/agentoodle/overseer/playbook.py` — Guarded `about_tools()` against `EvoAssertion` objects lacking `.content`.
+  - `tests/test_browser_controller.py` — Added tests for large-tool pruning, dedup + thinking stripping + `shelf` round-trip + ledger, high-water-mark compaction, `_run_batch` `frame_scale`, and `may_change()` requested tab switch.
+- **Verified:**
+  - Commits pushed on `origin/main`: `71545da`, `4dfacc0`, `c19bfd4`, `bc7300e`.
+  - **`37 passed in 6.08s`** (`tests/test_browser_controller.py`, `tests/test_cdp_browser_fastpath.py`, `tests/test_desktop_speed_and_accuracy.py`).
+  - Live telemetry improvements on Blinkit Chat UI (`3567fc86`, `a8e32e72`): startup delay `34s→11.4s`, embedding fallback `21s→0.95–5.7s`, supervisor click check `101s (blocked)→<1–3s (allowed)`, prompt tokens flat (`34,267` at turn 10 vs `42,223+` prior). Remaining wall-clock latency is driven by NVIDIA free-tier `nemotron-3.5-super-120b-a12b` emitting `3,400–4,700` `<think>` tokens per UI turn.
+  - Known follow-up note: `local_files.resolve()` maps `/app/workspace/outputs/...`, not `/app/workspace/screenshots/...` yet.
+
 ---
 
 ## Template for Future Entries
