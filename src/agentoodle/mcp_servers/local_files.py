@@ -95,6 +95,19 @@ def resolve(raw: str, *, write: bool = False, config: Path | None = None) -> Pat
         raise Denied("No folders are shared with agents. Ask the user to add one under MCP & tools → Built-in tools → "
                      "Computer files.")
     text = clean(raw)
+    out_dir_raw = (os.getenv("AGENTOODLE_OUTPUT_DIR") or "").strip()
+    if out_dir_raw:
+        out_dir = Path(out_dir_raw)
+        norm_text = text.replace("\\", "/")
+        norm_out = str(out_dir).replace("\\", "/").rstrip("/")
+        # Map Docker container mount path -> real host output folder.
+        if norm_text.lower().startswith("/app/workspace/outputs/"):
+            text = str(out_dir / norm_text[len("/app/workspace/outputs/"):])
+        # Handle mistaken double "outputs/" inside AGENTOODLE_OUTPUT_DIR when the file exists directly at its root.
+        elif norm_text.lower().startswith(norm_out.lower() + "/outputs/"):
+            rel_after = norm_text[len(norm_out) + len("/outputs/"):]
+            if not Path(text).exists() and (out_dir / rel_after).exists():
+                text = str(out_dir / rel_after)
     roots = [(_real(Path(f["path"])), f["write"]) for f in folders]
     home = Path.home()
     candidates = [Path(text)] if Path(text).is_absolute() else [home / text, *[root / text for root, _ in roots]]
