@@ -382,6 +382,18 @@
   - Live checks: Edge/Chrome/Brave/Opera/Firefox all passed on `https://blinkit.com/` via `BrowserController` (Firefox auto-installed on first use; Blinkit DOM snapshot `11 ms`); `cass timeline` returned live `antigravity` & `claude_code` hits; `GET /api/v1/deliveries/files?path=C:/Users/conne/Documents/Agentoodle/openclaw_logo/openclaw_avatar.png` returned `HTTP 200 image/png`.
   - Docker image `agentoodle-app:latest` rebuilt and restarted (`agentoodle-api` `/health` HTTP 200, `agentoodle-worker` healthy, `desktop_host` daemon on `:8765` HTTP 200).
 
+### `2026-12-29` — Follow-Up Production Hardening (`local_files`, `open_app`, `BrowserController`, `READ_AFTER`)
+- **Modified:**
+  - `src/agentoodle/mcp_servers/local_files.py` — Mapped Docker `/app/workspace/outputs/...` and mistaken double `outputs/` paths inside `AGENTOODLE_OUTPUT_DIR` to the real host file inside `resolve()` (preserving full allowed-folder containment); clarified `another_window=false` default so URLs open as a new tab in the current window; remembered the requested browser via `set_preferred_browser()` and warned against calling `browser_navigate` for the same URL.
+  - `src/agentoodle/tools/ten.py` — Reinforced `another_window=false` default unless the user explicitly asks for a new/separate window.
+  - `src/agentoodle/web/browser_controller.py` — Added `set_preferred_browser()` so follow-up `browser_navigate` calls reuse the browser explicitly requested in `open_app` instead of falling back to the OS default browser.
+  - `src/agentoodle/core/loop.py` — Updated `READ_AFTER` to state it has no tools, added `_LEAKED_MONOLOGUE_RE` to block leaked reviewer/tool-planning monologue from overwriting user-facing answers, and marked unresolved reviewer faults as `completed_with_warnings` (`answer.unverified_fault` event).
+  - `tests/test_browser_controller.py` — Added `test_read_after_blocks_leaked_monologue`.
+- **Verified:**
+  - Commits pushed on `origin/main`: `352e423`, `a593a24`, `6604d4b`, `5bba482`.
+  - `32 passed in 3.08s` (`tests/test_browser_controller.py`, `tests/test_cdp_browser_fastpath.py`, `tests/test_desktop_speed_and_accuracy.py`).
+  - Live services: `agentoodle-api` `/health` HTTP 200, `agentoodle-worker` restarted, `desktop_host` daemon running on `:8765`.
+
 ---
 
 ## Template for Future Entries
