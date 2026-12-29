@@ -754,39 +754,52 @@ def build_server():
                                 norm_url = parsed._replace(netloc=f"{host}.com").geturl()
                             except OSError:
                                 return {"ok": False, "error": f"Could not resolve {raw_addr!r}. Pass a full domain/URL like https://{host}.com."}
+                # Exact Antigravity behavior for opening URLs in the user's REAL logged-in browser:
+                #   1) If the optional extension relay is already connected -> use it (real tab + CDP clicking).
+                #   2) Else if an external CDP port (e.g. 9222) is already listening -> attach via CDP.
+                #   3) Else -> hand the URL straight to the user's real OS browser via apps.open_app()
+                #      (< 0.5s, opens right inside your current logged-in Edge/Chrome/Brave/Opera window,
+                #      zero blank isolated profile, zero first-visit location popups, zero extension needed!).
+                from agentoodle.web import cdp_browser, extension_relay
+
                 t0 = time.monotonic()
-                try:
-                    ctrl = browser_controller.get_browser_controller()
-                    opened = await asyncio.wait_for(ctrl.open_url(norm_url, browser_hint=name), timeout=20.0)
-                    if opened.get("ok"):
-                        return {
-                            "ok": True,
-                            "opened": name or opened.get("channel") or opened.get("engine") or "browser",
-                            "address": opened.get("url") or norm_url,
-                            "driver": opened.get("driver") or "playwright+cdp",
-                            "engine": opened.get("engine") or "chromium",
-                            "channel": opened.get("channel"),
-                            "reused": bool(opened.get("reused")),
-                            "window": {"title": opened.get("title") or "", "url": opened.get("url") or norm_url},
-                            "after_ms": round((time.monotonic() - t0) * 1000),
-                            "note": f"Opened via Agentoodle BrowserController ({opened.get('driver')}). You can inspect or click elements directly with browser_snapshot, browser_click, or browser_type.",
-                        }
-                    if opened.get("blocked"):
-                        return {
-                            "ok": False,
-                            "blocked": True,
-                            "status": opened.get("status"),
-                            "address": opened.get("url") or norm_url,
-                            "title": opened.get("title") or "",
-                            "error": str(opened.get("error") or "Site blocked or requires human verification."),
-                        }
-                    return {"ok": False, "error": str(opened.get("error") or "Failed to open URL")}
-                except Exception as exc:
-                    err = str(exc)
-                    if "ERR_NAME_NOT_RESOLVED" in err or isinstance(exc, asyncio.TimeoutError):
-                        return {"ok": False, "error": f"Could not open {norm_url}: {type(exc).__name__}: {err[:200]}"}
-                    # Only fall back to OS open_app for unexpected browser driver errors.
-                    pass
+                relay = extension_relay.get_extension_relay()
+                if relay.is_connected:
+                    try:
+                        opened = await asyncio.wait_for(relay.open_or_focus_url(norm_url), timeout=15.0)
+                        if opened.get("ok"):
+                            return {
+                                "ok": True,
+                                "opened": name or "browser",
+                                "address": opened.get("url") or norm_url,
+                                "driver": "extension_relay",
+                                "reused": bool(opened.get("reused")),
+                                "window": {"title": opened.get("title") or "", "url": opened.get("url") or norm_url},
+                                "after_ms": round((time.monotonic() - t0) * 1000),
+                                "note": "Opened in your current logged-in browser tab via Extension Relay.",
+                            }
+                    except Exception:
+                        pass
+
+                if await cdp_browser.cdp_version(timeout=0.15):
+                    try:
+                        opened = await asyncio.wait_for(cdp_browser.open_or_focus_url(norm_url), timeout=15.0)
+                        if opened.get("ok"):
+                            return {
+                                "ok": True,
+                                "opened": name or "browser",
+                                "address": opened.get("url") or norm_url,
+                                "driver": "cdp",
+                                "reused": bool(opened.get("reused")),
+                                "window": {"title": opened.get("title") or "", "url": opened.get("url") or norm_url},
+                                "after_ms": round((time.monotonic() - t0) * 1000),
+                                "note": "Opened via CDP in your browser.",
+                            }
+                    except Exception:
+                        pass
+
+                # Default: open straight inside the user's real current browser window (no blank profile!).
+                return await asyncio.to_thread(apps.open_app, name, norm_url, not bool(in_background), another_window)
 
         return await asyncio.to_thread(apps.open_app, name, address, not bool(in_background), another_window)
 
