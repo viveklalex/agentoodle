@@ -637,6 +637,25 @@ class BrowserController:
         if page is None:
             return {"ok": False, "error": "no_active_page"}
 
+        def _overlay_error(exc: Exception) -> dict[str, Any] | None:
+            msg = str(exc)
+            if "intercepts pointer events" in msg.lower():
+                m = re.search(r"<[^>]+>", msg)
+                blocker = m.group(0)[:120] if m else "a modal/overlay"
+                return {
+                    "ok": False,
+                    "blocked_by_overlay": True,
+                    "target": raw,
+                    "driver": self._mode,
+                    "error": (
+                        f"A modal/overlay ({blocker}) is covering {raw!r} and intercepting clicks. "
+                        "Do NOT fall back to blind desktop pixel clicks: dismiss the overlay using "
+                        "browser_snapshot/browser_click first, or ask the user to select their location/sign in "
+                        "once in the visible browser window."
+                    ),
+                }
+            return None
+
         # Fast exact ref click for DOM-tagged controls (including clickable React <div>/<span/>).
         if re.fullmatch(r"e\d+", raw):
             tagged = page.locator(f'[data-ag-ref="{raw}"]').first
@@ -645,8 +664,10 @@ class BrowserController:
                     await tagged.scroll_into_view_if_needed(timeout=3000)
                     await tagged.click(timeout=5000)
                     return {"ok": True, "ref": raw, "driver": self._mode}
-            except Exception:
-                pass
+            except Exception as exc:
+                ov = _overlay_error(exc)
+                if ov:
+                    return ov
 
         # Ref click via direct CDP session on Chromium/Edge (when backendDOMNodeId exists).
         if raw in self._refs and self._refs[raw] and self._cdp_session is not None:
@@ -666,20 +687,27 @@ class BrowserController:
             except Exception:
                 pass
 
-        # Ref click via role/label on Firefox/WebKit.
-        if raw in self._ref_labels:
-            role, label = self._ref_labels[raw]
-            await page.get_by_role(role, name=label).first.click(timeout=5000)
-            return {"ok": True, "ref": raw, "role": role, "label": label, "driver": self._mode}
+        try:
+            # Ref click via role/label on Firefox/WebKit.
+            if raw in self._ref_labels:
+                role, label = self._ref_labels[raw]
+                if role in {"button", "link", "textbox", "combobox", "searchbox", "menuitem", "tab", "checkbox", "radio", "option", "switch", "heading"}:
+                    await page.get_by_role(role, name=label).first.click(timeout=5000)
+                    return {"ok": True, "ref": raw, "role": role, "label": label, "driver": self._mode}
 
-        # Text click via Playwright (exact then fuzzy).
-        exact = page.get_by_text(raw, exact=True).first
-        if await exact.count() > 0:
-            await exact.click(timeout=5000)
+            # Text click via Playwright (exact then fuzzy).
+            exact = page.get_by_text(raw, exact=True).first
+            if await exact.count() > 0:
+                await exact.click(timeout=5000)
+                return {"ok": True, "matched": raw, "driver": self._mode}
+            fuzzy = page.get_by_text(raw, exact=False).first
+            await fuzzy.click(timeout=5000)
             return {"ok": True, "matched": raw, "driver": self._mode}
-        fuzzy = page.get_by_text(raw, exact=False).first
-        await fuzzy.click(timeout=5000)
-        return {"ok": True, "matched": raw, "driver": self._mode}
+        except Exception as exc:
+            ov = _overlay_error(exc)
+            if ov:
+                return ov
+            raise
 
     async def type_text(self, target: str, text: str, *, submit: bool = False) -> dict[str, Any]:
         """Fill an input matching ``target`` (placeholder, label, name, or CSS selector)."""

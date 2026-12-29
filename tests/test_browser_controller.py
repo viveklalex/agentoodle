@@ -260,4 +260,72 @@ def test_ten_hides_isolated_playwright_when_unified_browser_controller_present()
     assert [s["function"]["name"] for s in ten.groups(pw_only)["browser"]] == ["mcp__playwright__browser_navigate"]
 
 
+def test_browser_click_reports_overlay_interception():
+    class FakeLocator:
+        first = None
+
+        def __init__(self):
+            self.first = self
+
+        async def count(self):
+            return 1
+
+        async def scroll_into_view_if_needed(self, timeout=3000):
+            pass
+
+        async def click(self, timeout=5000):
+            raise RuntimeError(
+                'Locator.click: Timeout 5000ms exceeded. <div class="LocationDropDown__LocationOverlay"></div> intercepts pointer events'
+            )
+
+    class FakePage:
+        def is_closed(self):
+            return False
+
+        def locator(self, sel):
+            return FakeLocator()
+
+        def get_by_text(self, text, exact=False):
+            return FakeLocator()
+
+    ctrl = browser_controller.BrowserController(engine="chromium", channel="msedge")
+    ctrl._mode = "playwright+cdp"
+    ctrl._page = FakePage()
+    res = asyncio.run(ctrl.click("e2"))
+    assert res["ok"] is False
+    assert res["blocked_by_overlay"] is True
+    assert "LocationDropDown__LocationOverlay" in res["error"]
+    assert "blind desktop pixel clicks" in res["error"]
+
+
+def test_desktop_loop_caches_failed_show_behind_and_blocks_repeat_dead_click():
+    behind_calls = []
+
+    class FakeGW:
+        pass
+
+    async def fake_call(tool, args):
+        if tool == desktop_loop.BEHIND:
+            behind_calls.append(args)
+            return {"ok": False, "error": "It can only come back in front."}
+        if tool == "bring_to_front":
+            return {"ok": True}
+        if tool == "list_windows":
+            return {"ok": True, "structured_content": {"windows": [{"window_id": 198136, "pid": 1, "is_on_screen": True}]}}
+        return {"ok": True}
+
+    async def fake_read(*a, **kw):
+        return None
+
+    async def fake_chat(*a, **kw):
+        return {"content": "{}"}
+
+    dl = desktop_loop.DesktopLoop(FakeGW(), None, None, None, fake_chat, fake_read, lambda *a: None, lambda *a: None)
+    dl.call = fake_call  # type: ignore[method-assign]
+    asyncio.run(dl.bring_up({"window_id": 198136, "pid": 1, "is_on_screen": False}))
+    asyncio.run(dl.bring_up({"window_id": 198136, "pid": 1, "is_on_screen": False}))
+    assert len(behind_calls) == 1
+
+
+
 

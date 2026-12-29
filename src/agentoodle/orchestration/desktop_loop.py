@@ -472,6 +472,8 @@ class DesktopLoop:
         self._cdp_target: dict[str, Any] | None = None
         self._cdp_hosts: list[str] = []
         self._browser_ctrl: browser_controller.BrowserController | None = None
+        self._no_behind: set[int] = set()
+        self._click_tries: dict[tuple[int, int, int], int] = {}
         self.hurried = False                  # the next step is planned already: nobody has to be told what the picture shows, its words are enough for the check of a click
         self.shown: list[str] = []            # the pictures of the newest look
         self.scale = 1.0                      # how much smaller than the window its newest picture is
@@ -1443,7 +1445,12 @@ class DesktopLoop:
             return False
         wid = int(w.get("window_id") or 0)
         self._brings_up(wid)
-        behind = _ok(await self.call(BEHIND, {"window_id": wid}))
+        if wid in self._no_behind:
+            behind = False
+        else:
+            behind = _ok(await self.call(BEHIND, {"window_id": wid}))
+            if not behind:
+                self._no_behind.add(wid)
         for n in range(7):
             if n == (1 if behind else 0):                      # it did not come that way
                 await self.up(w)
@@ -1841,6 +1848,24 @@ class DesktopLoop:
                     return {"verified": False, "output": f"{said}\n\nNot completed: {how['missing']}".strip(), "tools_used": self.used}
                 note = f"\nThe check says it is not done yet: {how['missing']}\nWhat was there before the task does not count. Do what is missing, or put it into your answer if you have seen it."
                 continue
+            # Cross-step repeat-coordinate guard: block clicking the exact same (window, x, y)
+            # even when read_screen / resize_window / focus_window run in between.
+            if action == "click" and args.get("x") is not None and args.get("y") is not None:
+                try:
+                    ck = (int((self.current or {}).get("window_id") or 0), int(round(float(args["x"]))), int(round(float(args["y"]))))
+                except (TypeError, ValueError):
+                    ck = None
+                if ck is not None:
+                    self._click_tries[ck] = self._click_tries.get(ck, 0) + 1
+                    if self._click_tries[ck] > 2:
+                        note = (
+                            f"\nNOT RUN: you already clicked pixel ({ck[1]}, {ck[2]}) {self._click_tries[ck] - 1} times "
+                            "in this window without completing the goal. Choose a different control or stop and ask the user."
+                        )
+                        if self._click_tries[ck] > 4:
+                            return {"verified": False, "tools_used": self.used,
+                                    "output": f"Stopped: repeated dead click at ({ck[1]}, {ck[2]}) made no progress."}
+                        continue
             # No progress: the same step in the same state gives the same result: say so, and keep the talk as it is.
             same = json.dumps([action, args, self.last_sig, (self.current or {}).get("window_id"), sorted(self.numbers)], sort_keys=True, default=str)
             self.tries[same] = self.tries.get(same, 0) + 1
