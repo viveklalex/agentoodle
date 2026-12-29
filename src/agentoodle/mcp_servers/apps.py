@@ -91,13 +91,14 @@ def meant(name: str, known: dict[str, Any]) -> list[str]:
     return same[:1] or [n for n in known if wanted and all(w in n.casefold() for w in wanted.split())]
 
 
-def _start(app: dict[str, str] | None, address: str) -> None:
-    """An address opens in a window of its own, never as a tab in the one the person is reading: it pushed the page they were on out of sight, the chat too (2026-12-26). Every browser takes this word for it."""
+def _start(app: dict[str, str] | None, address: str, another: bool = False) -> None:
+    """Open an address as a new tab in the current browser window by default, or in a new window when ``another=True``."""
     if os.name == "nt":
         if app is None:
             os.startfile(address)  # noqa: S606 - a web address, in the browser the person chose
         elif address:
-            subprocess.Popen([app["program"], "--new-window", address], close_fds=True)
+            cmd = [app["program"], *(["--new-window"] if another else []), address]
+            subprocess.Popen(cmd, close_fds=True)
         else:
             os.startfile(f"shell:AppsFolder\\{app['by']}")  # noqa: S606 - an entry of the start menu
     elif sys.platform == "darwin":
@@ -168,7 +169,7 @@ def open_app(name: str = "", address: str = "", in_front: bool = True, another: 
     before = {w["handle"]: w["minimized"] for w in desk.windows()} if desk else {}
     titles = {w["handle"]: w["title"] for w in desk.windows()} if desk and address else {}
     front = desk.user32.GetForegroundWindow() if desk else 0
-    _start(app, address)
+    _start(app, address, another)
     out: dict[str, Any] = {"ok": True, "opened": found[0] or "the person's own browser", **({"address": address} if address else {})}
     if desk is None or app is None:
         return {**out, "note": "The system was told to open it."}
