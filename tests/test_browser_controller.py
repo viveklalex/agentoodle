@@ -212,6 +212,11 @@ def test_cass_recency_query_rewrite_and_sort(monkeypatch):
     assert agent == "antigravity"
     assert recent is True
 
+    qc, agentc, recentc = cass._rewrite_recency_query("what was our last conversation in claude", None)
+    assert qc == "*"
+    assert agentc == "claude_code"
+    assert recentc is True
+
     fake_timeline = {
         "groups": {
             "2026-11-10 10:00": [

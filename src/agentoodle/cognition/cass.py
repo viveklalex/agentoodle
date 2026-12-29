@@ -208,8 +208,9 @@ _FILLER_WORDS = {
 }
 _KNOWN_AGENTS = {
     "antigravity": "antigravity",
-    "claude": "claude",
+    "claude": "claude_code",
     "claude-code": "claude_code",
+    "claude_code": "claude_code",
     "codex": "codex",
     "cursor": "cursor",
     "gemini": "gemini",
