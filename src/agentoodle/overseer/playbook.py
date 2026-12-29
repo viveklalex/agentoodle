@@ -185,7 +185,13 @@ def told(book: dict[str, Any] | None) -> str:
 def about_tools(db: Session, tools: list[str]) -> str:
     """What the team made of its notes on these tools. It is given with the first thing a tool brings back: all of them at the beginning were 33,000 tokens for the
     question what 17 percent of a number is (2026-12-26)."""
-    return "\n".join(t for name in tools if (n := _node(db, tool=name)) and (t := n.content["guide"]["text"]))
+    return "\n".join(
+        t for name in tools
+        if (n := _node(db, tool=name))
+        and isinstance(getattr(n, "content", None), dict)
+        and isinstance(n.content.get("guide"), dict)
+        and (t := n.content["guide"].get("text"))
+    )
 
 
 def offer(db: Session, task_id: str, prompt: str) -> tuple[str, str]:

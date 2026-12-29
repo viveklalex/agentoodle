@@ -1477,6 +1477,22 @@ class DesktopLoop:
         wid, title = int(cur.get("window_id") or 0), str(cur.get("title") or "")
         if self.own_place.get(wid) == title and (action in {"type", "set", "click", "hand", "batch"} or (action == "key" and not a.get("modifiers"))):
             return True, ""                       # already-approved blank/task window: don't re-ask LLM on every single click/stroke!
+        # Generic fast path: switching to a tab whose label matches the user's request is strictly non-destructive navigation
+        # (prevents deadlock when the Chat UI and target site share one browser window).
+        if action == "click":
+            elem_id = str(a.get("element", "")).strip("[] ")
+            if elem_id:
+                row_m = re.search(rf"\[{re.escape(elem_id)}\]\s+(\w+)\s+\"([^\"]*)\"", self.tree or self.last_text or "")
+                ctrl_role = (row_m.group(1) if row_m else "").lower()
+                ctrl_label = (row_m.group(2) if row_m else self.labels.get(elem_id, "")).lower()
+                if ctrl_role in {"tab", "tabitem"} and ctrl_label:
+                    goal_words = {
+                        w for w in re.findall(r"[a-z0-9]{4,}", (self.goal or "").lower())
+                        if w not in {"open", "from", "with", "that", "this", "then", "into", "only", "page", "site", "browser", "current", "window", "section", "collect", "details", "their", "ther", "excel", "file", "orders", "order", "accounts", "account"}
+                    }
+                    if any(w in ctrl_label for w in goal_words):
+                        self.event(f"{self.KIND}.scope", f"Allowed: switch to requested tab \"{ctrl_label[:80]}\"", {"allowed": True, "action": action, "window": title, "tab": ctrl_label[:120]})
+                        return True, "switching to requested tab"
         ask = [{"role": "system", "content": PLACE_FACTS},
                {"role": "user", "content": json.dumps({
                    "REQUEST": self.goal, "THE_PERSON_SAID": self.asked, "WINDOW": title, "APP": str(cur.get("app_name") or cur.get("app") or ""),

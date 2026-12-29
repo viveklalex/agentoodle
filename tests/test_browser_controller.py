@@ -545,6 +545,39 @@ def test_desktop_loop_run_batch_applies_frame_scale():
     assert captured["args"]["actions"][0]["y"] == 250.0
 
 
+def test_desktop_loop_may_change_allows_requested_tab_switch():
+    import asyncio
+
+    from agentoodle.orchestration.desktop_loop import DesktopLoop
+
+    events = []
+
+    class DummyLoop(DesktopLoop):
+        def __init__(self):
+            self.covered = False
+            self.current = {"window_id": 198136, "title": "Chat · Agentoodle and 2 more pages - Work - Microsoft Edge"}
+            self.own_place = {}
+            self.tree = '[41] TabItem "30,000+ products delivered to your doorstep | Blinkit"'
+            self.last_text = self.tree
+            self.labels = {"41": "30,000+ products delivered to your doorstep | Blinkit"}
+            self.goal = "Open Blinkit on the current edge browser and go to accounts"
+            self.KIND = "desktop"
+
+        def event(self, kind, msg, data):
+            events.append((kind, msg, data))
+
+        async def chat(self, *args, **kwargs):
+            raise AssertionError("Should not invoke LLM for non-destructive requested tab switch")
+
+    dl = DummyLoop()
+    ok, why = asyncio.run(dl.may_change("click", {"element": "41"}))
+    assert ok is True
+    assert "tab" in why
+    assert events and events[0][2]["allowed"] is True
+    # Must NOT grant own_place over the whole window just from switching tabs.
+    assert 198136 not in dl.own_place
+
+
 
 
 
