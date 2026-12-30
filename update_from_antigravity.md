@@ -658,6 +658,14 @@
   - `src/agentoodle/tools/gateway.py` — injects caller `agent_id` automatically for multi-agent tab ownership.
   - `src/agentoodle/plugins/catalog.py` — updated catalog entry and starter skill to `ai_browser`.
 - **Added:** `tests/test_ai_browser.py` — covers 45-tool registration, cross-OS profile paths, secret redaction & guards, multi-agent tab ownership, telemetry & download tracking, profile lockfile, zero legacy remnants, and live visible Google Chrome Stable persistence across restart.
+- **Verified (Tests, Rebuild & Live MCP Benchmark):**
+  - `tests/test_ai_browser.py` + core tests: **`8/8` AI Browser tests passed (including live visible Chrome Stable persistence of cookies + `localStorage` across full shutdown/restart)**; updated legacy test fixtures (`test_ten_tools.py`, `test_browser_loop.py`, `test_screen_procedure.py`, `test_taint.py`, `test_one_loop.py`) → **`42 passed in 3.59s`**.
+  - Clean `docker compose build` + `up -d` across all 6 services (`api`, `worker`, `scheduler`, `overseer`, `gateway`, `guardian`) reloaded cleaned `.env` (`MCP_SERVERS_JSON` without `playwright`); restarted host `desktop_host` serving `/ai-browser/mcp/`.
+  - Live `agentoodle-api` `mcp_bridge` check: **`servers: ['ai_browser', 'computer_files', 'cua', 'python', 'terminal']`**, **`45` `ai_browser` tools**, **`0` legacy `playwright` tools**.
+  - Live Docker → `desktop_host` → visible **Google Chrome Stable** MCP timing:
+    - Cold launch + navigate (`https://example.com`): `3,947 ms`
+    - Warm navigate: **`61 ms`** · DOM snapshot: **`15 ms`** (cold `36 ms`) · Visible text: **`13 ms`** (cold `20 ms`) · Title: **`11 ms`** · Health: **`12 ms`** · Screenshot: **`101 ms`**.
+  - Live Chat UI run (`#6256BF` on `http://localhost:8001/#/home`): executed strictly `ai_browser` tools (`browser_new_tab`, `browser_get_visible_text`, `browser_get_page_html`) with **`0` tool errors**, **`0` console errors**, **`0` HTTP errors**; each tool call finished inside the same second (`< 1s`!). Total wall time (`2m 1s` / `Thought for 99 s`) was caused purely by **4 upstream NVIDIA `model.busy` overload retries** on `nvidia/nemotron-3-ultra-550b-a55b` (`9:16:00`, `9:16:14`, `9:16:29`, `9:16:45 PM`), not the browser.
 
 ---
 
