@@ -666,6 +666,12 @@
     - Cold launch + navigate (`https://example.com`): `3,947 ms`
     - Warm navigate: **`61 ms`** · DOM snapshot: **`15 ms`** (cold `36 ms`) · Visible text: **`13 ms`** (cold `20 ms`) · Title: **`11 ms`** · Health: **`12 ms`** · Screenshot: **`101 ms`**.
   - Live Chat UI run (`#6256BF` on `http://localhost:8001/#/home`): executed strictly `ai_browser` tools (`browser_new_tab`, `browser_get_visible_text`, `browser_get_page_html`) with **`0` tool errors**, **`0` console errors**, **`0` HTTP errors**; each tool call finished inside the same second (`< 1s`!). Total wall time (`2m 1s` / `Thought for 99 s`) was caused purely by **4 upstream NVIDIA `model.busy` overload retries** on `nvidia/nemotron-3-ultra-550b-a55b` (`9:16:00`, `9:16:14`, `9:16:29`, `9:16:45 PM`), not the browser.
+- **Wikipedia → India → States Live Chat UI Run (`#B50A3E`) & `_locate_best()` Fix:**
+  - **Chat UI (`#B50A3E`):** Extracted all **28/28 Indian states + 8/8 union territories** (`✓ 3/3 Proved`, `✓ Verified Table`, `0` tool/console/HTTP errors) using `ai_browser` (`browser_navigate`: `4.05 s`, `browser_get_dom_snapshot(300)`: `250 ms`) + `web` (`via: "browser"`, `2.30 s` + `3.41 s`). Total tool time **`~10 s`** vs **`~131 s`** LLM + 4 NVIDIA `model.busy` retries (`2m 21s` wall time).
+  - **Fixed `src/agentoodle/ai_browser/operations.py` (`_locate_best()`):** prefers visible DOM matches when duplicate hidden nodes exist (e.g., collapsed search boxes / nav links on Wikipedia Vector 2022), while still allowing hidden `<input type="file">` uploads. Verified `8 passed in 7.23s` in `tests/test_ai_browser.py` and restarted `desktop_host`.
+  - **Full live interactive multi-page Wikipedia benchmark (13/13 PASS, `6.4 s` total incl. `3.3 s` sleeps = `~3.1 s` real work):**
+    - `new_tab(Main_Page)` `1,203 ms` → `click(Search)` `102 ms` → `fill("India")` **`37 ms`** → `press_key(Enter)` **`647 ms`** → landed on `/wiki/India` (`12 ms`) → `scroll` **`125 ms`** → `scroll_into_view(#firstHeading)` **`239 ms`** → `hover` **`186 ms`** → `screenshot_element` **`104 ms`** → `click(States and union territories of India)` **`362 ms`** → `get_url` **`11 ms`** → `get_visible_text(39,487 chars)` **`24 ms`** → `close_tab` **`39 ms`**.
+    - All read/state/network/tab calls benchmarked live at **`9–61 ms`**.
 
 ---
 

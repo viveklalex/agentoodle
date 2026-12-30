@@ -182,6 +182,19 @@ class AIBrowserOperations:
             return page.locator(raw).first
         return page.locator(raw).first
 
+    async def _locate_best(self, page: Any, selector: str, *, prefer_visible: bool = True) -> Any:
+        """Prefer a visible match when duplicate DOM nodes exist (e.g. collapsed nav/search boxes on Wikipedia)."""
+        raw = str(selector or "").strip()
+        base = page.get_by_text(raw[5:], exact=False) if raw.startswith("text=") else page.locator(raw)
+        if prefer_visible:
+            try:
+                vis = base.and_(page.locator("visible=true"))
+                if await vis.count() > 0:
+                    return vis.first
+            except Exception:
+                pass
+        return base.first
+
     async def click(self, selector: str, tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
         if not confirm_sensitive:
             reason = requires_confirmation(selector)
@@ -190,7 +203,7 @@ class AIBrowserOperations:
         try:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                loc = self._locate(tab.page, selector)
+                loc = await self._locate_best(tab.page, selector, prefer_visible=True)
                 if not confirm_sensitive:
                     try:
                         txt = (await loc.inner_text(timeout=1500)) or ""
@@ -208,7 +221,7 @@ class AIBrowserOperations:
         try:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await self._locate(tab.page, selector).dblclick(timeout=self.manager.config.action_timeout_ms)
+                await (await self._locate_best(tab.page, selector)).dblclick(timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -217,7 +230,7 @@ class AIBrowserOperations:
         try:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await self._locate(tab.page, selector).fill(value, timeout=self.manager.config.action_timeout_ms)
+                await (await self._locate_best(tab.page, selector)).fill(value, timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -226,7 +239,7 @@ class AIBrowserOperations:
         try:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await self._locate(tab.page, selector).press_sequentially(
+                await (await self._locate_best(tab.page, selector)).press_sequentially(
                     text, delay=max(0, min(int(delay_ms or 0), 250)), timeout=self.manager.config.action_timeout_ms
                 )
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
@@ -238,7 +251,7 @@ class AIBrowserOperations:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 if selector:
-                    await self._locate(tab.page, selector).press(key, timeout=self.manager.config.action_timeout_ms)
+                    await (await self._locate_best(tab.page, selector)).press(key, timeout=self.manager.config.action_timeout_ms)
                 else:
                     await tab.page.keyboard.press(key)
                 return {"ok": True, "tab_id": tab.tab_id, "key": key}
@@ -249,7 +262,7 @@ class AIBrowserOperations:
         try:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                chosen = await self._locate(tab.page, selector).select_option(value, timeout=self.manager.config.action_timeout_ms)
+                chosen = await (await self._locate_best(tab.page, selector)).select_option(value, timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "selected": chosen}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -258,7 +271,7 @@ class AIBrowserOperations:
         try:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await self._locate(tab.page, selector).check(timeout=self.manager.config.action_timeout_ms)
+                await (await self._locate_best(tab.page, selector)).check(timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "checked": True}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -267,7 +280,7 @@ class AIBrowserOperations:
         try:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await self._locate(tab.page, selector).uncheck(timeout=self.manager.config.action_timeout_ms)
+                await (await self._locate_best(tab.page, selector)).uncheck(timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "checked": False}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -276,7 +289,7 @@ class AIBrowserOperations:
         try:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await self._locate(tab.page, selector).hover(timeout=self.manager.config.action_timeout_ms)
+                await (await self._locate_best(tab.page, selector)).hover(timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -469,7 +482,7 @@ class AIBrowserOperations:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             self.manager.config.ensure_dirs()
             out_path = self.manager.config.screenshot_dir / f"{tab.tab_id}_el_{int(time.time() * 1000)}.png"
-            data = await self._locate(tab.page, selector).screenshot(path=str(out_path), type="png", timeout=self.manager.config.action_timeout_ms)
+            data = await (await self._locate_best(tab.page, selector)).screenshot(path=str(out_path), type="png", timeout=self.manager.config.action_timeout_ms)
             res: dict[str, Any] = {"ok": True, "tab_id": tab.tab_id, "selector": selector, "path": str(out_path), "bytes": len(data)}
             if return_base64:
                 res["base64_png"] = base64.b64encode(data).decode("ascii")
@@ -489,7 +502,7 @@ class AIBrowserOperations:
         try:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await self._locate(tab.page, selector).scroll_into_view_if_needed(timeout=self.manager.config.action_timeout_ms)
+                await (await self._locate_best(tab.page, selector)).scroll_into_view_if_needed(timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -550,7 +563,7 @@ class AIBrowserOperations:
             self.manager.config.ensure_dirs()
             async with tab.lock:
                 async with tab.page.expect_download(timeout=self.manager.config.nav_timeout_ms) as dl_info:
-                    await self._locate(tab.page, selector).click(timeout=self.manager.config.action_timeout_ms)
+                    await (await self._locate_best(tab.page, selector)).click(timeout=self.manager.config.action_timeout_ms)
                 dl = await dl_info.value
                 entry = self.manager.downloads.register(getattr(dl, "suggested_filename", "download"), getattr(dl, "url", ""))
                 await dl.save_as(entry["path"])
