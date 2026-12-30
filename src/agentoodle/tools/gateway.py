@@ -328,6 +328,7 @@ class ToolGateway:
                 "description": "Search the person's past coding-agent conversations (Claude Code, Cursor, Codex, Gemini, "
                                "Antigravity, Cline…) for earlier solutions, decisions and discussions of a topic, file or error.",
                 "parameters": {"type": "object", "properties": {"query": {"type": "string"},
+                                                                "agent": {"type": "string", "description": "Optional agent slug filter: antigravity, claude_code, cursor, codex, gemini, copilot, opencode."},
                                                                 "limit": {"type": "integer", "minimum": 1, "maximum": 25}},
                                "required": ["query"]}}},
             "result_read": {"type": "function", "function": {
@@ -1139,7 +1140,12 @@ class ToolGateway:
 
         def run() -> dict[str, Any]:
             with SessionLocal() as db:
-                out = cass.history_search(db, str(args.get("query") or ""), limit=int(args.get("limit") or 8))
+                out = cass.history_search(
+                    db,
+                    str(args.get("query") or ""),
+                    limit=int(args.get("limit") or 8),
+                    agent=(str(args.get("agent")).strip() or None) if args.get("agent") else None,
+                )
                 db.commit()
                 return {"ok": True, **out}
 

@@ -202,10 +202,17 @@ def normalise(h: dict[str, Any]) -> dict[str, Any]:
 
 _RECENCY_RE = r"\b(?:last|latest|recent|most\s+recent|newest|previous|earlier|yesterday|today)\b"
 _FILLER_WORDS = {
-    "what", "was", "were", "is", "are", "our", "my", "the", "a", "an", "in", "on", "with", "from", "of", "for",
+    "what", "was", "were", "is", "are", "our", "my", "the", "a", "an", "in", "on", "with", "from", "of", "for", "to", "i",
+    "did", "do", "does", "sent", "send", "said", "say", "tell", "show", "me", "give",
     "last", "latest", "recent", "most", "newest", "previous", "earlier", "conversation", "conversations",
-    "chat", "chats", "message", "messages", "session", "sessions", "history", "discussed", "talked", "about",
+    "convversation", "convo", "chat", "chats", "message", "messages", "session", "sessions", "history",
+    "discussed", "talked", "about", "code", "coding", "agent", "agents", "assistant", "google", "googel", "ai",
 }
+_AGENT_PHRASES = (
+    (r"\banti[\s-]+gravity\b", "antigravity"),
+    (r"\bclaude[\s-]+code\b", "claude_code"),
+    (r"\bopen[\s-]+code\b", "opencode"),
+)
 _KNOWN_AGENTS = {
     "antigravity": "antigravity",
     "claude": "claude_code",
@@ -225,9 +232,12 @@ def _rewrite_recency_query(query: str, agent: str | None) -> tuple[str, str | No
     import re
 
     raw = (query or "").strip()
-    is_recent = bool(re.search(_RECENCY_RE, raw, re.I)) or not raw
+    normalized = raw.lower()
+    for pat, repl in _AGENT_PHRASES:
+        normalized = re.sub(pat, repl, normalized)
+    is_recent = bool(re.search(_RECENCY_RE, normalized, re.I)) or not raw
     inferred_agent = agent
-    tokens = re.findall(r"[a-zA-Z0-9_-]+", raw.lower())
+    tokens = re.findall(r"[a-zA-Z0-9_-]+", normalized)
     if not inferred_agent:
         for tok in tokens:
             if tok in _KNOWN_AGENTS:
@@ -421,6 +431,9 @@ def history_search(db: Session, query: str, limit: int = 10, agent: str | None =
     from agentoodle.cognition import sources
 
     out: dict[str, Any] = {"query": query, "cass": None, "results": []}
+    rewritten_q, inferred_agent, _is_rec = _rewrite_recency_query(query, agent)
+    if inferred_agent and not agent:
+        agent = inferred_agent
     cfg = sources.config(db)
     on = sources.enabled_slugs(db)
     if agent and agent not in on:
@@ -431,7 +444,8 @@ def history_search(db: Session, query: str, limit: int = 10, agent: str | None =
 
         rem = remote()
     # Asked at the same time as the own memory: neither waits for the other.
-    own = _aside(lambda own_db: histories.search(own_db, query, limit=limit, agent=agent), db)
+    local_query = "" if rewritten_q == "*" else rewritten_q
+    own = _aside(lambda own_db: histories.search(own_db, local_query, limit=limit, agent=agent), db)
     if not cfg["cass"] or not on:
         out["cass"] = {"ok": False, "error": "off: switch CASS and at least one agent on in MCP & tools"}
     elif available() or rem is not None:

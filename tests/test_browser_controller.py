@@ -578,6 +578,15 @@ def test_desktop_loop_may_change_allows_requested_tab_switch():
     assert 198136 not in dl.own_place
 
 
+def test_cass_rewrite_handles_spaced_agent_phrases_and_filler():
+    from agentoodle.cognition import cass
+
+    assert cass._rewrite_recency_query("google anti gravity code agent last message conversation", None) == ("*", "antigravity", True)
+    assert cass._rewrite_recency_query("What is the last convversation i did to googel anti gravity code agent", None) == ("*", "antigravity", True)
+    assert cass._rewrite_recency_query("last conversation with claude code", None) == ("*", "claude_code", True)
+    assert cass._rewrite_recency_query("last docker bug in claude code", None) == ("docker bug", "claude_code", True)
+
+
 
 
 
