@@ -709,6 +709,12 @@
   - `src/agentoodle/desktop_host.py`, `src/agentoodle/api/routes/desktop.py`, `src/agentoodle/static/overseer.js` (`?v=134` in `index.html`) — exposed `POST /ai-browser/{handover,release-hold}` and added the **Handed over to you** banner + **Done — Release & Close** button in **Observability → Host & World → AI Browser**.
   - `src/agentoodle/core/loop.py` — updated `HOW` so the agent immediately calls `browser_handover_to_user` and stops touching the page whenever manual login, signup, OTP, CAPTCHA, or *"keep the browser open"* is needed.
   - **Verified:** `node --check overseer.js` OK; `tests/test_ai_browser.py` **`9 passed in 16.51s`** (incl. live Chrome handover keeping Chrome open after job completion and closing cleanly on release).
+- **1-Click `"Done — Agent Take Over"` Mid-Task Pause & Resume:**
+  - `src/agentoodle/ai_browser/manager.py`, `operations.py`, `server.py` — added `wait_for_takeover=True` + `asyncio.Event` on `handover_to_user()`; pauses the agent cleanly while Chrome stays in front for login/OTP/CAPTCHA, and resumes **immediately in the same turn** with live URL/title and restored tab ownership when the user clicks Take Over (`release_user_hold(close_when_idle=False)`).
+  - `src/agentoodle/desktop_host.py` & `src/agentoodle/api/routes/desktop.py` — added `POST /ai-browser/take-over` (and `/api/v1/desktop/ai-browser/take-over`).
+  - `src/agentoodle/static/chat.js` (`?v=134`) & `overseer.js` (`?v=135`) — added inline `#aiBrowserHandoverBar` right above the Chat composer (auto-polls every 2.5 s) with **`Done — Agent Take Over`** + **`Close Browser`** buttons; added **`Done — Agent Take Over`** to Observability → AI Browser too.
+  - `src/agentoodle/core/loop.py` — updated `HOW` to use `wait_for_takeover=true` when continuing after login/OTP/CAPTCHA, and `false` for keep-open requests.
+  - **Verified:** `node --check chat.js` & `overseer.js` OK; `tests/test_ai_browser.py` **`9 passed in 14.93s`** (incl. live Chrome `wait_for_takeover=True` pausing and resuming immediately on Take Over with Chrome kept open).
 
 ---
 

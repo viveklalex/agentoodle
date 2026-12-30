@@ -438,7 +438,7 @@ def ai_browser_monitor():
 
 @router.post("/ai-browser/{op}")
 async def ai_browser_action(op: str):
-    if op not in {"start", "restart", "stop", "release-hold"}:
+    if op not in {"start", "restart", "stop", "release-hold", "take-over"}:
         raise HTTPException(404, f"Unknown ai-browser op: {op}")
     settings = get_settings()
     if settings.desktop_host_url:
@@ -453,6 +453,8 @@ async def ai_browser_action(op: str):
         return await mgr.ensure_started()
     if op == "restart":
         return await mgr.restart()
+    if op == "take-over":
+        return await mgr.release_user_hold(close_when_idle=False)
     if op == "release-hold":
         return await mgr.release_user_hold(close_when_idle=True)
     return await mgr.shutdown()

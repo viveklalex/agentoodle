@@ -928,11 +928,24 @@ class AIBrowserOperations:
             return self._err(exc)
 
     # ------------------------------------------------------------------ Lifecycle / Health / Monitor / Handover
-    async def handover_to_user(self, reason: str = "Manual login, signup, OTP, or CAPTCHA needed", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def handover_to_user(
+        self,
+        reason: str = "Manual login, signup, OTP, or CAPTCHA needed",
+        tab_id: str = "",
+        agent_id: str = "",
+        wait_for_takeover: bool = False,
+        timeout_seconds: int = 600,
+    ) -> dict[str, Any]:
         """Hand control of the visible Chrome AI Browser to the user and keep it open across job completion."""
         return await self._audit_run(
             "handover_to_user",
-            lambda: self.manager.handover_to_user(reason, tab_id=tab_id),
+            lambda: self.manager.handover_to_user(
+                reason,
+                tab_id=tab_id,
+                waiting_agent_id=agent_id,
+                wait_for_takeover=wait_for_takeover,
+                timeout_seconds=timeout_seconds,
+            ),
             agent_id=agent_id,
             tab_id=tab_id,
             method="user_handover",

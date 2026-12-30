@@ -497,7 +497,11 @@ def build_app(token: str) -> Starlette:
                 return JSONResponse(await mgr.handover_to_user(
                     str((body or {}).get("reason") or "Manual user input needed"),
                     tab_id=str((body or {}).get("tab_id") or ""),
+                    waiting_agent_id=str((body or {}).get("waiting_agent_id") or ""),
+                    wait_for_takeover=bool((body or {}).get("wait_for_takeover", False)),
                 ))
+            if op == "take-over" and request.method == "POST":
+                return JSONResponse(await mgr.release_user_hold(close_when_idle=False))
             if op == "release-hold" and request.method == "POST":
                 return JSONResponse(await mgr.release_user_hold(
                     close_when_idle=bool((body or {}).get("close_when_idle", True)),

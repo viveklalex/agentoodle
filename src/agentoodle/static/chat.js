@@ -1273,8 +1273,63 @@
       }
     });
   }
+  function initBrowserHandoverBar() {
+    const form = byId('chatForm') || document.querySelector('.chat-composer');
+    if (!form || !form.parentElement) return;
+    const bar = document.createElement('div');
+    bar.id = 'aiBrowserHandoverBar';
+    bar.hidden = true;
+    bar.style.cssText = 'display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;margin:0 0 8px 0;border-radius:10px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);font-size:13px;';
+    form.parentElement.insertBefore(bar, form);
+    const send = async (op, btn) => {
+      btn.disabled = true;
+      try {
+        await api(`/api/v1/desktop/ai-browser/${op}`, { method: 'POST' });
+        await poll();
+      } catch (e) {
+        alert(e.message || String(e));
+        btn.disabled = false;
+      }
+    };
+    const render = hold => {
+      if (!hold) {
+        bar.hidden = true;
+        bar.style.display = 'none';
+        bar.innerHTML = '';
+        return;
+      }
+      const modeText = hold.mode === 'wait'
+        ? 'Agent is paused waiting for you. Click <b>Done — Agent Take Over</b> when ready.'
+        : 'Browser stays open for you. Click <b>Done — Agent Take Over</b> or <b>Close Browser</b> when finished.';
+      bar.innerHTML = `<div style="min-width:0;flex:1 1 220px">
+          <b>🌐 AI Browser handed over to you</b> — ${esc(hold.reason || 'Manual input needed')}
+          ${hold.url ? `<div class="muted small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(hold.url)}</div>` : ''}
+          <div class="muted small">${modeText}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="small-button success" data-aib-chat-op="take-over">Done — Agent Take Over</button>
+          <button type="button" class="small-button danger" data-aib-chat-op="release-hold">Close Browser</button>
+        </div>`;
+      bar.hidden = false;
+      bar.style.display = 'flex';
+      bar.querySelectorAll('[data-aib-chat-op]').forEach(btn =>
+        btn.addEventListener('click', () => send(btn.dataset.aibChatOp, btn))
+      );
+    };
+    const poll = async () => {
+      try {
+        const m = await api('/api/v1/desktop/ai-browser/monitor');
+        render(m?.health?.user_hold || null);
+      } catch {
+        // Ignore transient host/network blips while polling.
+      }
+    };
+    poll();
+    setInterval(poll, 2500);
+  }
   initLivingTables();
   initTeachMode();
+  initBrowserHandoverBar();
   window.renderMarkdown = markdown;
   window.AgentoodleTables = { splitPipeRow, isSepLine, parsePipeHeaderHint, parseNumberedPipeRow, detectFilterCol, csvCell, parseCsvMatrix };
   window.AgentoodleChat = { syncBoards, newChat, openSession, messageHtml };

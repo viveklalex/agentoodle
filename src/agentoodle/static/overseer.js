@@ -387,7 +387,7 @@
       const holdBanner = h.user_hold
         ? `<div class="ov-need-owner" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
              <div><b>Handed over to you</b> — ${esc(h.user_hold.reason || 'Manual input needed')}${h.user_hold.url ? ` <span class="muted small">(${esc(h.user_hold.url)})</span>` : ''}</div>
-             ${ctrl('release-hold', 'Done — Release & Close')}
+             <div style="display:flex;gap:6px;flex-wrap:wrap">${ctrl('take-over', 'Done — Agent Take Over')} ${ctrl('release-hold', 'Close Browser')}</div>
            </div>`
         : '';
       el.innerHTML = `${holdBanner}

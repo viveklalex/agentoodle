@@ -348,10 +348,22 @@ def build_server(manager: BrowserManager | None = None):
         return await ops.get_browser_status()
 
     @mcp.tool()
-    async def browser_handover_to_user(reason: str = "Manual login, signup, OTP, or CAPTCHA needed", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def browser_handover_to_user(
+        reason: str = "Manual login, signup, OTP, or CAPTCHA needed",
+        tab_id: str = "",
+        agent_id: str = "",
+        wait_for_takeover: bool = False,
+        timeout_seconds: int = 600,
+    ) -> dict[str, Any]:
         """Hand control of the visible Chrome AI Browser window to the user and KEEP IT OPEN even after this job finishes.
-        Use whenever the user wants to log in, sign up, enter OTP/2FA, solve a CAPTCHA, or explicitly asks to keep the browser open."""
-        return await ops.handover_to_user(reason=reason, tab_id=tab_id, agent_id=agent_id)
+        Set ``wait_for_takeover=true`` when the user needs to log in/solve CAPTCHA first and THEN you should immediately resume on that same tab when they click "Done — Agent Take Over"."""
+        return await ops.handover_to_user(
+            reason=reason,
+            tab_id=tab_id,
+            agent_id=agent_id,
+            wait_for_takeover=wait_for_takeover,
+            timeout_seconds=timeout_seconds,
+        )
 
     @mcp.tool()
     async def browser_release_user_hold(close_when_idle: bool = True, agent_id: str = "") -> dict[str, Any]:

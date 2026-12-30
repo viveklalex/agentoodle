@@ -351,7 +351,7 @@ def test_live_chrome_persistence_and_mcp_ops():
                 recovered = await ops.navigate(url, agent_id="agent_1")
                 assert recovered["ok"] is True
 
-                # Handover to user: keeps Chrome open even after the requesting job finishes, until released!
+                # Handover to user (keep_open mode): keeps Chrome open even after requesting job finishes!
                 mgr.acquire_job("job_login")
                 t_login = (await ops.new_tab(url=url, agent_id="job_login"))["tab_id"]
                 ho = await ops.handover_to_user(reason="Manual login needed", tab_id=t_login, agent_id="job_login")
@@ -363,6 +363,28 @@ def test_live_chrome_persistence_and_mcp_ops():
                 rel_hold = await ops.release_user_hold(close_when_idle=True, agent_id="user")
                 assert rel_hold["ok"] is True and rel_hold["browser_closed"] is True
                 assert mgr.is_running is False
+
+                # Handover to user (wait_for_takeover mode): pauses mid-task, resumes IMMEDIATELY on Take Over keeping Chrome open!
+                mgr.acquire_job("job_wait")
+                t_wait = (await ops.new_tab(url=url, agent_id="job_wait"))["tab_id"]
+                waiter = asyncio.create_task(
+                    ops.handover_to_user(
+                        reason="Solve CAPTCHA then let agent resume",
+                        tab_id=t_wait,
+                        agent_id="job_wait",
+                        wait_for_takeover=True,
+                        timeout_seconds=30,
+                    )
+                )
+                await asyncio.sleep(0.25)
+                assert mgr.health()["user_hold"]["mode"] == "wait"
+                took_over = await mgr.release_user_hold(close_when_idle=False)
+                assert took_over["resumed_agent"] is True and took_over["browser_closed"] is False
+                resumed = await asyncio.wait_for(waiter, timeout=5)
+                assert resumed["ok"] is True and resumed["resumed"] is True and resumed["browser_kept_open"] is True
+                assert mgr.is_running is True
+                rel_wait = await mgr.release_job("job_wait", close_when_idle=True)
+                assert rel_wait["browser_closed"] is True and mgr.is_running is False
 
                 # Concurrent multi-agent isolation + ref-counted multi-job auto-close:
                 # job_A and job_B share Chrome on different tabs -> releasing job_A keeps Chrome OPEN ->

@@ -91,6 +91,7 @@ class BrowserManager:
         self.recent_dialogs: list[dict[str, Any]] = []
         self._active_jobs: set[str] = set()
         self._user_hold: dict[str, Any] | None = None
+        self._hold_event: asyncio.Event | None = None
         self._lock = asyncio.Lock()
         self._profile_lock = _ProfileFileLock(self.config.lock_file)
         self._pw: Any = None
@@ -305,8 +306,20 @@ class BrowserManager:
             logger.info("browser_job_acquired", extra={"ai_browser_data": {"job_id": jid, "active_jobs": len(self._active_jobs)}})
         return {"ok": True, "job_id": jid, "active_jobs_count": len(self._active_jobs), "active_jobs": sorted(self._active_jobs)}
 
-    async def handover_to_user(self, reason: str, *, tab_id: str = "") -> dict[str, Any]:
-        """Keep Chrome open and bring the tab to front so the user can handle login, signup, OTP, or CAPTCHA manually."""
+    async def handover_to_user(
+        self,
+        reason: str,
+        *,
+        tab_id: str = "",
+        waiting_agent_id: str = "",
+        wait_for_takeover: bool = False,
+        timeout_seconds: int = 600,
+    ) -> dict[str, Any]:
+        """Keep Chrome open and bring the tab to front so the user can handle login, signup, OTP, or CAPTCHA manually.
+
+        When ``wait_for_takeover=True``, pauses until the user clicks "Done — Agent Take Over" in Chat or Observability,
+        then restores tab ownership to ``waiting_agent_id`` and returns ``resumed=True`` with the live URL/title.
+        """
         await self.ensure_started()
         self.sync_tabs()
         target_tab = self.tabs.get(tab_id) if tab_id else self.tabs.get("")
@@ -314,38 +327,79 @@ class BrowserManager:
         tid = ""
         if target_tab is not None:
             tid = target_tab.tab_id
-            # Mark shared/unassigned so releasing the requesting job never closes the tab the user is logging into.
             target_tab.owner_agent_id = "user"
             try:
                 url = str(target_tab.page.url or "")
                 await target_tab.page.bring_to_front()
             except Exception:
                 pass
+        ev = asyncio.Event() if wait_for_takeover else None
+        self._hold_event = ev
         self._user_hold = {
             "reason": str(reason or "Manual user input needed").strip()[:240],
             "tab_id": tid,
             "url": url,
+            "waiting_agent_id": str(waiting_agent_id or ""),
+            "mode": "wait" if wait_for_takeover else "keep_open",
             "since": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         logger.info("browser_handed_over_to_user", extra={"ai_browser_data": self._user_hold})
-        return {"ok": True, "user_hold": dict(self._user_hold), "browser_kept_open": True}
+        if not wait_for_takeover or ev is None:
+            return {"ok": True, "user_hold": dict(self._user_hold), "browser_kept_open": True}
+
+        wait_s = max(5, min(int(timeout_seconds or 600), 1800))
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=wait_s)
+        except asyncio.TimeoutError:
+            return {
+                "ok": True,
+                "resumed": False,
+                "timed_out": True,
+                "browser_kept_open": True,
+                "user_hold": dict(self._user_hold) if self._user_hold else None,
+            }
+        # User clicked "Done — Agent Take Over": return live page info on the same logged-in tab.
+        live_url, live_title = url, ""
+        resumed_tab = self.tabs.get(tid) if tid else self.tabs.get("")
+        if resumed_tab is not None:
+            try:
+                live_url = str(resumed_tab.page.url or url)
+                live_title = await resumed_tab.page.title()
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "resumed": True,
+            "tab_id": tid,
+            "url": live_url,
+            "title": live_title,
+            "user_hold": None,
+            "browser_kept_open": self.is_running,
+        }
 
     async def release_user_hold(self, *, close_when_idle: bool = True) -> dict[str, Any]:
-        """Clear manual user hold and close Chrome gracefully if no active jobs remain."""
+        """Clear manual user hold (optionally waking a waiting agent without closing Chrome)."""
         prev = self._user_hold
         self._user_hold = None
-        # Return user-held tabs to shared so future cleanup/closing works cleanly.
+        restore_owner = str((prev or {}).get("waiting_agent_id") or "") if not close_when_idle else ""
         for tab in list(self.tabs._tabs.values()):
             if tab.owner_agent_id == "user":
-                tab.owner_agent_id = "shared"
+                tab.owner_agent_id = restore_owner or "shared"
+        ev, self._hold_event = self._hold_event, None
+        if ev is not None:
+            ev.set()
         closed = False
         if close_when_idle and not self._active_jobs and self.is_running:
             await self.shutdown(save_tabs=False)
             closed = True
-        logger.info("browser_user_hold_released", extra={"ai_browser_data": {"had_hold": prev is not None, "browser_closed": closed}})
+        logger.info(
+            "browser_user_hold_released",
+            extra={"ai_browser_data": {"had_hold": prev is not None, "browser_closed": closed, "resumed_agent": bool(ev and not close_when_idle)}},
+        )
         return {
             "ok": True,
             "released": prev is not None,
+            "resumed_agent": bool(ev is not None and not close_when_idle),
             "browser_closed": closed,
             "remaining_jobs": len(self._active_jobs),
         }
@@ -437,6 +491,9 @@ class BrowserManager:
         async with self._lock:
             self._shutting_down = True
             self._user_hold = None
+            if self._hold_event is not None:
+                self._hold_event.set()
+                self._hold_event = None
             if save_tabs and self.is_running:
                 self._save_tabs_snapshot()
             ctx, self._context = self._context, None
