@@ -325,12 +325,15 @@ class ToolGateway:
                 "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "id": {"type": "string", "description": "one of the things found, to open"}}}}},
             "history_search": {"type": "function", "function": {
                 "name": "history_search",
-                "description": "Search the person's past coding-agent conversations (Claude Code, Cursor, Codex, Gemini, "
-                               "Antigravity, Cline…) for earlier solutions, decisions and discussions of a topic, file or error.",
-                "parameters": {"type": "object", "properties": {"query": {"type": "string"},
-                                                                "agent": {"type": "string", "description": "Optional agent slug filter: antigravity, claude_code, cursor, codex, gemini, copilot, opencode."},
-                                                                "limit": {"type": "integer", "minimum": 1, "maximum": 25}},
-                               "required": ["query"]}}},
+                "description": "Search or list the person's past coding-agent conversations (Claude Code, Cursor, Codex, Gemini, "
+                               "Antigravity, Cline…). For 'last/latest/recent conversation with <agent>', pass `agent` and "
+                               "`recent=true` with empty `query` instead of cramming English words into `query`.",
+                "parameters": {"type": "object", "properties": {
+                    "query": {"type": "string", "description": "Keyword(s) to search. Leave empty when using recent=true to list the latest sessions."},
+                    "agent": {"type": "string", "description": "Exact coding-agent slug filter (e.g. antigravity, claude_code, cursor, codex, gemini, opencode, copilot)."},
+                    "recent": {"type": "boolean", "description": "Set true to return newest sessions first via timeline."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 25},
+                }}}},
             "result_read": {"type": "function", "function": {
                 "name": "result_read",
                 "description": "Look into a long result of this job that you were shown only a part of. Its ref stands where it was cut. With find you get the places where the words stand, "
@@ -1145,6 +1148,7 @@ class ToolGateway:
                     str(args.get("query") or ""),
                     limit=int(args.get("limit") or 8),
                     agent=(str(args.get("agent")).strip() or None) if args.get("agent") else None,
+                    recent=bool(args.get("recent")),
                 )
                 db.commit()
                 return {"ok": True, **out}

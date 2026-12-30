@@ -204,18 +204,8 @@ def test_detect_block_and_cooldown_prevents_retry_loop():
     assert "Do not retry-loop" in res["error"]
 
 
-def test_cass_recency_query_rewrite_and_sort(monkeypatch):
+def test_cass_timeline_recent_sorts_newest_first_by_agent(monkeypatch):
     from agentoodle.cognition import cass
-
-    q, agent, recent = cass._rewrite_recency_query("what was our last conversation in antigravity", None)
-    assert q == "*"
-    assert agent == "antigravity"
-    assert recent is True
-
-    qc, agentc, recentc = cass._rewrite_recency_query("what was our last conversation in claude", None)
-    assert qc == "*"
-    assert agentc == "claude_code"
-    assert recentc is True
 
     fake_timeline = {
         "groups": {
@@ -229,10 +219,12 @@ def test_cass_recency_query_rewrite_and_sort(monkeypatch):
         }
     }
     monkeypatch.setattr(cass, "_run", lambda sub, args, timeout=20.0: fake_timeline if sub == "timeline" else {"hits": []})
-    out = cass.search("what was our last conversation in antigravity", limit=2)
+    out = cass.search("", agent="antigravity", recent=True, limit=2)
     assert out[0]["text"] == "newest hit"
     assert out[1]["text"] == "old hit"
     assert all(h["agent"] == "antigravity" for h in out)
+    out_c = cass.search("", agent="claude_code", recent=True, limit=2)
+    assert [h["text"] for h in out_c] == ["wrong agent"]
 
 
 def test_ten_hides_isolated_playwright_when_unified_browser_controller_present():
@@ -578,13 +570,21 @@ def test_desktop_loop_may_change_allows_requested_tab_switch():
     assert 198136 not in dl.own_place
 
 
-def test_cass_rewrite_handles_spaced_agent_phrases_and_filler():
+def test_cass_structured_recent_and_agent_scoping(monkeypatch):
     from agentoodle.cognition import cass
 
-    assert cass._rewrite_recency_query("google anti gravity code agent last message conversation", None) == ("*", "antigravity", True)
-    assert cass._rewrite_recency_query("What is the last convversation i did to googel anti gravity code agent", None) == ("*", "antigravity", True)
-    assert cass._rewrite_recency_query("last conversation with claude code", None) == ("*", "claude_code", True)
-    assert cass._rewrite_recency_query("last docker bug in claude code", None) == ("docker bug", "claude_code", True)
+    seen = {}
+
+    def fake_timeline(agent=None, limit=10, days=None):
+        seen["agent"] = agent
+        seen["limit"] = limit
+        return [{"agent": agent, "title": "latest", "source": "cass"}]
+
+    monkeypatch.setattr(cass, "_timeline_recent", fake_timeline)
+    assert cass.search("", agent="antigravity", recent=True, limit=3)[0]["agent"] == "antigravity"
+    assert seen == {"agent": "antigravity", "limit": 3}
+    assert cass.search("*", agent="claude_code", limit=2)[0]["agent"] == "claude_code"
+    assert seen == {"agent": "claude_code", "limit": 2}
 
 
 

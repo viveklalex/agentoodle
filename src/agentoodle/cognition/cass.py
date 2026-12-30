@@ -200,63 +200,6 @@ def normalise(h: dict[str, Any]) -> dict[str, Any]:
             "text": _scrub(str(text)), "score": h.get("score"), "source": "cass"}
 
 
-_RECENCY_RE = r"\b(?:last|latest|recent|most\s+recent|newest|previous|earlier|yesterday|today)\b"
-_FILLER_WORDS = {
-    "what", "was", "were", "is", "are", "our", "my", "the", "a", "an", "in", "on", "with", "from", "of", "for", "to", "i",
-    "did", "do", "does", "sent", "send", "said", "say", "tell", "show", "me", "give",
-    "last", "latest", "recent", "most", "newest", "previous", "earlier", "conversation", "conversations",
-    "convversation", "convo", "chat", "chats", "message", "messages", "session", "sessions", "history",
-    "discussed", "talked", "about", "code", "coding", "agent", "agents", "assistant", "google", "googel", "ai",
-}
-_AGENT_PHRASES = (
-    (r"\banti[\s-]+gravity\b", "antigravity"),
-    (r"\bclaude[\s-]+code\b", "claude_code"),
-    (r"\bopen[\s-]+code\b", "opencode"),
-)
-_KNOWN_AGENTS = {
-    "antigravity": "antigravity",
-    "claude": "claude_code",
-    "claude-code": "claude_code",
-    "claude_code": "claude_code",
-    "codex": "codex",
-    "cursor": "cursor",
-    "gemini": "gemini",
-    "copilot": "copilot",
-    "aider": "aider",
-    "opencode": "opencode",
-}
-
-
-def _rewrite_recency_query(query: str, agent: str | None) -> tuple[str, str | None, bool]:
-    """Detect recency queries like 'last conversation in antigravity' and sort by timestamp DESC."""
-    import re
-
-    raw = (query or "").strip()
-    normalized = raw.lower()
-    for pat, repl in _AGENT_PHRASES:
-        normalized = re.sub(pat, repl, normalized)
-    is_recent = bool(re.search(_RECENCY_RE, normalized, re.I)) or not raw
-    inferred_agent = agent
-    tokens = re.findall(r"[a-zA-Z0-9_-]+", normalized)
-    if not inferred_agent:
-        for tok in tokens:
-            if tok in _KNOWN_AGENTS:
-                inferred_agent = _KNOWN_AGENTS[tok]
-                break
-    meaningful = [
-        t for t in tokens
-        if t not in _FILLER_WORDS
-        and t != (inferred_agent or "").lower()
-        and _KNOWN_AGENTS.get(t) != inferred_agent
-    ]
-    if is_recent and inferred_agent and not meaningful:
-        # Pure "last conversation in <agent>" — query by agent wildcard with recency sort.
-        return "*", inferred_agent, True
-    if is_recent and meaningful and len(meaningful) < len(tokens):
-        return " ".join(meaningful), inferred_agent, True
-    return raw or "*", inferred_agent, is_recent
-
-
 def _timeline_recent(agent: str | None = None, limit: int = 10, days: int | None = None) -> list[dict[str, Any]]:
     """Fetch most recent sessions via ``cass timeline`` (since ``cass search '*'`` returns 0 hits)."""
     from datetime import datetime, timedelta, timezone
@@ -306,12 +249,14 @@ def _timeline_recent(agent: str | None = None, limit: int = 10, days: int | None
 
 
 def search(query: str, limit: int = 10, agent: str | None = None, workspace: str | None = None, days: int | None = None,
-           mode: str = "hybrid", timeout_ms: int = 15000, agents: list[str] | None = None) -> list[dict[str, Any]]:
-    query, agent, sort_recent = _rewrite_recency_query(query, agent)
-    if sort_recent and query == "*":
-        recent = _timeline_recent(agent=agent or (agents[0] if agents else None), limit=limit, days=days)
-        if recent:
-            return recent
+           mode: str = "hybrid", timeout_ms: int = 15000, agents: list[str] | None = None, recent: bool = False) -> list[dict[str, Any]]:
+    raw_q = (query or "").strip()
+    sort_recent = bool(recent) or raw_q in {"", "*"}
+    if sort_recent and raw_q in {"", "*"}:
+        recent_hits = _timeline_recent(agent=agent or (agents[0] if agents else None), limit=limit, days=days)
+        if recent_hits:
+            return recent_hits
+    query = raw_q or "*"
     fetch_limit = max(limit * 4, 40) if sort_recent else max(1, min(100, limit * 2))
     fetch_limit = min(100, fetch_limit)
     args = [query, "--limit", str(fetch_limit), "--mode", mode,
@@ -422,21 +367,22 @@ def _aside(work, db: Session):
     return waiting.result
 
 
-def history_search(db: Session, query: str, limit: int = 10, agent: str | None = None, workspace: str | None = None,
-                   days: int | None = None) -> dict[str, Any]:
+def history_search(db: Session, query: str = "", limit: int = 10, agent: str | None = None, workspace: str | None = None,
+                   days: int | None = None, recent: bool = False) -> dict[str, Any]:
     """One search over all coding-agent history: CASS when installed (30+ agents, its index), always merged with what
     Agentoodle itself ingested; CASS hits are remembered in the graph."""
     from agentoodle.cognition import histories
 
     from agentoodle.cognition import sources
 
-    out: dict[str, Any] = {"query": query, "cass": None, "results": []}
-    rewritten_q, inferred_agent, _is_rec = _rewrite_recency_query(query, agent)
-    if inferred_agent and not agent:
-        agent = inferred_agent
+    raw_q = (query or "").strip()
+    want_recent = bool(recent) or raw_q in {"", "*"}
+    cass_q = "*" if (want_recent and raw_q in {"", "*"}) else raw_q
+    clean_agent = (agent or "").strip().lower() or None
+    out: dict[str, Any] = {"query": query, "agent": clean_agent, "recent": want_recent, "cass": None, "results": []}
     cfg = sources.config(db)
     on = sources.enabled_slugs(db)
-    if agent and agent not in on:
+    if clean_agent and clean_agent not in on:
         on = []
     rem = None
     if not available():
@@ -444,15 +390,15 @@ def history_search(db: Session, query: str, limit: int = 10, agent: str | None =
 
         rem = remote()
     # Asked at the same time as the own memory: neither waits for the other.
-    local_query = "" if rewritten_q == "*" else rewritten_q
-    own = _aside(lambda own_db: histories.search(own_db, local_query, limit=limit, agent=agent), db)
+    local_query = "" if cass_q == "*" else cass_q
+    own = _aside(lambda own_db: histories.search(own_db, local_query, limit=limit, agent=clean_agent), db)
     if not cfg["cass"] or not on:
         out["cass"] = {"ok": False, "error": "off: switch CASS and at least one agent on in MCP & tools"}
     elif available() or rem is not None:
         try:
-            wanted = {"query": query, "limit": limit, "agent": agent, "workspace": workspace, "days": days, "agents": on}
-            hits = search(**wanted) if rem is None else rem.past_chats(wanted)
-            _later(lambda own_db: remember(own_db, query, hits), db)            # nobody waits until it is written down
+            wanted = {"query": cass_q, "limit": limit, "agent": clean_agent, "workspace": workspace, "days": days, "agents": on}
+            hits = search(**wanted, recent=want_recent) if rem is None else rem.past_chats(wanted)
+            _later(lambda own_db: remember(own_db, query or f"recent:{clean_agent or 'all'}", hits), db)
             out["cass"] = {"ok": True, "hits": len(hits)}
             out["results"] += hits
         except Exception as exc:  # noqa: BLE001
