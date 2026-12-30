@@ -408,6 +408,59 @@
   - Live telemetry improvements on Blinkit Chat UI (`3567fc86`, `a8e32e72`): startup delay `34s→11.4s`, embedding fallback `21s→0.95–5.7s`, supervisor click check `101s (blocked)→<1–3s (allowed)`, prompt tokens flat (`34,267` at turn 10 vs `42,223+` prior). Remaining wall-clock latency is driven by NVIDIA free-tier `nemotron-3.5-super-120b-a12b` emitting `3,400–4,700` `<think>` tokens per UI turn.
   - Known follow-up note: `local_files.resolve()` maps `/app/workspace/outputs/...`, not `/app/workspace/screenshots/...` yet.
 
+### `2026-12-30` — Lineage Multi-Agent & UI Audit Fixes (`99660b5`..`24ae197`)
+- **Modified:**
+  - `src/agentoodle/core/tools.py`, `src/agentoodle/core/loop.py`, `src/agentoodle/jobs/live.py`, `src/agentoodle/static/lineage_dash.js`, `src/agentoodle/static/index.html` — persisted all `helper_agent_id`s, `helper_names`, and `origin_task_id` on scheduled workflows, rendered full team before first cron tick, and fixed singular/plural (`1 agent` / `N agents`).
+  - `src/agentoodle/api/routes/lineage_dashboard.py` — read all `agent_ids` in `_members()` (stopped slicing `[:1]`), included `helper:*` nodes in Overview graph, added `helper_runs` timing/state query so `Agent Graph` shows `Helper (20)` and `Task Flow` shows `21/21 completed`, guarded `role_of.get(aid, ...)` against `KeyError`, prioritized active/scheduled/multi-agent finished jobs in `show=all`, and raised `MOST_JOBS` `24 → 60`.
+  - `src/agentoodle/static/lineage_dash.css`, `src/agentoodle/static/lineage.js`, `src/agentoodle/static/style.css`, `src/agentoodle/static/app.js` — fixed KPI wrapping (`4 + 3` at `<=1500px`), unclipped `Run History` tab at `1280px`, equal-height aligned `.registry-card`, and `Agentoodle` `READY` badge.
+- **Verified:** Backfilled `daily_ai_news_summary_9pm` (`agents: 2`); 20-agent workflow `#DCF357` (`21/21` completed) renders `agents: 20`; live browser verified at `1280×800` (`0` console / `0` HTTP errors).
+
+### `2026-12-30` — Zero-Hardcoding CASS History Lookup Fix (`a2b5941`..`c29a512`)
+- **Modified:**
+  - `src/agentoodle/cognition/cass.py` — removed all hardcoded phrase, filler-word, regex, and agent-name lists (`_RECENCY_RE`, `_FILLER_WORDS`, `_AGENT_PHRASES`, `_KNOWN_AGENTS`, `_rewrite_recency_query()`).
+  - `src/agentoodle/core/memory.py`, `src/agentoodle/tools/gateway.py` — exposed structured `agent` and `recent: bool` params on `memory.SPEC` / `memory.run()` / `history_search`; treated redundant `query == agent_slug` as `""` and skipped `work_memory_search` / `world_recall` noise when `agent + recent=true`.
+  - `src/agentoodle/core/known.py` — included `memory.SPEC` in `_contracts_hash()` and flushed `6` stale `known_steps` rows.
+- **Verified:** Live lookups confirmed `antigravity` (`hits: 3`) and `claude_code` (`hits: 3`) with zero hardcoding.
+
+### `2026-12-30` — Jobs → Autonomous Triage Rebuild (`a0ad683`, `67ea802`)
+- **Modified:**
+  - `src/agentoodle/static/app.js`, `src/agentoodle/static/index.html`, `src/agentoodle/static/style.css`, `src/agentoodle/static/activity.js` — merged standalone `Activity` into `Jobs` (`Jobs | Scheduled | Autonomous`), moved badge to `Jobs`, renamed view to **Autonomous**, added `Quiet | Balanced | Proactive` mode switch, color-coded daily token budget & signal bar, `Dismiss all`, compact expandable rows with cost estimates, `Yes / Always / No / Never` actions, standing-rule Reset, and `See steps` links.
+  - `src/agentoodle/activities.py`, `src/agentoodle/api/routes/activities.py` — added `PlatformSetting` (`autonomy.settings`), generic Jaccard topic-signature dedup & standing-rule matching, `dismiss_all()`, `_estimate_tokens()`, `POST /api/v1/activities/dismiss-all`, and `POST /api/v1/activities/settings`.
+  - `tests/test_browser_controller.py` — added `test_activities_topic_signature_and_standing_rule_matching`.
+- **Verified:** **`40 passed in 4.93s`**; `API_HEALTH_OK (200)`; live browser verified (`0` console / `0` HTTP errors).
+
+### `2026-12-30` — Profile Overhaul: Durable Gate, Conflict Check, Prompt Preview & Chip Editor (`5ada916`)
+- **Modified:**
+  - `src/agentoodle/agents/owner_model.py` — added required `durable` & `one_off` booleans to `_READ` (zero hardcoding; rejects questions, status checks, and one-off commands), `_profile_conflict()` against `user_profile` (with generic token-overlap fallback when embeddings are offline) holding clashing notes in `conflict` status, `confirm()`, `edit()`, `promote()`, `restore_struck()`, `clear_pending()`, `owner_preview()`, and expanded proof retention (`3 → 5`).
+  - `src/agentoodle/agents/fundamentals.py` — two-way `evomind_entities` / `evomind_assertions` sync in `save_profile()` superseding & removing cleared/deleted rows.
+  - `src/agentoodle/activities.py` — removed duplicate `profile_text(...)` injection inside `_person()`.
+  - `src/agentoodle/api/routes/profile.py` — added `GET /preview`, `POST /position/refresh`, `POST /learned/{id}/confirm`, `PATCH /learned/{id}`, `POST /learned/{id}/promote`, `POST /learned/restore`, `POST /learned/clear-pending`, and returned `detected_timezone` + `country` on `GET /api/v1/profile` (keeping `/position` backwards-compatible).
+  - `src/agentoodle/static/index.html`, `src/agentoodle/static/settings.js`, `src/agentoodle/static/style.css` — rebuilt **Identity & preferences** (5 core fields, **Pinned facts** chip editor, collapsible **More details** with `auto: Asia/Kolkata`, dirty-state Save/Discard bar + `beforeunload`), **Learned from working with you** (filter tabs, expandable all-proof rows, conflict banner, non-wrapping `Keep / Edit / Promote / Not right / Restore`), **What agents actually see** preview, **Location access** (`~10 km` rounded vs exact on-demand cache + `Refresh`), and renamed Overseer's competing `My Profile` tab to **Privacy Vault**.
+  - `tests/test_owner_model.py` — added tests for `one_off`/`durable` rejection, conflict holding, `edit`/`promote`/`restore`/`clear_pending`/`preview`.
+- **DB Cleanup:** Removed 8 noisy/contradictory `owner_learned` rows (kept 1 valid preference) and superseded/deleted 2 ghost `evomind_entities` rows (`User said: Prefers short answers`, `User profile: people`).
+- **Docker Note:** Active containers import from `/usr/local/lib/python3.11/site-packages/agentoodle/` (not `/app/src/agentoodle/`); sync files to **both** paths when hot-deploying.
+- **Verified:** **`52 passed, 1 warning in 11.84s`**; `API_HEALTH_OK (200)` (`PREVIEW_TOKENS=152`, `ACTIVE=1`, `CONFLICTS=0`); live browser verified 6/6 PASS (`0` console / `0` HTTP 4xx/5xx).
+
+### `2026-12-30` — Merged Briefings → Together Hub, Consolidated Navigation, `Ctrl+K` Palette & Actionable Badge Hygiene (`8bf8999`, `23606da`, `5aec753`)
+- **Added:**
+  - `src/agentoodle/api/routes/overseer_comms.py` — extracted `/briefings*` and `/chat*` routes out of `overseer.py` (~195 lines smaller; mounted via `router.include_router(_comms_router)` with zero URL changes). Includes `POST /chat/mark-all-read`, `DELETE /chat/{thread}`, `POST /chat/archive-stale`, `POST /chat/prune` (`prune_old_messages(db, days=30)` deleting **only read passive rows** in `job-updates`/`digest`/`n-*`), and `unread_recent` / `unread_stale` fields on `GET /chat/threads` (`ACTIONABLE_DAYS = 7`).
+  - `src/agentoodle/static/palette.js` — global `Ctrl+K` / `Cmd+K` Command Palette indexing all pages/tabs, quick actions, Agents, recent Jobs, Knowledge sources, Chat sessions, and Together message threads.
+- **Removed:**
+  - Standalone `Briefings` sidebar link (`13 → 12` items), `#briefingsSection`, separate `Settings` tab (folded inline inside `Briefings`), and dead `src/agentoodle/static/briefings.js` (deleted from repo and containers).
+  - Duplicate `Memory` sub-tabs from `Agents` and `Profile`.
+  - **43 leaked test rows** across 8 junk threads in PostgreSQL `overseer_messages`.
+- **Modified:**
+  - `src/agentoodle/static/app.js` — consolidated `Memory` under **`Knowledge`** (`Sources | Memory`); `Agents` → `Agents | Lineage`; standalone `Profile`; `#/briefings` redirects to `#/together?tab=messages|briefings`.
+  - `src/agentoodle/static/together.js` — unified 3-tab controller (`Messages`, `Briefings` with inline `Schedule & delivery settings`, `Diary & Presence`), `Unread only`, `Archive >7d`, `Prune >30d`, `Mark all read`, 2-click `Delete thread`, `window.openNotification(id)` deep-link, single active-tab poller, and **7-day actionable badge hygiene** (`99+` → `43`).
+  - `src/agentoodle/overseer/brain.py` — wired automatic daily `prune_old_messages(db, 30)` inside `attend()`.
+  - `src/agentoodle/static/dashboard.js` — added unified **`Needs you`** strip below the hero (`Together`, `Autonomous` via `act.needs_you`, `Access`, `Jobs`).
+  - `src/agentoodle/static/index.html`, `src/agentoodle/static/style.css` — updated markup, cache-busters, high-contrast amber `.tg-tab-count` pill (`[hidden]`-safe), `.cmdk-*` palette styles, and `.db-needs` styles.
+  - `tests/test_together.py` — added `test_chat_mark_all_read_long_thread_and_delete`, `test_chat_prune_only_removes_old_read_passive_messages`, `test_chat_recent_unread_badge_and_archive_stale`, and `palette.js`/`briefings.js` HTML assertions.
+- **Verified:**
+  - **`15 passed` (`8bf8999`), `44 passed` (`23606da`), `27 passed` (`5aec753`)**; fixed `nonlocal` → `global _last_prune_at` caught by pytest.
+  - Deployed to all 4 running containers (`agentoodle-api`, `agentoodle-worker`, `agentoodle-overseer`, `agentoodle-scheduler`), `API_HEALTH_OK (200)`.
+  - Live browser verified (`Overview` `Needs you` strip, `Together` amber `43` badge, `Archive >7d (212)` + `Prune >30d` + `Mark all read`, `Knowledge → Sources | Memory`, `Agents → Agents | Lineage`, standalone `Profile`, `Ctrl+K` filtering `digest`/`together`/`memory`, **`0` console errors, `0` HTTP 4xx/5xx**).
+
 ---
 
 ## Template for Future Entries
