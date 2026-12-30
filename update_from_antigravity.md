@@ -461,6 +461,15 @@
   - Deployed to all 4 running containers (`agentoodle-api`, `agentoodle-worker`, `agentoodle-overseer`, `agentoodle-scheduler`), `API_HEALTH_OK (200)`.
   - Live browser verified (`Overview` `Needs you` strip, `Together` amber `43` badge, `Archive >7d (212)` + `Prune >30d` + `Mark all read`, `Knowledge → Sources | Memory`, `Agents → Agents | Lineage`, standalone `Profile`, `Ctrl+K` filtering `digest`/`together`/`memory`, **`0` console errors, `0` HTTP 4xx/5xx**).
 
+### `2026-12-30` — Observability → Watch & Live Events Overhaul
+- **Modified:**
+  - `src/agentoodle/api/routes/overseer.py` — `GET /computer/install` now returns graceful HTTP `200` (`host_agent_online: false`) instead of HTTP `503` when the optional host agent is offline; lowered `GET /decisions` default `limit` `50 → 25`; added `prune_overseer_logs(db, event_days=14, world_days=30)` and `POST /api/v1/overseer/maintenance/prune` (deletes high-volume `overseer_events` / `overseer_world_items` using `seen_at`; **never** modifies tamper-evident `overseer_audit`); removed a duplicate `@router.get("/decisions")` decorator.
+  - `src/agentoodle/overseer/brain.py` — wired `prune_overseer_logs(db, 14, 30)` into the existing daily `retention` task inside `attend()`.
+  - `src/agentoodle/static/index.html`, `src/agentoodle/static/overseer.js` (`?v=129`), `src/agentoodle/static/overseer.css` (`?v=129`) — collapsed **15 flat wrapped Watch tabs → 5 clean single-row groups** (`Overview`, `Safety`, `Activity`, `Host & World`, `Vault & Audit`) with secondary `#ovSubTabs` pill bar; balanced `3 × 2` KPI grid (`LLM calls saved (1h)`); replaced duplicate `Latest briefing` card with `Together → Briefings` link and duplicate full Sensors table with compact pill summary; added `Prune old logs` button; converted `Decisions` to fast `25`-row searchable expandable cards; deduplicated `Commitments` (`×N` badge); rendered `Playbooks` as structured cards with collapsed raw JSON; collapsed raw `Computer` logs inside `<details>`; added search + `Load 200` pagination to `Audit`; updated sign-in prompts (`above` instead of `top right`); shortened truncated subtitle; fixed `Live events` active button contrast, toolbar wrapping, and non-wrapping timestamps.
+  - `tests/test_together.py` — added `test_overseer_log_prune_and_install_status_graceful` verifying `overseer_audit` preservation and HTTP `200` `/computer/install` fallback.
+- **Verified:** `node --check overseer.js` passed; `test_overseer_log_prune_and_install_status_graceful` passed (`1 passed`); deployed to all 4 containers (`agentoodle-api`, `agentoodle-worker`, `agentoodle-overseer`, `agentoodle-scheduler`); `API_HEALTH_OK (200)`, `HAS_OV_JS_129=True`, `HAS_OV_CSS_129=True`, `HAS_5_GROUPS=True`, `HAS_SUBTABS=True`, `INSTALL_200=200`, `DECISIONS_25=25`, `PLAYBOOKS=12`, `AUDIT_50=50`, `COMMITMENTS_ME=13`.
+- **Visual note:** The built-in `webview_browser` bridge timed out (`OP_TIMEOUT`) during post-deploy visual verification, so live browser screenshots remain unverified for this deploy — hard-refresh `http://localhost:8001/#/overseer` once to inspect visually.
+
 ---
 
 ## Template for Future Entries

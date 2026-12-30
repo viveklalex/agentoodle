@@ -155,16 +155,35 @@
     catch (e) { alert(e.message); t.checked = !t.checked; }
   });
 
-  // ============================================================== Control Center tabs
+  // ============================================================== Control Center grouped tabs (15 flat -> 5 clean groups)
+  const GROUPS = {
+    overview: [['overview', 'Overview']],
+    safety: [['approvals', 'Approvals'], ['permissions', 'Permissions'], ['constitution', 'Constitution'], ['playbooks', 'Playbooks']],
+    activity: [['decisions', 'Decisions'], ['fleet', 'Fleet & trust'], ['commitments', 'Commitments']],
+    host: [['computer', 'Computer'], ['world', 'World radar']],
+    vault: [['profile', 'Privacy Vault'], ['memory', 'Memory Domains'], ['understanding', 'Understanding'], ['intelligence', 'Intelligence'], ['audit', 'Audit']],
+  };
+  const GROUP_OF = Object.fromEntries(Object.entries(GROUPS).flatMap(([g, items]) => items.map(([k]) => [k, g])));
   let tab = 'overview';
   const panel = () => $('ovPanel');
+  function syncNavTabs() {
+    const g = GROUP_OF[tab] || 'overview';
+    document.querySelectorAll('#ovTabs button[data-group]').forEach(b => b.classList.toggle('active', b.dataset.group === g));
+    const sub = $('ovSubTabs');
+    if (sub) {
+      const items = GROUPS[g] || [];
+      sub.hidden = items.length < 2;
+      sub.innerHTML = items.map(([k, label]) => `<button type="button" data-tab="${k}" class="${k === tab ? 'active' : ''}">${label}</button>`).join('');
+    }
+  }
   function openTab(name) {
-    tab = name;
-    document.querySelectorAll('#ovTabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    tab = GROUPS[name] ? GROUPS[name][0][0] : (GROUP_OF[name] ? name : 'overview');
+    syncNavTabs();
     renderTab();
   }
-  $('ovTabs')?.addEventListener('click', ev => { const b = ev.target.closest('button[data-tab]'); if (b) openTab(b.dataset.tab); });
-  const needOwner = what => `<div class="ov-need-owner">Sign in as the owner (top right) to ${what}.</div>`;
+  $('ovTabs')?.addEventListener('click', ev => { const b = ev.target.closest('button[data-group]'); if (b) openTab(b.dataset.group); });
+  $('ovSubTabs')?.addEventListener('click', ev => { const b = ev.target.closest('button[data-tab]'); if (b) openTab(b.dataset.tab); });
+  const needOwner = what => `<div class="ov-need-owner">Sign in as the owner above to ${what}.</div>`;
 
   async function renderTab() {
     const at = panel(); if (!at) return;
@@ -180,7 +199,8 @@
   const TABS = {
     async overview(el) {
       await refreshStatus();
-      const [stats, briefs] = await Promise.all([api(`${OV}/stream/stats`), api(`${OV}/briefings?limit=1`)]);
+      const stats = await api(`${OV}/stream/stats`);
+      const sOnline = status.sensors.filter(s => s.healthy).length;
       el.innerHTML = `
         <div class="ov-grid">
           <div class="ov-tile"><small>State</small><b>${esc(status.state)}</b></div>
@@ -188,16 +208,26 @@
           <div class="ov-tile"><small>Approvals waiting</small><b>${status.pending_approvals}</b></div>
           <div class="ov-tile"><small>Events / min</small><b>${stats.events_per_min}</b></div>
           <div class="ov-tile"><small>Decisions / hour</small><b>${stats.thinking_calls_per_hour}</b></div>
-          <div class="ov-tile"><small>LLM calls saved by detectors (1 h)</small><b>${stats.llm_calls_saved_by_detectors}</b></div>
+          <div class="ov-tile"><small>LLM calls saved (1h)</small><b>${stats.llm_calls_saved_by_detectors}</b></div>
         </div>
-        ${!status.constitution.ok ? `<div class="ov-warn">The constitution is not active (${esc(status.constitution.reason)}). The platform only watches (<b>observe-only</b>) mode until the owner signs it in the Constitution tab.</div>` : ''}
+        ${!status.constitution.ok ? `<div class="ov-warn">The constitution is not active (${esc(status.constitution.reason)}). The platform only watches (<b>observe-only</b>) mode until the owner signs it in Safety → Constitution.</div>` : ''}
         <h3>Services</h3>
         <table class="ov-table"><tr><th>Service</th><th>Mode</th><th>Healthy</th></tr>
           ${Object.entries(status.services).map(([k, v]) => `<tr><td>${k}</td><td>${esc(v.mode)}</td><td>${v.ok === null ? '—' : v.ok ? '✅' : '❌ ' + esc(v.error || '')}</td></tr>`).join('')}</table>
-        <h3>Sensors</h3>
-        <table class="ov-table"><tr><th>Sensor</th><th>Enabled</th><th>Healthy</th><th>Last seen</th><th>Detail</th></tr>
-          ${status.sensors.map(s => `<tr><td>${esc(s.name)}</td><td>${s.enabled ? 'on' : 'off'}</td><td>${s.healthy ? '✅' : /^idle/.test(s.detail || '') ? '⏸' : '❌'}</td><td>${fmtDate(s.last_seen)}</td><td>${esc(s.detail)}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">No sensor has reported yet. Start the host agent: <code>python -m agentoodle.overseer.host_agent</code></td></tr>'}</table>
-        <h3>Latest briefing</h3>${briefs[0] ? `<div class="ov-brief">${md(briefs[0].text)}<small>${fmtDate(briefs[0].created_at)}</small></div>` : '<p class="muted">None yet.</p>'}`;
+        <h3>Sensors <small class="muted">(${sOnline}/${status.sensors.length} healthy · <a href="#" data-ov-jump="computer">manage in Host &amp; World</a>)</small></h3>
+        <div class="ov-sensor-pills">${status.sensors.map(s => `<span class="ov-pill ${s.healthy ? 'ok' : ''}">${s.healthy ? '✅' : /^idle/.test(s.detail || '') ? '⏸' : '•'} ${esc(s.name)}</span>`).join('') || '<span class="muted small">No sensors reported yet.</span>'}</div>
+        <div class="ov-maint-row">
+          <span class="small muted">Daily briefings live in <a href="#/together?tab=briefings">Together → Briefings</a>. Operational logs auto-prune daily (audit chain is never modified).</span>
+          <button type="button" class="small-button" id="ovPruneLogs">Prune old logs</button>
+        </div>`;
+      el.querySelector('[data-ov-jump]')?.addEventListener('click', ev => { ev.preventDefault(); openTab(ev.currentTarget.dataset.ovJump); });
+      el.querySelector('#ovPruneLogs')?.addEventListener('click', async ev => {
+        const b = ev.currentTarget; b.disabled = true; b.textContent = 'Pruning…';
+        try {
+          const r = await api(`${OV}/maintenance/prune`, { method: 'POST', body: JSON.stringify({ event_days: 14, world_days: 30 }) });
+          b.textContent = `Pruned ${r.events_pruned} events · ${r.world_items_pruned} world items`;
+        } catch (e) { b.disabled = false; b.textContent = 'Prune old logs'; alert(e.message); }
+      });
     },
 
     async approvals(el) {
@@ -219,18 +249,28 @@
     },
 
     async decisions(el) {
-      const rows = await api(`${OV}/decisions?limit=60`);
-      el.innerHTML = rows.map(d => `
-        <div class="ov-card">
-          <div class="ov-card-head"><b>${esc(d.trigger)}</b> <small>${fmtDate(d.created_at)} · confidence ${(d.confidence * 100).toFixed(0)}%</small> ${d.outcome ? `<span class="ov-pill">${esc(d.outcome)}</span>` : ''}</div>
-          <div><small>Situation</small><div>${esc(d.situation.replace(/^\[[^\]]*\]\s*/, ''))}</div></div>
-          <div><small>Reasoning</small><div>${esc(d.justification)}</div></div>
-          ${d.options?.length ? `<div><small>Options considered</small><ul>${d.options.map(o => `<li>${esc(typeof o === 'string' ? o : JSON.stringify(o))}</li>`).join('')}</ul></div>` : ''}
-          <div><small>Chosen</small><div>${esc(d.chosen)}</div></div>
-          ${d.devils_advocate ? `<div class="ov-da"><small>Devil's advocate</small><div>${esc(d.devils_advocate)}</div></div>` : ''}
-          ${d.proposals.map(p => `<div class="ov-prop"><span class="ov-pill">${esc(p.action)}</span> → <b>${esc(p.status)}</b> ${p.verdict ? `<small>${esc(p.verdict.verdict)}: ${esc((p.verdict.reasons || []).join('; '))}</small>` : ''}</div>`).join('')}
-          <button class="button small ghost" data-ov-decision="${d.id}">Open full record</button>
-        </div>`).join('') || '<p class="muted">No decisions yet.</p>';
+      const rows = await api(`${OV}/decisions?limit=25`);
+      const draw = q => {
+        const ql = (q || '').trim().toLowerCase();
+        const shown = ql ? rows.filter(d => `${d.trigger} ${d.situation} ${d.chosen} ${d.outcome || ''}`.toLowerCase().includes(ql)) : rows;
+        el.querySelector('#ovDecList').innerHTML = shown.map(d => `
+          <details class="ov-dec-card">
+            <summary>
+              <span><b>${esc(d.trigger)}</b> <small class="muted">· ${esc(d.chosen).slice(0, 80)}</small></span>
+              <span class="ov-actions"><span class="ov-pill">${(d.confidence * 100).toFixed(0)}%</span>${d.outcome ? `<span class="ov-pill">${esc(d.outcome)}</span>` : ''}<small class="muted">${fmtDate(d.created_at)}</small></span>
+            </summary>
+            <div class="ov-dec-body">
+              <div><small class="muted">Situation</small><div>${esc(d.situation.replace(/^\[[^\]]*\]\s*/, ''))}</div></div>
+              <div><small class="muted">Reasoning</small><div>${esc(d.justification)}</div></div>
+              ${d.devils_advocate ? `<div class="ov-da"><small class="muted">Devil's advocate</small><div>${esc(d.devils_advocate)}</div></div>` : ''}
+              ${d.proposals.map(p => `<div class="ov-prop"><span class="ov-pill">${esc(p.action)}</span> → <b>${esc(p.status)}</b> ${p.verdict ? `<small>${esc(p.verdict.verdict)}: ${esc((p.verdict.reasons || []).join('; '))}</small>` : ''}</div>`).join('')}
+              <div><button class="button small ghost" type="button" data-ov-decision="${d.id}">Open full record</button></div>
+            </div>
+          </details>`).join('') || '<p class="muted">No matching decisions.</p>';
+      };
+      el.innerHTML = `<div class="ov-row"><input id="ovDecSearch" type="search" placeholder="Filter decisions…"><span class="small muted">Showing latest ${rows.length}</span></div><div id="ovDecList"></div>`;
+      draw('');
+      el.querySelector('#ovDecSearch')?.addEventListener('input', e => draw(e.target.value));
     },
 
     async fleet(el) {
@@ -298,18 +338,23 @@
       const [c, sensors] = await Promise.all([api(`${OV}/computer`), api(`${OV}/sensors`)]);
       const list = rows => rows.map(e => `<div class="ov-ev sev-${e.severity}"><time>${fmtTime(e.ts)}</time> ${esc(e.message)}</div>`).join('') || '<p class="muted">No data.</p>';
       const osq = sensors.find(s => s.name === 'osquery');
-      const installBox = inst => inst?.osquery_installed ? '' : `<div class="ov-install"><b>osquery is not installed.</b> It adds process, network and installed-program checks.
-        ${inst?.error ? `<span class="muted">${esc(inst.error)}</span>` :
-          owner() ? `<button class="button small" id="ovInstallOsquery">Install osquery</button> <span class="muted">Runs <code>winget install --id osquery.osquery -e</code>; Windows will ask you for admin approval.</span>`
-                  : '<span class="muted">Sign in as the owner to install it.</span>'}
-        ${inst?.install ? `<div>Install: <b>${esc(inst.install.state)}</b></div>` : ''}</div>`;
+      const installBox = inst => {
+        if (!inst || inst.host_agent_online === false) {
+          return `<div class="ov-need-owner">Optional host agent is offline. Start <code>python -m agentoodle.overseer.host_agent</code> only if you want osquery/system host telemetry.</div>`;
+        }
+        if (inst.osquery_installed) return '';
+        return `<div class="ov-install"><b>osquery is not installed.</b> Adds process, network, and program checks.
+          ${owner() ? `<button class="button small" id="ovInstallOsquery">Install osquery</button>` : '<span class="muted">Sign in above to install it.</span>'}
+          ${inst.install ? `<div>Install: <b>${esc(inst.install.state)}</b></div>` : ''}</div>`;
+      };
+      const fold = (title, rows) => `<details class="ov-log-fold"><summary>${esc(title)} <span class="muted small">(${rows.length} events)</span></summary>${list(rows)}</details>`;
       el.innerHTML = `<div class="ov-inst"></div><h3>Sensors</h3><table class="ov-table"><tr><th>Sensor</th><th>On</th><th>Healthy</th><th>Last seen</th><th>Detail</th><th></th></tr>
-        ${sensors.map(s => `<tr><td>${esc(s.name)}${s.name === 'activitywatch' ? ' <small>(privacy-sensitive)</small>' : ''}${s.name === 'wazuh' ? ' <small>(optional profile)</small>' : ''}</td><td>${s.enabled ? 'on' : 'off'}</td><td>${s.healthy == null ? '—' : s.healthy ? '✅' : '❌'}</td><td>${fmtDate(s.last_seen)}</td><td>${esc(s.detail)}</td>
+        ${sensors.map(s => `<tr><td>${esc(s.name)}${s.name === 'activitywatch' ? ' <small>(privacy-sensitive)</small>' : ''}${s.name === 'wazuh' ? ' <small>(optional)</small>' : ''}</td><td>${s.enabled ? 'on' : 'off'}</td><td>${s.healthy == null ? '—' : s.healthy ? '✅' : '❌'}</td><td>${fmtDate(s.last_seen)}</td><td>${esc(s.detail)}</td>
           <td>${owner() ? `<button class="button small" data-sensor="${s.name}" data-on="${s.enabled ? 0 : 1}">${s.enabled ? 'Turn off' : 'Turn on'}</button>` : ''}</td></tr>`).join('')}</table>
-        <div class="ov-cols"><div><h3>System</h3>${list(c.system)}</div><div><h3>osquery</h3>${list(c.osquery)}</div></div>
-        <div class="ov-cols"><div><h3>ActivityWatch</h3>${list(c.activitywatch)}</div><div><h3>Wazuh alerts</h3>${list(c.wazuh)}</div></div>`;
-      let inst; try { inst = await api(`${OV}/computer/install`); } catch (e) { inst = { error: e.message }; }   // asks the helper on the PC, which can take a while
-      el.querySelector('.ov-inst').innerHTML = installBox(inst);
+        ${fold('System telemetry', c.system)}${fold('osquery checks', c.osquery)}${fold('ActivityWatch', c.activitywatch)}${fold('Wazuh alerts', c.wazuh)}`;
+      let inst; try { inst = await api(`${OV}/computer/install`); } catch (e) { inst = { host_agent_online: false, error: e.message }; }
+      const box = el.querySelector('.ov-inst');
+      if (box) box.innerHTML = installBox(inst);
     },
 
     async memory(el) {
@@ -520,25 +565,58 @@
 
     async commitments(el) {
       const c = await api(`${OV}/commitments`);
-      const list = (rows, empty) => rows.length ? `<table class="ov-table"><tr><th>What</th><th>Who</th><th>Detail</th><th>For</th></tr>${rows.map(r =>
-        `<tr><td>${esc(r.kind)}</td><td>${esc(r.who)}</td><td>${esc(r.what)}${r.until ? ` <b>until ${esc(r.until)}</b>` : ''}</td><td>${esc(r.age)}</td></tr>`).join('')}</table>` : `<p class="muted">${empty}</p>`;
-      el.innerHTML = `<p class="muted">Built from records only: connected messages, what you promised in them, approvals, drafts, reminders, delegated jobs and questions to agents.</p>
-        <h3>⏳ Waiting on you (${c.waiting_on_me.length})</h3>${list(c.waiting_on_me, 'Nothing is waiting on you.')}
-        <h3>📤 Waiting on others (${c.waiting_on_others.length})</h3>${list(c.waiting_on_others, 'You are not waiting on anyone.')}`;
+      const dedupe = rows => {
+        const m = new Map();
+        for (const r of rows) {
+          const k = `${r.kind}|${r.who}|${r.what}`;
+          if (m.has(k)) m.get(k).count += 1;
+          else m.set(k, { ...r, count: 1 });
+        }
+        return [...m.values()];
+      };
+      const list = (rows, empty) => {
+        const d = dedupe(rows);
+        return d.length ? `<table class="ov-table"><tr><th>What</th><th>Who</th><th>Detail</th><th>For</th></tr>${d.map(r =>
+          `<tr><td>${esc(r.kind)}${r.count > 1 ? ` <span class="ov-pill">×${r.count}</span>` : ''}</td><td>${esc(r.who)}</td><td>${esc(r.what)}${r.until ? ` <b>until ${esc(r.until)}</b>` : ''}</td><td>${esc(r.age)}</td></tr>`).join('')}</table>` : `<p class="muted">${empty}</p>`;
+      };
+      el.innerHTML = `<p class="muted">Deduplicated from connected messages, promises, approvals, drafts, reminders, and delegated jobs.</p>
+        <h3>⏳ Waiting on you (${dedupe(c.waiting_on_me).length})</h3>${list(c.waiting_on_me, 'Nothing is waiting on you.')}
+        <h3>📤 Waiting on others (${dedupe(c.waiting_on_others).length})</h3>${list(c.waiting_on_others, 'You are not waiting on anyone.')}`;
     },
 
     async playbooks(el) {
       const pb = await api(`${OV}/playbooks`);
-      el.innerHTML = `${owner() ? '' : needOwner('edit playbooks')}<p class="muted">It may only choose among each playbook's allowed actions; the Guardian still decides.</p>
-        <textarea id="ovPlaybooks" class="ov-con" rows="30" ${owner() ? '' : 'readonly'}>${esc(JSON.stringify(pb, null, 2))}</textarea>
-        ${owner() ? '<button class="button primary" id="ovSavePlaybooks">Save playbooks</button>' : ''}`;
+      const entries = pb && typeof pb === 'object' ? Object.entries(pb) : [];
+      const cards = entries.map(([name, cfg]) => {
+        const actions = Array.isArray(cfg?.allowed_actions) ? cfg.allowed_actions : (Array.isArray(cfg?.actions) ? cfg.actions : []);
+        const desc = typeof cfg === 'object' ? (cfg.description || cfg.when || cfg.trigger || '') : String(cfg);
+        return `<div class="ov-card">
+          <div class="ov-card-head"><b>${esc(name.replace(/_/g, ' '))}</b>${actions.length ? actions.map(a => `<span class="ov-pill">${esc(a)}</span>`).join('') : ''}</div>
+          ${desc ? `<div class="small muted">${esc(typeof desc === 'string' ? desc : JSON.stringify(desc))}</div>` : ''}
+        </div>`;
+      }).join('') || '<p class="muted">No playbooks defined.</p>';
+      el.innerHTML = `${owner() ? '' : needOwner('edit playbooks')}
+        <p class="muted">Allowed actions per playbook — Guardian always enforces policy.</p>
+        ${cards}
+        <details class="ov-log-fold"><summary>Raw JSON configuration</summary>
+          <textarea id="ovPlaybooks" class="ov-con" rows="20" ${owner() ? '' : 'readonly'}>${esc(JSON.stringify(pb, null, 2))}</textarea>
+          ${owner() ? '<div class="ov-actions"><button class="button primary small" id="ovSavePlaybooks">Save playbooks</button></div>' : ''}
+        </details>`;
     },
 
-    async audit(el) {
-      const [rows, v] = await Promise.all([api(`${OV}/audit?limit=300`), api(`${OV}/audit/verify`)]);
+    async audit(el, limit = 50) {
+      const [rows, v] = await Promise.all([api(`${OV}/audit?limit=${limit}`), api(`${OV}/audit/verify`)]);
+      const draw = q => {
+        const ql = (q || '').trim().toLowerCase();
+        const shown = ql ? rows.filter(r => `${r.actor} ${r.action} ${r.target}`.toLowerCase().includes(ql)) : rows;
+        el.querySelector('#ovAuditBody').innerHTML = shown.map(r => `<tr><td>${r.seq}</td><td style="white-space:nowrap">${fmtDate(r.ts)}</td><td>${esc(r.actor)}</td><td>${esc(r.action)}</td><td class="mono small">${esc(r.target)}</td><td class="mono small">${esc(String(r.hash || '').slice(0, 14))}</td></tr>`).join('');
+      };
       el.innerHTML = `<div class="${v.ok ? 'ov-ok' : 'ov-warn'}">Hash chain ${v.ok ? 'intact' : 'BROKEN at #' + v.broken_at_seq} · ${v.rows_checked} rows checked</div>
-        <table class="ov-table"><tr><th>#</th><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Hash</th></tr>
-        ${rows.map(r => `<tr><td>${r.seq}</td><td>${fmtDate(r.ts)}</td><td>${esc(r.actor)}</td><td>${esc(r.action)}</td><td class="mono small">${esc(r.target)}</td><td class="mono small">${esc(r.hash)}</td></tr>`).join('')}</table>`;
+        <div class="ov-row"><input id="ovAuditSearch" type="search" placeholder="Filter actor, action, target…"><span class="small muted">Showing ${rows.length}</span>${limit < 200 ? '<button type="button" class="small-button" id="ovAuditMore">Load 200</button>' : ''}</div>
+        <table class="ov-table"><tr><th>#</th><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Hash</th></tr><tbody id="ovAuditBody"></tbody></table>`;
+      draw('');
+      el.querySelector('#ovAuditSearch')?.addEventListener('input', e => draw(e.target.value));
+      el.querySelector('#ovAuditMore')?.addEventListener('click', () => TABS.audit(el, 200));
     },
   };
 

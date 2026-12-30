@@ -282,7 +282,7 @@ def _proposal(p: OverseerProposal, v: GuardianVerdict | None, a: OwnerApproval |
 
 
 @router.get("/decisions", dependencies=api)
-def decisions(limit: int = 50, db: Session = Depends(get_db)):
+def decisions(limit: int = 25, db: Session = Depends(get_db)):
     return _decisions(db, list(db.scalars(select(OverseerDecision).order_by(OverseerDecision.created_at.desc()).limit(min(limit, 500)))))
 
 
@@ -641,8 +641,35 @@ def computer_install(name: str, owner=Depends(require_owner), db: Session = Depe
 
 @router.get("/computer/install", dependencies=api)
 def computer_install_status():
-    _, body = _host_agent("GET", "/")
-    return {"osquery_installed": body.get("osquery"), "install": body.get("install")}
+    try:
+        _, body = _host_agent("GET", "/")
+        return {"osquery_installed": body.get("osquery"), "install": body.get("install"), "host_agent_online": True}
+    except Exception as exc:  # noqa: BLE001 — host agent offline is an expected optional state, not a 503 error
+        return {"osquery_installed": None, "install": None, "host_agent_online": False, "error": str(getattr(exc, "detail", exc))[:160]}
+
+
+def prune_overseer_logs(db: Session, event_days: int = 14, world_days: int = 30) -> dict[str, int]:
+    """Delete high-volume operational telemetry older than retention windows. Never modifies overseer_audit."""
+    from sqlalchemy import delete
+
+    event_days = max(7, min(365, int(event_days)))
+    world_days = max(7, min(365, int(world_days)))
+    now_utc = datetime.now(timezone.utc)
+    ev_res = db.execute(delete(OverseerEvent).where(OverseerEvent.ts < now_utc - timedelta(days=event_days)))
+    w_res = db.execute(delete(WorldItem).where(WorldItem.seen_at < now_utc - timedelta(days=world_days)))
+    db.commit()
+    return {"events_pruned": int(ev_res.rowcount or 0), "world_items_pruned": int(w_res.rowcount or 0), "event_days": event_days, "world_days": world_days}
+
+
+class MaintenancePruneBody(BaseModel):
+    event_days: int = 14
+    world_days: int = 30
+
+
+@router.post("/maintenance/prune", dependencies=api)
+def maintenance_prune(body: MaintenancePruneBody | None = None, db: Session = Depends(get_db)):
+    b = body or MaintenancePruneBody()
+    return prune_overseer_logs(db, b.event_days, b.world_days)
 
 
 # =============================================================================================== Owner Intelligence (vault)

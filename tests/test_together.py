@@ -244,6 +244,32 @@ def test_chat_recent_unread_badge_and_archive_stale(db):
         assert t["unread"] == 1 and t["unread_recent"] == 1 and t["unread_stale"] == 0
 
 
+def test_overseer_log_prune_and_install_status_graceful(db):
+    from agentoodle.main import app
+    from agentoodle.overseer.models import OverseerAudit, OverseerEvent, WorldItem
+
+    old = now() - timedelta(days=40)
+    fresh = now() - timedelta(hours=1)
+    db.add_all([
+        OverseerEvent(source="overseer", stream="observation", kind="heartbeat", actor="test", message="old", ts=old),
+        OverseerEvent(source="overseer", stream="observation", kind="heartbeat", actor="test", message="new", ts=fresh),
+        WorldItem(source="rss", url="https://example.com/old", title="old", summary="", seen_at=old),
+        WorldItem(source="rss", url="https://example.com/new", title="new", summary="", seen_at=fresh),
+        OverseerAudit(actor="owner", action="test.keep", target="audit", prev_hash="0", row_hash="1", ts=old),
+    ])
+    db.commit()
+
+    with TestClient(app) as c:
+        res = c.post("/api/v1/overseer/maintenance/prune", json={"event_days": 14, "world_days": 30})
+        assert res.status_code == 200
+        assert res.json()["events_pruned"] == 1 and res.json()["world_items_pruned"] == 1
+        assert db.query(OverseerEvent).count() == 1
+        assert db.query(WorldItem).count() == 1
+        assert db.query(OverseerAudit).count() == 1  # audit chain NEVER touched
+        inst = c.get("/api/v1/overseer/computer/install")
+        assert inst.status_code == 200 and "host_agent_online" in inst.json()
+
+
 def test_chat_mark_all_read_long_thread_and_delete(db):
     from agentoodle.main import app
 

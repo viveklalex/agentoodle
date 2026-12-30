@@ -515,6 +515,7 @@ async def attend() -> None:
     import time
 
     from agentoodle.agents import owner_model
+    from agentoodle.api.routes.overseer import prune_overseer_logs
     from agentoodle.api.routes.overseer_comms import prune_old_messages
     from agentoodle.jobs.updates import tell
     from agentoodle.overseer import hands, watch
@@ -530,6 +531,7 @@ async def attend() -> None:
             return
         _last_prune_at = now_m
         prune_old_messages(db, 30)
+        prune_overseer_logs(db, 14, 30)
 
     for name, work in (("job updates", updates), ("looking at what is new in the apps", watch.look), ("learning what matters in the apps", watch.learn),
                        ("learning from the owner", owner_model.learn), ("daily passive message retention", retention)):

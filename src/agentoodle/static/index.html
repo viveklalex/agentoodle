@@ -8,7 +8,7 @@
   <link rel="icon" href="/static/agentoodle-logo.png">
   <link rel="stylesheet" href="/static/style.css?v=138">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/overseer.css?v=128">
+  <link rel="stylesheet" href="/static/overseer.css?v=129">
   <link rel="stylesheet" href="/static/theme.css?v=128">
   <script src="/static/ambient.js?v=128"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
@@ -128,29 +128,20 @@
         </section>
 
         <!-- ------------------------------ WATCH ------------------------------ -->
-        <section class="page page-overseer" data-page="overseer" id="overseerSection" data-title="Watch" data-subtitle="What the platform notices, decides and holds back to keep you safe. You have the last word." hidden>
+        <section class="page page-overseer" data-page="overseer" id="overseerSection" data-title="Watch" data-subtitle="Safety controls, decisions, sensors, vault, and audit logs." hidden>
           <div class="ov-statusbar" id="ovStatusBar">
             <div class="ov-state"><span class="ov-dot" id="ovStateDot"></span><b id="ovState">…</b><small id="ovStateMeta"></small></div>
             <div class="ov-owner" id="ovOwnerBox"></div>
             <button class="ov-kill" id="ovKillBtn" type="button" title="Stop every agent and all computer control now">KILL SWITCH</button>
           </div>
-          <nav class="ov-tabs" id="ovTabs">
-            <button data-tab="overview" class="active">Overview</button>
-            <button data-tab="approvals">Approvals <span class="nav-badge" id="ovApprovalCount" hidden></span></button>
-            <button data-tab="decisions">Decisions</button>
-            <button data-tab="fleet">Fleet & trust</button>
-            <button data-tab="permissions">Permissions</button>
-            <button data-tab="constitution">Constitution</button>
-            <button data-tab="world">World radar</button>
-            <button data-tab="computer">Computer</button>
-            <button data-tab="profile">Privacy Vault</button>
-            <button data-tab="memory">Memory Domains</button>
-            <button data-tab="understanding">Understanding</button>
-            <button data-tab="intelligence">Intelligence</button>
-            <button data-tab="commitments">Commitments</button>
-            <button data-tab="playbooks">Playbooks</button>
-            <button data-tab="audit">Audit</button>
+          <nav class="ov-tabs" id="ovTabs" aria-label="Watch sections">
+            <button type="button" data-group="overview" class="active">Overview</button>
+            <button type="button" data-group="safety">Safety <span class="nav-badge" id="ovApprovalCount" hidden></span></button>
+            <button type="button" data-group="activity">Activity</button>
+            <button type="button" data-group="host">Host &amp; World</button>
+            <button type="button" data-group="vault">Vault &amp; Audit</button>
           </nav>
+          <nav class="ov-subtabs" id="ovSubTabs" aria-label="Watch subsections" hidden></nav>
           <div class="ov-panel card" id="ovPanel"></div>
         </section>
 
@@ -548,7 +539,7 @@
   <script src="/static/deliveries.js?v=128"></script>
   <script src="/static/workflows.js?v=128"></script>
   <script src="/static/notifications.js?v=128"></script>
-  <script src="/static/overseer.js?v=128"></script>
+  <script src="/static/overseer.js?v=129"></script>
   <script src="/static/activity.js?v=129"></script>
   <script src="/static/together.js?v=131"></script>
   <script src="/static/versions.js?v=128"></script>
