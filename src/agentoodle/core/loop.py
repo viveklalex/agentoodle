@@ -59,9 +59,10 @@ HOW = """You are Agentoodle, an autonomous personal AI agent working directly fo
 - Operate in tight **Explore → Act → Verify** cycles. Batch independent read/tool calls in the same turn.
 
 ## Execution & desktop rules
-- Pick the most direct tool: connected app/API → web search → browser → desktop (`screen_act`).
-- When working in any desktop app:
-  1. Call `screen_act(action="window_state", window="...", ruler=true)` to inspect exact `@cx,cy` controls, `areas`, `work_area_hint`, and the ruler screenshot.
+- Pick the fastest exact tool: connected app/API → web search → **`browser` (Playwright/CDP)** → desktop (`screen_act`).
+- For **any web task** that reads data, orders, tables, accounts, searches, or clicks/types on a site, use **`browser`** tools (**Playwright/CDP**: `browser_navigate` → `browser_snapshot` → `browser_click` → `browser_type` / `browser_evaluate`) **FIRST** — instant exact DOM text, zero screenshots, zero OCR errors! Use `open_app` only when the user specifically wants a page/app opened visibly on screen.
+- When working in any native desktop app:
+  1. Call `screen_act(action="window_state", window="...")` for a fast, compact UI tree with exact `@cx,cy` controls (`include_screenshot=false` by default — saves huge tokens & latency). Pass `include_screenshot=true, ruler=true` ONLY when visually inspecting canvas/layout or pixel-clicking controls missing from the UI tree.
   2. Never guess toolbar, menu, color, or button coordinates — use exact `@cx,cy` or `click_element`.
   3. Keep focus-dependent sequences together in ONE `batch` (e.g. `[click search bar, type_text, press_key Enter]`). For geometry/precision sequences, compute exact window-relative coords in `code` (`batch_ops.json`) and run `screen_act(action="batch", actions_file="batch_ops.json")`.
   4. Search before scrolling: whenever a list, modal, inbox, table, or dialog has a Search/Filter input (or supports `mod+f` / `mod+k`), ALWAYS click it, type the query, and inspect the filtered results in ONE batch FIRST before scrolling. Use scrolling only when no search/filter input exists or after filtering. Explore actively before giving up; ask the user only for info only they can know.
@@ -1663,14 +1664,16 @@ class Loop:
             }
 
         if act == "window_state":
-            inc_shot = bool(args.get("include_screenshot", True))
-            use_ruler = bool(args.get("ruler", inc_shot))
+            inc_shot = bool(args.get("include_screenshot", False))
+            use_ruler = bool(args.get("ruler", False))
+            max_el = int(args.get("max_elements") or (1200 if inc_shot else 400))
+            tree_fmt = str(args.get("tree_format") or ("both" if inc_shot else "markdown"))
             raw = await self._small(cua + "get_window_state", {
                 "pid": pid, "window_id": wid,
                 "include_screenshot": inc_shot,
                 "include_accessibility_tree": True,
-                "max_elements": 2500, "tree_format": "both",
-                "max_image_dimension": 1400, "timeout_ms": 10000,
+                "max_elements": max_el, "tree_format": tree_fmt,
+                "max_image_dimension": 1280, "timeout_ms": 10000,
                 "ruler": use_ruler,
             })
             sc = desktop_loop._sc(raw)

@@ -553,6 +553,20 @@
   - `cloudflare/@cf/google/gemma-4-26b-a4b-it` (`vision`): `ok: true`, `"Red"`, `4669 ms`
   - `nvidia/nvidia/nemotron-3.5-embed-1b` (`embedding`): currently returning upstream NVIDIA error `DEGRADED function cannot be invoked` (kept pinned to preserve `pgvector` dimensions).
 
+### `2026-12-30` — Browser-First (CDP/Playwright) Routing & Lean `get_window_state` Defaults
+- **Root Cause Diagnosed (Blinkit trace `e03b8795`):**
+  - Cloudflare was **2×–6× faster** than NVIDIA (`qwen3.8-27b` `worker` avg `9.3s`, `uvicorn` `1.8s` vs NVIDIA `18.7s` / `62.0s`); the `36s` stall in that run was container restart (`task.handed_back`).
+  - `open_app()` emitted `"Do NOT also call browser_navigate for the same URL"`, forcing the model onto `get_window_state(include_screenshot=true, max_elements=2500, tree_format="both", ruler=true)` (~19K–20K input tokens per step and OCR errors).
+- **Modified:**
+  - `src/agentoodle/web/browser_controller.py` — `BrowserController` now defaults `cdp_url` to `cdp_browser.cdp_base_url()` (`http://127.0.0.1:9222` or `AGENTOODLE_CDP_URL`) so it auto-attaches over CDP whenever Edge/Chrome exposes a debugging port (otherwise uses persistent Edge/Chrome profile across Windows/macOS/Linux).
+  - `src/agentoodle/mcp_servers/local_files.py` — replaced the `"Do NOT also call browser_navigate"` note in `open_app()` with guidance directing data/interaction tasks to `browser` tools (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type` — Playwright/CDP exact DOM) or `screen_act(action="read_text")`.
+  - `src/agentoodle/mcp_servers/omni_desktop.py` — changed `get_window_state` defaults from `include_screenshot=True, max_elements=2500, tree_format="both"` → `include_screenshot=False, max_elements=400, max_image_dimension=1280, tree_format="markdown", ruler=False`.
+  - `src/agentoodle/core/loop.py` — updated `HOW` rules (Browser-First Playwright/CDP for web tasks; screenshot-free `window_state` by default for desktop) and updated `screen_act(action="window_state")` defaults (`include_screenshot=False`, `ruler=False`, `max_elements=400/1200`, `tree_format="markdown"/"both"`).
+  - `src/agentoodle/core/tools.py` — aligned `SCREEN_ACT` description/schema and added optional `max_elements` & `tree_format` params.
+  - `src/agentoodle/tools/ten.py` — updated `browser` tool description to explicitly direct Playwright/CDP-first for web data/interaction/logged-in pages.
+- **Added:** `tests/test_browser_first_and_lean_state.py` — contract tests verifying CDP auto-attach default, `open_app` note, lean `get_window_state` defaults, and `HOW`/`SCREEN_ACT`/`ten.TEN["browser"]` rules.
+- **Verified:** `py_compile` passed on all 6 files; **`16 passed in 4.59s`** (`test_browser_first_and_lean_state.py`, `test_antigravity_pillars.py`, `test_production_contracts.py`); overlay built and all 6 containers recreating on `agentoodle-app:latest`.
+
 ---
 
 ## Template for Future Entries

@@ -308,7 +308,11 @@ class BrowserController:
         self.engine = engine or configured_engine()
         self.channel = channel if channel is not None else configured_channel(self.engine)
         self.headless = browser_headless() if headless is None else bool(headless)
-        self.cdp_url = cdp_base if (cdp_base := (cdp_url or os.getenv("AGENTOODLE_CDP_URL") or "").strip()) else None
+        self.cdp_url = (
+            cdp_base
+            if (cdp_base := (cdp_url or os.getenv("AGENTOODLE_CDP_URL") or "").strip())
+            else cdp_browser.cdp_base_url()
+        )
 
         self._lock = asyncio.Lock()
         self._pw: Any = None

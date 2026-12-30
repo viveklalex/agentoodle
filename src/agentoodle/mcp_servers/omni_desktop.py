@@ -113,17 +113,18 @@ def build_server() -> FastMCP:
         pid: int = 0,
         window_id: int = 0,
         title: str = "",
-        include_screenshot: bool = True,
+        include_screenshot: bool = False,
         include_accessibility_tree: bool = True,
-        max_elements: int = 2500,
-        max_image_dimension: int = 1400,
+        max_elements: int = 400,
+        max_image_dimension: int = 1280,
         query: str = "",
-        tree_format: str = "both",
+        tree_format: str = "markdown",
         timeout_ms: int = 15000,
         ruler: bool = False,
     ) -> list[Any]:
-        """Read a window's accessibility tree (indexed elements + snapshot_id) and/or capture its screenshot.
-        Set ``ruler=True`` to overlay a non-destructive window-relative pixel ruler on the returned planning screenshot.
+        """Read a window's accessibility tree (indexed elements + snapshot_id) and optionally capture its screenshot.
+        Defaults to a fast, low-token compact markdown tree (`include_screenshot=False`, `max_elements=400`).
+        Set `include_screenshot=True` (and `ruler=True` for pixel-coordinate planning) only when visual inspection is needed.
         """
         try:
             drv = get_driver()

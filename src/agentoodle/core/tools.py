@@ -103,7 +103,7 @@ SCREEN_ACT = _spec(
     "screen_act",
     "Direct, cross-platform (Windows/macOS/Linux) desktop control right in this loop alongside `code`. Zero nested sub-loops — every result and screenshot comes straight back to you!\n"
     "Best-practice Antigravity workflow for ANY desktop app:\n"
-    "  1) `window_state` (with `window` title/app and `include_screenshot=true`, `ruler=true`): returns compact UI controls with window-relative `@cx,cy`, large `areas` (canvas/document rects), `window_bounds`, `frame_scale`, and a pixel-ruler-annotated screenshot so you read exact real coordinates.\n"
+    "  1) `window_state` (with `window` title/app): defaults to a fast compact UI tree (`include_screenshot=false`, `max_elements=400`, `tree_format=\"markdown\"`) with window-relative `@cx,cy` controls — zero image overhead! Pass `include_screenshot=true, ruler=true` ONLY for canvas/drawing/visual layout or pixel coordinates missing from the tree.\n"
     "  2) For exact geometry, math, grids, multi-stroke drawings, or complex sequences, write a Python script with `code` to compute exact window-relative coords (e.g. `math.sin`/`math.cos`, equal bands, table cells) and save a JSON array of generic ops to a workspace file like `batch_ops.json`.\n"
     "  3) `batch` (with `window` + `actions_file=\"batch_ops.json\"` or inline `actions=[...]`): converts window-relative coords to real screen pixels and runs ALL ops in ONE fast round-trip on Windows/macOS/Linux! NEVER guess toolbar, shape, menu, or colour coordinates — always use the exact `@cx,cy` shown on the control row in `window_state` (or `click_element` with the exact control label). Supported ops: `click`, `double_click`, `right_click`, `move`, `drag` (`from_x,from_y,to_x,to_y`), `drag_path` (`points: [[x,y],...]`), `scroll`, `type_text`, `press_key`, `hotkey` (`mod` = Cmd on macOS / Ctrl on Win+Linux), `clipboard_write`, `set_clipboard_image_file` (`path`), `click_element` (`name`), `sleep` (`seconds`).\n"
     "  4) `read_text` (with `window`, optional `x,y`): copies exact UTF-8 DOM/window text (`mod+a`, `mod+c`, restores previous clipboard) — ALWAYS prefer this over screenshot OCR for exact prices, currencies, order IDs, tables, emails, or dates!\n"
@@ -136,8 +136,10 @@ SCREEN_ACT = _spec(
         "actions": {"type": "array", "items": {"type": "object"}, "description": "Inline list of batch ops"},
         "actions_file": {"type": "string", "description": "Workspace JSON file containing a list of batch ops (written by `code`)"},
         "window_relative": {"type": "boolean", "description": "Shift x/y/from_x/from_y/to_x/to_y/points by window origin (default true when window is set)"},
-        "include_screenshot": {"type": "boolean"},
-        "ruler": {"type": "boolean", "description": "Overlay a window-relative pixel ruler on window_state screenshot (default true for window_state)"},
+        "include_screenshot": {"type": "boolean", "description": "Capture a screenshot (default false for fast low-token UI tree reads; set true only for visual/canvas inspection)"},
+        "max_elements": {"type": "integer", "description": "Max UI tree elements (default 400 text-only, 1200 with screenshot)"},
+        "tree_format": {"type": "string", "enum": ["markdown", "json", "both"], "description": "UI tree format (default markdown when no screenshot, both with screenshot)"},
+        "ruler": {"type": "boolean", "description": "Overlay a window-relative pixel ruler on window_state screenshot (default false)"},
         "stop_on_error": {"type": "boolean"},
     },
     ["action"],

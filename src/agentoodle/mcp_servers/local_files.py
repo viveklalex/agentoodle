@@ -773,7 +773,9 @@ def build_server():
                 if isinstance(res, dict) and res.get("ok"):
                     prev_note = str(res.get("note") or "").strip()
                     res["note"] = (
-                        f"{prev_note} Do NOT also call browser_navigate for the same URL — that opens a separate Playwright browser window."
+                        f"{prev_note} Opened visibly in the user's browser. To read page contents, click controls, or extract structured data/orders, "
+                        "use `browser` tools (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type` — Playwright/CDP exact DOM, zero screenshots) "
+                        "or `screen_act(action=\"read_text\")` instead of looping on `window_state` screenshots."
                     ).strip()
                 return res
 
