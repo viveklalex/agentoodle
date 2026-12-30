@@ -602,6 +602,17 @@
   - `src/agentoodle/llm/ollama.py` — narrowed `_is_hard_quota_exhausted()` so `PerMinute` / transient rate limits still retry normally, while Cloudflare `4006` / `PerDay` / `insufficient_quota` fail fast.
   - Updated `tests/test_browser_first_and_lean_state.py` & `tests/test_daily_quota_failfast.py`.
 
+### `2026-12-30` — Official Playwright MCP `--extension` Mode, `browser="edge"` Fix & Composite `browser_run`
+- **Modified:**
+  - `src/agentoodle/desktop_host.py` — added `browser_extension_mode()` (`DESKTOP_HOST_BROWSER_EXTENSION=true` or `PLAYWRIGHT_MCP_EXTENSION_TOKEN` set): runs official `npx -y @playwright/mcp@latest --extension` (no `--isolated`, no `--headless`, no debugging port `9222`) to attach straight to the user's real logged-in Edge/Chrome tabs; added `browser_mode` (`"extension"` / `"isolated"`) to `status()`.
+  - `src/agentoodle/tools/ten.py` — added `mcp__computer_files__browser_run` to `browser` group; when extension mode is enabled, surfaces official `mcp__playwright__*` tools while keeping composite `browser_run` (hiding duplicate single-step `BrowserController` tools).
+  - `src/agentoodle/web/browser_controller.py` — added composite `run_steps(steps, browser_hint, max_chars)` executing up to 20 DOM ops (`goto`, `fill`/`type`, `click`, `press`, `scroll`, `wait`, `snapshot`, `extract_text`) in ONE tool call, stopping cleanly on errors/blocks.
+  - `src/agentoodle/mcp_servers/local_files.py` — added `browser: str = ""` to `browser_navigate(url, browser="")` (fixes fallback to Windows default `BraveHTML` when `"edge"` is requested!) and exposed `browser_run(steps, browser="", max_chars=8000)`.
+  - `src/agentoodle/plugins/catalog.py` & `.env.example` — updated `playwright` entry to `--extension` and documented optional `DESKTOP_HOST_BROWSER_EXTENSION` & `PLAYWRIGHT_MCP_EXTENSION_TOKEN`.
+  - `src/agentoodle/core/loop.py` — updated `HOW` to pass `browser="edge"` (or requested browser), prefer composite `browser_run`, and avoid `browser_take_screenshot` unless visually verifying layout.
+- **Added:** `tests/test_playwright_extension_and_composite.py` — verifies extension mode flag switching, `ten.groups()` routing, composite `run_steps()` execution, and `browser_navigate`/`browser_run` contracts.
+- **Verified:** `py_compile` passed on all 6 files; **`26 passed, 1 warning in 13.76s`** (`test_playwright_extension_and_composite`, `test_browser_first_and_lean_state`, `test_ten_tools`, `test_many_tools`, `test_daily_quota_failfast`); deploying across all 6 containers on `agentoodle-app:latest`.
+
 ---
 
 ## Template for Future Entries

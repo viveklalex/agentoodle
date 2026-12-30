@@ -46,6 +46,7 @@ def of(name: str) -> str:
         "mcp__computer_files__browser_snapshot",
         "mcp__computer_files__browser_click",
         "mcp__computer_files__browser_type",
+        "mcp__computer_files__browser_run",
     }:
         return "browser"
     if name.startswith("mcp__"):
@@ -129,20 +130,38 @@ def how(spec: dict[str, Any]) -> str:
     return f"{' '.join(str(fn.get('description') or '').split())} It takes: {json.dumps(fn.get('parameters') or {}, ensure_ascii=False)}"
 
 
+def playwright_extension_enabled() -> bool:
+    import os
+
+    raw = (os.environ.get("DESKTOP_HOST_BROWSER_EXTENSION") or "").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return bool((os.environ.get("PLAYWRIGHT_MCP_EXTENSION_TOKEN") or "").strip())
+
+
 def groups(specs: list[dict[str, Any]] | None) -> dict[str, list[dict[str, Any]]]:
     found: dict[str, list[dict[str, Any]]] = {}
     for spec in specs or []:
         found.setdefault(of(_fn(spec).get("name") or ""), []).append(spec)
-    # When Agentoodle's unified BrowserController tools are available, hide the separate
-    # headless --isolated mcp__playwright__* tools so Chat stays on the single real visible tab.
-    if "browser" in found and any(
-        (_fn(s).get("name") or "").startswith("mcp__computer_files__browser_")
-        for s in found["browser"]
-    ):
-        found["browser"] = [
-            s for s in found["browser"]
-            if not (_fn(s).get("name") or "").startswith("mcp__playwright__")
-        ]
+    if "browser" in found:
+        has_pw = any((_fn(s).get("name") or "").startswith("mcp__playwright__") for s in found["browser"])
+        has_bc = any((_fn(s).get("name") or "").startswith("mcp__computer_files__browser_") for s in found["browser"])
+        if playwright_extension_enabled() and has_pw:
+            # Official Playwright MCP --extension drives the user's real logged-in Edge/Chrome tabs directly.
+            # Hide duplicate single-step BrowserController tools while keeping composite `browser_run`.
+            found["browser"] = [
+                s for s in found["browser"]
+                if (_fn(s).get("name") or "") == "mcp__computer_files__browser_run"
+                or not (_fn(s).get("name") or "").startswith("mcp__computer_files__browser_")
+            ]
+        elif has_bc:
+            # Default isolated mode: hide separate headless --isolated mcp__playwright__* tools.
+            found["browser"] = [
+                s for s in found["browser"]
+                if not (_fn(s).get("name") or "").startswith("mcp__playwright__")
+            ]
     return {k: found[k] for k in TEN if k in found}
 
 

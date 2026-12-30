@@ -231,20 +231,38 @@ def files_params() -> StdioServerParameters:
         "-m", "agentoodle.mcp_servers.local_files", "--config", str(FILES_CONFIG)], env=dict(os.environ))
 
 
+def browser_extension_mode() -> bool:
+    raw = (os.environ.get("DESKTOP_HOST_BROWSER_EXTENSION") or "").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return bool((os.environ.get("PLAYWRIGHT_MCP_EXTENSION_TOKEN") or "").strip())
+
+
 def browser_params() -> StdioServerParameters:
-    """Playwright MCP on this computer, driving the installed Chrome (or Edge) with a separate temporary profile."""
+    """Playwright MCP on this computer:
+    - Extension mode (`DESKTOP_HOST_BROWSER_EXTENSION=true` or `PLAYWRIGHT_MCP_EXTENSION_TOKEN` set):
+      uses official `npx @playwright/mcp@latest --extension` to attach straight to the user's real
+      logged-in Edge/Chrome tabs (no debugging port 9222, no second browser, pure DOM snapshots).
+    - Default isolated mode: drives installed Chrome/Edge in a temporary profile.
+    """
     import shutil
 
     npx = shutil.which("npx")
     if not npx:
         raise RuntimeError("Node.js (npx) is not installed on this computer: install Node.js LTS from nodejs.org for the web browser tools")
-    channel = os.environ.get("DESKTOP_HOST_BROWSER") or ("msedge" if SYSTEM == "Windows" and not _has_chrome() else "chrome")
-    args = ["-y", "@playwright/mcp@latest", "--isolated", "--browser", channel]
-    if os.environ.get("DESKTOP_HOST_BROWSER_HEADLESS", "true").lower() != "false":
-        args.append("--headless")
+    if browser_extension_mode():
+        args = ["-y", "@playwright/mcp@latest", "--extension"]
+    else:
+        channel = os.environ.get("DESKTOP_HOST_BROWSER") or ("msedge" if SYSTEM == "Windows" and not _has_chrome() else "chrome")
+        args = ["-y", "@playwright/mcp@latest", "--isolated", "--browser", channel]
+        if os.environ.get("DESKTOP_HOST_BROWSER_HEADLESS", "true").lower() != "false":
+            args.append("--headless")
+    env = dict(os.environ)
     if SYSTEM == "Windows":
-        return StdioServerParameters(command="cmd", args=["/c", "npx", *args], env=dict(os.environ))
-    return StdioServerParameters(command=npx, args=args, env=dict(os.environ))
+        return StdioServerParameters(command="cmd", args=["/c", "npx", *args], env=env)
+    return StdioServerParameters(command=npx, args=args, env=env)
 
 
 def _has_chrome() -> bool:
@@ -277,6 +295,7 @@ def status() -> dict[str, Any]:
         "cua": {"installed": bool(driver), "path": driver, "running": cua_upstream.session is not None, "error": cua_upstream.error,
                 "install_command": INSTALL_SOURCES.get(SYSTEM), "docs": DOCS, "needs_permissions": SYSTEM == "Darwin"},
         "services": {name: {"running": up.session is not None, "error": up.error} for name, up in SERVICES.items()},
+        "browser_mode": "extension" if browser_extension_mode() else "isolated",
         "terminal": {"workspace": str(WORKSPACE), "running": terminal_upstream.session is not None, "error": terminal_upstream.error},
         "installer": {"state": job.state, "started_at": job.started_at, "finished_at": job.finished_at,
                       "exit_code": job.exit_code, "error": job.error, "log": job.tail()},

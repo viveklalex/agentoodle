@@ -802,6 +802,105 @@ class BrowserController:
             await loc.press("Enter")
         return {"ok": True, "driver": self._mode}
 
+    async def run_steps(
+        self,
+        steps: list[dict[str, Any]],
+        *,
+        browser_hint: str = "",
+        max_chars: int = 8000,
+    ) -> dict[str, Any]:
+        """Execute a composite sequence of browser operations in ONE tool call (far fewer LLM roundtrips).
+        Supported step ops:
+          - {"op": "goto", "url": "https://..."}
+          - {"op": "fill" | "type", "target": "search...", "text": "...", "submit": false}
+          - {"op": "click", "target": "e2" or "Account"}
+          - {"op": "press", "key": "Enter"}
+          - {"op": "scroll", "direction": "down"|"up", "amount": 600}
+          - {"op": "wait", "seconds": 1.0} (capped at 10s)
+          - {"op": "snapshot", "max_nodes": 80}
+          - {"op": "extract_text"} (exact DOM innerText, zero OCR)
+        Stops early on blocked/CAPTCHA/challenge pages or step errors.
+        """
+        if not isinstance(steps, list) or not steps:
+            return {"ok": False, "error": "steps must be a non-empty list"}
+        results: list[dict[str, Any]] = []
+        last_snapshot = ""
+        extracted = ""
+        for idx, raw in enumerate(steps[:20]):
+            if not isinstance(raw, dict):
+                results.append({"step": idx + 1, "ok": False, "error": "step must be an object"})
+                break
+            op = str(raw.get("op") or raw.get("action") or "").strip().lower()
+            try:
+                if op in {"goto", "navigate", "open"}:
+                    res = await self.open_url(str(raw.get("url") or ""), browser_hint=browser_hint)
+                    results.append({"step": idx + 1, "op": "goto", "ok": bool(res.get("ok")), "url": res.get("url"), **({"error": res.get("error")} if not res.get("ok") else {})})
+                    if not res.get("ok"):
+                        break
+                elif op in {"fill", "type", "type_text"}:
+                    res = await self.type_text(str(raw.get("target") or ""), str(raw.get("text") or ""), submit=bool(raw.get("submit", False)))
+                    results.append({"step": idx + 1, "op": "fill", "ok": bool(res.get("ok")), **({"error": res.get("error")} if not res.get("ok") else {})})
+                    if not res.get("ok"):
+                        break
+                elif op == "click":
+                    res = await self.click(str(raw.get("target") or ""))
+                    results.append({"step": idx + 1, "op": "click", "ok": bool(res.get("ok")), **({"error": res.get("error")} if not res.get("ok") else {})})
+                    if not res.get("ok"):
+                        break
+                elif op == "press":
+                    key = str(raw.get("key") or "Enter")
+                    page = self._active_page()
+                    if page is not None:
+                        await page.keyboard.press(key)
+                        results.append({"step": idx + 1, "op": "press", "ok": True, "key": key})
+                    else:
+                        results.append({"step": idx + 1, "op": "press", "ok": False, "error": "no_active_page"})
+                        break
+                elif op == "scroll":
+                    direction = str(raw.get("direction") or "down").lower()
+                    amt = max(100, min(int(raw.get("amount") or 600), 3000))
+                    dy = -amt if direction == "up" else amt
+                    page = self._active_page()
+                    if page is not None:
+                        await page.mouse.wheel(0, dy)
+                        results.append({"step": idx + 1, "op": "scroll", "ok": True, "direction": direction, "amount": amt})
+                    else:
+                        results.append({"step": idx + 1, "op": "scroll", "ok": False, "error": "no_active_page"})
+                        break
+                elif op == "wait":
+                    secs = max(0.1, min(float(raw.get("seconds") or 1.0), 10.0))
+                    await asyncio.sleep(secs)
+                    results.append({"step": idx + 1, "op": "wait", "ok": True, "seconds": secs})
+                elif op == "snapshot":
+                    snap = await self.snapshot(max_nodes=max(1, min(int(raw.get("max_nodes") or 80), 250)))
+                    last_snapshot = str(snap.get("snapshot") or "")
+                    results.append({"step": idx + 1, "op": "snapshot", "ok": bool(snap.get("ok"))})
+                elif op in {"extract_text", "text", "inner_text"}:
+                    page = self._active_page()
+                    if page is not None:
+                        txt = await page.evaluate("() => (document.body ? document.body.innerText : '')")
+                        extracted = str(txt or "")[:max(500, min(int(max_chars or 8000), 30000))]
+                        results.append({"step": idx + 1, "op": "extract_text", "ok": True, "chars": len(extracted)})
+                    else:
+                        results.append({"step": idx + 1, "op": "extract_text", "ok": False, "error": "no_active_page"})
+                        break
+                else:
+                    results.append({"step": idx + 1, "op": op, "ok": False, "error": f"unsupported op: {op}"})
+                    break
+            except Exception as exc:  # noqa: BLE001
+                results.append({"step": idx + 1, "op": op, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                break
+        info = await self.page_info() if self.is_running else {}
+        return {
+            "ok": bool(results) and all(r.get("ok") for r in results),
+            "url": info.get("url", ""),
+            "title": info.get("title", ""),
+            "driver": self._mode or _driver_name_for(self.engine),
+            "steps": results,
+            **({"text": extracted} if extracted else {}),
+            **({"snapshot": last_snapshot} if last_snapshot else {}),
+        }
+
     async def verify_hosts(self, hosts: list[str]) -> dict[str, Any] | None:
         """Deterministic fast check verifying the active tab matches ``hosts``."""
         clean = [h for h in (cdp_browser.normalize_host(x) for x in hosts) if h]

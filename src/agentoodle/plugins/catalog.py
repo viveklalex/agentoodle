@@ -23,8 +23,8 @@ def _uvx(package: str, *args: str) -> dict[str, Any]:
 
 CATALOG: list[dict[str, Any]] = [
     {"id": "playwright", "name": "playwright", "title": "Playwright Browser", "category": "Browser",
-     "publisher": "Microsoft", "description": "Drive a real browser: open pages, read accessibility snapshots, click, type, fill forms, take screenshots.",
-     "requires": ["npx"], "config": _npx("@playwright/mcp@latest", "--headless", "--isolated")},
+     "publisher": "Microsoft", "description": "Drive your real logged-in Chrome/Edge tabs via official Playwright MCP --extension (DOM accessibility snapshots, zero screenshots, no debugging port).",
+     "requires": ["npx"], "config": _npx("@playwright/mcp@latest", "--extension")},
     {"id": "filesystem", "name": "filesystem", "title": "Filesystem", "category": "Files",
      "publisher": "Model Context Protocol", "description": "Read, write, search and organise files inside the allowed workspace folder only.",
      "requires": ["npx"], "config": _npx("@modelcontextprotocol/server-filesystem", "./workspace")},

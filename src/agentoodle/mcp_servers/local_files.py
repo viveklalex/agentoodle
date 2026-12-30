@@ -781,8 +781,8 @@ def build_server():
         return await asyncio.to_thread(apps.open_app, name, address, not bool(in_background), another_window)
 
     @mcp.tool()
-    async def browser_navigate(url: str) -> dict:
-        """Navigate the active warm BrowserController tab directly to ``url`` (http/https). Use this instead of opening a second browser or switching to screenshots."""
+    async def browser_navigate(url: str, browser: str = "") -> dict:
+        """Navigate the active BrowserController tab directly to ``url`` (http/https). Pass ``browser`` (e.g. ``"edge"``, ``"chrome"``, ``"brave"``) when the user names a specific browser so it never falls back to a different OS default."""
         from urllib.parse import urlparse
 
         from agentoodle.web import browser_controller
@@ -793,7 +793,16 @@ def build_server():
         norm = raw if "://" in raw else f"https://{raw}"
         if (urlparse(norm).scheme or "").lower() not in {"http", "https"}:
             return {"ok": False, "error": "Only http/https URLs are allowed"}
-        return await browser_controller.get_browser_controller().open_url(norm)
+        return await browser_controller.get_browser_controller().open_url(norm, browser_hint=(browser or "").strip())
+
+    @mcp.tool()
+    async def browser_run(steps: list[dict], browser: str = "", max_chars: int = 8000) -> dict:
+        """Execute multiple browser operations in ONE fast tool call (composite DOM workflow — avoids slow per-click LLM roundtrips).
+        Step ops: ``goto`` (`url`), ``fill`` (`target`, `text`, `submit?`), ``click`` (`target`), ``press`` (`key`), ``scroll`` (`direction`, `amount`), ``wait`` (`seconds`), ``snapshot`` (`max_nodes?`), ``extract_text``.
+        Pass ``browser`` (e.g. ``"edge"``) when the user names a specific browser. Stops cleanly on CAPTCHA/block/errors."""
+        from agentoodle.web import browser_controller
+
+        return await browser_controller.get_browser_controller().run_steps(steps, browser_hint=(browser or "").strip(), max_chars=max_chars)
 
     @mcp.tool()
     async def browser_snapshot(max_nodes: int = 80) -> dict:
