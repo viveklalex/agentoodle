@@ -93,7 +93,9 @@ def at_hand() -> str:
 SPEC = {"type": "function", "function": {
     "name": "memory",
     "description": "What is known from before in EvoMind, and what later work needs. Standing owner memories stand in front of you already. Choose an action:\n"
-                   "- search: look for `query` in EvoMind world assertions, decision patches, earlier work, and old chats.\n"
+                   "- search: look for `query` in EvoMind world assertions, decision patches, earlier work, and old coding-agent chats. "
+                   "For the last/latest/recent conversation with a coding agent (Antigravity, Claude Code, Cursor, Codex, Gemini, OpenCode…), "
+                   "pass `agent` (exact slug, e.g. `antigravity`, `claude_code`) and `recent=true` (you may leave `query` empty) — returns newest sessions directly in `old_chats`.\n"
                    "- open: the whole of `name` (a memory document name, or the id of an earlier result that search gave you).\n"
                    "- jobs: the record of all jobs of the last `hours` (24 when not given): what was done and when, newest first.\n"
                    "- noticed: what the watching part of the platform wrote down.\n"
@@ -102,6 +104,8 @@ SPEC = {"type": "function", "function": {
                    "- forget: revoke EvoMind document `name`.\n"
                    "Worth keeping: what the person likes, decided or corrected; facts that stay true; a way of working that did or did not succeed.",
     "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "open", "jobs", "noticed", "add", "write", "forget"]}, "query": {"type": "string"},
+                                                    "agent": {"type": "string", "description": "Optional coding-agent slug filter for past conversations (e.g. antigravity, claude_code, cursor, codex, gemini, opencode, copilot)."},
+                                                    "recent": {"type": "boolean", "description": "Set true with search to return newest coding-agent conversations first via timeline."},
                                                     "name": {"type": "string"}, "text": {"type": "string"}, "hours": {"type": "integer"}}, "required": ["action"]}}}
 WRITES = {"add", "write", "forget"}
 
@@ -111,11 +115,26 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
     action = str(args.get("action") or "").strip().lower()
     if action == "search":
         query = str(args.get("query") or args.get("text") or args.get("name") or "").strip()
-        if not query:
-            return {"ok": False, "error": "query is missing: what are you looking for?"}
-        asked = (("earlier_work", "work_memory_search"), ("the_persons_world", "world_recall"), ("old_chats", "history_search"))
-        said = await asyncio.gather(*(older(tool, {"query": query}) for _, tool in asked), return_exceptions=True)
-        out: dict[str, Any] = {"ok": True, **{k: ({"ok": False, "error": str(r)} if isinstance(r, BaseException) else r) for (k, _), r in zip(asked, said)}}
+        agent_slug = str(args.get("agent") or "").strip()
+        recent = bool(args.get("recent"))
+        if agent_slug or recent:
+            hist_args: dict[str, Any] = {"query": query}
+            if agent_slug:
+                hist_args["agent"] = agent_slug
+            if recent:
+                hist_args["recent"] = True
+            if not query:
+                res = await older("history_search", hist_args)
+                return {"ok": True, "old_chats": res}
+            asked = (("earlier_work", "work_memory_search"), ("the_persons_world", "world_recall"), ("old_chats", "history_search"))
+            said = await asyncio.gather(*(older(tool, hist_args if tool == "history_search" else {"query": query}) for _, tool in asked), return_exceptions=True)
+            out: dict[str, Any] = {"ok": True, **{k: ({"ok": False, "error": str(r)} if isinstance(r, BaseException) else r) for (k, _), r in zip(asked, said)}}
+        else:
+            if not query:
+                return {"ok": False, "error": "query is missing: what are you looking for?"}
+            asked = (("earlier_work", "work_memory_search"), ("the_persons_world", "world_recall"), ("old_chats", "history_search"))
+            said = await asyncio.gather(*(older(tool, {"query": query}) for _, tool in asked), return_exceptions=True)
+            out = {"ok": True, **{k: ({"ok": False, "error": str(r)} if isinstance(r, BaseException) else r) for (k, _), r in zip(asked, said)}}
         try:
             from agentoodle.db import SessionLocal
             from agentoodle.evomind import cdm, wem

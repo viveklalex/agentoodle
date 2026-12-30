@@ -587,6 +587,25 @@ def test_cass_structured_recent_and_agent_scoping(monkeypatch):
     assert seen == {"agent": "claude_code", "limit": 2}
 
 
+def test_memory_tool_forwards_agent_and_recent_without_noise():
+    import asyncio
+
+    from agentoodle.core import memory
+
+    calls = []
+
+    async def fake_older(tool, args):
+        calls.append((tool, args))
+        return {"ok": True, "results": [{"agent": args.get("agent"), "title": "latest"}]}
+
+    out = asyncio.run(memory.run({"action": "search", "agent": "antigravity", "recent": True}, fake_older))
+    assert out["ok"] is True
+    assert calls == [("history_search", {"query": "", "agent": "antigravity", "recent": True})]
+    assert out["old_chats"]["results"][0]["agent"] == "antigravity"
+    props = memory.SPEC["function"]["parameters"]["properties"]
+    assert "agent" in props and "recent" in props
+
+
 
 
 
