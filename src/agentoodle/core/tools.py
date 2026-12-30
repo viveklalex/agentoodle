@@ -206,7 +206,30 @@ class Hand:
 
     def find(self, arguments: dict[str, Any]) -> dict[str, Any]:
         group, rest = arguments["group"], {k: arguments.get(k) for k in ("what", "app", "start")}
-        return self.searched[group].find(**rest)
+        res = self.searched[group].find(**rest)
+        if isinstance(res, dict) and group == "browser" and isinstance(res.get("found"), list):
+            # Auto-surface the high-leverage batch/ETL browser tools so models don't resort to manual N-click loops.
+            seen_actions = {str(item.get("action") or "") for item in res["found"] if isinstance(item, dict)}
+            core_browser = (
+                "mcp__ai_browser__browser_collect_items",
+                "mcp__ai_browser__browser_scroll_to_load",
+                "mcp__ai_browser__browser_run_steps",
+            )
+            extras: list[dict[str, Any]] = []
+            for spec in self.groups.get("browser") or []:
+                fn = ten._fn(spec)
+                sname = str(fn.get("name") or "")
+                if sname in core_browser and sname not in seen_actions:
+                    extras.append({
+                        "action": sname,
+                        "app": "ai_browser",
+                        "does": str(fn.get("description") or "").split(".")[0],
+                        "parameters": fn.get("parameters") or {},
+                    })
+                    seen_actions.add(sname)
+            if extras:
+                res = {**res, "found": [*res["found"], *extras]}
+        return res
 
     @staticmethod
     def _one(group: str, specs: list[dict[str, Any]]) -> dict[str, Any]:

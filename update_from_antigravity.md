@@ -750,6 +750,15 @@
     - Added **innermost (smallest-area) match selection** for `:has-text(...)` CSS selectors matching nested wrappers (`method="dom_innermost"`), so `div:has-text('Account')` clicks the real button instead of a giant outer container.
   - `tests/test_ai_browser.py` — added schema test asserting optional `ref` + non-required `selector` on all 8 interaction tools, plus live Chrome test asserting `div:has-text('ExactMenuLabel')` hits the inner button (`dom_innermost` → `RIGHT_INNER`), never the outer wrapper.
   - **Verified:** `py_compile` OK; `pytest -q tests/test_ai_browser.py` **`11 passed in 18.85s`**.
+- **Task-Scoped Browser Progress Ledger, General Anti-Loop Guard & Batch Tool Auto-Discovery:**
+  - `src/agentoodle/ai_browser/manager.py` & `operations.py` — added `_visited_by_job` URL ledger (`record_url()` + `clear_job_ledger()` cleaned up on `release_job()`):
+    - `navigate()` short-circuits cleanly with `already_on_url: True, skipped_reload: True` when the tab is already at the exact normalized URL (saves redundant reloads).
+    - `navigate()` and `click()` (on URL change) return `already_visited_in_task: True` and `already_read_in_task: True` whenever a URL was already opened/read earlier in the same task.
+    - `get_visible_text()` and `collect_items()` mark every captured URL as `read=True`.
+  - `src/agentoodle/core/loop.py` — added general within-task `Job.call_counts` anti-loop guard (works for **any** task/tool, not just browser): attaches `_loop_warning` whenever the exact same `(tool, args)` call repeats `>= 2` times in one task (excluding benign polls like `notes`, `find_tools`, `result_read`, `browser_scroll`, `browser_get_active_tab`, `browser_get_tabs`).
+  - `src/agentoodle/core/tools.py` — `Tools.find()` auto-surfaces `browser_collect_items`, `browser_scroll_to_load`, and `browser_run_steps` on every `group="browser"` lookup so lazy tool loading never hides batch/ETL tools during manual exploration.
+  - `tests/test_ai_browser.py` — added live Chrome ledger verification (`already_on_url`, `skipped_reload`, `already_visited_in_task` / `already_read_in_task` after `browser_collect_items`, fresh unvisited `/second`, and `clear_job_ledger`).
+  - **Verified:** `py_compile` OK; `pytest -q tests/test_ai_browser.py` **`11 passed in 16.10s`**.
 
 ---
 

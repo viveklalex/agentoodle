@@ -276,20 +276,39 @@ class AIBrowserOperations:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
+                cur_url = str(tab.page.url or "")
+                cur_norm = cur_url.split("#", 1)[0].rstrip("/")
+                tgt_norm = norm.split("#", 1)[0].rstrip("/")
+                if cur_norm and cur_norm == tgt_norm and not cur_norm.startswith("about:"):
+                    seen = self.manager.record_url(agent_id, cur_url)
+                    return {
+                        "ok": True,
+                        "tab_id": tab.tab_id,
+                        "url": cur_url,
+                        "title": await tab.page.title(),
+                        "already_on_url": True,
+                        "skipped_reload": True,
+                        "verified": True,
+                        **({"already_read_in_task": True} if seen["already_read"] else {}),
+                    }
                 before = await capture_page_state(tab.page)
                 resp = await tab.page.goto(norm, wait_until=mode, timeout=self.manager.config.nav_timeout_ms)
                 after = await capture_page_state(tab.page)
                 self.manager.save_tabs()
+                final_url = str(tab.page.url or norm)
+                seen = self.manager.record_url(agent_id, final_url)
                 changed = after.changed_from(before) if (before and after) else {}
                 user_needed = await self._check_user_input_needed(tab.page)
                 return {
                     "ok": True,
                     "tab_id": tab.tab_id,
-                    "url": str(tab.page.url or norm),
+                    "url": final_url,
                     "title": await tab.page.title(),
                     "status": getattr(resp, "status", None) if resp is not None else None,
                     "verified": bool(after and after.url),
                     "changes": changed,
+                    **({"already_visited_in_task": True} if seen["already_visited"] else {}),
+                    **({"already_read_in_task": True} if seen["already_read"] else {}),
                     **({"user_input_needed": user_needed} if user_needed else {}),
                 }
 
@@ -491,15 +510,19 @@ class AIBrowserOperations:
                     method = resolved_method
                 after = await capture_page_state(tab.page)
                 changes = after.changed_from(before) if (before and after) else {}
+                final_url = str(tab.page.url or "")
+                seen = self.manager.record_url(agent_id, final_url) if changes.get("url_changed") else {"already_visited": False, "already_read": False}
                 modals = await detect_modals(tab.page) if not any(changes.values()) else []
                 return {
                     "ok": True,
                     "tab_id": tab.tab_id,
                     "selector": sel,
                     "method": method,
-                    "url": str(tab.page.url or ""),
+                    "url": final_url,
                     "verified": any(changes.values()) if changes else None,
                     "changes": changes,
+                    **({"already_visited_in_task": True} if seen["already_visited"] else {}),
+                    **({"already_read_in_task": True} if seen["already_read"] else {}),
                     **({"modals": modals} if modals else {}),
                 }
 
@@ -867,6 +890,7 @@ class AIBrowserOperations:
             txt = await tab.page.evaluate("() => (document.body ? document.body.innerText : '')")
             s = str(txt or "")
             url = str(tab.page.url or "")
+            self.manager.record_url(agent_id, url, read=True)
             scroll_info = await get_scroll_info(tab.page)
             out: dict[str, Any] = {
                 "ok": True,
@@ -1043,6 +1067,7 @@ class AIBrowserOperations:
                                 break
 
                         detail_url = str(page.url or "")
+                        self.manager.record_url(agent_id, detail_url, read=True)
                         if opened_modal:
                             detail_txt = str(await page.evaluate(
                                 """() => {

@@ -448,6 +448,7 @@ class Job:
     made: list[str] = field(default_factory=list)
     born: list[str] = field(default_factory=list)                 # those of them that were not there before this job
     done_steps: list[str] = field(default_factory=list)           # compact provenance of completed live tool calls (for Overseer review)
+    call_counts: dict[str, int] = field(default_factory=dict)     # general within-task anti-loop counter for identical (tool, args) calls
     used: list[dict[str, Any]] = field(default_factory=list)
     usage: dict[str, float] = field(default_factory=dict)
     shown: list[dict[str, Any]] = field(default_factory=list)      # drawings for the chat
@@ -1240,6 +1241,20 @@ class Loop:
                 elif result.get("ok") is not False:
                     rec.reset(scope, sig)
         self._log(name, args, result)
+        # General within-task anti-loop guard: alert any agent repeating the exact same (tool, args) call.
+        if name not in {"notes", "find_tools", "result_read", "mcp__ai_browser__browser_scroll", "mcp__ai_browser__browser_get_active_tab", "mcp__ai_browser__browser_get_tabs"}:
+            sig_args = {k: v for k, v in (args or {}).items() if k != "agent_id"}
+            sig = hashlib.sha256(json.dumps([name, sig_args], sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+            cnt = self.job.call_counts.get(sig, 0) + 1
+            self.job.call_counts[sig] = cnt
+            if cnt >= 2 and isinstance(result, dict) and not result.get("blocked_by"):
+                result = {
+                    **result,
+                    "_loop_warning": (
+                        f"Repeated identical call (#{cnt}) in this task. Do not repeat the same arguments — "
+                        "reuse the prior result/data_path, pick a different target, or switch to a batch tool."
+                    ),
+                }
         return result
 
     def _waits(self, payload: dict[str, Any]) -> str:

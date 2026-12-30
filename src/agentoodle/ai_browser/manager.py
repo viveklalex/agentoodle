@@ -90,6 +90,7 @@ class BrowserManager:
         self.audit = ExecutionAuditLog()
         self.recent_dialogs: list[dict[str, Any]] = []
         self._active_jobs: set[str] = set()
+        self._visited_by_job: dict[str, dict[str, set[str]]] = {}
         self._user_hold: dict[str, Any] | None = None
         self._hold_event: asyncio.Event | None = None
         self._lock = asyncio.Lock()
@@ -404,11 +405,32 @@ class BrowserManager:
             "remaining_jobs": len(self._active_jobs),
         }
 
+    def clear_job_ledger(self, job_id: str) -> None:
+        jid = str(job_id or "").strip()
+        if jid:
+            self._visited_by_job.pop(jid, None)
+
+    def record_url(self, job_id: str, url: str, *, read: bool = False) -> dict[str, bool]:
+        """Track task-scoped visited/read URLs and report whether this URL was already seen in this task."""
+        jid = str(job_id or "").strip()
+        norm = str(url or "").split("#", 1)[0].rstrip("/")
+        if not jid or not norm or norm.startswith("about:"):
+            return {"already_visited": False, "already_read": False}
+        bucket = self._visited_by_job.setdefault(jid, {"visited": set(), "read": set()})
+        already_visited = norm in bucket["visited"]
+        already_read = norm in bucket["read"]
+        if len(bucket["visited"]) < 200:
+            bucket["visited"].add(norm)
+        if read and len(bucket["read"]) < 200:
+            bucket["read"].add(norm)
+        return {"already_visited": already_visited, "already_read": already_read}
+
     async def release_job(self, job_id: str, *, close_when_idle: bool = True) -> dict[str, Any]:
         """Release a job lease; close Chrome ONLY after every active job finishes AND no user hold is active."""
         jid = str(job_id or "").strip()
         if jid:
             self._active_jobs.discard(jid)
+            self.clear_job_ledger(jid)
             # Clean up any tab explicitly owned by this lease ID (never touches 'user'-held tabs!).
             if self.is_running:
                 for tab_meta in list(self.tabs.list_tabs()):

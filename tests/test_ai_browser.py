@@ -474,6 +474,19 @@ def test_live_chrome_persistence_and_mcp_ops():
                 assert "Detail Page Two" in det_data["items"][1]["detail_text"]
                 assert det_data["items"][1]["detail_mode"] == "page"
 
+                # Task-scoped browser ledger: already_on_url short-circuit + visited/read hints + cleanup on release_job
+                same_nav = await ops.navigate(url, tab_id=t1, agent_id="agent_1")
+                assert same_nav["ok"] is True and same_nav.get("already_on_url") is True and same_nav.get("skipped_reload") is True
+                await ops.get_visible_text(tab_id=t1, agent_id="agent_1")
+                # /detail2 was already collected & read by browser_collect_items above!
+                re_detail = await ops.navigate(f"http://127.0.0.1:{port}/detail2", tab_id=t1, agent_id="agent_1")
+                assert re_detail["ok"] is True and re_detail.get("already_visited_in_task") is True and re_detail.get("already_read_in_task") is True
+                # /second has never been visited in this task yet
+                fresh = await ops.navigate(f"http://127.0.0.1:{port}/second", tab_id=t1, agent_id="agent_1")
+                assert fresh["ok"] is True and not fresh.get("already_visited_in_task")
+                mgr.clear_job_ledger("agent_1")
+                assert "agent_1" not in mgr._visited_by_job
+
                 # New spec tools: active tab, stop_loading, click_at, scroll_to_load, storage metadata, browser status
                 assert (await ops.get_active_tab(agent_id="agent_1"))["ok"] is True
                 assert (await ops.stop_loading(tab_id=t1, agent_id="agent_1"))["stopped"] is True
