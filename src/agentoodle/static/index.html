@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=133">
+  <link rel="stylesheet" href="/static/style.css?v=134">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/static/overseer.css?v=128">
   <link rel="stylesheet" href="/static/theme.css?v=128">
@@ -144,7 +144,7 @@
             <button data-tab="constitution">Constitution</button>
             <button data-tab="world">World radar</button>
             <button data-tab="computer">Computer</button>
-            <button data-tab="profile">My Profile</button>
+            <button data-tab="profile">Privacy Vault</button>
             <button data-tab="memory">Memory Domains</button>
             <button data-tab="understanding">Understanding</button>
             <button data-tab="intelligence">Intelligence</button>
@@ -178,15 +178,35 @@
         </section>
 
         <!-- ------------------------------ OVERVIEW ------------------------------ -->
-        <section class="page" data-page="profile" id="profileSection" data-title="Profile" data-subtitle="Who you are — shared with every agent so they work the way you want." hidden>
+        <section class="page" data-page="profile" id="profileSection" data-title="Profile" data-subtitle="Who you are, what agents learned, and the exact context sent with every job." hidden>
           <article class="card" id="profileCard">
-            <header class="card-head"><div><h3>Who you are</h3><p>Every agent, job and the chat read this before they work for you. It also grows by itself when you say “remember that …” or tell the chat about yourself. Edit anything here.</p></div></header>
-            <div id="profileBody" class="profile-grid"><p class="empty-note">Loading…</p></div>
+            <header class="card-head">
+              <div><h3>Identity &amp; preferences</h3><p>Only fill what changes how agents work for you. Everything else stays optional inside More details.</p></div>
+              <span class="prof-dirty" id="profileDirty" hidden>Unsaved changes</span>
+            </header>
+            <div id="profileBody"><p class="empty-note">Loading…</p></div>
           </article>
-          <article class="card" id="placeCard"><header class="card-head"><div><h3>Location access</h3><p>When this is on, your agents know where you are, for example for “restaurants near me” or the weather. They always know the rough area (about 10 km) and ask this computer for the exact place only when a request needs it. What they know goes to the AI service that answers you, and to a search or map service when they look something up near you.</p></div></header>
-            <div id="placeBody" class="int-access"><p class="empty-note">Loading…</p></div></article>
-          <article class="card"><header class="card-head"><div><h3>Learned from working with you</h3><p>From your messages and corrections. Every agent follows it. It never gives an agent more rights.</p></div></header>
-            <div id="learnedBody" class="int-access"><p class="empty-note">Loading…</p></div></article>
+          <article class="card" id="learnedCard">
+            <header class="card-head">
+              <div><h3>Learned from working with you</h3><p>Durable preferences inferred from your chats and corrections. Never grants extra permissions.</p></div>
+              <button class="small-button" type="button" id="learnedClearPending" hidden>Clear pending</button>
+            </header>
+            <div id="learnedBody"><p class="empty-note">Loading…</p></div>
+          </article>
+          <article class="card" id="profilePreviewCard">
+            <header class="card-head">
+              <div><h3>What agents actually see</h3><p>The exact profile block injected into system prompts — inspect it anytime to catch drift or stale facts.</p></div>
+              <span class="prof-tok" id="profilePreviewTok"></span>
+            </header>
+            <div id="profilePreviewBody"><p class="empty-note">Loading…</p></div>
+          </article>
+          <article class="card" id="placeCard">
+            <header class="card-head"><div><h3>Location access</h3><p>System prompts only receive your ~10 km rounded area. Exact coordinates are fetched from this computer only when a request calls for them.</p></div></header>
+            <div id="placeBody" class="int-access"><p class="empty-note">Loading…</p></div>
+          </article>
+          <div class="prof-vault-link muted small">
+            Encrypted beliefs, data export, per-category consents, and full deletion live in <a href="#/overseer">Observability → Privacy Vault</a> (owner sign-in required).
+          </div>
         </section>
 
         <section class="page" data-page="together" id="togetherSection" data-title="Together" data-subtitle="Our diary, your last sign of life, and what I thought of for you." hidden>
@@ -516,7 +536,7 @@
   <script src="/static/dashboard.js?v=128"></script>
   <script src="/static/jobs.js?v=128"></script>
   <script src="/static/approvals.js?v=128"></script>
-  <script src="/static/settings.js?v=128"></script>
+  <script src="/static/settings.js?v=129"></script>
   <script src="/static/executions.js?v=128"></script>
   <script src="/static/integrations.js?v=128"></script>
   <script src="/static/deliveries.js?v=128"></script>

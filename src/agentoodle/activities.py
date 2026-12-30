@@ -270,10 +270,9 @@ def today(db: Session, hours: int = 24) -> dict[str, Any]:
 
 def _person(db: Session) -> str:
     try:
-        from agentoodle.agents.fundamentals import load_profile, profile_text
         from agentoodle.agents.owner_model import owner_text
 
-        return "\n".join(filter(None, (profile_text(load_profile(db)), owner_text(db))))
+        return owner_text(db)
     except Exception:  # noqa: BLE001 - then it is weighed without
         logger.exception("the person's profile could not be read")
         return ""

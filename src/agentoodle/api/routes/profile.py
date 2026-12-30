@@ -17,7 +17,14 @@ router = APIRouter(prefix="/api/v1/profile", tags=["profile"], dependencies=[Dep
 
 @router.get("")
 def get_profile(db: Session = Depends(get_db)):
-    return {"fields": PROFILE_FIELDS, **load_profile(db)}
+    z = whereabouts.zone()
+    return {"fields": PROFILE_FIELDS, "detected_timezone": z, "country": whereabouts.country(z), **load_profile(db)}
+
+
+@router.get("/preview")
+def preview_profile(db: Session = Depends(get_db)):
+    """Exact text and estimated token cost injected into every agent prompt."""
+    return owner_model.owner_preview(db)
 
 
 @router.post("/place")
@@ -41,24 +48,83 @@ def share_position(payload: dict[str, Any]):
     return whereabouts.share(payload.get("on") is True)
 
 
+@router.post("/position/refresh")
+def refresh_position():
+    """Ask this computer for a fresh reading when location sharing is on."""
+    return whereabouts.take()
+
+
+def _learned_payload(db: Session) -> dict[str, Any]:
+    raw_notes = owner_model.learned(db).get("notes") or []
+    notes = [{**n, "used": owner_model.counts(n), "status": owner_model.note_status(n)} for n in raw_notes]
+    return {
+        "notes": notes,
+        "struck": owner_model.struck_items(db),
+        "counts": {
+            "active": sum(1 for n in notes if n["status"] == "active"),
+            "pending": sum(1 for n in notes if n["status"] == "pending"),
+            "conflict": sum(1 for n in notes if n["status"] == "conflict"),
+        },
+    }
+
+
 @router.get("/learned")
 def learned(db: Session = Depends(get_db)):
     """What was learned about how the owner wants things, with the words it was learned from."""
-    return {"notes": [{**n, "used": owner_model.counts(n)} for n in owner_model.learned(db).get("notes") or []]}
+    return _learned_payload(db)
+
+
+@router.post("/learned/{note_id}/confirm")
+def confirm_note(note_id: str, db: Session = Depends(get_db)):
+    if not owner_model.confirm(db, note_id):
+        raise HTTPException(404, "This note is already gone")
+    return _learned_payload(db)
+
+
+@router.patch("/learned/{note_id}")
+def edit_note(note_id: str, payload: dict[str, Any], db: Session = Depends(get_db)):
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "Note text cannot be empty")
+    if not owner_model.edit(db, note_id, text):
+        raise HTTPException(404, "This note is already gone")
+    return _learned_payload(db)
+
+
+@router.post("/learned/{note_id}/promote")
+def promote_note(note_id: str, db: Session = Depends(get_db)):
+    profile = owner_model.promote(db, note_id)
+    if profile is None:
+        raise HTTPException(404, "This note is already gone")
+    return {**_learned_payload(db), "profile": {"fields": PROFILE_FIELDS, **profile}}
+
+
+@router.post("/learned/restore")
+def restore_note(payload: dict[str, Any], db: Session = Depends(get_db)):
+    if not owner_model.restore_struck(db, str(payload.get("text") or "")):
+        raise HTTPException(404, "Struck note not found")
+    return _learned_payload(db)
+
+
+@router.post("/learned/clear-pending")
+def clear_pending_notes(db: Session = Depends(get_db)):
+    removed = owner_model.clear_pending(db)
+    return {**_learned_payload(db), "removed": removed}
 
 
 @router.delete("/learned/{note_id}")
 def strike(note_id: str, db: Session = Depends(get_db)):
     if not owner_model.strike(db, note_id):
         raise HTTPException(404, "This note is already gone")
-    return learned(db)
+    return _learned_payload(db)
 
 
 @router.put("")
 def put_profile(payload: dict[str, Any], db: Session = Depends(get_db)):
     patch = {k: str(v)[:500] for k, v in payload.items() if k in PROFILE_FIELDS}
     if isinstance(payload.get("facts"), list):
-        patch["facts_replace"] = [str(f)[:300] for f in payload["facts"] if str(f).strip()][:60]
+        patch["facts_replace"] = list(dict.fromkeys(str(f).strip()[:300] for f in payload["facts"] if str(f).strip()))[:60]
     profile = save_profile(db, patch)
     db.commit()
-    return {"fields": PROFILE_FIELDS, **profile}
+    z = whereabouts.zone()
+    return {"fields": PROFILE_FIELDS, "detected_timezone": z, "country": whereabouts.country(z), **profile}

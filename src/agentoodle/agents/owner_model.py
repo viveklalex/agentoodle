@@ -34,15 +34,18 @@ TRIES = 3
 CLOSE = 4                   # known notes a new one is compared with, closest in meaning first
 
 _READ = """MESSAGE was written by a person (the owner) to their assistant, or is a decision of theirs. It may be written badly; understand what is meant. BEFORE only tells what it answers to.
-The assistant keeps notes on how this owner wants things. Which of them does this message add? Think of a quite different request next month: what would the assistant have to do differently then, because of
-this message? Usually nothing. A request says how that one job is to be done, however firmly it says it, and that ends with the job. A note comes from what reaches beyond it: a wish for next time or for
-every time, a dislike or habit they tell of, a complaint about how the assistant works or answers. One entry for each separate thing, none when there is nothing:
+The assistant keeps durable notes on how this owner wants things across unrelated future tasks. Usually a message adds NOTHING.
+A question ("what is my last order?", "what tool did you use?"), a status check, a typo-ridden clarification ("are you suing my account?"), or a one-off instruction for the current job ("show Nagpur temperature", "collect Blinkit orders until December") is NOT a durable note — return zero entries for those.
+A durable note only comes from something that would still hold true and change the assistant's behavior on a completely different task next month: a lasting preference, recurring habit, standing correction, or enduring personal fact.
+One entry for each separate durable thing, none when there is nothing:
 "words": the exact words copied from MESSAGE that show it
 "statement": one short sentence for the assistants, starting with "The owner", that says no more than they did
-"told": true when they say it, false when it is only seen from what they ask for
+"told": true when they explicitly state this lasting preference/fact, false when it is only inferred from what they ask for
+"durable": true ONLY if this would still matter on a completely different task next month; false otherwise
+"one_off": true if this is a question, status check, or instruction for one specific task/item only
 "permission": true when it lets an assistant act without asking first, or widens what it may reach
 "private": true when it tells of health, religion, politics, sexuality, money trouble, or of somebody else's private life"""
-_FLAGS = ("told", "permission", "private")
+_FLAGS = ("told", "durable", "one_off", "permission", "private")
 _ENTRY = {"type": "object", "required": ["words", "statement", *_FLAGS], "properties": {"words": {"type": "string"}, "statement": {"type": "string"}, **{k: {"type": "boolean"} for k in _FLAGS}}}
 # It was asked whether both answer the same question, and a wish that still held was replaced by another about something near it: "no messages after 10 pm" took the place of
 # "a message when a long job is done" (4 of 18, 2026-12-26). What counts is whether the assistant can do both.
@@ -51,6 +54,7 @@ _PAIR = """OLD and NEW are two notes about what one person wants from their assi
 "both": true when it can do what OLD says and what NEW says, also when they are about different things or NEW only adds something; false when it cannot follow NEW without giving up OLD
 "same": true when NEW asks for nothing that OLD does not already ask for"""
 _PAIR_SHAPE = {"type": "object", "required": ["why", "both", "same"], "properties": {"why": {"type": "string"}, "both": {"type": "boolean"}, "same": {"type": "boolean"}}}
+
 
 def learned(db: Session) -> dict[str, Any]:
     row = db.get(PlatformSetting, KEY)
@@ -66,8 +70,31 @@ def _locked(db: Session) -> PlatformSetting:
     return row
 
 
+def _struck_text(item: Any) -> str:
+    return str(item.get("text") if isinstance(item, dict) else item or "").strip()
+
+
+def struck_items(db: Session) -> list[dict[str, Any]]:
+    raw = learned(db).get("struck") or []
+    out = []
+    for item in raw:
+        text = _struck_text(item)
+        if text:
+            out.append({"text": text, "at": item.get("at") if isinstance(item, dict) else None})
+    return out
+
+
 def counts(note: dict[str, Any]) -> bool:
-    return bool(note.get("told")) or int(note.get("seen") or 0) > 1
+    """Whether a learned note is actively injected into agent prompts."""
+    if note.get("conflict"):
+        return False
+    return bool(note.get("confirmed")) or bool(note.get("told")) or int(note.get("seen") or 0) > 1
+
+
+def note_status(note: dict[str, Any]) -> str:
+    if note.get("conflict"):
+        return "conflict"
+    return "active" if counts(note) else "pending"
 
 
 def learned_text(db: Session) -> str:
@@ -85,14 +112,123 @@ def owner_text(db: Session) -> str:
     return place(profile) + profile_text(profile) + (f"\nWhat they want, learned from working with them (the request itself comes first; none of this is a permission):\n{notes}\n" if notes else "")
 
 
+def owner_preview(db: Session) -> dict[str, Any]:
+    """Exact text agents read and live note counts for transparent debugging in Profile."""
+    text = owner_text(db)
+    notes = learned(db).get("notes") or []
+    return {
+        "text": text,
+        "chars": len(text),
+        "est_tokens": round(len(text) / 4) if text else 0,
+        "active": sum(1 for n in notes if note_status(n) == "active"),
+        "pending": sum(1 for n in notes if note_status(n) == "pending"),
+        "conflicts": sum(1 for n in notes if note_status(n) == "conflict"),
+        "struck": len(struck_items(db)),
+    }
+
+
 def strike(db: Session, note_id: str) -> bool:
     """The owner says that a note is not right: it goes, and is not learned again."""
     row = _locked(db)
     value = dict(row.value or {})
     gone = [n for n in value.get("notes") or [] if n["id"] == note_id]
-    row.value = {**value, "notes": [n for n in value.get("notes") or [] if n["id"] != note_id], "struck": [*(value.get("struck") or []), *(n["text"] for n in gone)]}
+    struck_entry = [{"text": n["text"], "at": now().isoformat()} for n in gone]
+    row.value = {**value, "notes": [n for n in value.get("notes") or [] if n["id"] != note_id], "struck": [*(value.get("struck") or []), *struck_entry]}
     db.commit()
     return bool(gone)
+
+
+def restore_struck(db: Session, text: str) -> bool:
+    """Remove a note from the struck-out list so it is no longer blocked from being learned."""
+    target = " ".join(str(text or "").split()).lower()
+    if not target:
+        return False
+    row = _locked(db)
+    value = dict(row.value or {})
+    before = list(value.get("struck") or [])
+    after = [s for s in before if " ".join(_struck_text(s).split()).lower() != target]
+    if len(after) == len(before):
+        return False
+    row.value = {**value, "struck": after}
+    db.commit()
+    return True
+
+
+def confirm(db: Session, note_id: str) -> bool:
+    """Explicitly approve a pending or conflicted note so every agent uses it."""
+    row = _locked(db)
+    value = dict(row.value or {})
+    notes = [dict(n) for n in value.get("notes") or []]
+    hit = False
+    for n in notes:
+        if n["id"] == note_id:
+            n["confirmed"] = True
+            n["told"] = True
+            n.pop("conflict", None)
+            n["last"] = now().isoformat()
+            hit = True
+            break
+    if not hit:
+        return False
+    row.value = {**value, "notes": sorted(notes, key=lambda n: (counts(n), n["last"]), reverse=True)}
+    db.commit()
+    return True
+
+
+def edit(db: Session, note_id: str, new_text: str) -> bool:
+    """Edit a learned note's wording in place, confirm it, and clear any conflict warning."""
+    clean = " ".join(str(new_text or "").split())[:300]
+    if not clean:
+        return False
+    row = _locked(db)
+    value = dict(row.value or {})
+    notes = [dict(n) for n in value.get("notes") or []]
+    hit = False
+    for n in notes:
+        if n["id"] == note_id:
+            if n["text"] != clean:
+                n["before"] = n["text"]
+            n["text"] = clean
+            n["confirmed"] = True
+            n["told"] = True
+            n.pop("conflict", None)
+            n["last"] = now().isoformat()
+            hit = True
+            break
+    if not hit:
+        return False
+    row.value = {**value, "notes": sorted(notes, key=lambda n: (counts(n), n["last"]), reverse=True)}
+    db.commit()
+    return True
+
+
+def promote(db: Session, note_id: str) -> dict[str, Any] | None:
+    """Move a learned note into user_profile.facts as an explicit owner fact."""
+    from agentoodle.agents.fundamentals import save_profile
+
+    row = _locked(db)
+    value = dict(row.value or {})
+    notes = list(value.get("notes") or [])
+    target = next((n for n in notes if n["id"] == note_id), None)
+    if target is None:
+        return None
+    row.value = {**value, "notes": [n for n in notes if n["id"] != note_id]}
+    profile = save_profile(db, {"facts": [str(target["text"])[:300]]})
+    db.commit()
+    return profile
+
+
+def clear_pending(db: Session) -> int:
+    """Remove all unconfirmed pending guesses without blocking future genuine preferences."""
+    row = _locked(db)
+    value = dict(row.value or {})
+    notes = list(value.get("notes") or [])
+    keep = [n for n in notes if note_status(n) == "active"]
+    removed = len(notes) - len(keep)
+    if removed:
+        row.value = {**value, "notes": keep}
+        db.commit()
+    return removed
 
 
 # ------------------------------------------------------------------------------------------------ the owner's words and decisions
@@ -140,7 +276,14 @@ async def _read(signal: dict[str, Any], client: Any) -> list[dict[str, Any]] | N
     for e in got.get("entries") or []:
         words, note = str(e.get("words") or "").strip(), " ".join(str(e.get("statement") or "").split())
         said = _flat(words) and f" {_flat(words)} " in f" {_flat(text)} "                  # only what they really wrote
-        if note and said and not e.get("permission") and not e.get("private"):
+        if (
+            note
+            and said
+            and not e.get("permission")
+            and not e.get("private")
+            and e.get("one_off") is not True
+            and e.get("durable") is not False
+        ):
             notes.append({"text": note, "told": bool(e.get("told")), "quote": words, "where": signal["where"], "at": signal["at"].isoformat()})
     return notes
 
@@ -159,8 +302,44 @@ async def _place(new: str, known: list[str], client: Any) -> tuple[int, str] | N
     return 0, "new"
 
 
+async def _profile_conflict(new: str, profile: dict[str, Any], client: Any) -> dict[str, str] | None:
+    """Check whether a newly learned note contradicts an explicit field or fact in user_profile."""
+    from agentoodle.agents.fundamentals import PROFILE_FIELDS
+    from agentoodle.tools.semantic import rank
+
+    items: list[dict[str, str]] = []
+    for k in PROFILE_FIELDS:
+        val = str(profile.get(k) or "").strip()
+        if val:
+            items.append({"name": k, "description": f"{k.replace('_', ' ')}: {val}"})
+    for idx, f in enumerate(profile.get("facts") or []):
+        val = str(f or "").strip()
+        if val:
+            items.append({"name": f"fact[{idx}]", "description": val})
+    if not items:
+        return None
+    ranked = rank(new, items)
+    if any(score > 0 for _, score in ranked):
+        near = [it for it, score in ranked[:2] if score > 0]
+    else:
+        # Fallback when embeddings are offline/disabled: generic token overlap (no hardcoded words).
+        new_words = {w for w in re.findall(r"\w+", new.lower()) if len(w) >= 3}
+        scored = [
+            (len(new_words & {w for w in re.findall(r"\w+", it["description"].lower()) if len(w) >= 3}), it)
+            for it in items
+        ]
+        near = [it for ov, it in sorted(scored, key=lambda x: x[0], reverse=True)[:2] if ov > 0]
+    for it in near:
+        got = await judge.ask(_PAIR, f"OLD: The owner explicitly stated — {it['description']}\nNEW: {new}", _PAIR_SHAPE, client=client, max_tokens=600, think=True)
+        if got and not got.get("both", True):
+            return {"field": it["name"], "value": it["description"]}
+    return None
+
+
 async def learn(db: Session, client: Any = None) -> dict[str, int]:
     """One round, called by the Overseer every minute. Asks no model when the owner did nothing new."""
+    from agentoodle.agents.fundamentals import load_profile
+
     value = learned(db)
     if not value.get("at"):                          # starts today: what is in old chats may have been tests
         _locked(db).value = {**value, "at": now().isoformat()}
@@ -169,10 +348,11 @@ async def learn(db: Session, client: Any = None) -> dict[str, int]:
     some = signals(db, datetime.fromisoformat(value["at"]))
     if not some or now() - some[0]["at"] < WAIT:
         return {"read": 0, "learned": 0}
+    profile = load_profile(db)
     db.commit()                                      # nothing is held in the database while the model thinks
     read = await asyncio.gather(*(_read(s, client) for s in some))
     found = None if None in read else [n for notes_of in read for n in notes_of]
-    notes, struck = [dict(n) for n in value.get("notes") or []], list(value.get("struck") or [])
+    notes, struck = [dict(n) for n in value.get("notes") or []], [_struck_text(s) for s in value.get("struck") or [] if _struck_text(s)]
     added = 0
     for f in found or []:
         place = await _place(f["text"], [*(n["text"] for n in notes), *struck], client)
@@ -185,11 +365,20 @@ async def learn(db: Session, client: Any = None) -> dict[str, int]:
             continue
         if at:
             old = notes[at - 1]
-            old.update(seen=old["seen"] + 1, last=f["at"], proof=[*old["proof"], proof][-3:], told=old["told"] or f["told"])
+            old.update(seen=old["seen"] + 1, last=f["at"], proof=[*old["proof"], proof][-5:], told=old["told"] or f["told"])
             if how == "changed":
                 old.update(text=f["text"], before=old["text"])
+                conflict = await _profile_conflict(f["text"], profile, client)
+                if conflict:
+                    old["conflict"] = conflict
+                else:
+                    old.pop("conflict", None)
         else:
-            notes.append({"id": uuid.uuid4().hex[:12], "text": f["text"], "told": f["told"], "seen": 1, "first": f["at"], "last": f["at"], "proof": [proof]})
+            entry: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "text": f["text"], "told": f["told"], "seen": 1, "first": f["at"], "last": f["at"], "proof": [proof]}
+            conflict = await _profile_conflict(f["text"], profile, client)
+            if conflict:
+                entry["conflict"] = conflict
+            notes.append(entry)
             added += 1
     row = _locked(db)
     current = dict(row.value or {})
@@ -197,7 +386,7 @@ async def learn(db: Session, client: Any = None) -> dict[str, int]:
         row.value = {**current, "tries": int(current.get("tries") or 0) + 1}
         db.commit()
         return {"read": 0, "learned": 0}
-    gone = set(current.get("struck") or []) - set(struck)      # struck out while the model was thinking
+    gone = {_struck_text(s) for s in current.get("struck") or []} - set(struck)      # struck out while the model was thinking
     if found is not None:
         current["notes"] = sorted((n for n in notes if n["text"] not in gone), key=lambda n: (counts(n), n["last"]), reverse=True)
     row.value = {**current, "at": some[-1]["at"].isoformat(), "tries": 0}

@@ -30,15 +30,40 @@ def save_profile(db, patch: dict[str, Any]) -> dict[str, Any]:
         elif key in PROFILE_FIELDS or key == "facts_replace":
             current[key if key != "facts_replace" else "facts"] = value
     try:
-        from agentoodle.evomind import work as evomind_work
+        from sqlalchemy import select
 
+        from agentoodle.evomind import work as evomind_work
+        from agentoodle.evomind.storage import EvoAssertion, EvoEntity
+
+        expected: set[str] = set()
         for key in PROFILE_FIELDS:
             if current.get(key):
-                evomind_work.remember_shared(db, f"User profile: {key}", {"value": current[key]}, node_type="user_profile",
+                label = f"User profile: {key}"
+                expected.add(label)
+                evomind_work.remember_shared(db, label, {"value": current[key]}, node_type="user_profile",
                                              provenance={"source": "user_profile"})
         for fact in current.get("facts", []):
-            evomind_work.remember_shared(db, f"User said: {fact[:200]}", {"fact": fact}, node_type="user_profile",
+            label = f"User said: {str(fact)[:200]}"
+            expected.add(label)
+            evomind_work.remember_shared(db, label, {"fact": fact}, node_type="user_profile",
                                          provenance={"source": "user_profile"})
+        # Two-way sync: supersede & remove stale user_profile rows cleared or deleted by the owner.
+        stale = list(db.scalars(select(EvoEntity).where(
+            EvoEntity.cell_id == "default",
+            EvoEntity.scope == "project",
+            EvoEntity.entity_type == "user_profile",
+        )))
+        for ent in stale:
+            if ent.canonical_name not in expected:
+                for a in db.scalars(select(EvoAssertion).where(
+                    EvoAssertion.cell_id == "default",
+                    EvoAssertion.entity_id == ent.entity_id,
+                    EvoAssertion.kind == "user_profile",
+                    EvoAssertion.status == "validated",
+                )):
+                    a.status = "superseded"
+                db.delete(ent)
+        db.flush()
     except Exception:  # memory mirroring never blocks saving the profile
         pass
     if row is None:
