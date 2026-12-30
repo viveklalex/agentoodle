@@ -42,17 +42,22 @@ class OllamaError(RuntimeError):
 
 
 def _is_hard_quota_exhausted(status_code: int, body_text: str) -> bool:
-    """True for hard daily/billing quota exhaustion (e.g. Cloudflare Workers AI code 4006) where retrying immediately cannot help."""
+    """True for hard daily/billing quota exhaustion (e.g. Cloudflare code 4006) where retrying immediately cannot help.
+    Transient per-minute rate limits (e.g. Gemini GenerateRequestsPerMinute) still return False so they retry normally."""
     if status_code != 429:
         return False
     low = (body_text or "").lower()
+    if "perminute" in low or "per minute" in low or "per-minute" in low:
+        return False
     return (
         '"code":4006' in low
         or '"code": 4006' in low
         or "daily free allocation" in low
         or "used up your daily" in low
         or "insufficient_quota" in low
-        or "exceeded your current quota" in low
+        or "perday" in low
+        or "per day" in low
+        or ("exceeded your current quota" in low and "billing" in low)
     )
 
 

@@ -16,3 +16,5 @@ def test_transient_429_still_retries():
     assert _is_hard_quota_exhausted(429, '{"error":"rate limit exceeded, retry shortly"}') is False
     assert _is_hard_quota_exhausted(503, "daily free allocation") is False
     assert _is_hard_quota_exhausted(429, '{"error":{"code":"insufficient_quota"}}') is True
+    assert _is_hard_quota_exhausted(429, 'You exceeded your current quota. Metric: GenerateRequestsPerMinutePerProjectPerModel') is False
+    assert _is_hard_quota_exhausted(429, 'You exceeded your current quota. Metric: GenerateRequestsPerDayPerProjectPerModel') is True

@@ -16,11 +16,10 @@ def test_browser_controller_defaults_to_cdp_auto_attach(monkeypatch):
     assert "9222" in bc.cdp_url
 
 
-def test_open_app_no_longer_blocks_browser_navigate():
+def test_open_app_prevents_second_browser_window():
     src = Path("src/agentoodle/mcp_servers/local_files.py").read_text(encoding="utf-8")
-    assert "Do NOT also call browser_navigate" not in src
-    assert "browser_snapshot" in src
-    assert "Playwright/CDP" in src
+    assert "second separate browser window" in src
+    assert 'screen_act(action=\\"read_text\\")' in src
 
 
 def test_omni_desktop_window_state_defaults_lean():
@@ -33,7 +32,7 @@ def test_omni_desktop_window_state_defaults_lean():
 
 def test_loop_and_tools_browser_first_and_lean_window_state():
     assert "browser_navigate" in loop.HOW
-    assert "Playwright/CDP" in loop.HOW
+    assert "two browsers" in loop.HOW
     assert "include_screenshot=false" in loop.HOW
     assert "FIRST" in ten.TEN["browser"]
     fn = tools.SCREEN_ACT["function"]

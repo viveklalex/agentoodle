@@ -592,6 +592,16 @@
   - **Net savings: `~5,450` tokens/step** with zero feature loss (`searched groups: ['apps']` live confirmed).
 - **Verified:** **`50/50` passed** (`test_many_tools`, `test_ten_tools`, `test_browser_first_and_lean_state`, `test_antigravity_pillars`, `test_desktop_speed_and_accuracy`, `test_living_table`, `test_daily_quota_failfast`, `test_production_contracts`); Cloudflare `4006` fail-fast verified live (`1.15s`, clear `"Daily quota reached"` message); all 6 containers healthy/running on `agentoodle-app:latest`.
 
+### `2026-12-30` — Prevent Two Browser Windows & Don't Fail-Fast on Gemini Per-Minute 429s
+- **Root Cause (Blinkit trace `4b8dd213`):**
+  - Model called `open_app("Microsoft Edge", "https://blinkit.com/order")` (real logged-in Edge) **and** then `browser_navigate("https://blinkit.com/order")` (second blank Playwright Edge window showing `Select Location`).
+  - Also caught Gemini's transient per-minute `429` (`exceeded your current quota ... PerMinute`) being treated as hard daily exhaustion.
+- **Modified:**
+  - `src/agentoodle/mcp_servers/local_files.py` — `open_app()` explicitly warns not to also call `browser_navigate` for the same URL (use `screen_act(action="read_text")` on that logged-in tab).
+  - `src/agentoodle/core/loop.py` — `HOW` rule instructs picking **ONE** browser path per site (never both `open_app` + `browser_navigate`).
+  - `src/agentoodle/llm/ollama.py` — narrowed `_is_hard_quota_exhausted()` so `PerMinute` / transient rate limits still retry normally, while Cloudflare `4006` / `PerDay` / `insufficient_quota` fail fast.
+  - Updated `tests/test_browser_first_and_lean_state.py` & `tests/test_daily_quota_failfast.py`.
+
 ---
 
 ## Template for Future Entries
