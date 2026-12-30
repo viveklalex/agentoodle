@@ -49,7 +49,7 @@ def test_the_action_called_just_that_is_meant_before_one_that_sounds_like_it():
 
 
 def test_what_is_unclear_is_said_and_never_guessed():
-    twice = [*ALL, spec("mcp__playwright__click", ["ref"]), spec("mcp__playwright__open", ["url"])]
+    twice = [*ALL, spec("mcp__ai_browser__click", ["ref"]), spec("mcp__ai_browser__open", ["url"])]
     name, args, wrong = ten.real("click", {"ref": "e1"}, twice)
     assert "browser" in wrong and "screen" in wrong and args == {"ref": "e1"}
     assert "needs pid" in ten.real("screen", {"action": "click"}, ALL)[2]

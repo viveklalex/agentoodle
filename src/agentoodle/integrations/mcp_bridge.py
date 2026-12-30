@@ -229,9 +229,14 @@ class MCPBridge:
                 builtins["computer_files"] = {"transport": "stdio", "command": "${PYTHON}",
                                               "args": ["-m", "agentoodle.mcp_servers.local_files", "--config", str(computer_files_config())]}
         if self.settings.desktop_host_url and self.settings.browser_on_host:
-            # Docker: browse with the computer's own Chrome/Edge (through the helper), not a browser inside the container.
-            builtins["playwright"] = {"transport": "http", "url": self.settings.desktop_host_url.rstrip("/") + "/browser/mcp/",
+            # Docker: connect to the single-owner AI Browser Manager running on the host (Google Chrome Stable + persistent profile).
+            builtins["ai_browser"] = {"transport": "http", "url": self.settings.desktop_host_url.rstrip("/") + "/ai-browser/mcp/",
                                       "headers": {"Authorization": f"Bearer {self.settings.desktop_host_token}"}}
+            self.servers.pop("ai_browser", None)
+            self.servers.pop("playwright", None)
+        elif self.settings.browser_on_host and "ai_browser" not in self.servers:
+            builtins["ai_browser"] = {"transport": "stdio", "command": "${PYTHON}",
+                                      "args": ["-m", "agentoodle.ai_browser"]}
             self.servers.pop("playwright", None)
         if self.settings.computer_use and "computer" not in self.servers:
             builtins["computer"] = {"transport": "stdio", "command": "${PYTHON}",

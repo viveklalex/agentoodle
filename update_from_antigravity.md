@@ -639,6 +639,26 @@
   - Updated `tests/test_browser_controller.py`, `tests/test_browser_first_and_lean_state.py`, and `tests/test_playwright_extension_and_composite.py`.
 - **Verified:** **`63 passed, 1 warning in 15.22s`** across all browser & core test suites; zero remaining `cdp_browser|connect_over_cdp|cdp_fallback|9222` references in `src/`; installed `@playwright/cli@latest` (`0.1.27`) globally on Windows.
 
+### `2026-12-30` — Full Removal of Legacy Browser Automation & New Dedicated AI Browser (Google Chrome Stable + Async Playwright + MCP)
+- **Removed End-to-End (web fetch & crawling untouched):**
+  - Deleted `src/agentoodle/web/browser_controller.py`, `src/agentoodle/web/pw_cli.py`, `tests/test_browser_controller.py`, `tests/test_browser_first_and_lean_state.py`, `tests/test_playwright_cli_default.py`, and `tests/test_playwright_extension_and_composite.py`.
+  - Removed all `browser_*` tools from `src/agentoodle/mcp_servers/local_files.py`, removed `browser_extension_mode`/`browser_params`/`SERVICES["browser"]` (`@playwright/mcp` / `playwright-cli`) from `src/agentoodle/desktop_host.py`, cleaned `scripts/desktop-host.{ps1,sh}`, removed `DESKTOP_HOST_BROWSER_EXTENSION` / `PLAYWRIGHT_MCP_EXTENSION_TOKEN` from `.env` and `.env.example`, and stripped the legacy `playwright` entry from `MCP_SERVERS_JSON` in `.env`.
+  - Cleaned `orchestration/desktop_loop.py`, `web/research.py`, `tools/gateway.py`, `tools/ten.py`, `core/loop.py`, `plugins/catalog.py`, and `skills_library/specs/__init__.py`.
+- **Added Dedicated Cross-Platform AI Browser (`src/agentoodle/ai_browser/`):**
+  - `config.py` — OS-native dedicated persistent Chrome Stable profile paths (Windows `%LOCALAPPDATA%\Agentoodle\AIBrowser\ChromeProfile`, macOS `~/Library/Application Support/Agentoodle/AIBrowser/ChromeProfile`, Linux `${XDG_DATA_HOME:-~/.local/share}/agentoodle/ai-browser/chrome-profile`), download dir, env-var settings, and structured JSON logging.
+  - `security.py` — redacts cookie values, auth/cookie/Set-Cookie headers, sensitive `localStorage` keys, and `storage_state` secrets by default; URL scheme guard (`http`/`https`/`about:blank` only); sensitive-action confirmation gate; untrusted-content prompt-injection framing.
+  - `telemetry.py` — per-tab bounded network request/response ring buffers (headers redacted) and download registry.
+  - `sessions.py` — multi-agent tab ownership registry (`owner_agent_id`), per-tab `asyncio.Lock` write serialization (concurrent reads allowed), and `TabAccessDenied` isolation so agents never mutate or close another agent's tab.
+  - `manager.py` — singleton `BrowserManager` owning the **one visible Google Chrome Stable window** via `launch_persistent_context(user_data_dir=..., channel="chrome", headless=False, no_viewport=True)` with cross-OS exclusive lockfile (`msvcrt`/`fcntl`), crash recovery, saved-tab persistence/restore (`tabs.json`), health status, and graceful shutdown (never closed when a task finishes).
+  - `operations.py` & `server.py` — FastMCP server (`ai_browser`) exposing all **45 MCP tools** (`browser_*` with `TOOL_ALIASES` mapping all dotted `browser.*` spec names) covering Navigation, Tabs, Interaction, Page Understanding, Visual, Network, Files, Browser State (redacted), and Health.
+  - `__main__.py`, `scripts/ai-browser.ps1`, `scripts/ai-browser.sh` — standalone launcher (`--launch`) and stdio MCP entry point.
+- **Integrated into Agentoodle:**
+  - `src/agentoodle/desktop_host.py` — mounts single-owner AI Browser MCP server at `/ai-browser/mcp` plus lifecycle endpoints `/ai-browser/{status,start,restart,stop}`.
+  - `src/agentoodle/integrations/mcp_bridge.py` — connects `ai_browser` via `/ai-browser/mcp/` (Docker host) or `python -m agentoodle.ai_browser` (native install).
+  - `src/agentoodle/tools/gateway.py` — injects caller `agent_id` automatically for multi-agent tab ownership.
+  - `src/agentoodle/plugins/catalog.py` — updated catalog entry and starter skill to `ai_browser`.
+- **Added:** `tests/test_ai_browser.py` — covers 45-tool registration, cross-OS profile paths, secret redaction & guards, multi-agent tab ownership, telemetry & download tracking, profile lockfile, zero legacy remnants, and live visible Google Chrome Stable persistence across restart.
+
 ---
 
 ## Template for Future Entries

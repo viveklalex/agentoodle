@@ -9,33 +9,28 @@ from agentoodle.orchestration import desktop_loop as dl
 
 
 def test_an_agent_with_the_browser_has_no_loop_of_its_own():
-    assert not dl.wants(SimpleNamespace(allowed_tools=["mcp__playwright__browser_navigate", "mcp__playwright__browser_click"], metadata_json={}))
+    assert not dl.wants(SimpleNamespace(allowed_tools=["mcp__ai_browser__browser_navigate", "mcp__ai_browser__browser_click"], metadata_json={}))
     assert dl.wants(SimpleNamespace(allowed_tools=["mcp__cua__click"], metadata_json={}))
 
 
-@pytest.mark.parametrize("tool", ["browser_navigate", "browser_click", "browser_type", "browser_press_key", "browser_navigate_back"])
-def test_after_each_step_the_whole_page_comes_with_the_answer(monkeypatch, tool):
+@pytest.mark.parametrize("tool", ["browser_navigate", "browser_click", "browser_type", "browser_press_key", "browser_go_back"])
+def test_ai_browser_calls_inject_agent_id_for_tab_ownership(monkeypatch, tool):
     from agentoodle.integrations.mcp_bridge import mcp_bridge
-    from agentoodle.permissions import permission_engine
     from agentoodle.tools.gateway import tool_gateway
 
-    page = "- text: line of a long page\n" * 900 + '- text "Notify Me" [ref=e900]'
-    asked = []
+    seen = []
 
     async def call(name, args):
-        asked.append(name.split("__")[-1])
-        return {"ok": True, "content": [page if name.endswith("snapshot") else "done"]}
-    names = ("browser_snapshot", "browser_take_screenshot", tool)
-    monkeypatch.setattr(mcp_bridge, "external_tools", {f"mcp__playwright__{n}": {"server": "playwright", "remote_name": n} for n in names})
+        seen.append((name, dict(args)))
+        return {"ok": True, "content": ["done"]}
+
+    monkeypatch.setattr(mcp_bridge, "external_tools", {f"mcp__ai_browser__{tool}": {"server": "ai_browser", "remote_name": tool}})
     monkeypatch.setattr(mcp_bridge, "call", call)
-    monkeypatch.setattr(permission_engine, "can_use_tool", lambda *a, **kw: True)
     monkeypatch.setattr("agentoodle.llm.context.window", lambda model: (776_870, True))
-    agent = SimpleNamespace(model_name="nvidia/nemotron-3.5-super-vl-120b-a12b")
-    got = asyncio.run(tool_gateway._call_mcp(agent, f"mcp__playwright__{tool}", {}))
-    assert asked == [tool, "browser_snapshot"] and "Notify Me" in " ".join(got["content"])
-    asked.clear()
-    asyncio.run(tool_gateway._call_mcp(agent, "mcp__playwright__browser_take_screenshot", {}))
-    assert asked == ["browser_take_screenshot"]                    # a picture changes nothing
+    agent = SimpleNamespace(id="agent-42", model_name="nvidia/nemotron-3.5-super-vl-120b-a12b")
+    got = asyncio.run(tool_gateway._call_mcp(agent, f"mcp__ai_browser__{tool}", {}))
+    assert got["ok"] is True
+    assert seen == [(f"mcp__ai_browser__{tool}", {"agent_id": "agent-42"})]
 
 
 def test_the_screen_agent_sees_the_whole_window_and_keeps_all_it_saw():

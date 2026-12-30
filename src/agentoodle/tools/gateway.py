@@ -823,10 +823,6 @@ class ToolGateway:
     async def _call_mcp(self, agent: Agent, name: str, arguments: dict[str, Any], db: Session | None = None) -> dict[str, Any]:
         server = str(mcp_bridge.external_tools[name].get("server", ""))
         remote = str(mcp_bridge.external_tools[name].get("remote_name", ""))
-        if server == "playwright" and remote == "browser_snapshot":
-            # Small models invent CSS targets that do not resolve; the full page snapshot is what they need.
-            arguments.pop("target", None)
-            arguments.pop("filename", None)
         if server == "filesystem":
             root = self._mcp_server_root(server)
             if root is not None:
@@ -844,11 +840,11 @@ class ToolGateway:
                         create = f"mcp__{server}__create_directory"
                         if create in mcp_bridge.external_tools:
                             await mcp_bridge.call(create, {"path": str(parent)})
-        if server == "playwright":
-            from agentoodle.web.research import browser_lock
-
-            async with browser_lock:          # not while a page is read in another tab
-                result = await mcp_bridge.call(name, arguments)
+        if server == "ai_browser":
+            # Pass caller identity for multi-agent tab ownership (never close/navigate another agent's tab).
+            if not arguments.get("agent_id") and getattr(agent, "id", None):
+                arguments = {**arguments, "agent_id": str(agent.id)}
+            result = await mcp_bridge.call(name, arguments)
         else:
             result = await inside.call(mcp_bridge.call, mcp_bridge.external_tools, name, arguments)
         if server == "cua" and remote == "list_apps" and result.get("ok") and (result.get("structured_content") or {}).get("apps") == []:
@@ -857,12 +853,6 @@ class ToolGateway:
             if result.get("ok") and (result.get("structured_content") or {}).get("apps") == []:
                 result = {"ok": False, "error": "The list of programs could not be read just now (it came back empty twice, though some program always runs). This says nothing about what is installed: "
                                                 "ask again in a moment, or open the program by its name."}
-        if server == "playwright" and remote in CHANGES_THE_PAGE and result.get("ok"):       # what the page shows now comes with the answer
-            snapshot_tool = "mcp__playwright__browser_snapshot"
-            if snapshot_tool in mcp_bridge.external_tools and permission_engine.can_use_tool(agent, snapshot_tool, db=db, arguments={}):
-                page = await mcp_bridge.call(snapshot_tool, {})
-                if page.get("ok"):
-                    result["content"] = [*result.get("content", []), *page.get("content", [])]
         return self._clip(result, getattr(agent, "model_name", None))
 
     async def _reminder(self, args: dict[str, Any]) -> dict[str, Any]:

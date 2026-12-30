@@ -16,7 +16,7 @@ TEN: dict[str, str] = {
     "files": "Files and folders, on the person's computer and in the workspace: list, find, read, write, move, delete. A report, letter or other document, also as PDF or "
              "Word, is made with the action document_write. Any format: what cannot be read here is opened with code",
     "code": "Calculate, work with tables and data, write a program and run it. What no other tool can do is done by a program you write",
-    "browser": "Official Microsoft Playwright CLI browser (default `@playwright/cli` — token-efficient YAML snapshots, targeted `browser_find`, exact `browser_eval`, and composite `browser_run` with zero screenshots and zero debugging ports; in extension mode attaches straight to your real logged-in Edge/Chrome tabs). Use FIRST for ANY web task needing JS interaction, logged-in pages/orders/tables, clicking, or typing. Batch multi-step flows in `browser_run`. Use `web` for simple public URL reads. A page that asks whether you are a robot has said no: leave it alone and go another way",
+    "browser": "Dedicated persistent Google Chrome Stable AI Browser (MCP server `ai_browser` — single owner, visible window, persistent logins/cookies/history, multi-agent tab ownership via `agent_id`, secrets redacted by default). Use for ANY web task needing JS interaction, logged-in pages, clicking, typing, forms, tabs, screenshots, downloads, or network inspection. Use `web` for simple public URL reads.",
     "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start or close a program, read the clipboard. Use `open_app` only when the user wants a program or webpage visibly opened on their screen (not merely to fetch text, data, or images from a URL). For clicking/typing inside a native app window, call `screen_act` or `screen_work`. `open_app` opens URLs as a new tab in the current browser window by default — keep `another_window=false` unless the user explicitly asks for a new/separate window (`in_background=true` only if asked). close_app closes a whole program. What you opened only to get something done you close again when you are done, never anything of the person",
     "terminal": "Run a command in the shell of the person's computer. What does more than look there waits until the person has said yes. What does not need their computer is done with code; for files, the screen and the clipboard there are tools of their own",
     "apps": "The person's connected accounts and apps, and their boards and records",
@@ -25,7 +25,7 @@ TEN: dict[str, str] = {
     "team": "Ask or tell another agent of this job something, start agents for a part of the work, follow or stop them, find, use or save a skill, ask for a tool you do not have",
 }
 # By where a tool comes from; one of the platform's own is listed by name. Whatever is connected later is an app, what an agent wrote itself is code.
-_SERVERS = {"computer_files": "files", "python": "code", "playwright": "browser", "cua": "screen", "terminal": "terminal"}
+_SERVERS = {"computer_files": "files", "python": "code", "ai_browser": "browser", "cua": "screen", "terminal": "terminal"}
 _OWN = {"web": "web", "workspace_list": "files", "workspace_read": "files", "workspace_write": "files", "document_write": "files",
         "workspace_query": "code", "database_query": "code", "time_now": "code",
         "work_memory_search": "memory", "work_memory_record": "memory", "world_recall": "memory", "history_search": "memory", "result_read": "memory", "job_status": "memory", "watch_records": "memory",
@@ -41,16 +41,6 @@ def of(name: str) -> str:
     """Which of the ten a small tool belongs to."""
     if name in {"mcp__computer_files__open_app", "mcp__computer_files__close_app"}:            # it stands in the files server, which is renewed with every update; what it does is done on the screen
         return "screen"
-    if name in {
-        "mcp__computer_files__browser_navigate",
-        "mcp__computer_files__browser_snapshot",
-        "mcp__computer_files__browser_find",
-        "mcp__computer_files__browser_click",
-        "mcp__computer_files__browser_type",
-        "mcp__computer_files__browser_eval",
-        "mcp__computer_files__browser_run",
-    }:
-        return "browser"
     if name.startswith("mcp__"):
         return _SERVERS.get(name.split("__")[1], "apps")
     return "code" if name.startswith("custom__") else _OWN.get(name, "apps")
@@ -132,43 +122,10 @@ def how(spec: dict[str, Any]) -> str:
     return f"{' '.join(str(fn.get('description') or '').split())} It takes: {json.dumps(fn.get('parameters') or {}, ensure_ascii=False)}"
 
 
-def playwright_extension_enabled() -> bool:
-    import os
-
-    raw = (os.environ.get("DESKTOP_HOST_BROWSER_EXTENSION") or "").strip().lower()
-    if raw in {"1", "true", "yes", "on"}:
-        return True
-    if raw in {"0", "false", "no", "off"}:
-        return False
-    return bool((os.environ.get("PLAYWRIGHT_MCP_EXTENSION_TOKEN") or "").strip())
-
-
 def groups(specs: list[dict[str, Any]] | None) -> dict[str, list[dict[str, Any]]]:
-    import os
-
     found: dict[str, list[dict[str, Any]]] = {}
     for spec in specs or []:
         found.setdefault(of(_fn(spec).get("name") or ""), []).append(spec)
-    if "browser" in found:
-        has_pw = any((_fn(s).get("name") or "").startswith("mcp__playwright__") for s in found["browser"])
-        has_bc = any((_fn(s).get("name") or "").startswith("mcp__computer_files__browser_") for s in found["browser"])
-        backend = (os.environ.get("AGENTOODLE_BROWSER_BACKEND") or "cli").strip().lower()
-        prefer_mcp = backend in {"mcp", "playwright-mcp", "playwright_mcp"} or (
-            playwright_extension_enabled() and has_pw and backend != "cli"
-        )
-        if prefer_mcp and has_pw:
-            # Explicit Playwright MCP mode: keep composite `browser_run` alongside mcp__playwright__*.
-            found["browser"] = [
-                s for s in found["browser"]
-                if (_fn(s).get("name") or "") == "mcp__computer_files__browser_run"
-                or not (_fn(s).get("name") or "").startswith("mcp__computer_files__browser_")
-            ]
-        elif has_bc:
-            # Default unified mode (@playwright/cli + composite browser_run): hide duplicate mcp__playwright__* tools.
-            found["browser"] = [
-                s for s in found["browser"]
-                if not (_fn(s).get("name") or "").startswith("mcp__playwright__")
-            ]
     return {k: found[k] for k in TEN if k in found}
 
 

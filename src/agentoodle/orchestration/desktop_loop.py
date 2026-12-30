@@ -26,7 +26,18 @@ from typing import Any, Awaitable, Callable
 from agentoodle.hitl import supervisor
 from agentoodle.mcp_servers.hand import HOW as HAND_LINES
 from agentoodle.tools import inside
-from agentoodle.web import browser_controller
+def _is_simple_navigation_goal(goal: str) -> bool:
+    text = (goal or "").strip()
+    if not text:
+        return False
+    return bool(re.match(r"^(?:please\s+)?(?:open|go\s+to|navigate\s+to|visit|load|launch|show)\b", text, re.IGNORECASE)) and not bool(
+        re.search(
+            r"\b(?:click|type|write|fill|submit|search|buy|order|add\s+to\s+cart|checkout|pay|send|reply|"
+            r"delete|remove|download|upload|screenshot|summarize|read|extract|compare|find|check\s+if|log\s*in|sign\s*in|then)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 logger = logging.getLogger(__name__)
 CUA = "mcp__cua__"
@@ -469,9 +480,6 @@ class DesktopLoop:
         self.words: Callable[[list[str]], Awaitable[str]] | None = None      # the words of a picture with their places, read on this computer
         self.find: Callable[[str, str], Awaitable[list[tuple[str, tuple[float, float, float, float]]]]] | None = None        # where something stands in a picture
         self.unseen = False                   # the last picture was not described to anybody
-        self._cdp_target: dict[str, Any] | None = None
-        self._cdp_hosts: list[str] = []
-        self._browser_ctrl: browser_controller.BrowserController | None = None
         self._no_behind: set[int] = set()
         self._click_tries: dict[tuple[int, int, int], int] = {}
         self.hurried = False                  # the next step is planned already: nobody has to be told what the picture shows, its words are enough for the check of a click
@@ -1220,26 +1228,6 @@ class DesktopLoop:
         """Open an app or web address and find the window it really opened in. The process a launch returns is often not
         the one that owns the window (browsers, store apps), so compare the window list before and after."""
         pages = [*(args.get("urls") or []), *(x for x in args.get("additional_arguments") or [] if re.match(r"https?://", x))]
-        hosts = [re.sub(r"^https?://(www\.)?", "", u).split("/")[0].lower() for u in pages]
-        # Tier-1 browser path managed via Playwright (no custom CDP WebSocket client).
-        if pages and not args.get("arguments"):
-            browser_name = str(args.get("name") or "")
-            if browser_controller.controller_enabled():
-                ctrl = browser_controller.get_browser_controller()
-                opened = await ctrl.open_url(pages[0], browser_hint=browser_name)
-                for extra_url in pages[1:]:
-                    await ctrl.open_url(extra_url, browser_hint=browser_name, reuse_host=False)
-                if opened.get("ok"):
-                    self._browser_ctrl = ctrl
-                    self._cdp_hosts = hosts
-                    driver = opened.get("driver") or "playwright"
-                    self.event(
-                        f"{self.KIND}.browser_controller",
-                        f"Opened via {driver}: {pages[0]}",
-                        {"target": opened, "urls": pages},
-                    )
-                    label = opened.get("title") or opened.get("url") or pages[0]
-                    return f"CONFIRMED ({driver}): {', '.join(pages)} is open ({label})."
         got = await self.call("list_windows", {})
         before = _sc(got).get("windows") or []
         self._over(before)
@@ -1659,20 +1647,8 @@ class DesktopLoop:
 
     async def judge(self, goal: str, said: str = "") -> dict[str, Any]:
         """Verify strictly against a FRESH screenshot/observation of the current window (never trusting the actor's claim)."""
-        # Deterministic browser fast-verify: skip screenshot + vision LLM call for pure URL navigation tasks.
-        if self._browser_ctrl and self._cdp_hosts and browser_controller.is_simple_navigation_goal(goal):
-            live = await self._browser_ctrl.verify_hosts(self._cdp_hosts)
-            if live:
-                title = str(live.get("title") or "")
-                url = str(live.get("url") or "")
-                return {
-                    "visible": f"Browser tab open at {url}" + (f" ({title})" if title else ""),
-                    "done": True,
-                    "missing": "",
-                    "getting_on": True,
-                }
         # Do not force a fresh screenshot on every judge check; verify from the lightweight observation
-        # (UI tree / window title / CDP state) unless the loop already explicitly requested pixels.
+        # (UI tree / window title) unless the loop already explicitly requested pixels.
         obs = await self.observe()
         if said:
             self._ask_ahead(goal, said)
@@ -1790,7 +1766,7 @@ class DesktopLoop:
                     messages,
                     json_mode=True,
                     schema=schema,
-                    think=not browser_controller.is_simple_navigation_goal(goal),
+                    think=not _is_simple_navigation_goal(goal),
                 )
                 text = reply.get("content") or ""
                 queue = _parse_many(text, self.ACTION_SET)

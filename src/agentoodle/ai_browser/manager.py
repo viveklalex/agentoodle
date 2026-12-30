@@ -1,0 +1,329 @@
+"""Singleton Browser Manager owning the dedicated Google Chrome Stable persistent instance."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from agentoodle.ai_browser.config import AIBrowserConfig, get_logger
+from agentoodle.ai_browser.sessions import ManagedTab, TabRegistry
+from agentoodle.ai_browser.telemetry import DownloadRegistry
+
+logger = get_logger("agentoodle.ai_browser.manager")
+
+
+class ProfileLockError(RuntimeError):
+    """Raised when another AI Browser Manager process already owns the persistent Chrome profile."""
+
+
+class _ProfileFileLock:
+    """Cross-OS non-blocking advisory lock protecting the single persistent Chrome profile."""
+
+    def __init__(self, lock_path: Path) -> None:
+        self.lock_path = lock_path
+        self._fh: Any = None
+
+    def acquire(self) -> None:
+        if self._fh is not None:
+            return
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(self.lock_path, "a+", encoding="utf-8")
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fh.seek(0)
+            fh.truncate()
+            fh.write(json.dumps({"pid": os.getpid(), "started_at": datetime.now(timezone.utc).isoformat()}))
+            fh.flush()
+            self._fh = fh
+        except OSError as exc:
+            fh.close()
+            raise ProfileLockError(
+                f"AI Browser profile is already owned by another running process ({self.lock_path}). "
+                "Connect to the existing AI Browser Manager instead of launching a second Chrome instance."
+            ) from exc
+
+    def release(self) -> None:
+        fh = self._fh
+        self._fh = None
+        if fh is None:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+
+class BrowserManager:
+    """Single owner of one visible, persistent Google Chrome Stable context (Windows, macOS, Linux)."""
+
+    def __init__(self, config: AIBrowserConfig | None = None) -> None:
+        self.config = config or AIBrowserConfig()
+        self.tabs = TabRegistry(network_buffer_size=self.config.network_buffer_size)
+        self.downloads = DownloadRegistry(self.config.download_dir)
+        self._lock = asyncio.Lock()
+        self._profile_lock = _ProfileFileLock(self.config.lock_file)
+        self._pw: Any = None
+        self._context: Any = None
+        self._started_at: float | None = None
+        self._restart_count: int = 0
+        self._last_error: str = ""
+        self._shutting_down: bool = False
+
+    @property
+    def is_running(self) -> bool:
+        if self._context is None:
+            return False
+        try:
+            # Calling .pages succeeds while the Playwright browser context is alive.
+            _ = self._context.pages
+            return True
+        except Exception:
+            return False
+
+    def _attach_page_listeners(self, tab: ManagedTab) -> None:
+        if tab.listeners_attached:
+            return
+        page = tab.page
+
+        def _on_request(req: Any) -> None:
+            try:
+                tab.telemetry.record_request(req)
+            except Exception:
+                pass
+
+        def _on_response(resp: Any) -> None:
+            try:
+                tab.telemetry.record_response(resp)
+            except Exception:
+                pass
+
+        def _on_download(dl: Any) -> None:
+            entry = self.downloads.register(getattr(dl, "suggested_filename", "download"), getattr(dl, "url", ""))
+            logger.info("download_started", extra={"ai_browser_data": {"download_id": entry["download_id"], "filename": entry["filename"]}})
+
+            async def _save() -> None:
+                try:
+                    await dl.save_as(entry["path"])
+                    self.downloads.mark_complete(entry)
+                    logger.info("download_completed", extra={"ai_browser_data": {"download_id": entry["download_id"], "path": entry["path"]}})
+                except Exception as exc:  # noqa: BLE001
+                    self.downloads.mark_failed(entry, str(exc))
+                    logger.warning("download_failed", extra={"ai_browser_data": {"download_id": entry["download_id"], "error": str(exc)[:200]}})
+
+            try:
+                asyncio.get_running_loop().create_task(_save())
+            except RuntimeError:
+                pass
+
+        def _on_close(*_: Any) -> None:
+            self.tabs.remove(tab.tab_id)
+            self._save_tabs_snapshot()
+
+        try:
+            page.on("request", _on_request)
+            page.on("response", _on_response)
+            page.on("download", _on_download)
+            page.on("close", _on_close)
+            tab.listeners_attached = True
+        except Exception:
+            pass
+
+    def _save_tabs_snapshot(self) -> None:
+        """Persist open HTTP(S) tab URLs so a crash/restart restores the user's tabs."""
+        try:
+            self.config.state_dir.mkdir(parents=True, exist_ok=True)
+            urls = [
+                t["url"] for t in self.tabs.list_tabs()
+                if t.get("url") and str(t["url"]).startswith(("http://", "https://"))
+            ]
+            tmp = self.config.tabs_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"urls": urls, "saved_at": datetime.now(timezone.utc).isoformat()}, indent=2), encoding="utf-8")
+            tmp.replace(self.config.tabs_file)
+        except OSError:
+            pass
+
+    def _load_saved_tabs(self) -> list[str]:
+        try:
+            data = json.loads(self.config.tabs_file.read_text(encoding="utf-8"))
+            urls = data.get("urls") if isinstance(data, dict) else []
+            return [str(u) for u in urls if isinstance(u, str) and u.startswith(("http://", "https://"))][:20]
+        except (OSError, ValueError):
+            return []
+
+    def _on_context_close(self, *_: Any) -> None:
+        if not self._shutting_down:
+            logger.warning("browser_context_closed_unexpectedly", extra={"ai_browser_data": {"profile_dir": str(self.config.profile_dir)}})
+        self._context = None
+
+    async def ensure_started(self, *, restore_tabs: bool = True) -> dict[str, Any]:
+        """Start (or reuse) the single persistent Google Chrome Stable browser instance."""
+        async with self._lock:
+            if self.is_running:
+                self.sync_tabs()
+                return {"ok": True, "reused": True, **self.health()}
+
+            self.config.ensure_dirs()
+            self._profile_lock.acquire()
+            self._shutting_down = False
+            try:
+                from playwright.async_api import async_playwright
+
+                if self._pw is None:
+                    self._pw = await async_playwright().start()
+
+                context = await self._pw.chromium.launch_persistent_context(
+                    user_data_dir=str(self.config.profile_dir),
+                    channel="chrome",
+                    headless=False,
+                    no_viewport=True,
+                    accept_downloads=True,
+                    downloads_path=str(self.config.download_dir),
+                    args=["--no-first-run", "--no-default-browser-check"],
+                )
+                context.set_default_timeout(self.config.action_timeout_ms)
+                context.set_default_navigation_timeout(self.config.nav_timeout_ms)
+                context.on("close", self._on_context_close)
+                context.on("page", lambda p: self._on_new_page(p))
+
+                self._context = context
+                if self._started_at is not None:
+                    self._restart_count += 1
+                self._started_at = time.monotonic()
+                self._last_error = ""
+
+                # Sync initial pages Chrome opened.
+                for p in list(context.pages):
+                    tab = self.tabs.register(p, owner_agent_id="shared")
+                    self._attach_page_listeners(tab)
+
+                # Restore saved tabs only if Chrome started with a single blank page.
+                if restore_tabs:
+                    saved = self._load_saved_tabs()
+                    current_urls = [str(p.url or "") for p in context.pages if not p.is_closed()]
+                    only_blank = len(current_urls) <= 1 and all(u in {"", "about:blank", "chrome://newtab/"} for u in current_urls)
+                    if saved and only_blank:
+                        first_page = context.pages[0] if context.pages else await context.new_page()
+                        for idx, url in enumerate(saved):
+                            try:
+                                pg = first_page if idx == 0 else await context.new_page()
+                                tab = self.tabs.register(pg, owner_agent_id="shared")
+                                self._attach_page_listeners(tab)
+                                await pg.goto(url, wait_until="domcontentloaded", timeout=self.config.nav_timeout_ms)
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("tab_restore_failed", extra={"ai_browser_data": {"url": url, "error": str(exc)[:200]}})
+
+                logger.info(
+                    "browser_started",
+                    extra={"ai_browser_data": {"channel": "chrome", "profile_dir": str(self.config.profile_dir), "tabs": len(self.tabs.list_tabs())}},
+                )
+                return {"ok": True, "reused": False, **self.health()}
+            except Exception as exc:
+                self._last_error = f"{type(exc).__name__}: {exc}"
+                self._context = None
+                self._profile_lock.release()
+                logger.error("browser_start_failed", extra={"ai_browser_data": {"error": self._last_error}})
+                raise
+
+    def _on_new_page(self, page: Any) -> None:
+        tab = self.tabs.register(page, owner_agent_id="shared")
+        self._attach_page_listeners(tab)
+        self._save_tabs_snapshot()
+
+    def sync_tabs(self) -> None:
+        if self._context is None:
+            return
+        try:
+            self.tabs.sync_pages(list(self._context.pages))
+            for t in list(self.tabs._tabs.values()):
+                self._attach_page_listeners(t)
+        except Exception:
+            pass
+
+    @property
+    def context(self) -> Any:
+        return self._context
+
+    def save_tabs(self) -> None:
+        self._save_tabs_snapshot()
+
+    def health(self) -> dict[str, Any]:
+        running = self.is_running
+        uptime = round(time.monotonic() - self._started_at, 1) if (running and self._started_at is not None) else 0.0
+        return {
+            "running": running,
+            "channel": self.config.channel,
+            "headless": self.config.headless,
+            "profile_dir": str(self.config.profile_dir),
+            "download_dir": str(self.config.download_dir),
+            "tabs_count": len(self.tabs.list_tabs()) if running else 0,
+            "active_tab_id": self.tabs.active_tab_id if running else "",
+            "uptime_seconds": uptime,
+            "restart_count": self._restart_count,
+            "last_error": self._last_error,
+            "pid": os.getpid(),
+            "platform": sys.platform,
+        }
+
+    async def restart(self) -> dict[str, Any]:
+        """Safely restart Chrome while preserving the persistent profile and restoring saved tabs."""
+        self._save_tabs_snapshot()
+        await self.shutdown(save_tabs=False)
+        return await self.ensure_started(restore_tabs=True)
+
+    async def shutdown(self, *, save_tabs: bool = True) -> dict[str, Any]:
+        """Gracefully shut down Chrome Stable (only called by Browser Manager, never per task)."""
+        async with self._lock:
+            self._shutting_down = True
+            if save_tabs and self.is_running:
+                self._save_tabs_snapshot()
+            ctx, self._context = self._context, None
+            if ctx is not None:
+                try:
+                    await ctx.close()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("browser_close_warning", extra={"ai_browser_data": {"error": str(exc)[:200]}})
+            pw, self._pw = self._pw, None
+            if pw is not None:
+                try:
+                    await pw.stop()
+                except Exception:
+                    pass
+            self._profile_lock.release()
+            logger.info("browser_shutdown_complete", extra={"ai_browser_data": {"profile_dir": str(self.config.profile_dir)}})
+            return {"ok": True, "running": False}
+
+
+_GLOBAL_MANAGER: BrowserManager | None = None
+
+
+def get_browser_manager() -> BrowserManager:
+    global _GLOBAL_MANAGER
+    if _GLOBAL_MANAGER is None:
+        _GLOBAL_MANAGER = BrowserManager()
+    return _GLOBAL_MANAGER

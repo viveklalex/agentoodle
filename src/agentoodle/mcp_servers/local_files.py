@@ -740,7 +740,6 @@ def build_server():
         from urllib.parse import urlparse
 
         from agentoodle.mcp_servers import apps
-        from agentoodle.web import browser_controller
 
         _browser_names = {
             "", "browser", "edge", "msedge", "microsoft edge", "chrome", "google chrome",
@@ -765,96 +764,9 @@ def build_server():
                                 norm_url = parsed._replace(netloc=f"{host}.com").geturl()
                             except OSError:
                                 return {"ok": False, "error": f"Could not resolve {raw_addr!r}. Pass a full domain/URL like https://{host}.com."}
-                # Open straight in the user's real, already-logged-in browser window (zero blank profile, zero extension).
-                # Also remember the requested browser so a follow-up browser_navigate uses the same browser (not OS default).
-                if raw_name:
-                    from agentoodle.web import pw_cli
-
-                    browser_controller.get_browser_controller().set_preferred_browser(raw_name)
-                    pw_cli.get_playwright_cli().set_preferred_browser(raw_name)
-                res = await asyncio.to_thread(apps.open_app, name, norm_url, not bool(in_background), another_window)
-                if isinstance(res, dict) and res.get("ok"):
-                    prev_note = str(res.get("note") or "").strip()
-                    res["note"] = (
-                        f"{prev_note} Opened in the user's real logged-in browser window (do NOT also call `browser_navigate` for this same URL — "
-                        "that opens a second separate browser window). To read exact page text from this window, use `screen_act(action=\"read_text\")`."
-                    ).strip()
-                return res
+                return await asyncio.to_thread(apps.open_app, name, norm_url, not bool(in_background), another_window)
 
         return await asyncio.to_thread(apps.open_app, name, address, not bool(in_background), another_window)
-
-    @mcp.tool()
-    async def browser_navigate(url: str, browser: str = "") -> dict:
-        """Navigate the active browser tab directly to ``url`` (http/https) using default ``@playwright/cli`` (or Playwright fallback). Pass ``browser`` (e.g. ``"edge"``, ``"chrome"``) when the user names a specific browser."""
-        from urllib.parse import urlparse
-
-        from agentoodle.web import browser_controller, pw_cli
-
-        raw = (url or "").strip()
-        if not raw:
-            return {"ok": False, "error": "empty_url"}
-        norm = raw if "://" in raw else f"https://{raw}"
-        if (urlparse(norm).scheme or "").lower() not in {"http", "https"}:
-            return {"ok": False, "error": "Only http/https URLs are allowed"}
-        if pw_cli.cli_backend_enabled():
-            return await pw_cli.get_playwright_cli().goto(norm, browser_hint=(browser or "").strip())
-        return await browser_controller.get_browser_controller().open_url(norm, browser_hint=(browser or "").strip())
-
-    @mcp.tool()
-    async def browser_run(steps: list[dict], browser: str = "", max_chars: int = 8000) -> dict:
-        """Execute multiple browser operations in ONE fast tool call (composite DOM workflow — avoids slow per-click LLM roundtrips).
-        Step ops: ``goto`` (`url`), ``fill`` (`target`, `text`, `submit?`), ``click`` (`target`), ``press`` (`key`), ``scroll`` (`direction`, `amount`), ``wait`` (`seconds`), ``snapshot`` (`target?`, `depth?`), ``find`` (`text`, `max_results?`), ``eval`` (`js`, `target?`), ``extract_text``.
-        Pass ``browser`` (e.g. ``"edge"``) when the user names a specific browser. Stops cleanly on CAPTCHA/block/errors."""
-        from agentoodle.web import browser_controller, pw_cli
-
-        if pw_cli.cli_backend_enabled():
-            return await pw_cli.get_playwright_cli().run_steps(steps, browser_hint=(browser or "").strip(), max_chars=max_chars)
-        return await browser_controller.get_browser_controller().run_steps(steps, browser_hint=(browser or "").strip(), max_chars=max_chars)
-
-    @mcp.tool()
-    async def browser_snapshot(target: str = "", depth: int = 0, max_nodes: int = 80) -> dict:
-        """Read a fast compact YAML accessibility snapshot (element refs like e1, e5) from the active browser tab. Pass ``target`` ref or ``depth`` to keep output tiny."""
-        from agentoodle.web import browser_controller, pw_cli
-
-        if pw_cli.cli_backend_enabled():
-            return await pw_cli.get_playwright_cli().snapshot(target=target, depth=int(depth or 0))
-        return await browser_controller.get_browser_controller().snapshot(max_nodes=max(1, min(int(max_nodes or 80), 250)))
-
-    @mcp.tool()
-    async def browser_find(text: str, max_results: int = 20, regex: bool = False) -> dict:
-        """Search the active page snapshot for matching text or regexp (returns only matching nodes with refs — far fewer tokens than a full snapshot)."""
-        from agentoodle.web import pw_cli
-
-        if pw_cli.cli_backend_enabled():
-            return await pw_cli.get_playwright_cli().find(text, max_results=int(max_results or 20), regex=bool(regex))
-        return {"ok": False, "error": "browser_find requires @playwright/cli (npm install -g @playwright/cli@latest)"}
-
-    @mcp.tool()
-    async def browser_click(target: str) -> dict:
-        """Click an element by snapshot ref (e.g. \"e1\") or selector/text in the active browser tab."""
-        from agentoodle.web import browser_controller, pw_cli
-
-        if pw_cli.cli_backend_enabled():
-            return await pw_cli.get_playwright_cli().click(target)
-        return await browser_controller.get_browser_controller().click(target)
-
-    @mcp.tool()
-    async def browser_type(target: str, text: str, submit: bool = False) -> dict:
-        """Fill/type text into an input matching ``target`` (element ref, label, placeholder, or selector) in the active browser tab."""
-        from agentoodle.web import browser_controller, pw_cli
-
-        if pw_cli.cli_backend_enabled():
-            return await pw_cli.get_playwright_cli().fill(target, text, submit=submit)
-        return await browser_controller.get_browser_controller().type_text(target, text, submit=submit)
-
-    @mcp.tool()
-    async def browser_eval(js: str, target: str = "", format: str = "default") -> dict:
-        """Evaluate a JavaScript expression on the active page or element (e.g. ``() => document.body.innerText``) for exact structured extraction with zero OCR."""
-        from agentoodle.web import pw_cli
-
-        if pw_cli.cli_backend_enabled():
-            return await pw_cli.get_playwright_cli().eval_js(js, target=target, fmt=format)
-        return {"ok": False, "error": "browser_eval requires @playwright/cli (npm install -g @playwright/cli@latest)"}
 
     @mcp.tool()
     async def close_app(name: str) -> dict:

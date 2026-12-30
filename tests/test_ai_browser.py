@@ -1,0 +1,282 @@
+"""Comprehensive unit & live Google Chrome Stable persistence tests for the dedicated AI Browser."""
+from __future__ import annotations
+
+import asyncio
+import http.server
+import json
+import os
+import shutil
+import socketserver
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+import pytest
+
+from agentoodle.ai_browser.config import AIBrowserConfig, default_profile_dir
+from agentoodle.ai_browser.manager import BrowserManager, ProfileLockError
+from agentoodle.ai_browser.operations import AIBrowserOperations
+from agentoodle.ai_browser.security import (
+    REDACTED,
+    is_allowed_url,
+    redact_cookies,
+    redact_headers,
+    redact_kv_map,
+    redact_storage_state,
+    requires_confirmation,
+)
+from agentoodle.ai_browser.server import TOOL_ALIASES, build_server
+from agentoodle.ai_browser.sessions import TabAccessDenied, TabRegistry
+from agentoodle.ai_browser.telemetry import DownloadRegistry, TabTelemetry
+from agentoodle.tools import ten
+
+
+def test_all_spec_mcp_tools_registered():
+    mcp = build_server()
+    registered = {t.name for t in mcp._tool_manager.list_tools()}
+    expected = set(TOOL_ALIASES.values())
+    assert len(expected) == 45
+    missing = expected - registered
+    assert not missing, f"Missing MCP tools: {sorted(missing)}"
+    assert ten.of("mcp__ai_browser__browser_navigate") == "browser"
+
+
+def test_cross_platform_profile_paths(monkeypatch):
+    monkeypatch.setenv("AI_BROWSER_PROFILE_DIR", "/tmp/custom-ai-profile")
+    assert str(default_profile_dir()).endswith("custom-ai-profile")
+    monkeypatch.delenv("AI_BROWSER_PROFILE_DIR", raising=False)
+    p = default_profile_dir()
+    assert "AIBrowser" in str(p) or "ai-browser" in str(p)
+    assert "Chrome" in str(p) or "chrome" in str(p)
+
+
+def test_security_redaction_and_guards():
+    assert redact_headers({"Authorization": "Bearer secret", "Cookie": "sid=1", "Content-Type": "text/html"}) == {
+        "Authorization": REDACTED,
+        "Cookie": REDACTED,
+        "Content-Type": "text/html",
+    }
+    cookies = redact_cookies([{"name": "session", "value": "top-secret", "domain": "example.com", "httpOnly": True, "secure": True}])
+    assert cookies[0]["value"] == REDACTED
+    assert cookies[0]["name"] == "session"
+
+    ls = redact_kv_map({"auth_token": "abc", "theme": "dark"})
+    assert ls["auth_token"] == REDACTED
+    assert ls["theme"] == "dark"
+
+    ss = redact_storage_state({"cookies": [{"name": "sid", "value": "x"}], "origins": [{"origin": "https://a.test", "localStorage": [{"name": "jwt", "value": "tok"}, {"name": "lang", "value": "en"}]}]})
+    assert ss["redacted"] is True
+    assert ss["cookies"][0]["value"] == REDACTED
+    assert ss["origins"][0]["localStorage"][0]["value"] == REDACTED
+    assert ss["origins"][0]["localStorage"][1]["value"] == "en"
+
+    assert requires_confirmation("Place Order now") is not None
+    assert requires_confirmation("Open Account") is None
+    assert is_allowed_url("https://example.com")[0] is True
+    assert is_allowed_url("javascript:alert(1)")[0] is False
+    assert is_allowed_url("file:///etc/passwd")[0] is False
+
+
+def test_multi_agent_tab_ownership():
+    class FakePage:
+        def __init__(self, url: str) -> None:
+            self.url = url
+        def is_closed(self) -> bool:
+            return False
+
+    reg = TabRegistry()
+    p1 = FakePage("https://a.example")
+    p2 = FakePage("https://b.example")
+    t1 = reg.register(p1, owner_agent_id="agent_a")
+    t2 = reg.register(p2, owner_agent_id="agent_b")
+
+    assert reg.require_tab(t1.tab_id, agent_id="agent_a", mutate=True) is t1
+    assert reg.require_tab(t1.tab_id, agent_id="agent_b", mutate=False) is t1
+    with pytest.raises(TabAccessDenied):
+        reg.require_tab(t1.tab_id, agent_id="agent_b", mutate=True)
+    assert reg.require_tab(t2.tab_id, agent_id="agent_b", mutate=True) is t2
+
+    # Shared tab gets claimed on first mutating agent.
+    p3 = FakePage("about:blank")
+    t3 = reg.register(p3, owner_agent_id="shared")
+    reg.claim_if_shared(t3, "agent_c")
+    assert t3.owner_agent_id == "agent_c"
+
+
+def test_telemetry_and_downloads_redacted(tmp_path: Path):
+    class FakeReq:
+        method = "GET"
+        url = "https://example.com/api/orders"
+        resource_type = "fetch"
+        headers = {"Authorization": "Bearer xyz", "Accept": "application/json"}
+
+    class FakeResp:
+        status = 200
+        status_text = "OK"
+        url = "https://example.com/api/orders"
+        headers = {"Set-Cookie": "sid=supersecret", "Content-Type": "application/json"}
+
+    tel = TabTelemetry(max_entries=10)
+    r = tel.record_request(FakeReq())
+    s = tel.record_response(FakeResp())
+    assert tel.get_request(r["request_id"])["headers"]["Authorization"] == REDACTED
+    assert tel.get_response(s["response_id"])["headers"]["Set-Cookie"] == REDACTED
+    assert len(tel.list_requests(url_contains="orders")) == 1
+    assert len(tel.list_responses(status=200)) == 1
+
+    dls = DownloadRegistry(tmp_path)
+    e1 = dls.register("report.csv", "https://example.com/report.csv")
+    (tmp_path / "report.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    dls.mark_complete(e1)
+    assert dls.list_downloads()[0]["status"] == "completed"
+
+
+def test_profile_lock_prevents_duplicate_owner(tmp_path: Path):
+    cfg = AIBrowserConfig(profile_dir=tmp_path / "ChromeProfile", download_dir=tmp_path / "Downloads")
+    m1 = BrowserManager(cfg)
+    m2 = BrowserManager(cfg)
+    m1._profile_lock.acquire()
+    try:
+        with pytest.raises(ProfileLockError):
+            m2._profile_lock.acquire()
+    finally:
+        m1._profile_lock.release()
+    # Released cleanly — m2 can acquire now.
+    m2._profile_lock.acquire()
+    m2._profile_lock.release()
+
+
+def test_no_legacy_browser_automation_left_in_src():
+    banned = ("pw_cli", "browser_controller", "cdp_browser", "DESKTOP_HOST_BROWSER_EXTENSION", "PLAYWRIGHT_MCP_EXTENSION", "@playwright/mcp", "@playwright/cli")
+    root = Path("src/agentoodle")
+    hits = []
+    for path in root.rglob("*.py"):
+        txt = path.read_text(encoding="utf-8", errors="ignore")
+        for token in banned:
+            if token in txt:
+                hits.append(f"{path}: {token}")
+    assert not hits, f"Legacy browser automation remnants found: {hits}"
+
+
+def _chrome_stable_present() -> bool:
+    if sys.platform == "win32":
+        return any(Path(p).is_file() for p in (
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Google\Chrome\Application\chrome.exe"),
+        ))
+    if sys.platform == "darwin":
+        return Path("/Applications/Google Chrome.app").exists()
+    return shutil.which("google-chrome") is not None
+
+
+@pytest.mark.skipif(not _chrome_stable_present(), reason="Google Chrome Stable not installed")
+def test_live_chrome_persistence_and_mcp_ops():
+    """End-to-end live test: launch visible Chrome Stable, persist cookies+localStorage across restart, verify multi-agent & ops."""
+    html = b"""<!doctype html><html><head><title>AI Browser Test</title></head><body>
+    <h1>Hello AI Browser</h1>
+    <input id="name" type="text" placeholder="Your name"/>
+    <button id="go" onclick="document.getElementById('out').textContent='Hi '+document.getElementById('name').value">Greet</button>
+    <p id="out"></p>
+    <a href="/second">Second Page</a>
+    <form id="f"><input name="email" type="email" required/></form>
+    <input id="agree" type="checkbox"/>
+    <select id="sel"><option value="a">A</option><option value="b">B</option></select>
+    <input id="up" type="file"/>
+    <a id="dl" href="/download.txt" download="hello.txt">Download</a>
+    </body></html>"""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/download.txt":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Disposition", 'attachment; filename="hello.txt"')
+                self.end_headers()
+                self.wfile.write(b"downloaded-ok")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(html)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{port}/"
+
+    async def _run() -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            cfg = AIBrowserConfig(profile_dir=base / "ChromeProfile", download_dir=base / "Downloads")
+            upload_file = base / "sample.txt"
+            upload_file.write_text("upload-ok", encoding="utf-8")
+
+            mgr = BrowserManager(cfg)
+            ops = AIBrowserOperations(mgr)
+            try:
+                nav = await ops.navigate(url, agent_id="agent_1")
+                assert nav["ok"] is True
+                assert nav["title"] == "AI Browser Test"
+
+                # Interaction + understanding + visual + file + network
+                assert (await ops.fill("#name", "Vivek", agent_id="agent_1"))["ok"] is True
+                assert (await ops.click("#go", agent_id="agent_1"))["ok"] is True
+                assert "Hi Vivek" in (await ops.get_visible_text(agent_id="agent_1"))["text"]
+                assert (await ops.check("#agree", agent_id="agent_1"))["ok"] is True
+                assert (await ops.select_option("#sel", "b", agent_id="agent_1"))["selected"] == ["b"]
+                assert (await ops.upload_file("#up", str(upload_file), agent_id="agent_1"))["ok"] is True
+                assert (await ops.get_dom_snapshot(agent_id="agent_1"))["ok"] is True
+                assert (await ops.get_accessibility_tree(agent_id="agent_1"))["ok"] is True
+                assert (await ops.get_links(agent_id="agent_1"))["count"] >= 1
+                assert (await ops.get_buttons(agent_id="agent_1"))["count"] >= 1
+                assert (await ops.get_forms(agent_id="agent_1"))["count"] == 1
+                assert (await ops.get_page_metadata(agent_id="agent_1"))["title"] == "AI Browser Test"
+                shot = await ops.screenshot(agent_id="agent_1")
+                assert shot["ok"] is True and Path(shot["path"]).is_file()
+                assert (await ops.monitor_requests(agent_id="agent_1"))["count"] >= 1
+                dl = await ops.download_file("#dl", agent_id="agent_1")
+                assert dl["ok"] is True and Path(dl["download"]["path"]).read_text(encoding="utf-8") == "downloaded-ok"
+
+                # Multi-agent isolation
+                t1 = nav["tab_id"]
+                blocked = await ops.navigate("https://example.com", tab_id=t1, agent_id="agent_2")
+                assert blocked["ok"] is False and "TabAccessDenied" in blocked["error"]
+
+                # Persist a cookie + localStorage value, shut down Chrome, restart on SAME profile.
+                tab = mgr.tabs.require_tab(t1, agent_id="agent_1")
+                await tab.page.evaluate("() => { document.cookie = 'persist_test=alive; max-age=3600; path=/'; localStorage.setItem('theme_pref', 'solarized'); }")
+                cookies_redacted = await ops.get_cookies([url])
+                assert cookies_redacted["ok"] is True
+                assert any(c["name"] == "persist_test" and c["value"] == REDACTED for c in cookies_redacted["cookies"])
+                ls_before = await ops.get_local_storage(tab_id=t1, agent_id="agent_1")
+                assert ls_before["local_storage"]["theme_pref"] == "solarized"
+
+                # Shutdown + restart on identical persistent profile.
+                await mgr.shutdown()
+                mgr2 = BrowserManager(cfg)
+                ops2 = AIBrowserOperations(mgr2)
+                try:
+                    nav2 = await ops2.navigate(url, agent_id="agent_1")
+                    assert nav2["ok"] is True
+                    persisted = await mgr2.tabs.require_tab(nav2["tab_id"], agent_id="agent_1").page.evaluate(
+                        "() => ({cookie: document.cookie, theme: localStorage.getItem('theme_pref')})"
+                    )
+                    assert "persist_test=alive" in persisted["cookie"]
+                    assert persisted["theme"] == "solarized"
+                finally:
+                    await mgr2.shutdown()
+            finally:
+                if mgr.is_running:
+                    await mgr.shutdown()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

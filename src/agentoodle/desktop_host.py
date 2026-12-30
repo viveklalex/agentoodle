@@ -231,66 +231,28 @@ def files_params() -> StdioServerParameters:
         "-m", "agentoodle.mcp_servers.local_files", "--config", str(FILES_CONFIG)], env=dict(os.environ))
 
 
-def browser_extension_mode() -> bool:
-    raw = (os.environ.get("DESKTOP_HOST_BROWSER_EXTENSION") or _env_value("DESKTOP_HOST_BROWSER_EXTENSION") or "").strip().lower()
-    if raw in {"1", "true", "yes", "on"}:
-        return True
-    if raw in {"0", "false", "no", "off"}:
-        return False
-    return bool((os.environ.get("PLAYWRIGHT_MCP_EXTENSION_TOKEN") or _env_value("PLAYWRIGHT_MCP_EXTENSION_TOKEN") or "").strip())
+def ai_browser_server():
+    from agentoodle.ai_browser.manager import get_browser_manager
+    from agentoodle.ai_browser.server import build_server
 
-
-def browser_params() -> StdioServerParameters:
-    """Playwright MCP on this computer:
-    - Extension mode (`DESKTOP_HOST_BROWSER_EXTENSION=true` or `PLAYWRIGHT_MCP_EXTENSION_TOKEN` set):
-      uses official `npx @playwright/mcp@latest --extension` to attach straight to the user's real
-      logged-in Edge/Chrome tabs (no debugging port, no second browser, pure DOM snapshots).
-    - Default isolated mode: drives installed Chrome/Edge in a temporary profile.
-    """
-    import shutil
-
-    npx = shutil.which("npx")
-    if not npx:
-        raise RuntimeError("Node.js (npx) is not installed on this computer: install Node.js LTS from nodejs.org for the web browser tools")
-    if browser_extension_mode():
-        args = ["-y", "@playwright/mcp@latest", "--extension"]
-    else:
-        channel = os.environ.get("DESKTOP_HOST_BROWSER") or ("msedge" if SYSTEM == "Windows" and not _has_chrome() else "chrome")
-        args = ["-y", "@playwright/mcp@latest", "--isolated", "--browser", channel]
-        if os.environ.get("DESKTOP_HOST_BROWSER_HEADLESS", "true").lower() != "false":
-            args.append("--headless")
-    env = dict(os.environ)
-    if SYSTEM == "Windows":
-        return StdioServerParameters(command="cmd", args=["/c", "npx", *args], env=env)
-    return StdioServerParameters(command=npx, args=args, env=env)
-
-
-def _has_chrome() -> bool:
-    local = os.environ.get("LOCALAPPDATA", "")
-    return any(Path(p).is_file() for p in (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                                           r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-                                           os.path.join(local, r"Google\Chrome\Application\chrome.exe")))
+    mcp = build_server(get_browser_manager())
+    return mcp._mcp_server
 
 
 omni_upstream = Upstream(omni_desktop_params, own=True)
 cua_upstream = Upstream(cua_params)
 upstream = omni_upstream if active_backend() != "cua" else cua_upstream
-SERVICES = {"terminal": Upstream(terminal_params), "files": Upstream(files_params, own=True), "browser": Upstream(browser_params)}
+SERVICES = {"terminal": Upstream(terminal_params), "files": Upstream(files_params, own=True)}
 terminal_upstream = SERVICES["terminal"]
 
 
-def _browser_cli_summary() -> dict[str, Any]:
+def _ai_browser_health() -> dict[str, Any]:
     try:
-        from agentoodle.web import pw_cli
+        from agentoodle.ai_browser.manager import get_browser_manager
 
-        return {
-            "backend": pw_cli.configured_backend(),
-            "installed": pw_cli.cli_available(),
-            "mode": "extension" if pw_cli.extension_mode() else "isolated",
-            "session": pw_cli.session_name(),
-        }
+        return get_browser_manager().health()
     except Exception as exc:  # noqa: BLE001
-        return {"backend": "cli", "installed": False, "error": str(exc)}
+        return {"running": False, "error": str(exc)}
 
 
 def status() -> dict[str, Any]:
@@ -309,8 +271,7 @@ def status() -> dict[str, Any]:
         "cua": {"installed": bool(driver), "path": driver, "running": cua_upstream.session is not None, "error": cua_upstream.error,
                 "install_command": INSTALL_SOURCES.get(SYSTEM), "docs": DOCS, "needs_permissions": SYSTEM == "Darwin"},
         "services": {name: {"running": up.session is not None, "error": up.error} for name, up in SERVICES.items()},
-        "browser_mode": "extension" if browser_extension_mode() else "isolated",
-        "browser_cli": _browser_cli_summary(),
+        "ai_browser": _ai_browser_health(),
         "terminal": {"workspace": str(WORKSPACE), "running": terminal_upstream.session is not None, "error": terminal_upstream.error},
         "installer": {"state": job.state, "started_at": job.started_at, "finished_at": job.finished_at,
                       "exit_code": job.exit_code, "error": job.error, "log": job.tail()},
@@ -320,6 +281,7 @@ def status() -> dict[str, Any]:
 def build_app(token: str) -> Starlette:
     active_up = omni_upstream if active_backend() != "cua" else cua_upstream
     manager = StreamableHTTPSessionManager(app=make_proxy("omni-desktop-host" if active_backend() != "cua" else "cua-desktop-host", active_up), stateless=True, json_response=True)
+    ai_browser_mgr = StreamableHTTPSessionManager(app=ai_browser_server(), stateless=True, json_response=True)
     managers = {name: StreamableHTTPSessionManager(app=make_proxy(f"{name}-desktop-host", up), stateless=True, json_response=True)
                 for name, up in SERVICES.items()}
 
@@ -501,6 +463,27 @@ def build_app(token: str) -> Starlette:
             return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=500)
         return JSONResponse({"error": "unknown teach op"}, status_code=404)
 
+    async def ai_browser_control(request: Request):
+        """Dedicated AI Browser lifecycle endpoints (start / restart / stop / status)."""
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agentoodle.ai_browser.manager import get_browser_manager
+
+        mgr = get_browser_manager()
+        op = request.path_params["op"]
+        try:
+            if op == "status":
+                return JSONResponse(mgr.health())
+            if op == "start" and request.method == "POST":
+                return JSONResponse(await mgr.ensure_started())
+            if op == "restart" and request.method == "POST":
+                return JSONResponse(await mgr.restart())
+            if op == "stop" and request.method == "POST":
+                return JSONResponse(await mgr.shutdown())
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(exc)[:400]}, status_code=500)
+        return JSONResponse({"error": "unknown ai-browser op"}, status_code=404)
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
         start_embedding_server()
@@ -516,9 +499,13 @@ def build_app(token: str) -> Starlette:
                 tg.start_soon(up.run)
             async with contextlib.AsyncExitStack() as stack:
                 await stack.enter_async_context(manager.run())
+                await stack.enter_async_context(ai_browser_mgr.run())
                 for mgr in managers.values():
                     await stack.enter_async_context(mgr.run())
                 yield
+            from agentoodle.ai_browser.manager import get_browser_manager
+
+            await get_browser_manager().shutdown()
             tg.cancel_scope.cancel()
 
     return Starlette(routes=[Route("/status", get_status), Route("/cua/install", install, methods=["POST"]),
@@ -527,9 +514,11 @@ def build_app(token: str) -> Starlette:
                              Route("/history/{op}", history, methods=["GET", "POST"]),
                              Route("/fs/{op}", folders, methods=["POST"]),
                              Route("/teach/{op}", teach, methods=["GET", "POST"]),
+                             Route("/ai-browser/{op}", ai_browser_control, methods=["GET", "POST"]),
                              Route("/capabilities/status", caps_status),
                              Route("/capabilities/install-many", caps_install_many, methods=["POST"]),
                              Route("/capabilities/install/{cap_id}", caps_install, methods=["GET", "POST"]),
+                             Mount("/ai-browser/mcp", app=guarded_asgi(ai_browser_mgr)),
                              *[Mount(f"/{name}/mcp", app=guarded_asgi(mgr)) for name, mgr in managers.items()],
                              Mount("/mcp", app=guarded_asgi(manager))],
                      lifespan=lifespan)

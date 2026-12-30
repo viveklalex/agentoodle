@@ -28,8 +28,8 @@ def spec(name, props=None, required=(), about="Does it."):
 THERE = {
     tools.FILES: spec(tools.FILES, ["action", "path", "destination", "content"], ["action"], "Files. - list: x - read: x - copy / move: x - write: x"),
     tools.PYTHON: spec(tools.PYTHON, ["code"], ["code"]),
-    "mcp__playwright__browser_navigate": spec("mcp__playwright__browser_navigate", ["url"], ["url"]),
-    "mcp__playwright__browser_snapshot": spec("mcp__playwright__browser_snapshot"),
+    "mcp__ai_browser__browser_navigate": spec("mcp__ai_browser__browser_navigate", ["url"], ["url"]),
+    "mcp__ai_browser__browser_snapshot": spec("mcp__ai_browser__browser_snapshot"),
     "mcp__cua__click": spec("mcp__cua__click", ["pid"]), "mcp__cua__list_windows": spec("mcp__cua__list_windows"), "mcp__cua__kill_app": spec("mcp__cua__kill_app", ["pid"]),
     "mcp__terminal__run_command": spec("mcp__terminal__run_command", ["command"], ["command"]),
 }
@@ -547,7 +547,7 @@ def test_work_for_later_starts_in_this_loop(world):
 
 
 def test_a_picture_is_read_by_a_model_that_sees(world):
-    world[1]["mcp__playwright__browser_snapshot"] = {"ok": True, "content": [], "images": [{"data": "QUJD"}], "path": "/x.png"}
+    world[1]["mcp__ai_browser__browser_snapshot"] = {"ok": True, "content": [], "images": [{"data": "QUJD"}], "path": "/x.png"}
     model = Model([("browser", {"action": "browser_snapshot"})], "A cat.")
     go(ask(), model)
     assert "a picture of a cat" in last(model, "user")[-1] and "QUJD" not in str(model.told)

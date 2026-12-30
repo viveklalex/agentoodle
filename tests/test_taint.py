@@ -22,7 +22,7 @@ def _did(db, task, tool, result=PAGE, ok=True, **arguments):
     db.commit()
 
 
-@pytest.mark.parametrize("tool", ["web_fetch", "web", "web_crawl", "web_search", "wikipedia_search", "int__telegram_001__search_messages", "mcp__playwright__browser_navigate"])
+@pytest.mark.parametrize("tool", ["web_fetch", "web", "web_crawl", "web_search", "wikipedia_search", "int__telegram_001__search_messages", "mcp__ai_browser__browser_navigate"])
 def test_after_reading_outside_content_a_foreign_destination_needs_the_owner(tool):
     with SessionLocal() as db:
         t = _job(db)

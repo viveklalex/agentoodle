@@ -58,8 +58,8 @@ HOW = """You are Agentoodle, an autonomous personal AI agent working directly fo
 - Work in tight **Explore → Act → Verify** cycles and batch independent calls in parallel.
 
 ## Execution & desktop rules
-- Fastest exact tool first: connected app/API → web search → **`browser` (`@playwright/cli`)** → desktop (`screen_act`).
-- **Web tasks** (data, orders, tables, accounts, clicks/typing): pick **ONE** browser path — NEVER call both `open_app(browser, url)` AND `browser_navigate(url)` for the same site (that opens two browsers!). For speed/accuracy, pass `browser="edge"` (or whichever browser the user named) and prefer **`browser_run`** to batch multiple DOM steps in ONE call — or **`browser_navigate` → `browser_find` / `browser_snapshot` → `browser_click` → `browser_type` → `browser_eval`**. Use `open_app` only to show a URL in the user's normal browser without interacting via Playwright.
+- Fastest exact tool first: connected app/API → web search (`web`) → **`browser` (dedicated AI Browser: Google Chrome Stable)** → desktop (`screen_act`).
+- **Web tasks** (logged-in pages, JS interaction, orders, forms, tabs, clicks/typing, downloads): use the dedicated **`browser`** MCP tools (`browser_new_tab`, `browser_navigate`, `browser_get_dom_snapshot` / `browser_get_visible_text`, `browser_click`, `browser_fill`, `browser_type`, `browser_scroll`, `browser_screenshot`). Do NOT mix `open_app` with `browser` for the same site, and never close tabs owned by another agent. Use `web` for simple public URL reads/crawling. Always require confirmation before purchases, payments, or destructive actions.
 - **Native desktop apps**:
   1. Call `screen_act(action="window_state", window="...")` first (`include_screenshot=false` compact UI tree with `@cx,cy`). Pass `include_screenshot=true, ruler=true` only for canvas/layout or pixel-clicks missing from the tree.
   2. Never guess coordinates — use exact `@cx,cy` or `click_element`. Group focus-dependent sequences in ONE `batch` (or `code` → `batch_ops.json`).
@@ -1077,7 +1077,7 @@ class Loop:
         return name in {"code", "schedule", "screen_work", "show"} or (args.get("action") in memory.WRITES if name == "memory" else gate.changes(name, args))
 
     def _only_looks(self, name: str, args: dict[str, Any], wrong: str) -> bool:
-        return bool(wrong) or not self._changes(name, args, wrong) and name not in {"notes", "helpers", "ask_first"} and not name.startswith(("mcp__playwright__", desktop_loop.CUA, "custom__"))
+        return bool(wrong) or not self._changes(name, args, wrong) and name not in {"notes", "helpers", "ask_first"} and not name.startswith(("mcp__ai_browser__", desktop_loop.CUA, "custom__"))
 
     async def _one(self, name: str, args: dict[str, Any], wrong: str) -> dict[str, Any]:
         """One call; whatever happens comes back as a result."""
@@ -1135,9 +1135,6 @@ class Loop:
                 return dict(cached[1])
         elif name in {"mcp__computer_files__open_app"} or name.startswith(desktop_loop.CUA) and not name.endswith(("list_windows", "list_apps", "get_screen_size", "get_window_state", "screenshot")):
             self._win_list_cache = None
-        if name.startswith("mcp__playwright__") and not self.browser:
-            await _Browser.lock.acquire()
-            self.browser = True
         self._event("tool.started", f"Calling tool: {name}", {"tool": name, "arguments": args})
         if as_written:                                         # which of the files it opens are this job's own work: changing its own test database had been blocked (2026-12-26)
             own = {_same(p) for p in self.job.born}
