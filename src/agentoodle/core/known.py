@@ -49,11 +49,12 @@ AGAIN = """A person asked their assistant for something (ASKED); one step was do
 
 
 def _contracts_hash() -> str:
-    """Short fingerprint of the active tool contracts (ten.TEN) so contract edits auto-invalidate old cache rows."""
+    """Short fingerprint of the active tool contracts (ten.TEN + memory.SPEC) so contract edits auto-invalidate old cache rows."""
     try:
+        from agentoodle.core import memory
         from agentoodle.tools import ten
 
-        blob = json.dumps(ten.TEN, sort_keys=True, ensure_ascii=False)
+        blob = json.dumps({"ten": ten.TEN, "memory": memory.SPEC}, sort_keys=True, ensure_ascii=False)
     except Exception:
         blob = ""
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
