@@ -43,6 +43,114 @@ def _addresses(value: Any) -> list[str]:
     return re.findall(r"https?://[^\s\"'<>\\)\]}]+", json.dumps(value, ensure_ascii=False, default=str))
 
 
+_PROMPT_STOP = frozenset(
+    """a an and are as at be by for from has have how i in is it me my of on or please show tell that the this to was what with you your""".split()
+)
+
+
+def _prompt_sig(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]{3,}", (text or "").lower()) if w not in _PROMPT_STOP}
+
+
+def _helpers(db: Session, task: Task) -> list[dict[str, str]]:
+    """Unique ephemeral specialist helpers spawned during this job."""
+    from agentoodle.models import Agent
+
+    rows = db.scalars(
+        select(ExecutionEvent)
+        .where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == "agent.started")
+        .order_by(ExecutionEvent.created_at)
+    )
+    existing_names = {n.lower() for n in db.scalars(select(Agent.name).where(Agent.status != "deleted"))}
+    seen: dict[str, dict[str, str]] = {}
+    for ev in rows:
+        d = ev.details if isinstance(ev.details, dict) else {}
+        if d.get("role") != "helper" and not d.get("helper_name"):
+            continue
+        name = str(d.get("helper_name") or d.get("by") or "").strip()[:120]
+        if not name or name.lower() in seen:
+            continue
+        seen[name.lower()] = {
+            "name": name,
+            "task": str(d.get("task") or "")[:400],
+            "model": str(d.get("model") or "")[:120],
+            "kept": "true" if name.lower() in existing_names else "",
+        }
+    return list(seen.values())
+
+
+def _compounding(db: Session, task: Task, cur_tokens: int, cur_seconds: float | None) -> dict[str, Any] | None:
+    """Compare this completed run against prior similar completed runs using generic Jaccard similarity."""
+    if task.status != "completed" or not (task.prompt or "").strip():
+        return None
+    sig = _prompt_sig(task.prompt)
+    if len(sig) < 2:
+        return None
+    prior_tasks = list(
+        db.scalars(
+            select(Task)
+            .where(Task.status == "completed", Task.id != task.id, Task.created_at < task.created_at)
+            .order_by(Task.created_at.desc())
+            .limit(60)
+        )
+    )
+    matches: list[Task] = []
+    for p in prior_tasks:
+        ps = _prompt_sig(p.prompt or "")
+        if not ps:
+            continue
+        union = sig | ps
+        if union and len(sig & ps) / len(union) >= 0.5:
+            matches.append(p)
+    if not matches:
+        return None
+    prev = matches[0]
+    prev_usage = (prev.result or {}).get("usage") or {} if isinstance(prev.result, dict) else {}
+    prev_tokens = int(prev_usage.get("total_tokens") or 0)
+    prev_seconds = round((prev.finished_at - prev.started_at).total_seconds(), 1) if prev.finished_at and prev.started_at else None
+    speedup = round(prev_seconds / cur_seconds, 1) if (prev_seconds and cur_seconds and cur_seconds > 0) else None
+    token_saved_pct = round((1 - cur_tokens / prev_tokens) * 100) if (prev_tokens > 0 and cur_tokens > 0) else None
+    return {
+        "run_number": len(matches) + 1,
+        "prev_task_id": str(prev.id),
+        "prev_seconds": prev_seconds,
+        "prev_tokens": prev_tokens or None,
+        "speedup": speedup,
+        "token_saved_pct": token_saved_pct,
+    }
+
+
+def keep_team(db: Session, task: Task) -> dict[str, Any]:
+    """Promote ephemeral helpers from this job into reusable persistent Agent rows."""
+    from agentoodle.models import Agent
+
+    helpers = _helpers(db, task)
+    if not helpers:
+        return {"created": [], "reused": [], "total": 0}
+    created, reused = [], []
+    for h in helpers:
+        existing = db.scalar(select(Agent).where(Agent.name == h["name"]))
+        if existing is not None:
+            reused.append({"id": str(existing.id), "name": existing.name})
+            continue
+        prompt = h["task"] or f"You are {h['name']}, a specialist agent promoted from job {str(task.id)[:8]}."
+        agent = Agent(
+            name=h["name"],
+            role="specialist",
+            description=f"Promoted from job: {(task.prompt or '').strip()[:140]}",
+            lifecycle_type="persistent",
+            status="active",
+            system_prompt=prompt,
+            model_name=h["model"] or None,
+            metadata_json={"promoted_from_task": str(task.id)},
+        )
+        db.add(agent)
+        db.flush()
+        created.append({"id": str(agent.id), "name": agent.name})
+    db.commit()
+    return {"created": created, "reused": reused, "total": len(created) + len(reused)}
+
+
 def of(db: Session, task: Task) -> dict[str, Any]:
     """The receipt. It costs nothing: all of it is written down already."""
     from agentoodle.live import doing
@@ -64,10 +172,15 @@ def of(db: Session, task: Task) -> dict[str, Any]:
                 lasting.append({"n": n, "tool": name, "what": doing("tool.started", "", d), "with": args})                     # a message that is out does not come back
     read, usage = last.get("answer.read_over"), (task.result or {}).get("usage") or {} if isinstance(task.result, dict) else {}
     proof = last.get("answer.proof")
+    cur_tokens = int(usage.get("total_tokens") or 0)
+    cur_seconds = round((task.finished_at - task.started_at).total_seconds(), 1) if task.finished_at and task.started_at else None
+    helpers = _helpers(db, task)
+    compounding = _compounding(db, task, cur_tokens, cur_seconds)
     return {"task_id": str(task.id), "status": task.status, "steps": rows, "failed": sum(not r["ok"] for r in rows), "pages": list(looked), "changes": changes, "lasting": lasting,
             "can_undo": any(c["can_undo"] for c in changes),
             "checked": {"fine": not (read.details or {}).get("found"), "found": (read.details or {}).get("found") or "", "put_right": "answer.put_right" in last} if read is not None else None,
-            "tokens": int(usage.get("total_tokens") or 0), "seconds": round((task.finished_at - task.started_at).total_seconds(), 1) if task.finished_at and task.started_at else None,
+            "tokens": cur_tokens, "seconds": cur_seconds,
+            "helpers": helpers, "compounding": compounding,
             "proof": (proof.details or {}).get("statements") if proof is not None else None,
             "rated": {"right": (last[RATED].details or {}).get("right"), "words": (last[RATED].details or {}).get("words") or ""} if RATED in last else None}
 

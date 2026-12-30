@@ -77,6 +77,15 @@ def rate(task_id: UUID, body: Rating, db: Session = Depends(get_db)) -> dict[str
     return {"ok": True}
 
 
+@router.post("/{task_id}/keep-team")
+def keep_team(task_id: UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
+    task = _task(db, task_id, over=True)
+    res = receipt.keep_team(db, task)
+    record_audit(db, "team.promoted", "task", str(task.id), {"created": len(res["created"]), "reused": len(res["reused"])}, actor_type="user")
+    db.commit()
+    return res
+
+
 @router.post("/{task_id}/undo")
 async def take_back(task_id: UUID, body: Only, db: Session = Depends(get_db)) -> dict[str, Any]:
     task = _task(db, task_id, over=True)

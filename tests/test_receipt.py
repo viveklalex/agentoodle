@@ -200,3 +200,60 @@ def test_the_persons_word_is_kept_and_what_was_learned_already_is_read_again_wit
     db.commit()
     assert asyncio.run(learning._told_since(db)) == {"read_again": 1, "new_notes": 1} and read[0][1] == "sales" and "NOT right: prices always in rupees" in read[0][2]
     assert asyncio.run(learning._told_since(db)) == {}
+
+
+def test_compounding_receipt_and_keep_team(db):
+    from datetime import timedelta
+
+    from fastapi.testclient import TestClient
+
+    from agentoodle.main import app
+    from agentoodle.models import Agent
+    from agentoodle.timeutil import now
+
+    t0 = now() - timedelta(minutes=10)
+    run1 = Task(
+        prompt="Research top competitor pricing strategies and summarize",
+        agent_ids=[],
+        status="completed",
+        created_at=t0,
+        started_at=t0,
+        finished_at=t0 + timedelta(seconds=100),
+        result={"final_output": "ok", "usage": {"total_tokens": 2000}},
+    )
+    run2 = Task(
+        prompt="Research top competitor pricing strategies and summarize",
+        agent_ids=[],
+        status="completed",
+        created_at=t0 + timedelta(minutes=5),
+        started_at=t0 + timedelta(minutes=5),
+        finished_at=t0 + timedelta(minutes=5, seconds=25),
+        result={"final_output": "ok", "usage": {"total_tokens": 600}},
+    )
+    db.add_all([run1, run2])
+    db.commit()
+    add_execution_event(
+        db, "agent.started", "helper", task_id=run2.id,
+        details={"role": "helper", "helper_name": "Pricing Analyst", "by": "Pricing Analyst", "task": "Analyze pricing", "model": "fast"},
+    )
+    add_execution_event(
+        db, "agent.started", "helper", task_id=run2.id,
+        details={"role": "helper", "helper_name": "Market Scout", "by": "Market Scout", "task": "Scout market", "model": "fast"},
+    )
+    db.commit()
+
+    client = TestClient(app)
+    r1 = client.get(f"/api/v1/tasks/{run1.id}/receipt").json()
+    assert r1["compounding"] is None
+    r2 = client.get(f"/api/v1/tasks/{run2.id}/receipt").json()
+    assert r2["compounding"]["run_number"] == 2
+    assert r2["compounding"]["speedup"] == 4.0
+    assert r2["compounding"]["token_saved_pct"] == 70
+    assert len(r2["helpers"]) == 2 and all(not h["kept"] for h in r2["helpers"])
+
+    kept = client.post(f"/api/v1/tasks/{run2.id}/keep-team").json()
+    assert len(kept["created"]) == 2 and kept["reused"] == []
+    # Idempotent: calling again reuses existing persistent Agent rows.
+    kept2 = client.post(f"/api/v1/tasks/{run2.id}/keep-team").json()
+    assert kept2["created"] == [] and len(kept2["reused"]) == 2
+    assert db.query(Agent).filter(Agent.name == "Pricing Analyst").count() == 1

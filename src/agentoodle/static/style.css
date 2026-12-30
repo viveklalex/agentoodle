@@ -2019,6 +2019,21 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 .db-need-pill:hover { border-color: var(--accent, #6366f1); }
 .db-need-pill strong { font-weight: 600; }
 .db-need-pill span { color: var(--muted); }
+/* Live Team Strip & Chat Starters (WOW Launch Pack) */
+.team-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); }
+.team-strip-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-right: 4px; }
+.team-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.team-pill i { font-style: normal; font-size: 11px; color: var(--muted); }
+.team-pill.s-completed { border-color: color-mix(in srgb, var(--green, #16a34a) 40%, var(--border)); }
+.team-pill.s-completed i { color: var(--green, #15803d); }
+.team-pill.s-running { border-color: color-mix(in srgb, var(--accent, #6366f1) 50%, var(--border)); }
+.team-pill.s-running i { color: var(--accent, #4f46e5); }
+.team-pill.s-failed i { color: var(--red, #dc2626); }
+.chat-starters { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 16px; width: min(720px, 100%); text-align: left; }
+.chat-starter { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; text-align: left; transition: border-color .15s, transform .15s; }
+.chat-starter:hover { border-color: var(--accent, #6366f1); transform: translateY(-1px); }
+.chat-starter strong { font-size: 13px; }
+.chat-starter small { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
 @media (max-width: 1100px) { .tg { grid-template-columns: minmax(0, 1fr); } .tg-side { display: contents; } .tg-side .card:first-child { order: -1; } }
 @media (hover: none) { .tg-tools { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .tg-tools { transition: none; } }

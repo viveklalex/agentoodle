@@ -456,8 +456,21 @@
   function renderThread(scroll = false) {
     const thread = byId('chatThread');
     if (!state.messages.length) {
+      const starters = [
+        ['5-agent research brief', 'Spawn 5 specialist agents to evaluate launching an AI personal finance app (Market, Pricing, Risks, Tech, Launch) and give a concise executive summary.'],
+        ['Interactive table + chart', 'Compare PostgreSQL, SQLite, DuckDB, and ClickHouse across speed, scale, best use case, and cost in a table plus a visual chart.'],
+        ['What you know about me', 'Show me what you know from my profile and learned preferences, and explain how you use it.'],
+      ];
       thread.innerHTML = `<div class="chat-empty"><img src="/static/agentoodle-logo.png" alt=""><h2>Agentoodle</h2>
-        <p>Ask a question, or describe a job. For example: research news sites, monitor files, build a tracker app, or schedule a report.</p></div>`;
+        <p>Describe an outcome once. It assembles a team of agents, runs them with proof, and gets faster every time.</p>
+        <div class="chat-starters">${starters.map(([title, prompt]) => `<button type="button" class="chat-starter" data-starter="${esc(prompt)}"><strong>${esc(title)}</strong><small>${esc(prompt.slice(0, 74))}…</small></button>`).join('')}</div></div>`;
+      thread.querySelectorAll('[data-starter]').forEach(btn => btn.addEventListener('click', () => {
+        const box = byId('chatInput');
+        if (!box) return;
+        box.value = btn.dataset.starter;
+        box.focus();
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      }));
       return;
     }
     const nearBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 120;
@@ -624,8 +637,15 @@
     const runNow = job.status === 'scheduled' && !pending.length ? `<button class="small-button" data-run-job="${esc(id)}">Run now</button>` : '';
     const stop = ['running', 'queued', 'awaiting_approval'].includes(job.status) ? `<button class="small-button" data-tell-job="${esc(id)}">Add something</button>${job.status === 'awaiting_approval' ? '' : `<button class="small-button" data-hold-job="${esc(id)}" data-hold="pause">Pause</button>`}<button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : job.status === 'blocked' ? `<button class="small-button success" data-hold-job="${esc(id)}" data-hold="resume">Resume</button><button class="small-button danger" data-stop-job="${esc(id)}">Stop</button>` : '';
     const over = FINAL.has(job.status);
+    const teamStrip = agents.length > 1 ? `<div class="team-strip" aria-label="Agent team">
+      <span class="team-strip-label">Team (${agents.length})</span>
+      ${agents.slice(0, 8).map(node => {
+        const icon = node.status === 'completed' ? '✓' : node.status === 'failed' ? '!' : node.status === 'running' ? '●' : '○';
+        return `<button type="button" class="team-pill s-${esc(node.status)}" data-open-lineage="${esc(id)}" title="Open in Lineage"><i>${icon}</i>${esc(node.label)}</button>`;
+      }).join('')}${agents.length > 8 ? `<button type="button" class="team-pill" data-open-lineage="${esc(id)}">+${agents.length - 8} more</button>` : ''}
+    </div>` : '';
     const now = job.status === 'blocked' ? '<p class="muted">Paused. It goes on from here when you press Resume.</p>' : !over && !pending.length && !state.live.get(id)?.items.length ? `<div class="typing" data-now><i></i><i></i><i></i><span>${esc(agents.map(node => node.activity).filter(Boolean).pop() || 'Thinking…')}</span></div>` : '';
-    return `${now}<div data-live="${esc(id)}">${liveHtml(id, over)}</div>${approvalRows}${error}${draft}${result}${drawings}${files}${over && (answer || job.status !== 'completed') ? window.AgentoodleReceipt?.html(id) || '' : ''}
+    return `${teamStrip}${now}<div data-live="${esc(id)}">${liveHtml(id, over)}</div>${approvalRows}${error}${draft}${result}${drawings}${files}${over && (answer || job.status !== 'completed') ? window.AgentoodleReceipt?.html(id) || '' : ''}
       <details class="job-more" ${state.openJobs.has(id) ? 'open' : ''} data-job-more="${esc(id)}"><summary>How it was done</summary>
       <div class="chat-card-head"><span class="chat-card-icon">◈</span><div><strong>Job: ${esc(job.title || 'Workflow')}</strong>
         <small>${agents.length > 1 ? `Agentoodle and ${agents.length - 1} helper${agents.length > 2 ? 's' : ''}` : 'Done by one agent'}${scheduleNode ? ` · ⏱ ${esc(scheduleNode.cron)} ${scheduleNode.enabled ? '' : '(paused)'}` : ''}</small></div>${statusChip(job.status)}</div>

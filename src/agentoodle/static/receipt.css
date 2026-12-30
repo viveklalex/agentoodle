@@ -32,3 +32,9 @@
 .rc-rate small { color: var(--muted); margin-left: 4px; }
 .rc-tell { display: flex; gap: 8px; margin-top: 4px; max-width: 560px; }
 .rc-tell input { flex: 1; min-width: 0; }
+.rc-wow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.rc-compound { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 650; text-decoration: none; background: color-mix(in srgb, var(--amber, #d97706) 16%, transparent); color: var(--amber, #b45309); border: 1px solid color-mix(in srgb, var(--amber, #d97706) 35%, transparent); }
+.rc-compound:hover { text-decoration: underline; }
+.rc-keep { cursor: pointer; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 45%, var(--border)); background: color-mix(in srgb, var(--accent, #6366f1) 12%, var(--surface)); color: var(--accent, #4f46e5); }
+.rc-keep:hover { background: color-mix(in srgb, var(--accent, #6366f1) 20%, var(--surface)); }
+.rc-kept { font-size: 12px; font-weight: 600; color: var(--green, #15803d); text-decoration: none; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, var(--green, #16a34a) 12%, transparent); }

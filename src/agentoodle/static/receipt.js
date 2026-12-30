@@ -65,10 +65,34 @@
     catch (error) { entry.data.rated = before; entry.telling = false; entry.thanks = `That was not kept: ${error.message}`; redraw(id); }
   }
 
+  function wowRow(entry) {
+    const r = entry.data;
+    const parts = [];
+    const c = r.compounding;
+    if (c && c.run_number >= 2) {
+      const bits = [`Run #${c.run_number}`];
+      if (c.speedup && c.speedup >= 1.15) bits.push(`${c.speedup}× faster`);
+      if (c.token_saved_pct && c.token_saved_pct >= 5) bits.push(`${c.token_saved_pct}% fewer tokens`);
+      if (r.helpers?.length) bits.push(`${r.helpers.length} specialist${r.helpers.length === 1 ? '' : 's'}`);
+      parts.push(`<a class="rc-compound" href="#/jobs?open=run:${esc(c.prev_task_id)}" title="Compared against previous matching run">⚡ ${esc(bits.join(' · '))}</a>`);
+    }
+    if (r.helpers?.length && ['completed', 'failed'].includes(r.status)) {
+      const unkept = r.helpers.filter(h => !h.kept).length;
+      if (entry.keptMsg) {
+        parts.push(`<a class="rc-kept" href="#/agents">✓ ${esc(entry.keptMsg)}</a>`);
+      } else if (unkept > 0) {
+        parts.push(`<button type="button" class="rc-keep" data-rc-keep>Keep this team (${r.helpers.length})</button>`);
+      } else {
+        parts.push(`<a class="rc-kept" href="#/agents">✓ Team saved in Agents</a>`);
+      }
+    }
+    return parts.length ? `<div class="rc-wow">${parts.join('')}</div>` : '';
+  }
+
   function html(id) {
     const entry = known.get(id);
     if (!entry?.data) return `<div class="receipt" data-receipt="${esc(id)}"></div>`;
-    return `<div class="receipt" data-receipt="${esc(id)}"><button type="button" class="rc-line" data-rc-open aria-expanded="${!!entry.open}">
+    return `<div class="receipt" data-receipt="${esc(id)}">${wowRow(entry)}<button type="button" class="rc-line" data-rc-open aria-expanded="${!!entry.open}">
       <span>${esc(line(entry.data))}</span><b>${entry.open ? 'Hide proof' : 'Show proof'}</b></button>${rating(entry)}${entry.open ? `<div class="rc-body">${body(entry)}</div>` : ''}</div>`;
   }
 
@@ -116,6 +140,24 @@
       words ? rate(id, false, words) : redraw(id);
     });
     box.querySelector('[data-rc-prove]')?.addEventListener('click', () => prove(id));
+    box.querySelector('[data-rc-keep]')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+      try {
+        const res = await api(`/api/v1/tasks/${id}/keep-team`, { method: 'POST' });
+        const entry = known.get(id);
+        const total = res.total || 0;
+        entry.keptMsg = res.created?.length
+          ? `Kept ${res.created.length} new agent${res.created.length === 1 ? '' : 's'} in Agents`
+          : `All ${total} already in Agents`;
+        if (Array.isArray(entry.data?.helpers)) entry.data.helpers.forEach(h => { h.kept = 'true'; });
+        redraw(id);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = err.message;
+      }
+    });
     box.querySelectorAll('[data-rc-undo]').forEach(b => b.addEventListener('click', () => { b.disabled = true; undo(id, b.dataset.rcUndo); }));
   }
   function bind(root) {

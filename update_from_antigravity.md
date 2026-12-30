@@ -470,6 +470,15 @@
 - **Verified:** `node --check overseer.js` passed; `test_overseer_log_prune_and_install_status_graceful` passed (`1 passed`); deployed to all 4 containers (`agentoodle-api`, `agentoodle-worker`, `agentoodle-overseer`, `agentoodle-scheduler`); `API_HEALTH_OK (200)`, `HAS_OV_JS_129=True`, `HAS_OV_CSS_129=True`, `HAS_5_GROUPS=True`, `HAS_SUBTABS=True`, `INSTALL_200=200`, `DECISIONS_25=25`, `PLAYBOOKS=12`, `AUDIT_50=50`, `COMMITMENTS_ME=13`.
 - **Visual note:** The built-in `webview_browser` bridge timed out (`OP_TIMEOUT`) during post-deploy visual verification, so live browser screenshots remain unverified for this deploy — hard-refresh `http://localhost:8001/#/overseer` once to inspect visually.
 
+### `2026-12-30` — WOW Launch Pack: Live Team Strip, `Keep this team`, Compounding Receipt & Chat Starters
+- **Modified:**
+  - `src/agentoodle/receipt.py` — added `_helpers(db, task)` (extracts unique ephemeral specialists from `agent.started` events and marks those already saved in `agents`), `_compounding(db, task, cur_tokens, cur_seconds)` (generic Jaccard similarity `>= 0.50` across latest 60 prior completed runs, computing real `run_number`, `speedup`, and `token_saved_pct` — zero fabricated savings), and `keep_team(db, task)` (idempotently promotes ephemeral helpers into persistent `Agent` rows); included `helpers` and `compounding` on `receipt.of()`.
+  - `src/agentoodle/api/routes/receipt.py` — added `POST /api/v1/tasks/{task_id}/keep-team` with audit logging (`team.promoted`).
+  - `src/agentoodle/static/receipt.js` (`?v=129`), `src/agentoodle/static/receipt.css` (`?v=129`) — rendered the **`⚡ Run #N · X× faster · Y% fewer tokens`** compounding badge (linking to the prior run) and the **`Keep this team (N)`** 1-click promotion button (turns into `✓ Kept ... in Agents` linking to `#/agents`).
+  - `src/agentoodle/static/chat.js` (`?v=132`), `src/agentoodle/static/style.css` (`?v=139`), `src/agentoodle/static/index.html` — added the **Live Team Strip** directly inside multi-agent job cards (clickable pills straight to Lineage) and replaced the blank Chat screen with **3 one-click starter cards**.
+  - `tests/test_receipt.py` — added `test_compounding_receipt_and_keep_team` (verifying `run_number=2`, `speedup=4.0`, `token_saved_pct=70`, and idempotent `keep-team` promotion).
+- **Verified:** `node --check` passed on `receipt.js` and `chat.js`; **`9 passed, 1 warning in 3.63s`** (`tests/test_receipt.py`); deployed to all 4 containers (`agentoodle-api`, `agentoodle-worker`, `agentoodle-overseer`, `agentoodle-scheduler`); `API_HEALTH_OK (200)`, `HAS_RECEIPT_129=True`, `HAS_CHAT_132=True`, `HAS_STYLE_139=True`; live `#DCF357` receipt returned **`DCF357_HELPERS=20`**, `SECONDS=241.7`, `TOKENS=437701`, `COMPOUNDING=False` (first run baseline).
+
 ---
 
 ## Template for Future Entries
