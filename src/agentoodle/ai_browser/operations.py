@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -11,9 +12,13 @@ from agentoodle.ai_browser.interaction import (
     click_coordinates,
     detect_modals,
     drag_and_drop as smooth_drag_and_drop,
+    get_scroll_info,
     scroll_to_load as lazy_scroll_to_load,
     smooth_click_element,
 )
+
+_REF_RE = re.compile(r"^(?:ref=)?(e\d+)$", re.IGNORECASE)
+_HAS_TEXT_RE = re.compile(r":has-text\(\s*(['\"])(.*?)\1\s*\)")
 from agentoodle.ai_browser.manager import BrowserManager
 from agentoodle.ai_browser.security import (
     detect_user_input_needed,
@@ -50,9 +55,16 @@ class AIBrowserOperations:
     def _err(self, exc: Exception) -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "failure": classify_failure(exc)}
 
+    def _normalize_selector(self, selector: str) -> str:
+        raw = str(selector or "").strip()
+        m = _REF_RE.match(raw)
+        if m:
+            return f'[data-ab-ref="{m.group(1).lower()}"]'
+        return raw
+
     async def _locate_best(self, page: Any, selector: str, *, prefer_visible: bool = True) -> Any:
         """Prefer a visible match when duplicate DOM nodes exist (e.g. collapsed nav/search boxes on Wikipedia)."""
-        raw = str(selector or "").strip()
+        raw = self._normalize_selector(selector)
         base = page.get_by_text(raw[5:], exact=False) if raw.startswith("text=") else page.locator(raw)
         if prefer_visible:
             try:
@@ -64,10 +76,96 @@ class AIBrowserOperations:
         return base.first
 
     def _locate(self, page: Any, selector: str) -> Any:
-        raw = str(selector or "").strip()
+        raw = self._normalize_selector(selector)
         if raw.startswith("text="):
             return page.get_by_text(raw[5:], exact=False).first
         return page.locator(raw).first
+
+    async def _find_click_candidates(self, page: Any, hint: str = "", limit: int = 5) -> list[dict[str, Any]]:
+        """Return top visible clickable elements (including SPA cursor:pointer cards) matching optional hint words."""
+        m = _HAS_TEXT_RE.search(hint or "")
+        label = (m.group(2) if m else (hint or "")).strip()
+        stop = {"div", "span", "button", "link", "input", "role", "aria", "label", "href", "has", "text", "nth", "first", "last", "visible", "true", "false"}
+        words = [w.lower() for w in re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", label) if len(w) >= 2 and w.lower() not in stop][:6]
+        js = """(args) => {
+          const { words, limit } = args;
+          const nodes = [];
+          let refCounter = document.querySelectorAll('[data-ab-ref]').length;
+          const seen = new Set();
+          for (const el of document.querySelectorAll('a, button, [role="button"], [role="link"], [role="tab"], [onclick], div, li, article')) {
+            if (seen.has(el)) continue;
+            const tag = el.tagName.toLowerCase();
+            const isNative = tag === 'a' || tag === 'button' || el.hasAttribute('onclick') || el.getAttribute('role') === 'button' || el.getAttribute('role') === 'link' || el.getAttribute('role') === 'tab';
+            const r = el.getBoundingClientRect();
+            if (r.width < 12 || r.height < 12) continue;
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden') continue;
+            if (!isNative) {
+              if (el === document.body || el === document.documentElement || st.cursor !== 'pointer' || r.height > 420) continue;
+            }
+            const txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+            if (!txt || txt.length > 220) continue;
+            seen.add(el);
+            const low = txt.toLowerCase();
+            let score = isNative ? 1 : 0;
+            for (const w of words) { if (low.includes(w)) score += 3; }
+            if (words.length && score <= 1) continue;
+            let ref = el.getAttribute('data-ab-ref') || '';
+            if (!ref) { refCounter += 1; ref = 'e' + refCounter; el.setAttribute('data-ab-ref', ref); }
+            nodes.push({ score, ref, tag, role: el.getAttribute('role') || '', text: txt.slice(0, 90) });
+          }
+          nodes.sort((a, b) => b.score - a.score || a.text.length - b.text.length);
+          return nodes.slice(0, limit).map(({score, ...rest}) => rest);
+        }"""
+        try:
+            res = await page.evaluate(js, {"words": words, "limit": limit})
+            return res if isinstance(res, list) else []
+        except Exception:
+            return []
+
+    async def _resolve_click_target(self, page: Any, selector: str, *, primary_timeout_ms: int = 5000) -> tuple[Any | None, str, str]:
+        """Try primary CSS/ref selector fast; auto-escalate to role/text fallback on SPA mismatches."""
+        raw = str(selector or "").strip()
+        if not raw:
+            return None, "", "click requires a non-empty selector or ref handle (e.g. 'e12')"
+        norm = self._normalize_selector(raw)
+        is_ref = bool(_REF_RE.match(raw))
+        loc = await self._locate_best(page, norm, prefer_visible=True)
+        try:
+            if await loc.count() > 0:
+                await loc.wait_for(state="visible", timeout=min(primary_timeout_ms, 5000))
+                return loc, "ref" if is_ref else "dom", ""
+        except Exception:
+            pass
+        if is_ref:
+            return None, "ref", f"Element ref {raw!r} is no longer on the page — call browser_get_dom_snapshot to refresh refs."
+        # Tier 2: extract human text from :has-text('...') or plain label and try role/text locators
+        m = _HAS_TEXT_RE.search(raw)
+        hint_text = (m.group(2) if m else (raw[5:] if raw.startswith("text=") else raw)).strip()
+        chunks: list[str] = []
+        if hint_text and not any(ch in hint_text for ch in ("#", ".", "[", ">", "=")):
+            chunks.append(hint_text)
+        elif m and m.group(2).strip():
+            chunks.append(m.group(2).strip())
+        for part in re.split(r"[•·|\n]+", hint_text):
+            p = part.strip()
+            if len(p) >= 3 and p not in chunks:
+                chunks.append(p)
+        for chunk in chunks[:4]:
+            for role in ("button", "link", "tab"):
+                try:
+                    rloc = page.get_by_role(role, name=re.compile(re.escape(chunk), re.IGNORECASE)).and_(page.locator("visible=true")).first
+                    if await rloc.count() > 0:
+                        return rloc, f"accessibility_fallback({role})", ""
+                except Exception:
+                    pass
+            try:
+                tloc = page.get_by_text(chunk, exact=False).and_(page.locator("visible=true")).first
+                if await tloc.count() > 0:
+                    return tloc, "text_fallback", ""
+            except Exception:
+                pass
+        return None, "dom", f"Could not find visible clickable element for {raw!r}"
 
     async def _audit_run(
         self,
@@ -311,15 +409,28 @@ class AIBrowserOperations:
         confirm_sensitive: bool = False,
         human_like: bool = False,
     ) -> dict[str, Any]:
+        sel = str(selector or "").strip()
+        if not sel:
+            return {"ok": False, "error": "click requires a non-empty selector or ref handle (e.g. 'e12')"}
         if not confirm_sensitive:
-            reason = requires_confirmation(selector)
+            reason = requires_confirmation(sel)
             if reason:
                 return {"ok": False, "requires_confirmation": True, "error": reason}
 
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                loc = await self._locate_best(tab.page, selector, prefer_visible=True)
+                primary_ms = min(self.manager.config.action_timeout_ms, 5000)
+                loc, resolved_method, miss_err = await self._resolve_click_target(tab.page, sel, primary_timeout_ms=primary_ms)
+                if loc is None:
+                    cands = await self._find_click_candidates(tab.page, sel, limit=5)
+                    return {
+                        "ok": False,
+                        "tab_id": tab.tab_id,
+                        "selector": sel,
+                        "error": miss_err,
+                        **({"candidates": cands, "hint": "Retry browser_click using one of the returned ref handles (e.g. 'e12')."} if cands else {}),
+                    }
                 if not confirm_sensitive:
                     try:
                         txt = (await loc.inner_text(timeout=1500)) or ""
@@ -330,18 +441,18 @@ class AIBrowserOperations:
                         pass
                 before = await capture_page_state(tab.page)
                 if human_like:
-                    meta = await smooth_click_element(tab.page, loc, timeout_ms=self.manager.config.action_timeout_ms)
-                    method = str(meta.get("method") or "dom+smooth_mouse")
+                    meta = await smooth_click_element(tab.page, loc, timeout_ms=primary_ms)
+                    method = f"{resolved_method}+{meta.get('method') or 'smooth_mouse'}"
                 else:
-                    await loc.click(timeout=self.manager.config.action_timeout_ms)
-                    method = "dom"
+                    await loc.click(timeout=primary_ms)
+                    method = resolved_method
                 after = await capture_page_state(tab.page)
                 changes = after.changed_from(before) if (before and after) else {}
                 modals = await detect_modals(tab.page) if not any(changes.values()) else []
                 return {
                     "ok": True,
                     "tab_id": tab.tab_id,
-                    "selector": selector,
+                    "selector": sel,
                     "method": method,
                     "url": str(tab.page.url or ""),
                     "verified": any(changes.values()) if changes else None,
@@ -482,11 +593,35 @@ class AIBrowserOperations:
 
         return await self._audit_run("scroll", _go, agent_id=agent_id, tab_id=tab_id)
 
-    async def scroll_to_load(self, max_scrolls: int = 6, pause_seconds: float = 0.5, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def scroll_to_load(
+        self,
+        max_scrolls: int = 15,
+        pause_seconds: float = 0.5,
+        max_seconds: float = 20.0,
+        stop_when_regex: str = "",
+        stop_when_selector: str = "",
+        target_count: int = 0,
+        item_selector: str = "",
+        container_selector: str = "",
+        tab_id: str = "",
+        agent_id: str = "",
+    ) -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                info = await lazy_scroll_to_load(tab.page, max_scrolls=max_scrolls, pause_seconds=pause_seconds)
+                info = await lazy_scroll_to_load(
+                    tab.page,
+                    max_scrolls=max_scrolls,
+                    pause_seconds=pause_seconds,
+                    max_seconds=max_seconds,
+                    stop_when_regex=stop_when_regex,
+                    stop_when_selector=stop_when_selector,
+                    target_count=target_count,
+                    item_selector=item_selector,
+                    container_selector=container_selector,
+                )
+                if info.get("ok") is False:
+                    return {"tab_id": tab.tab_id, **info}
                 return {"ok": True, "tab_id": tab.tab_id, **info}
 
         return await self._audit_run("scroll_to_load", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
@@ -495,7 +630,8 @@ class AIBrowserOperations:
     async def run_steps(self, steps: list[dict[str, Any]], tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """Execute a deterministic sequence of browser ops in ONE tool call (avoids AI -> click -> AI -> type roundtrips).
 
-        Stops immediately on failure (returning classified failure + escalation hint: DOM -> Accessibility -> Vision).
+        Accepts both flat step objects (``{"op": "click", "selector": "e12"}``) and nested ``params``/``args``/``arguments`` dicts.
+        Stops immediately on failure (returning classified failure + recovery candidates).
         """
         if not isinstance(steps, list) or not steps:
             return {"ok": False, "error": "steps must be a non-empty list"}
@@ -504,11 +640,13 @@ class AIBrowserOperations:
         active_tid = tab_id
         all_ok = True
         fail_reason = ""
-        for idx, raw in enumerate(steps[:25]):
-            if not isinstance(raw, dict):
+        for idx, raw_in in enumerate(steps[:25]):
+            if not isinstance(raw_in, dict):
                 results.append({"step": idx + 1, "ok": False, "error": "step must be an object"})
                 all_ok, fail_reason = False, "step must be an object"
                 break
+            nested = raw_in.get("params") or raw_in.get("args") or raw_in.get("arguments")
+            raw = {**nested, **raw_in} if isinstance(nested, dict) else dict(raw_in)
             op = str(raw.get("op") or raw.get("action") or "").strip().lower()
             try:
                 if op in {"navigate", "goto"}:
@@ -516,33 +654,48 @@ class AIBrowserOperations:
                 elif op == "new_tab":
                     r = await self.new_tab(str(raw.get("url") or "about:blank"), agent_id=agent_id)
                 elif op == "click":
-                    r = await self.click(
-                        str(raw.get("selector") or raw.get("target") or ""),
-                        tab_id=active_tid,
-                        agent_id=agent_id,
-                        confirm_sensitive=bool(raw.get("confirm_sensitive", False)),
-                        human_like=bool(raw.get("human_like", False)),
-                    )
+                    sel = str(raw.get("selector") or raw.get("target") or raw.get("ref") or "").strip()
+                    if not sel:
+                        r = {"ok": False, "error": "click step requires a non-empty selector/target/ref"}
+                    else:
+                        r = await self.click(
+                            sel,
+                            tab_id=active_tid,
+                            agent_id=agent_id,
+                            confirm_sensitive=bool(raw.get("confirm_sensitive", False)),
+                            human_like=bool(raw.get("human_like", False)),
+                        )
                 elif op == "click_at":
                     r = await self.click_at(float(raw.get("x") or 0), float(raw.get("y") or 0), tab_id=active_tid, agent_id=agent_id)
                 elif op == "fill":
-                    r = await self.fill(str(raw.get("selector") or raw.get("target") or ""), str(raw.get("value") or raw.get("text") or ""), tab_id=active_tid, agent_id=agent_id)
+                    r = await self.fill(str(raw.get("selector") or raw.get("target") or raw.get("ref") or ""), str(raw.get("value") or raw.get("text") or ""), tab_id=active_tid, agent_id=agent_id)
                 elif op == "type":
-                    r = await self.type_text(str(raw.get("selector") or raw.get("target") or ""), str(raw.get("text") or raw.get("value") or ""), delay_ms=int(raw.get("delay_ms") or 0), tab_id=active_tid, agent_id=agent_id)
+                    r = await self.type_text(str(raw.get("selector") or raw.get("target") or raw.get("ref") or ""), str(raw.get("text") or raw.get("value") or ""), delay_ms=int(raw.get("delay_ms") or 0), tab_id=active_tid, agent_id=agent_id)
                 elif op == "press_key":
-                    r = await self.press_key(str(raw.get("key") or "Enter"), selector=str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
+                    r = await self.press_key(str(raw.get("key") or "Enter"), selector=str(raw.get("selector") or raw.get("ref") or ""), tab_id=active_tid, agent_id=agent_id)
                 elif op == "select_option":
-                    r = await self.select_option(str(raw.get("selector") or ""), str(raw.get("value") or ""), tab_id=active_tid, agent_id=agent_id)
+                    r = await self.select_option(str(raw.get("selector") or raw.get("ref") or ""), str(raw.get("value") or ""), tab_id=active_tid, agent_id=agent_id)
                 elif op == "check":
-                    r = await self.check(str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
+                    r = await self.check(str(raw.get("selector") or raw.get("ref") or ""), tab_id=active_tid, agent_id=agent_id)
                 elif op == "uncheck":
-                    r = await self.uncheck(str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
+                    r = await self.uncheck(str(raw.get("selector") or raw.get("ref") or ""), tab_id=active_tid, agent_id=agent_id)
                 elif op == "hover":
-                    r = await self.hover(str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
+                    r = await self.hover(str(raw.get("selector") or raw.get("ref") or ""), tab_id=active_tid, agent_id=agent_id)
                 elif op == "scroll":
                     r = await self.scroll(str(raw.get("direction") or "down"), int(raw.get("amount") or 600), tab_id=active_tid, agent_id=agent_id)
                 elif op == "scroll_to_load":
-                    r = await self.scroll_to_load(int(raw.get("max_scrolls") or 6), float(raw.get("pause_seconds") or 0.5), tab_id=active_tid, agent_id=agent_id)
+                    r = await self.scroll_to_load(
+                        max_scrolls=int(raw.get("max_scrolls") or 15),
+                        pause_seconds=float(raw.get("pause_seconds") or 0.5),
+                        max_seconds=float(raw.get("max_seconds") or 20.0),
+                        stop_when_regex=str(raw.get("stop_when_regex") or ""),
+                        stop_when_selector=str(raw.get("stop_when_selector") or ""),
+                        target_count=int(raw.get("target_count") or 0),
+                        item_selector=str(raw.get("item_selector") or ""),
+                        container_selector=str(raw.get("container_selector") or ""),
+                        tab_id=active_tid,
+                        agent_id=agent_id,
+                    )
                 elif op == "scroll_into_view":
                     r = await self.scroll_into_view(str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
                 elif op == "drag_and_drop":
@@ -580,34 +733,66 @@ class AIBrowserOperations:
         }
 
     # ------------------------------------------------------------------ Page Understanding
-    async def get_dom_snapshot(self, max_nodes: int = 150, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        cap = max(10, min(int(max_nodes or 150), 500))
+    async def get_dom_snapshot(self, max_nodes: int = 200, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        cap = max(10, min(int(max_nodes or 200), 600))
         js = """(maxNodes) => {
-          const sel = 'a,button,input:not([type="hidden"]),select,textarea,h1,h2,h3,[role="button"],[role="link"],[role="tab"],[role="textbox"]';
+          document.querySelectorAll('[data-ab-ref]').forEach(el => el.removeAttribute('data-ab-ref'));
+          const sel = 'a,button,input:not([type="hidden"]),select,textarea,h1,h2,h3,[role="button"],[role="link"],[role="tab"],[role="textbox"],[onclick],div,li,article';
           const out = [];
+          const seen = new Set();
+          let totalFound = 0;
+          let refIdx = 0;
           for (const el of document.querySelectorAll(sel)) {
-            if (out.length >= maxNodes) break;
+            if (seen.has(el)) continue;
+            const tag = el.tagName.toLowerCase();
+            const isStd = tag === 'a' || tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea' ||
+                          tag === 'h1' || tag === 'h2' || tag === 'h3' ||
+                          el.hasAttribute('role') || el.hasAttribute('onclick');
             const r = el.getBoundingClientRect();
             const st = getComputedStyle(el);
             if (r.width === 0 || r.height === 0 || st.display === 'none' || st.visibility === 'hidden') continue;
-            out.push({
-              tag: el.tagName.toLowerCase(),
-              role: el.getAttribute('role') || '',
-              id: el.id || '',
-              name: el.getAttribute('name') || '',
-              type: el.getAttribute('type') || '',
-              text: (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().slice(0, 120),
-              href: el.tagName === 'A' ? (el.getAttribute('href') || '') : '',
-            });
+            if (!isStd) {
+              if (el === document.body || el === document.documentElement || st.cursor !== 'pointer' || r.height > 420) continue;
+              if (el.children.length === 1 && getComputedStyle(el.children[0]).cursor === 'pointer') continue;
+            }
+            const txt = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+            if (!isStd && !txt) continue;
+            seen.add(el);
+            totalFound += 1;
+            if (out.length >= maxNodes) continue;
+            refIdx += 1;
+            const ref = 'e' + refIdx;
+            el.setAttribute('data-ab-ref', ref);
+            const node = { ref, tag };
+            const role = el.getAttribute('role');
+            if (role) node.role = role;
+            if (el.id) node.id = el.id;
+            const name = el.getAttribute('name');
+            if (name) node.name = name;
+            const typ = el.getAttribute('type');
+            if (typ) node.type = typ;
+            if (txt) node.text = txt;
+            if (tag === 'a') {
+              const href = el.getAttribute('href');
+              if (href) node.href = href;
+            }
+            out.push(node);
           }
-          return {url: location.href, title: document.title, nodes: out};
+          return { url: location.href, title: document.title, nodes: out, total_found: totalFound, truncated: totalFound > out.length };
         }"""
 
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             data = await tab.page.evaluate(js, cap)
             modals = await detect_modals(tab.page)
-            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, **(data or {}), **({"modals": modals} if modals else {})})
+            scroll_info = await get_scroll_info(tab.page)
+            return untrusted_payload({
+                "ok": True,
+                "tab_id": tab.tab_id,
+                **(data or {}),
+                "scroll_info": scroll_info,
+                **({"modals": modals} if modals else {}),
+            })
 
         return await self._audit_run("get_dom_snapshot", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
 
@@ -616,12 +801,14 @@ class AIBrowserOperations:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             aria = await self._locate(tab.page, selector or "body").aria_snapshot()
             cap = self.manager.config.max_text_chars
+            scroll_info = await get_scroll_info(tab.page)
             return untrusted_payload({
                 "ok": True,
                 "tab_id": tab.tab_id,
                 "url": str(tab.page.url or ""),
                 "accessibility_tree": str(aria or "")[:cap],
                 "truncated": len(str(aria or "")) > cap,
+                "scroll_info": scroll_info,
             })
 
         return await self._audit_run("get_accessibility_tree", _go, agent_id=agent_id, tab_id=tab_id, method="accessibility")
@@ -633,6 +820,7 @@ class AIBrowserOperations:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             txt = await tab.page.evaluate("() => (document.body ? document.body.innerText : '')")
             s = str(txt or "")
+            scroll_info = await get_scroll_info(tab.page)
             return untrusted_payload({
                 "ok": True,
                 "tab_id": tab.tab_id,
@@ -640,6 +828,7 @@ class AIBrowserOperations:
                 "text": s[:cap],
                 "truncated": len(s) > cap,
                 "total_chars": len(s),
+                "scroll_info": scroll_info,
             })
 
         return await self._audit_run("get_visible_text", _go, agent_id=agent_id, tab_id=tab_id, method="dom")

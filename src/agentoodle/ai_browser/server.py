@@ -204,19 +204,41 @@ def build_server(manager: BrowserManager | None = None):
         return await ops.scroll(direction=direction, amount=amount, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_scroll_to_load(max_scrolls: int = 6, pause_seconds: float = 0.5, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Incrementally scroll down to trigger lazy-loaded content until height stabilizes."""
-        return await ops.scroll_to_load(max_scrolls=max_scrolls, pause_seconds=pause_seconds, tab_id=tab_id, agent_id=agent_id)
+    async def browser_scroll_to_load(
+        max_scrolls: int = 15,
+        pause_seconds: float = 0.5,
+        max_seconds: float = 20.0,
+        stop_when_regex: str = "",
+        stop_when_selector: str = "",
+        target_count: int = 0,
+        item_selector: str = "",
+        container_selector: str = "",
+        tab_id: str = "",
+        agent_id: str = "",
+    ) -> dict[str, Any]:
+        """Incrementally scroll window and scrollable inner containers to trigger lazy-loaded content. Stops automatically at bottom/plateau or budget cap, or optionally on caller-supplied ``stop_when_regex``, ``stop_when_selector``, or ``target_count`` (with ``item_selector``). Always returns ``stop_reason``, ``at_bottom``, and ``has_more_possible``."""
+        return await ops.scroll_to_load(
+            max_scrolls=max_scrolls,
+            pause_seconds=pause_seconds,
+            max_seconds=max_seconds,
+            stop_when_regex=stop_when_regex,
+            stop_when_selector=stop_when_selector,
+            target_count=target_count,
+            item_selector=item_selector,
+            container_selector=container_selector,
+            tab_id=tab_id,
+            agent_id=agent_id,
+        )
 
     @mcp.tool()
     async def browser_run_steps(steps: list[dict[str, Any]], tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Execute a deterministic multi-step browser sequence in ONE tool call (huge speed win over per-click AI roundtrips). Stops on failure with classification + escalation hint."""
+        """Execute a deterministic multi-step browser sequence in ONE tool call. Each step uses flat fields like ``{"op": "click", "selector": "e12"}`` or ``{"op": "scroll_to_load", "max_scrolls": 12}`` (nested ``params`` dicts and ``action`` key are also accepted). Stops on failure with classification and recovery candidates."""
         return await ops.run_steps(steps, tab_id=tab_id, agent_id=agent_id)
 
     # Page understanding
     @mcp.tool()
-    async def browser_get_dom_snapshot(max_nodes: int = 150, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Extract a compact snapshot of visible interactive DOM nodes."""
+    async def browser_get_dom_snapshot(max_nodes: int = 200, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Extract a compact snapshot of visible interactive elements AND clickable SPA cards, assigning short ``ref`` handles (e.g. ``e12``) that ``browser_click``/``browser_fill`` target reliably in ~20 ms. Includes ``scroll_info`` (``at_bottom``) and ``truncated``."""
         return await ops.get_dom_snapshot(max_nodes=max_nodes, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()

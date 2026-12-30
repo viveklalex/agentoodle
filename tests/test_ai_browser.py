@@ -336,6 +336,68 @@ def test_live_chrome_persistence_and_mcp_ops():
                 assert batch["completed_steps"] == 3
                 assert "Hi BatchUser" in batch["steps"][2]["text"]
 
+                # Production SPA upgrades: nested params in run_steps, empty-selector rejection,
+                # ref handles on cursor:pointer <div> cards, fallback click, candidates, and universal scroll_to_load
+                empty_click = await ops.click("", tab_id=t1, agent_id="agent_1")
+                assert empty_click["ok"] is False and "non-empty" in empty_click["error"]
+
+                nested_batch = await ops.run_steps(
+                    [
+                        {"action": "fill", "params": {"selector": "#name", "value": "NestedOk"}},
+                        {"action": "click", "params": {"selector": "button:has-text('Greet')"}},
+                        {"action": "get_visible_text", "params": {}},
+                    ],
+                    tab_id=t1,
+                    agent_id="agent_1",
+                )
+                assert nested_batch["ok"] is True and "Hi NestedOk" in nested_batch["steps"][2]["text"]
+
+                # Inject a cursor:pointer non-button SPA card + scrollable lazy inner container
+                await mgr.tabs.require_tab(t1, agent_id="agent_1").page.evaluate(
+                    """() => {
+                      const card = document.createElement('div');
+                      card.style.cursor = 'pointer';
+                      card.style.padding = '12px';
+                      card.textContent = 'Order Card Alpha • Item 42';
+                      card.onclick = () => { document.getElementById('out').textContent = 'CARD_OPENED'; };
+                      document.body.appendChild(card);
+
+                      const feed = document.createElement('div');
+                      feed.id = 'lazy-feed';
+                      feed.style.cssText = 'height:220px;overflow-y:auto;border:1px solid #ccc;margin-top:16px';
+                      for (let i = 1; i <= 15; i++) {
+                        const row = document.createElement('div');
+                        row.style.height = '60px';
+                        row.textContent = 'Entry ' + i + (i === 12 ? ' BOUNDARY_MARK' : '');
+                        feed.appendChild(row);
+                      }
+                      document.body.appendChild(feed);
+                    }"""
+                )
+                snap = await ops.get_dom_snapshot(tab_id=t1, agent_id="agent_1")
+                assert snap["ok"] is True and "scroll_info" in snap and "truncated" in snap
+                assert snap["scroll_info"]["container_scrollable"] is True
+                card_node = next(n for n in snap["nodes"] if "Order Card Alpha" in str(n.get("text") or ""))
+                assert card_node["ref"].startswith("e")
+                # Click using short ref handle
+                c_res = await ops.click(card_node["ref"], tab_id=t1, agent_id="agent_1")
+                assert c_res["ok"] is True and c_res["method"] == "ref"
+                assert "CARD_OPENED" in (await ops.get_visible_text(tab_id=t1, agent_id="agent_1"))["text"]
+                # Tier-3 missing click returns structured candidates quickly (no 15s hang)
+                miss = await ops.click("div.no-such-class:has-text('Order Card ZZZ')", tab_id=t1, agent_id="agent_1")
+                assert miss["ok"] is False and "candidates" in miss
+                # Universal lazy-load scroll with caller-supplied stop_when_regex
+                sc = await ops.scroll_to_load(
+                    max_scrolls=10,
+                    pause_seconds=0.1,
+                    stop_when_regex="BOUNDARY_MARK",
+                    container_selector="#lazy-feed",
+                    tab_id=t1,
+                    agent_id="agent_1",
+                )
+                assert sc["ok"] is True and sc["stop_reason"] == "matched_regex"
+                assert "has_more_possible" in sc
+
                 # New spec tools: active tab, stop_loading, click_at, scroll_to_load, storage metadata, browser status
                 assert (await ops.get_active_tab(agent_id="agent_1"))["ok"] is True
                 assert (await ops.stop_loading(tab_id=t1, agent_id="agent_1"))["stopped"] is True
@@ -474,3 +536,78 @@ def test_live_chrome_persistence_and_mcp_ops():
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_supervisor_done_steps_provenance_and_no_site_hardcoding():
+    """Verify Layer 4 provenance ledger reaches supervisor.review() and Layer 3 stays site-agnostic."""
+    import sys
+    import types
+    import agentoodle.hitl.supervisor as sup
+
+    captured: dict[str, object] = {}
+
+    class _FakeOllama:
+        async def chat(self, messages, **_kwargs):
+            captured["user"] = messages[1]["content"]
+            captured["system"] = messages[0]["content"]
+            return {
+                "content": json.dumps({
+                    "does": "Parses gathered order CSV into Excel.",
+                    "reaches": "Local job output file only.",
+                    "requested": True,
+                    "needed_step": True,
+                    "installs": False,
+                    "sends": False,
+                    "irreversible": False,
+                    "outsiders": False,
+                    "secrets": False,
+                    "only_calculates": False,
+                    "only_looks": False,
+                    "only_moves": False,
+                    "reason": "Processes live data already collected in this job.",
+                })
+            }
+
+    fake_ollama = types.ModuleType("agentoodle.llm.ollama")
+    fake_ollama.OllamaClient = _FakeOllama
+    fake_roles = types.ModuleType("agentoodle.llm.roles")
+    fake_roles.role_model = lambda _r: "fake-model"
+    fake_turns = types.ModuleType("agentoodle.turns")
+
+    async def _off_loop(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    fake_turns.off_loop = _off_loop
+    saved = {k: sys.modules.get(k) for k in ("agentoodle.llm.ollama", "agentoodle.llm.roles", "agentoodle.turns")}
+    sys.modules["agentoodle.llm.ollama"] = fake_ollama
+    sys.modules["agentoodle.llm.roles"] = fake_roles
+    sys.modules["agentoodle.turns"] = fake_turns
+    try:
+        tok = sup.DONE_STEPS.set([
+            "mcp__ai_browser__browser_new_tab(url=https://example-shop.test) -> ok",
+            "mcp__ai_browser__browser_get_visible_text -> ok",
+        ])
+        try:
+            ok, _why = asyncio.run(
+                sup.review(
+                    "Export December orders to Excel",
+                    "mcp__python__run_python",
+                    {"code": "import pandas as pd"},
+                    done_steps=sup.DONE_STEPS.get(),
+                )
+            )
+        finally:
+            sup.DONE_STEPS.reset(tok)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+    assert ok is True
+    assert "COMPLETED STEPS ALREADY PERFORMED IN THIS JOB" in str(captured["user"])
+    assert "browser_get_visible_text" in str(captured["user"])
+    # Ensure interaction.py stays strictly site-agnostic (zero hardcoded site/month terms)
+    inter_src = (Path(__file__).resolve().parents[1] / "src" / "agentoodle" / "ai_browser" / "interaction.py").read_text(encoding="utf-8").lower()
+    assert "blinkit" not in inter_src and "instagram" not in inter_src and "november" not in inter_src

@@ -83,7 +83,7 @@ def _policy(db: Session, task: Task, cfg: Any, name: str, args: dict[str, Any], 
 
 
 async def call(db: Session, task_id: UUID, agent_id: UUID, name: str, arguments: dict[str, Any], *, refused_before: str = "",
-               made: list[str] | None = None, check_cancel: Callable[[], None] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+               made: list[str] | None = None, done_steps: list[str] | None = None, check_cancel: Callable[[], None] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run one tool call if it may run. (result, the arguments it ran with)"""
     task, agent = db.get(Task, task_id), db.get(Agent, agent_id)
     if task is None or agent is None:
@@ -98,7 +98,7 @@ async def call(db: Session, task_id: UUID, agent_id: UUID, name: str, arguments:
     if policy == "supervised":
         from agentoodle.agents.fundamentals import load_profile, profile_text
 
-        fine, said = await supervisor.judged(talk.request(db, task), name, arguments, profile_text(load_profile(db)), made=made)
+        fine, said = await supervisor.judged(talk.request(db, task), name, arguments, profile_text(load_profile(db)), made=made, done_steps=done_steps)
         activity_manager.record(db, "tool.supervised", f"Supervisor {'allowed' if fine else 'did not allow'} {name}: {said}", task_id=task.id, agent_id=agent.id,
                                 details={"tool": name, "allowed": fine, "reason": said})
         db.commit()

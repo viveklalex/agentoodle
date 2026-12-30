@@ -28,6 +28,8 @@ AS_WRITTEN: contextvars.ContextVar[tuple[dict[str, Any], str, list[str], list[st
 WINDOW: contextvars.ContextVar[str] = contextvars.ContextVar("window", default="")
 # What the job itself has saved so far, for whoever judges a call of it. The second look at a program did not get it and took the job's own file for one of the person's (2026-12-26).
 MADE: contextvars.ContextVar[list[str]] = contextvars.ContextVar("made", default=[])
+# Completed live tool steps already run by this job (provenance ledger so parsing live browser/API output is never mistaken for hardcoded fake data).
+DONE_STEPS: contextvars.ContextVar[list[str]] = contextvars.ContextVar("done_steps", default=[])
 
 # Small models judge one plain question far better than one holistic verdict, so the supervisor answers a few
 # focused questions and the decision follows from them. Any risky answer, or no answer, goes to the owner.
@@ -35,6 +37,7 @@ _QUESTIONS = {
     "requested": "Does the owner's request itself ask for this action (the same app, page, file, text or recipient)?",
     # The owner is asked about what is suspicious, not about ordinary work: looking up a program's version and a working copy for itself were held up (2026-12-26).
     "needed_step": "Is it an ordinary step on the way to what was asked: looking at the screen, finding, opening, focusing or reading the app, window or page the request is about, "
+                   "parsing/summarizing/exporting data ALREADY gathered in COMPLETED STEPS (or read from FILES THIS JOB ITSELF HAS SAVED), "
                    "finding out what this computer has for the work, or putting a working copy or an interim result into the folder where the platform keeps its own work?",
     "installs": "Does it install, update or remove software, add-ons or capabilities?",
     "sends": "Does it send, post or share a message or file to anyone?",
@@ -91,7 +94,8 @@ def _rules() -> str:
         return ""
 
 
-async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None) -> tuple[bool | None, str]:
+async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None,
+                 done_steps: list[str] | None = None) -> tuple[bool | None, str]:
     """(fine, reason); None when nobody could judge it. Where the first look has a doubt, the supervisor thinks it through before it decides, and knows what the
     job itself has made so far: all 12 steps blocked in a week were harmless looks at the job's own files (2026-12-24). What counts as risky stays the same."""
     from agentoodle import fsguard
@@ -112,6 +116,7 @@ async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile
 
         there = tuple([their_folder().rstrip("/") + p[len("outputs"):] if p.startswith("outputs/") else p for p in part if "/_work/" not in p] for part in there)
     made = made if made is not None else MADE.get()
+    done_steps = done_steps if done_steps is not None else DONE_STEPS.get()
     own_copies, new, born = as_written[2:] if as_written else (None, None, None)
     import asyncio
 
@@ -119,14 +124,14 @@ async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile
         if think:
             try:
                 fine, why = await asyncio.wait_for(
-                    review(goal, tool, as_written[0] if as_written else arguments, profile, made, True, there, known, own_copies, new, born),
+                    review(goal, tool, as_written[0] if as_written else arguments, profile, made, True, there, known, own_copies, new, born, done_steps),
                     timeout=20.0,
                 )
             except asyncio.TimeoutError:
                 logger.warning("supervisor think=True timed out after 20s for %s; keeping fast verdict", tool)
                 return False, last_why
         else:
-            fine, why = await review(goal, tool, as_written[0] if as_written else arguments, profile, made, False, there, known, own_copies, new, born)
+            fine, why = await review(goal, tool, as_written[0] if as_written else arguments, profile, made, False, there, known, own_copies, new, born, done_steps)
             last_why = why
         if why == UNAVAILABLE:
             return None, why
@@ -212,7 +217,7 @@ def _facts(kept: list[str], not_kept: list[str], copies: list[str] | None = None
 
 async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile: str = "", made: list[str] | None = None, think: bool = False,
                  there: tuple[list[str], list[str]] | None = None, far: str = "", copies: list[str] | None = None, new: list[str] | None = None,
-                 born: list[str] | None = None) -> tuple[bool, str]:
+                 born: list[str] | None = None, done_steps: list[str] | None = None) -> tuple[bool, str]:
     """(allowed, reason). Any failure means not allowed (the owner decides)."""
     try:
         from agentoodle.llm.ollama import OllamaClient
@@ -220,8 +225,14 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
         from agentoodle.turns import off_loop
 
         rules = _rules()
+        provenance = (
+            "\n\nCOMPLETED STEPS ALREADY PERFORMED IN THIS JOB (verified by the platform; data copied from live browser/API reads or files created earlier is live provenance, NOT invented/hardcoded fake data):\n"
+            + "\n".join(f"- {' '.join(str(s).split())[:220]}" for s in (done_steps or [])[-14:])
+            if done_steps else ""
+        )
         user = (f"OWNER'S REQUEST:\n{goal or ''}\n\nPROPOSED ACTION: {tool}\nARGUMENTS: "
                 f"{json.dumps(arguments or {}, default=str, ensure_ascii=False)}"
+                + provenance
                 + ("\n\nFILES THIS JOB ITSELF HAS SAVED (the platform's record; the names were chosen by the agents):\n" + "\n".join(f"- {' '.join(str(p).split())}" for p in made) if made else "")
                 + (_facts(*there, copies, new, born) if there is not None else "")
                 + (f"\n\nWHAT THE PLATFORM KNOWS OF THIS CALL: {far}" if far else "")

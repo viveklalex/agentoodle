@@ -113,17 +113,230 @@ async def detect_modals(page: Any) -> list[dict[str, Any]]:
         return []
 
 
-async def scroll_to_load(page: Any, *, max_scrolls: int = 6, pause_seconds: float = 0.5) -> dict[str, Any]:
-    """Incrementally scroll down to trigger lazy-loaded content until page height stabilizes."""
-    prev_height = int(await page.evaluate("() => document.body ? document.body.scrollHeight : 0") or 0)
+async def get_scroll_info(page: Any, *, container_selector: str = "") -> dict[str, Any]:
+    """Inspect scroll position & bottom status for both window and the largest scrollable inner container."""
+    js = """(sel) => {
+      const winY = Math.round(window.scrollY || window.pageYOffset || 0);
+      const winH = Math.round(document.documentElement.scrollHeight || (document.body ? document.body.scrollHeight : 0));
+      const winC = Math.round(window.innerHeight || 0);
+      const winAtBottom = (winY + winC) >= (winH - 24);
+      let c = null;
+      if (sel) {
+        try { c = document.querySelector(sel); } catch (e) {}
+      } else {
+        let bestScore = 0;
+        for (const el of document.querySelectorAll('div, main, section, ul, [role="feed"], [role="list"]')) {
+          if (el === document.body || el === document.documentElement) continue;
+          const st = getComputedStyle(el);
+          if (!/(auto|scroll)/.test(st.overflowY)) continue;
+          const diff = el.scrollHeight - el.clientHeight;
+          if (diff < 80 || el.clientHeight < 180 || el.clientWidth < 200) continue;
+          const score = el.clientHeight * Math.min(diff, 4000);
+          if (score > bestScore) { bestScore = score; c = el; }
+        }
+      }
+      if (c && (c.scrollHeight - c.clientHeight) > 24) {
+        const cAtBottom = (c.scrollTop + c.clientHeight) >= (c.scrollHeight - 24);
+        return {
+          scroll_y: winY,
+          scroll_height: winH,
+          client_height: winC,
+          at_bottom: winAtBottom && cAtBottom,
+          container_scrollable: true,
+          container_scroll_top: Math.round(c.scrollTop),
+          container_scroll_height: Math.round(c.scrollHeight),
+          container_client_height: Math.round(c.clientHeight),
+          container_at_bottom: cAtBottom,
+        };
+      }
+      return {
+        scroll_y: winY,
+        scroll_height: winH,
+        client_height: winC,
+        at_bottom: winAtBottom,
+        container_scrollable: false,
+      };
+    }"""
+    try:
+        info = await page.evaluate(js, container_selector or "")
+        return info if isinstance(info, dict) else {"at_bottom": True}
+    except Exception:
+        return {"at_bottom": True}
+
+
+async def scroll_to_load(
+    page: Any,
+    *,
+    max_scrolls: int = 15,
+    pause_seconds: float = 0.5,
+    max_seconds: float = 20.0,
+    stop_when_regex: str = "",
+    stop_when_selector: str = "",
+    target_count: int = 0,
+    item_selector: str = "",
+    container_selector: str = "",
+) -> dict[str, Any]:
+    """Incrementally scroll window AND any scrollable inner container until content stabilizes or an optional stop condition fires.
+
+    Zero site-specific hardcoding: all stop hints (regex, selector, target_count) are optional caller-supplied values.
+    Always returns an explicit `stop_reason`, `at_bottom`, and `has_more_possible`.
+    """
+    import re
+    import time
+
+    cap_scrolls = max(1, min(int(max_scrolls or 15), 40))
+    pause = max(0.1, min(float(pause_seconds or 0.5), 3.0))
+    budget_s = max(1.0, min(float(max_seconds or 20.0), 120.0))
+    compiled_re = None
+    if stop_when_regex:
+        try:
+            compiled_re = re.compile(stop_when_regex, re.IGNORECASE)
+        except re.error as exc:
+            return {"ok": False, "error": f"Invalid stop_when_regex: {exc}"}
+
+    async def _probe() -> dict[str, Any]:
+        js = """(args) => {
+          const { cSel, sSel, iSel } = args;
+          let c = null;
+          if (cSel) {
+            try { c = document.querySelector(cSel); } catch (e) {}
+          } else {
+            let bestScore = 0;
+            for (const el of document.querySelectorAll('div, main, section, ul, [role="feed"], [role="list"]')) {
+              if (el === document.body || el === document.documentElement) continue;
+              const st = getComputedStyle(el);
+              if (!/(auto|scroll)/.test(st.overflowY)) continue;
+              const diff = el.scrollHeight - el.clientHeight;
+              if (diff < 80 || el.clientHeight < 180 || el.clientWidth < 200) continue;
+              const score = el.clientHeight * Math.min(diff, 4000);
+              if (score > bestScore) { bestScore = score; c = el; }
+            }
+          }
+          const winH = Math.round(document.documentElement.scrollHeight || (document.body ? document.body.scrollHeight : 0));
+          const winC = Math.round(window.innerHeight || 0);
+          const winY = Math.round(window.scrollY || window.pageYOffset || 0);
+          const winAtBottom = (winY + winC) >= (winH - 24);
+          const cH = c ? Math.round(c.scrollHeight) : 0;
+          const cTop = c ? Math.round(c.scrollTop) : 0;
+          const cClient = c ? Math.round(c.clientHeight) : 0;
+          const cScrollable = !!(c && (cH - cClient) > 24);
+          const cAtBottom = !cScrollable || ((cTop + cClient) >= (cH - 24));
+          const text = document.body ? (document.body.innerText || '') : '';
+          let matchedSel = false;
+          if (sSel) {
+            try {
+              const found = document.querySelector(sSel);
+              if (found) {
+                const r = found.getBoundingClientRect();
+                matchedSel = r.width > 0 && r.height > 0;
+              }
+            } catch (e) {}
+          }
+          let itemCount = 0;
+          if (iSel) {
+            try { itemCount = document.querySelectorAll(iSel).length; } catch (e) {}
+          }
+          return {
+            height: Math.max(winH, cH),
+            win_height: winH,
+            container_scrollable: cScrollable,
+            container_height: cH,
+            at_bottom: winAtBottom && cAtBottom,
+            chars: text.length,
+            matched_selector: matchedSel,
+            item_count: itemCount,
+            tail_sample: text.slice(-4000),
+          };
+        }"""
+        res = await page.evaluate(js, {"cSel": container_selector or "", "sSel": stop_when_selector or "", "iSel": item_selector or ""})
+        return res if isinstance(res, dict) else {"height": 0, "at_bottom": True, "chars": 0, "item_count": 0, "tail_sample": ""}
+
+    async def _step_scroll() -> str:
+        js = """(cSel) => {
+          let c = null;
+          if (cSel) {
+            try { c = document.querySelector(cSel); } catch (e) {}
+          } else {
+            let bestScore = 0;
+            for (const el of document.querySelectorAll('div, main, section, ul, [role="feed"], [role="list"]')) {
+              if (el === document.body || el === document.documentElement) continue;
+              const st = getComputedStyle(el);
+              if (!/(auto|scroll)/.test(st.overflowY)) continue;
+              const diff = el.scrollHeight - el.clientHeight;
+              if (diff < 80 || el.clientHeight < 180 || el.clientWidth < 200) continue;
+              const score = el.clientHeight * Math.min(diff, 4000);
+              if (score > bestScore) { bestScore = score; c = el; }
+            }
+          }
+          let scrolled = 'window';
+          if (c && (c.scrollTop + c.clientHeight) < (c.scrollHeight - 24)) {
+            c.scrollTop += Math.max(500, c.clientHeight * 0.85);
+            scrolled = 'container';
+          }
+          window.scrollBy(0, Math.max(500, (window.innerHeight || 720) * 0.85));
+          return scrolled;
+        }"""
+        return str(await page.evaluate(js, container_selector or "") or "window")
+
+    t0 = time.perf_counter()
+    initial = await _probe()
+    height_before = int(initial.get("height") or 0)
+    prev_sig = (int(initial.get("height") or 0), int(initial.get("chars") or 0), int(initial.get("item_count") or 0))
+    stable_rounds = 0
     scrolls_done = 0
-    for _ in range(max(1, min(int(max_scrolls or 6), 20))):
-        await page.evaluate("() => window.scrollBy(0, Math.max(500, window.innerHeight * 0.85))")
-        scrolls_done += 1
-        await asyncio.sleep(max(0.1, min(float(pause_seconds or 0.5), 3.0)))
-        new_height = int(await page.evaluate("() => document.body ? document.body.scrollHeight : 0") or 0)
-        at_bottom = bool(await page.evaluate("() => (window.scrollY + window.innerHeight) >= (document.body.scrollHeight - 20)"))
-        if new_height == prev_height and at_bottom:
-            break
-        prev_height = new_height
-    return {"scrolls": scrolls_done, "final_height": prev_height}
+    last_target = "window"
+    stop_reason = "max_scrolls"
+    cur = initial
+
+    def _hit_optional(snap: dict[str, Any]) -> str | None:
+        if stop_when_selector and snap.get("matched_selector"):
+            return "matched_selector"
+        if compiled_re is not None and compiled_re.search(str(snap.get("tail_sample") or "")):
+            return "matched_regex"
+        if target_count > 0 and item_selector and int(snap.get("item_count") or 0) >= int(target_count):
+            return "target_count_reached"
+        return None
+
+    early = _hit_optional(cur)
+    if early:
+        stop_reason = early
+    else:
+        for _ in range(cap_scrolls):
+            if (time.perf_counter() - t0) >= budget_s:
+                stop_reason = "max_seconds"
+                break
+            last_target = await _step_scroll()
+            scrolls_done += 1
+            await asyncio.sleep(pause)
+            cur = await _probe()
+            hit = _hit_optional(cur)
+            if hit:
+                stop_reason = hit
+                break
+            sig = (int(cur.get("height") or 0), int(cur.get("chars") or 0), int(cur.get("item_count") or 0))
+            if sig == prev_sig:
+                stable_rounds += 1
+                if stable_rounds >= 2:
+                    stop_reason = "reached_bottom" if cur.get("at_bottom") else "content_stabilized"
+                    break
+            else:
+                stable_rounds = 0
+                prev_sig = sig
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    at_bottom = bool(cur.get("at_bottom"))
+    height_after = int(cur.get("height") or height_before)
+    return {
+        "scrolls": scrolls_done,
+        "scrolls_done": scrolls_done,
+        "elapsed_ms": elapsed_ms,
+        "target": last_target,
+        "height_before": height_before,
+        "height_after": height_after,
+        "final_height": height_after,
+        "chars_after": int(cur.get("chars") or 0),
+        "item_count": int(cur.get("item_count") or 0),
+        "at_bottom": at_bottom,
+        "stop_reason": stop_reason,
+        "has_more_possible": stop_reason in {"max_scrolls", "max_seconds"},
+    }
