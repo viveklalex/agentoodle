@@ -436,6 +436,54 @@ def ai_browser_monitor():
     return get_browser_manager().monitor()
 
 
+@router.get("/ai-browser/vault/{op}")
+def ai_browser_vault_get(op: str, domain: str = ""):
+    if op not in {"status", "list"}:
+        raise HTTPException(404, f"Unknown vault op: {op}")
+    settings = get_settings()
+    if settings.desktop_host_url:
+        q = f"?domain={domain}" if (op == "list" and domain) else ""
+        res = host_call("GET", f"/ai-browser/vault/{op}{q}")
+        if "unreachable" in res:
+            raise HTTPException(503, res["unreachable"])
+        return res
+    from agentoodle.ai_browser.credential_vault import get_credential_vault
+
+    vault = get_credential_vault()
+    if op == "status":
+        return {"ok": True, **vault.status()}
+    return {"ok": True, "credentials": vault.list_metadata(domain=domain), "vault": vault.status()}
+
+
+@router.post("/ai-browser/vault/{op}")
+def ai_browser_vault_post(op: str, payload: dict[str, Any] | None = None):
+    if op not in {"save", "delete", "generate"}:
+        raise HTTPException(404, f"Unknown vault op: {op}")
+    settings = get_settings()
+    body = dict(payload or {})
+    if settings.desktop_host_url:
+        res = host_call("POST", f"/ai-browser/vault/{op}", body)
+        if "unreachable" in res:
+            raise HTTPException(503, res["unreachable"])
+        return res
+    from agentoodle.ai_browser.credential_vault import generate_password, get_credential_vault
+
+    vault = get_credential_vault()
+    if op == "generate":
+        return {"ok": True, "password": generate_password(int(body.get("length") or 24))}
+    if op == "save":
+        saved = vault.save(
+            domain=str(body.get("domain") or ""),
+            username=str(body.get("username") or ""),
+            password=str(body.get("password") or ""),
+            label=str(body.get("label") or ""),
+            totp_secret=str(body.get("totp_secret") or ""),
+            credential_id=str(body.get("credential_id") or ""),
+        )
+        return {"ok": True, "credential": saved}
+    return {"ok": vault.delete(str(body.get("credential_id") or ""))}
+
+
 @router.post("/ai-browser/{op}")
 async def ai_browser_action(op: str):
     if op not in {"start", "restart", "stop", "release-hold", "take-over"}:

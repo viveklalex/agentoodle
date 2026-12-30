@@ -516,6 +516,45 @@ def build_app(token: str) -> Starlette:
             return JSONResponse({"ok": False, "error": str(exc)[:400]}, status_code=500)
         return JSONResponse({"error": "unknown ai-browser op"}, status_code=404)
 
+    async def ai_browser_vault(request: Request):
+        """Zero-knowledge Credential Vault management (owner UI only — NEVER returns raw passwords)."""
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agentoodle.ai_browser.credential_vault import generate_password, get_credential_vault
+
+        vault = get_credential_vault()
+        op = request.path_params["op"]
+        try:
+            body = await request.json() if request.method == "POST" else {}
+        except Exception:
+            body = {}
+        try:
+            if op == "status":
+                return JSONResponse({"ok": True, **vault.status()})
+            if op == "list":
+                domain = request.query_params.get("domain", "")
+                return JSONResponse({"ok": True, "credentials": vault.list_metadata(domain=domain), "vault": vault.status()})
+            if op == "generate" and request.method == "POST":
+                return JSONResponse({"ok": True, "password": generate_password(int((body or {}).get("length") or 24))})
+            if op == "save" and request.method == "POST":
+                saved = vault.save(
+                    domain=str((body or {}).get("domain") or ""),
+                    username=str((body or {}).get("username") or ""),
+                    password=str((body or {}).get("password") or ""),
+                    label=str((body or {}).get("label") or ""),
+                    totp_secret=str((body or {}).get("totp_secret") or ""),
+                    credential_id=str((body or {}).get("credential_id") or ""),
+                )
+                return JSONResponse({"ok": True, "credential": saved})
+            if op == "delete" and request.method == "POST":
+                deleted = vault.delete(str((body or {}).get("credential_id") or ""))
+                return JSONResponse({"ok": deleted})
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=500)
+        return JSONResponse({"error": "unknown vault op"}, status_code=404)
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
         start_embedding_server()
@@ -546,6 +585,7 @@ def build_app(token: str) -> Starlette:
                              Route("/history/{op}", history, methods=["GET", "POST"]),
                              Route("/fs/{op}", folders, methods=["POST"]),
                              Route("/teach/{op}", teach, methods=["GET", "POST"]),
+                             Route("/ai-browser/vault/{op}", ai_browser_vault, methods=["GET", "POST"]),
                              Route("/ai-browser/{op}", ai_browser_control, methods=["GET", "POST"]),
                              Route("/capabilities/status", caps_status),
                              Route("/capabilities/install-many", caps_install_many, methods=["POST"]),

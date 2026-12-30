@@ -36,7 +36,7 @@ def test_all_spec_mcp_tools_registered():
     mcp = build_server()
     registered = {t.name for t in mcp._tool_manager.list_tools()}
     expected = set(TOOL_ALIASES.values())
-    assert len(expected) == 55
+    assert len(expected) == 57
     missing = expected - registered
     assert not missing, f"Missing MCP tools: {sorted(missing)}"
     assert ten.of("mcp__ai_browser__browser_navigate") == "browser"
@@ -71,6 +71,42 @@ def test_verifier_and_audit_log():
     assert summary["failed"] == 1
     assert len(summary["active_operations"]) == 0
     assert len(summary["recent_failures"]) == 1
+
+
+def test_zero_knowledge_credential_vault_and_origin_binding(tmp_path: Path, monkeypatch):
+    import agentoodle.ai_browser.credential_vault as cv
+
+    monkeypatch.delenv("BW_SESSION", raising=False)
+    vault = cv.CredentialVault(vault_dir=tmp_path / "vault")
+    pw = cv.generate_password(24)
+    assert len(pw) == 24
+    totp_secret = "JBSWY3DPEHPK3PXP"
+    code = cv.generate_totp(totp_secret, for_time=1700000000)
+    assert len(code) == 6 and code.isdigit()
+
+    saved = vault.save(domain="https://www.github.com/login", username="vivek@example.com", password=pw, label="GitHub", totp_secret=totp_secret)
+    assert saved["domain"] == "github.com"
+    assert "password" not in json.dumps(saved)
+    assert "totp_secret" not in json.dumps(saved)
+    assert pw not in vault.store_path.read_text(encoding="utf-8")  # AES-256-GCM encrypted at rest!
+
+    meta = vault.list_metadata(domain="github.com")
+    assert len(meta) == 1
+    assert meta[0]["username_masked"] == "vi***@example.com"
+    assert meta[0]["has_totp"] is True
+    assert pw not in json.dumps(meta)
+    assert totp_secret not in json.dumps(meta)
+
+    # Strict HTTPS origin-binding checks (anti-phishing / anti-prompt-injection)
+    assert cv.domain_matches("https://github.com/login", "github.com") is True
+    assert cv.domain_matches("https://accounts.github.com/oauth", "github.com") is True
+    assert cv.domain_matches("https://evil-github.com/login", "github.com") is False
+    assert cv.domain_matches("https://github.com.evil.test/login", "github.com") is False
+    assert cv.domain_matches("http://github.com/login", "github.com") is False
+    assert cv.domain_matches("http://127.0.0.1:8000/login", "127.0.0.1") is True
+
+    assert vault.delete(saved["credential_id"]) is True
+    assert vault.list_metadata() == []
 
 
 def test_cross_platform_profile_paths(monkeypatch):

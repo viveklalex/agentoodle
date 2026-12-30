@@ -927,6 +927,95 @@ class AIBrowserOperations:
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
+    # ------------------------------------------------------------------ Zero-Knowledge Credential Vault (LLM never sees secrets)
+    async def list_credentials(self, domain: str = "") -> dict[str, Any]:
+        """Return ONLY redacted credential metadata (domain, label, masked username, has_totp)."""
+        from agentoodle.ai_browser.credential_vault import get_credential_vault
+
+        vault = get_credential_vault()
+        items = vault.list_metadata(domain=domain)
+        return {"ok": True, "count": len(items), "credentials": items, "vault": vault.status()}
+
+    async def fill_credential(
+        self,
+        credential_id: str,
+        username_selector: str = "",
+        password_selector: str = "",
+        totp_selector: str = "",
+        submit: bool = False,
+        tab_id: str = "",
+        agent_id: str = "",
+    ) -> dict[str, Any]:
+        """Decrypt and inject a saved login directly into Chrome DOM (strict origin-binding; zero secrets returned to LLM)."""
+        from agentoodle.ai_browser.credential_vault import domain_matches, generate_totp, get_credential_vault
+
+        async def _go() -> dict[str, Any]:
+            tab = await self._tab(tab_id, agent_id, mutate=True)
+            cred = get_credential_vault().resolve(credential_id)
+            if cred is None:
+                return {"ok": False, "error": f"Unknown credential_id: {credential_id}"}
+            current_url = str(tab.page.url or "")
+            if not domain_matches(current_url, cred.domain):
+                return {
+                    "ok": False,
+                    "blocked_origin_mismatch": True,
+                    "tab_id": tab.tab_id,
+                    "error": (
+                        f"Refused to fill credential for {cred.domain!r} into {current_url!r} "
+                        "(strict HTTPS origin-binding mismatch — protects against phishing/prompt injection)."
+                    ),
+                }
+            filled_user = False
+            filled_pass = False
+            filled_totp = False
+            async with tab.lock:
+                # Username / email / phone input
+                user_sel = username_selector or 'input[autocomplete="username"], input[type="email"], input[name*="email" i], input[name*="user" i], input[type="tel"]'
+                try:
+                    uloc = await self._locate_best(tab.page, user_sel, prefer_visible=True)
+                    if await uloc.count() > 0:
+                        await uloc.fill(cred.username, timeout=4000)
+                        filled_user = True
+                except Exception:
+                    pass
+                # Password input
+                pass_sel = password_selector or 'input[type="password"]'
+                try:
+                    ploc = await self._locate_best(tab.page, pass_sel, prefer_visible=True)
+                    if await ploc.count() > 0:
+                        await ploc.fill(cred.password, timeout=4000)
+                        filled_pass = True
+                except Exception:
+                    pass
+                # Optional RFC 6238 TOTP input (generated strictly in host memory)
+                if cred.totp_secret:
+                    t_sel = totp_selector or 'input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="totp" i], input[name*="2fa" i]'
+                    try:
+                        tloc = await self._locate_best(tab.page, t_sel, prefer_visible=True)
+                        if await tloc.count() > 0:
+                            await tloc.fill(generate_totp(cred.totp_secret), timeout=4000)
+                            filled_totp = True
+                    except Exception:
+                        pass
+                if submit and (filled_pass or filled_totp or filled_user):
+                    await tab.page.keyboard.press("Enter")
+                user_needed = await self._check_user_input_needed(tab.page) if submit else None
+                return {
+                    "ok": bool(filled_user or filled_pass or filled_totp),
+                    "tab_id": tab.tab_id,
+                    "credential_id": cred.credential_id,
+                    "domain": cred.domain,
+                    "source": cred.source,
+                    "filled_username": filled_user,
+                    "filled_password": filled_pass,
+                    "filled_totp": filled_totp,
+                    "submitted": bool(submit),
+                    "secrets_exposed": False,
+                    **({"user_input_needed": user_needed} if user_needed else {}),
+                }
+
+        return await self._audit_run("fill_credential", _go, agent_id=agent_id, tab_id=tab_id, method="zero_knowledge_vault")
+
     # ------------------------------------------------------------------ Lifecycle / Health / Monitor / Handover
     async def handover_to_user(
         self,

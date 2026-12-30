@@ -414,9 +414,62 @@
           ${tabs.map(t => `<tr><td><code>${esc(t.tab_id)}</code></td><td>${esc(t.owner_agent_id)}</td><td>${t.active ? '●' : ''}</td><td style="word-break:break-all">${esc(t.url)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Chrome launches on first browser task (or click Launch Chrome).</td></tr>'}
         </table>
         ${failures.length ? `<h3>Recent failures (${failures.length})</h3><div class="ov-hist">${failures.map(f => `<div class="ov-ev sev-high"><time>${fmtTime(f.ts)}</time> <b>${esc(f.action)}</b> [${esc(f.agent_id)}] · ${f.duration_ms}ms · ${esc(f.failure_reason)}</div>`).join('')}</div>` : ''}
+        <h3>Zero-Knowledge Password Vault</h3>
+        <div id="ovAibVault" class="ov-section-card" style="padding:12px;margin-bottom:14px"><p class="muted small">Loading vault…</p></div>
         <details class="ov-log-fold" open><summary>Recent execution log <span class="muted small">(${events.length} events)</span></summary>
           ${events.slice().reverse().map(e => `<div class="ov-ev"><time>${fmtTime(e.ts)}</time> ${e.ok ? '✅' : '❌'} <b>${esc(e.action)}</b> <small class="muted">[${esc(e.agent_id)} · ${esc(e.tab_id || '—')} · ${esc(e.method)} · ${e.duration_ms}ms${e.verified === true ? ' · verified' : e.verified === false ? ' · unverified' : ''}]</small></div>`).join('') || '<p class="muted">No operations recorded yet.</p>'}
         </details>`;
+      const loadVault = async () => {
+        const box = el.querySelector('#ovAibVault');
+        if (!box) return;
+        try {
+          const v = await api('/api/v1/desktop/ai-browser/vault/list');
+          const vs = v?.vault || {};
+          const creds = Array.isArray(v?.credentials) ? v.credentials : [];
+          box.innerHTML = `
+            <div class="muted small" style="margin-bottom:10px">
+              Encryption: <b>${esc(vs.encryption || 'AES-256-GCM')}</b> · Backend: <b>${esc(vs.backend || 'local_aes256_gcm')}</b>
+              · Bitwarden/Vaultwarden CLI: <b>${vs.bitwarden_unlocked ? 'unlocked' : vs.bitwarden_cli_installed ? 'installed (locked)' : 'optional'}</b>
+              — AI agents fill logins directly into Chrome DOM and <b>never see passwords or TOTP secrets</b>.
+            </div>
+            <form id="ovVaultForm" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px">
+              <input name="domain" placeholder="Domain (e.g. github.com)" required class="input"/>
+              <input name="label" placeholder="Label (optional)" class="input"/>
+              <input name="username" placeholder="Email or username" required class="input"/>
+              <input name="password" type="password" placeholder="Password" required class="input"/>
+              <input name="totp_secret" type="password" placeholder="2FA TOTP secret (optional)" class="input"/>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="button small" id="ovVaultGen">Generate</button>
+                <button type="submit" class="button small">Save login</button>
+              </div>
+            </form>
+            <table class="ov-table"><tr><th>Domain</th><th>Label</th><th>Username</th><th>2FA</th><th>Source</th><th></th></tr>
+              ${creds.map(c => `<tr><td><code>${esc(c.domain)}</code></td><td>${esc(c.label)}</td><td>${esc(c.username_masked)}</td><td>${c.has_totp ? 'TOTP' : '—'}</td><td>${esc(c.source)}</td><td>${c.source === 'local_vault' ? `<button type="button" class="button small danger" data-vault-del="${esc(c.credential_id)}">Delete</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No saved logins yet. Add one above — agents will autofill without ever seeing your password.</td></tr>'}
+            </table>`;
+          box.querySelector('#ovVaultGen')?.addEventListener('click', async () => {
+            const g = await api('/api/v1/desktop/ai-browser/vault/generate', { method: 'POST', body: JSON.stringify({ length: 24 }) });
+            const pw = box.querySelector('#ovVaultForm input[name="password"]');
+            if (pw && g?.password) { pw.value = g.password; pw.type = 'text'; setTimeout(() => { pw.type = 'password'; }, 4000); }
+          });
+          box.querySelector('#ovVaultForm')?.addEventListener('submit', async ev => {
+            ev.preventDefault();
+            const fd = new FormData(ev.target);
+            const payload = Object.fromEntries(fd.entries());
+            try {
+              await api('/api/v1/desktop/ai-browser/vault/save', { method: 'POST', body: JSON.stringify(payload) });
+              await loadVault();
+            } catch (e) { alert(e.message); }
+          });
+          box.querySelectorAll('[data-vault-del]').forEach(btn => btn.addEventListener('click', async () => {
+            if (!confirm('Delete this saved login from the encrypted vault?')) return;
+            await api('/api/v1/desktop/ai-browser/vault/delete', { method: 'POST', body: JSON.stringify({ credential_id: btn.dataset.vaultDel }) });
+            await loadVault();
+          }));
+        } catch (e) {
+          box.innerHTML = `<p class="error small">${esc(e.message)}</p>`;
+        }
+      };
+      loadVault();
       el.querySelectorAll('[data-aib-op]').forEach(btn => {
         btn.addEventListener('click', async () => {
           const op = btn.dataset.aibOp;

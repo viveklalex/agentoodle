@@ -63,6 +63,8 @@ TOOL_ALIASES: dict[str, str] = {
     "browser.get_browser_status": "browser_get_browser_status",
     "browser.handover_to_user": "browser_handover_to_user",
     "browser.release_user_hold": "browser_release_user_hold",
+    "browser.list_credentials": "browser_list_credentials",
+    "browser.fill_credential": "browser_fill_credential",
 }
 
 
@@ -369,5 +371,32 @@ def build_server(manager: BrowserManager | None = None):
     async def browser_release_user_hold(close_when_idle: bool = True, agent_id: str = "") -> dict[str, Any]:
         """Release the manual user hold after login/verification completes (closes Chrome only if no other jobs are active)."""
         return await ops.release_user_hold(close_when_idle=close_when_idle, agent_id=agent_id)
+
+    @mcp.tool()
+    async def browser_list_credentials(domain: str = "") -> dict[str, Any]:
+        """List saved login metadata from the encrypted Credential Vault (or unlocked Bitwarden/Vaultwarden).
+        NEVER exposes raw passwords or TOTP secrets."""
+        return await ops.list_credentials(domain=domain)
+
+    @mcp.tool()
+    async def browser_fill_credential(
+        credential_id: str,
+        username_selector: str = "",
+        password_selector: str = "",
+        totp_selector: str = "",
+        submit: bool = False,
+        tab_id: str = "",
+        agent_id: str = "",
+    ) -> dict[str, Any]:
+        """Zero-knowledge autofill: decrypts and injects a saved login directly into Chrome DOM ONLY if the active tab's HTTPS origin matches the credential's domain. The LLM never sees the password or TOTP secret."""
+        return await ops.fill_credential(
+            credential_id=credential_id,
+            username_selector=username_selector,
+            password_selector=password_selector,
+            totp_selector=totp_selector,
+            submit=submit,
+            tab_id=tab_id,
+            agent_id=agent_id,
+        )
 
     return mcp

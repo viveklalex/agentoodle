@@ -235,6 +235,20 @@ services:
       - ./deploy/opa:/policies:ro
     restart: unless-stopped
 
+  # Optional open-source Bitwarden-compatible password manager (start with: docker compose --profile vaultwarden up -d).
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: agentoodle-vaultwarden
+    profiles: ["vaultwarden"]
+    environment:
+      SIGNUPS_ALLOWED: ${VAULTWARDEN_SIGNUPS_ALLOWED:-true}
+      WEBSOCKET_ENABLED: "true"
+    volumes:
+      - ./data/vaultwarden:/data
+    ports:
+      - "127.0.0.1:${VAULTWARDEN_PORT:-8222}:80"
+    restart: unless-stopped
+
   # Your own search service (no key, no account). Google is left out, see deploy/searxng/settings.yml.
   searxng:
     image: searxng/searxng:2026.12.22-3d7dbb6a3
