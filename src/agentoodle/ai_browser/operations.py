@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +56,18 @@ class AIBrowserOperations:
 
     def _err(self, exc: Exception) -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "failure": classify_failure(exc)}
+
+    def _write_data_file(self, prefix: str, payload: dict[str, Any]) -> str:
+        """Persist full untruncated UTF-8 live browser data straight to the shared workspace `_browser_data/` folder.
+
+        Returns a portable workspace-relative POSIX path (`_browser_data/<file>.json`) readable directly by
+        Python sandbox / Docker containers without passing bulky payloads through the LLM context.
+        """
+        self.manager.config.ensure_dirs()
+        fname = f"{prefix}_{int(time.time())}_{uuid.uuid4().hex[:6]}.json"
+        out = self.manager.config.data_dir / fname
+        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        return f"_browser_data/{fname}"
 
     def _normalize_selector(self, selector: str) -> str:
         raw = str(selector or "").strip()
@@ -732,8 +746,8 @@ class AIBrowserOperations:
             "steps": results,
         }
 
-    # ------------------------------------------------------------------ Page Understanding
-    async def get_dom_snapshot(self, max_nodes: int = 200, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    # ------------------------------------------------------------------ Page Understanding & Data-Plane Extraction
+    async def get_dom_snapshot(self, max_nodes: int = 200, save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         cap = max(10, min(int(max_nodes or 200), 600))
         js = """(maxNodes) => {
           document.querySelectorAll('[data-ab-ref]').forEach(el => el.removeAttribute('data-ab-ref'));
@@ -786,13 +800,16 @@ class AIBrowserOperations:
             data = await tab.page.evaluate(js, cap)
             modals = await detect_modals(tab.page)
             scroll_info = await get_scroll_info(tab.page)
-            return untrusted_payload({
+            payload: dict[str, Any] = {
                 "ok": True,
                 "tab_id": tab.tab_id,
                 **(data or {}),
                 "scroll_info": scroll_info,
                 **({"modals": modals} if modals else {}),
-            })
+            }
+            if save_to_file:
+                payload["data_path"] = self._write_data_file("dom", payload)
+            return untrusted_payload(payload)
 
         return await self._audit_run("get_dom_snapshot", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
 
@@ -813,25 +830,267 @@ class AIBrowserOperations:
 
         return await self._audit_run("get_accessibility_tree", _go, agent_id=agent_id, tab_id=tab_id, method="accessibility")
 
-    async def get_visible_text(self, max_chars: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def get_visible_text(self, max_chars: int = 0, save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         cap = min(int(max_chars or self.manager.config.max_text_chars), 100000)
 
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             txt = await tab.page.evaluate("() => (document.body ? document.body.innerText : '')")
             s = str(txt or "")
+            url = str(tab.page.url or "")
             scroll_info = await get_scroll_info(tab.page)
-            return untrusted_payload({
+            out: dict[str, Any] = {
                 "ok": True,
                 "tab_id": tab.tab_id,
-                "url": str(tab.page.url or ""),
+                "url": url,
                 "text": s[:cap],
                 "truncated": len(s) > cap,
                 "total_chars": len(s),
                 "scroll_info": scroll_info,
-            })
+            }
+            if save_to_file and s:
+                out["data_path"] = self._write_data_file("text", {
+                    "url": url,
+                    "title": await tab.page.title(),
+                    "total_chars": len(s),
+                    "scroll_info": scroll_info,
+                    "text": s,
+                })
+            return untrusted_payload(out)
 
         return await self._audit_run("get_visible_text", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
+
+    async def collect_items(
+        self,
+        refs: list[str] | None = None,
+        item_selector: str = "",
+        mode: str = "detail",
+        max_items: int = 30,
+        max_seconds: float = 60.0,
+        wait_ms: int = 500,
+        tab_id: str = "",
+        agent_id: str = "",
+    ) -> dict[str, Any]:
+        """Generic master->detail list collector (site-agnostic ETL primitive).
+
+        Pass `refs` (e.g. `["e12", "e18"]` from `get_dom_snapshot`) OR `item_selector` (CSS matching repeated cards/rows).
+        - `mode="summary"`: collects every matching item's text/href without clicking.
+        - `mode="detail"`: deterministically clicks each item in ONE call, captures full rendered detail text
+          (handles both full-page navigation via `go_back()` and modal/drawer overlays via `Escape`),
+          skips destructive/payment controls safely, and saves EVERY full record to `data_path`.
+        """
+        use_mode = str(mode or "detail").strip().lower()
+        if use_mode not in {"summary", "detail"}:
+            return {"ok": False, "error": f"Unsupported mode {mode!r}; use 'detail' or 'summary'"}
+        ref_list = [str(r).strip() for r in (refs or []) if str(r).strip()]
+        sel = str(item_selector or "").strip()
+        if not ref_list and not sel:
+            return {"ok": False, "error": "collect_items requires either refs (e.g. ['e12', 'e18']) or item_selector"}
+        cap_items = max(1, min(int(max_items or 30), 100))
+        budget_s = max(2.0, min(float(max_seconds or 60.0), 180.0))
+        settle_s = max(0.1, min(int(wait_ms or 500) / 1000.0, 5.0))
+
+        async def _go() -> dict[str, Any]:
+            tab = await self._tab(tab_id, agent_id, mutate=(use_mode == "detail"))
+            async with tab.lock:
+                page = tab.page
+                list_url = str(page.url or "")
+                t0 = time.perf_counter()
+                records: list[dict[str, Any]] = []
+                stop_reason = "completed"
+
+                # Build stable handle list (if CSS selector given, stamp data-ab-collect handles once so navigation back stays aligned)
+                if ref_list:
+                    targets = [(r, self._normalize_selector(r)) for r in ref_list[:cap_items]]
+                else:
+                    stamped = await page.evaluate(
+                        """(args) => {
+                          const { sel, cap } = args;
+                          document.querySelectorAll('[data-ab-collect]').forEach(el => el.removeAttribute('data-ab-collect'));
+                          const out = [];
+                          const els = Array.from(document.querySelectorAll(sel));
+                          for (const el of els) {
+                            if (out.length >= cap) break;
+                            const r = el.getBoundingClientRect();
+                            const st = getComputedStyle(el);
+                            if (r.width === 0 || r.height === 0 || st.display === 'none' || st.visibility === 'hidden') continue;
+                            const id = 'c' + (out.length + 1);
+                            el.setAttribute('data-ab-collect', id);
+                            out.push(id);
+                          }
+                          return out;
+                        }""",
+                        {"sel": sel, "cap": cap_items},
+                    )
+                    targets = [(cid, f'[data-ab-collect="{cid}"]') for cid in (stamped or [])]
+
+                if not targets:
+                    return {"ok": False, "tab_id": tab.tab_id, "error": "No visible items matched refs/item_selector"}
+
+                for idx, (label, css) in enumerate(targets, start=1):
+                    if (time.perf_counter() - t0) >= budget_s:
+                        stop_reason = "max_seconds"
+                        break
+                    # Ensure we're back on the list page before reading/clicking the next item
+                    if use_mode == "detail" and str(page.url or "") != list_url:
+                        try:
+                            await page.goto(list_url, wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                            await asyncio.sleep(settle_s)
+                        except Exception:
+                            pass
+
+                    loc = page.locator(css).first
+                    try:
+                        cnt = await loc.count()
+                    except Exception:
+                        cnt = 0
+                    if cnt == 0 and sel and not ref_list:
+                        # SPA re-render after go_back() may clear data-ab-collect attributes — fall back to nth visible match
+                        loc = page.locator(sel).and_(page.locator("visible=true")).nth(idx - 1)
+                        try:
+                            cnt = await loc.count()
+                        except Exception:
+                            cnt = 0
+                    if cnt == 0:
+                        records.append({"index": idx, "ref": label, "ok": False, "error": "item no longer in DOM"})
+                        continue
+
+                    try:
+                        await loc.scroll_into_view_if_needed(timeout=4000)
+                        summary_txt = ((await loc.inner_text(timeout=2000)) or "").strip()
+                        href = ""
+                        try:
+                            href = str(await loc.get_attribute("href") or "")
+                        except Exception:
+                            pass
+                    except Exception as exc:
+                        records.append({"index": idx, "ref": label, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                        continue
+
+                    if use_mode == "summary":
+                        rec: dict[str, Any] = {"index": idx, "ref": label, "ok": True, "summary_text": summary_txt}
+                        if href:
+                            rec["href"] = href
+                        records.append(rec)
+                        continue
+
+                    # Safety floor: never click destructive/payment controls automatically
+                    blocked_reason = requires_confirmation(summary_txt)
+                    if blocked_reason:
+                        records.append({
+                            "index": idx, "ref": label, "ok": False,
+                            "summary_text": summary_txt, "skipped_sensitive": True, "error": blocked_reason,
+                        })
+                        continue
+
+                    before_url = str(page.url or "")
+                    before_len = int(await page.evaluate("() => document.body ? document.body.innerText.length : 0") or 0)
+                    before_modals = len(await detect_modals(page))
+                    try:
+                        await loc.click(timeout=min(self.manager.config.action_timeout_ms, 5000))
+                        # Wait until URL changes, a modal opens, or body text length changes noticeably
+                        deadline = time.perf_counter() + max(1.5, settle_s + 1.5)
+                        navigated = False
+                        opened_modal = False
+                        while time.perf_counter() < deadline:
+                            await asyncio.sleep(0.12)
+                            cur_url = str(page.url or "")
+                            if cur_url != before_url:
+                                navigated = True
+                                try:
+                                    await page.wait_for_load_state("domcontentloaded", timeout=4000)
+                                except Exception:
+                                    pass
+                                await asyncio.sleep(settle_s)
+                                break
+                            cur_modals = await detect_modals(page)
+                            if len(cur_modals) > before_modals:
+                                opened_modal = True
+                                await asyncio.sleep(min(settle_s, 0.3))
+                                break
+                            cur_len = int(await page.evaluate("() => document.body ? document.body.innerText.length : 0") or 0)
+                            if abs(cur_len - before_len) > 40:
+                                await asyncio.sleep(min(settle_s, 0.3))
+                                break
+
+                        detail_url = str(page.url or "")
+                        if opened_modal:
+                            detail_txt = str(await page.evaluate(
+                                """() => {
+                                  const m = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]'))
+                                    .find(el => { const r = el.getBoundingClientRect(); return r.width >= 80 && r.height >= 60; });
+                                  return m ? (m.innerText || '') : (document.body ? document.body.innerText : '');
+                                }"""
+                            ) or "").strip()
+                            detail_mode = "modal"
+                        else:
+                            detail_txt = str(await page.evaluate("() => document.body ? document.body.innerText : ''") or "").strip()
+                            detail_mode = "page" if navigated else "inline"
+
+                        records.append({
+                            "index": idx,
+                            "ref": label,
+                            "ok": True,
+                            "summary_text": summary_txt,
+                            "detail_mode": detail_mode,
+                            "detail_url": detail_url,
+                            "detail_text": detail_txt,
+                        })
+
+                        # Return cleanly to the list state
+                        if navigated:
+                            try:
+                                await page.go_back(wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                                await asyncio.sleep(settle_s)
+                            except Exception:
+                                pass
+                        elif opened_modal:
+                            try:
+                                await page.keyboard.press("Escape")
+                                await asyncio.sleep(0.2)
+                            except Exception:
+                                pass
+                    except Exception as exc:
+                        records.append({
+                            "index": idx, "ref": label, "ok": False,
+                            "summary_text": summary_txt, "error": f"{type(exc).__name__}: {exc}",
+                        })
+
+                elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+                succeeded = sum(1 for r in records if r.get("ok"))
+                data_path = self._write_data_file("collected", {
+                    "list_url": list_url,
+                    "mode": use_mode,
+                    "count": len(records),
+                    "succeeded": succeeded,
+                    "failed": len(records) - succeeded,
+                    "stop_reason": stop_reason,
+                    "items": records,
+                })
+                sample = [
+                    {
+                        "index": r["index"],
+                        "ref": r["ref"],
+                        "ok": r.get("ok"),
+                        "summary_text": str(r.get("summary_text") or "")[:160],
+                        **({"detail_mode": r["detail_mode"], "detail_preview": str(r.get("detail_text") or "")[:240]} if r.get("detail_text") else {}),
+                    }
+                    for r in records[:2]
+                ]
+                return untrusted_payload({
+                    "ok": succeeded > 0,
+                    "tab_id": tab.tab_id,
+                    "mode": use_mode,
+                    "count": len(records),
+                    "succeeded": succeeded,
+                    "failed": len(records) - succeeded,
+                    "stop_reason": stop_reason,
+                    "elapsed_ms": elapsed_ms,
+                    "data_path": data_path,
+                    "sample": sample,
+                })
+
+        return await self._audit_run("collect_items", _go, agent_id=agent_id, tab_id=tab_id, method="batch_dom")
 
     async def get_page_html(self, max_chars: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         cap = min(int(max_chars or self.manager.config.max_text_chars), 200000)

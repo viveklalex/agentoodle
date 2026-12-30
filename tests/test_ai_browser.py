@@ -36,7 +36,8 @@ def test_all_spec_mcp_tools_registered():
     mcp = build_server()
     registered = {t.name for t in mcp._tool_manager.list_tools()}
     expected = set(TOOL_ALIASES.values())
-    assert len(expected) == 57
+    assert len(expected) == 58
+    assert "browser_collect_items" in expected
     missing = expected - registered
     assert not missing, f"Missing MCP tools: {sorted(missing)}"
     assert ten.of("mcp__ai_browser__browser_navigate") == "browser"
@@ -263,6 +264,12 @@ def test_live_chrome_persistence_and_mcp_ops():
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path == "/detail2":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write("<html><body><h1>Detail Page Two</h1><p>Line item: Coffee Beans 500g ₹640</p></body></html>".encode("utf-8"))
+                return
             if self.path == "/download.txt":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain")
@@ -287,7 +294,7 @@ def test_live_chrome_persistence_and_mcp_ops():
     async def _run() -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
-            cfg = AIBrowserConfig(profile_dir=base / "ChromeProfile", download_dir=base / "Downloads")
+            cfg = AIBrowserConfig(profile_dir=base / "ChromeProfile", download_dir=base / "Downloads", workspace_dir=base / "workspace")
             upload_file = base / "sample.txt"
             upload_file.write_text("upload-ok", encoding="utf-8")
 
@@ -397,6 +404,50 @@ def test_live_chrome_persistence_and_mcp_ops():
                 )
                 assert sc["ok"] is True and sc["stop_reason"] == "matched_regex"
                 assert "has_more_possible" in sc
+
+                # Data-plane extraction: data_path written directly to workspace/_browser_data/ + generic master->detail collect_items
+                vt = await ops.get_visible_text(tab_id=t1, agent_id="agent_1")
+                assert vt["ok"] is True and vt["data_path"].startswith("_browser_data/")
+                vt_file = cfg.workspace_dir / vt["data_path"]
+                assert vt_file.is_file()
+                assert "Order Card Alpha" in json.loads(vt_file.read_text(encoding="utf-8"))["text"]
+
+                # Test browser_collect_items: summary mode + detail mode (modal via Escape AND page navigation via go_back)
+                await mgr.tabs.require_tab(t1, agent_id="agent_1").page.evaluate(
+                    """() => {
+                      const list = document.createElement('div');
+                      list.id = 'items-list';
+                      const i1 = document.createElement('div');
+                      i1.className = 'demo-row';
+                      i1.style.cursor = 'pointer';
+                      i1.textContent = 'Row 1 Summary';
+                      i1.onclick = () => {
+                        const dlg = document.createElement('div');
+                        dlg.setAttribute('role', 'dialog');
+                        dlg.style.cssText = 'position:fixed;top:20px;left:20px;width:300px;height:150px;background:#fff;border:1px solid #000';
+                        dlg.textContent = 'Modal Detail: Widget X x2 ₹250';
+                        document.body.appendChild(dlg);
+                        const esc = (e) => { if (e.key === 'Escape') { dlg.remove(); document.removeEventListener('keydown', esc); } };
+                        document.addEventListener('keydown', esc);
+                      };
+                      const i2 = document.createElement('a');
+                      i2.className = 'demo-row';
+                      i2.href = '/detail2';
+                      i2.textContent = 'Row 2 Summary';
+                      list.appendChild(i1);
+                      list.appendChild(i2);
+                      document.body.appendChild(list);
+                    }"""
+                )
+                summ = await ops.collect_items(item_selector=".demo-row", mode="summary", tab_id=t1, agent_id="agent_1")
+                assert summ["ok"] is True and summ["count"] == 2 and summ["data_path"].startswith("_browser_data/")
+                det = await ops.collect_items(item_selector=".demo-row", mode="detail", wait_ms=200, tab_id=t1, agent_id="agent_1")
+                assert det["ok"] is True and det["succeeded"] == 2
+                det_data = json.loads((cfg.workspace_dir / det["data_path"]).read_text(encoding="utf-8"))
+                assert "Widget X x2 ₹250" in det_data["items"][0]["detail_text"]
+                assert det_data["items"][0]["detail_mode"] == "modal"
+                assert "Detail Page Two" in det_data["items"][1]["detail_text"]
+                assert det_data["items"][1]["detail_mode"] == "page"
 
                 # New spec tools: active tab, stop_loading, click_at, scroll_to_load, storage metadata, browser status
                 assert (await ops.get_active_tab(agent_id="agent_1"))["ok"] is True

@@ -34,6 +34,7 @@ TOOL_ALIASES: dict[str, str] = {
     "browser.hover": "browser_hover",
     "browser.scroll": "browser_scroll",
     "browser.scroll_to_load": "browser_scroll_to_load",
+    "browser.collect_items": "browser_collect_items",
     "browser.run_steps": "browser_run_steps",
     "browser.get_dom_snapshot": "browser_get_dom_snapshot",
     "browser.get_accessibility_tree": "browser_get_accessibility_tree",
@@ -237,9 +238,32 @@ def build_server(manager: BrowserManager | None = None):
 
     # Page understanding
     @mcp.tool()
-    async def browser_get_dom_snapshot(max_nodes: int = 200, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Extract a compact snapshot of visible interactive elements AND clickable SPA cards, assigning short ``ref`` handles (e.g. ``e12``) that ``browser_click``/``browser_fill`` target reliably in ~20 ms. Includes ``scroll_info`` (``at_bottom``) and ``truncated``."""
-        return await ops.get_dom_snapshot(max_nodes=max_nodes, tab_id=tab_id, agent_id=agent_id)
+    async def browser_collect_items(
+        refs: list[str] | None = None,
+        item_selector: str = "",
+        mode: str = "detail",
+        max_items: int = 30,
+        max_seconds: float = 60.0,
+        wait_ms: int = 500,
+        tab_id: str = "",
+        agent_id: str = "",
+    ) -> dict[str, Any]:
+        """Generic master->detail list collector. Pass ``refs`` (from ``browser_get_dom_snapshot``) or ``item_selector``. In ``mode="detail"``, clicks each item in ONE call, captures full rendered detail text (page navigation via ``go_back`` or modal via ``Escape``), skips destructive/payment controls, and saves EVERY full record directly to ``data_path`` (JSON inside workspace ``_browser_data/``). In ``mode="summary"``, collects item summaries without clicking."""
+        return await ops.collect_items(
+            refs=refs,
+            item_selector=item_selector,
+            mode=mode,
+            max_items=max_items,
+            max_seconds=max_seconds,
+            wait_ms=wait_ms,
+            tab_id=tab_id,
+            agent_id=agent_id,
+        )
+
+    @mcp.tool()
+    async def browser_get_dom_snapshot(max_nodes: int = 200, save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Extract a compact snapshot of visible interactive elements AND clickable SPA cards, assigning short ``ref`` handles (e.g. ``e12``) that ``browser_click``/``browser_fill`` target reliably in ~20 ms. Includes ``scroll_info`` (``at_bottom``), ``truncated``, and ``data_path`` (full JSON saved directly to workspace ``_browser_data/``)."""
+        return await ops.get_dom_snapshot(max_nodes=max_nodes, save_to_file=save_to_file, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
     async def browser_get_accessibility_tree(selector: str = "body", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -247,9 +271,9 @@ def build_server(manager: BrowserManager | None = None):
         return await ops.get_accessibility_tree(selector=selector, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_get_visible_text(max_chars: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Read exact rendered visible text (innerText) from the active page."""
-        return await ops.get_visible_text(max_chars=max_chars, tab_id=tab_id, agent_id=agent_id)
+    async def browser_get_visible_text(max_chars: int = 0, save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Read exact rendered visible text (innerText) from the active page. Auto-saves the complete untruncated UTF-8 JSON to ``data_path`` inside workspace ``_browser_data/`` so Python/code can parse it directly without re-typing inline."""
+        return await ops.get_visible_text(max_chars=max_chars, save_to_file=save_to_file, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
     async def browser_get_page_html(max_chars: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:

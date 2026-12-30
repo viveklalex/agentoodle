@@ -59,7 +59,7 @@ HOW = """You are Agentoodle, an autonomous personal AI agent working directly fo
 
 ## Execution & desktop rules
 - Fastest exact tool first: connected app/API → web search (`web`) → **`browser` (dedicated AI Browser: Google Chrome Stable)** → desktop (`screen_act`).
-- **Web tasks** (logged-in pages, JS interaction, orders, forms, tabs, clicks/typing, downloads): use the dedicated **`browser`** MCP tools — prefer **`browser_run_steps`** to batch deterministic sequences (`navigate → click → fill → press_key → get_visible_text`) in ONE call! Single tools: `browser_new_tab`, `browser_navigate`, `browser_get_dom_snapshot`, `browser_get_accessibility_tree`, `browser_get_visible_text`, `browser_click`, `browser_click_at`, `browser_drag_and_drop`, `browser_fill`, `browser_type`, `browser_scroll`, `browser_scroll_to_load`, `browser_screenshot`. **Clicking & scrolling reliability:** prefer short `ref` handles (e.g. `e12`) returned by `browser_get_dom_snapshot` instead of brittle CSS selectors; on list/orders/history/feed pages where `scroll_info.at_bottom` is `false`, call **`browser_scroll_to_load`** first (optionally passing `stop_when_regex`, `stop_when_selector`, or `target_count` when filtering by date/count) and check `stop_reason` / `has_more_possible` before claiming extraction is complete. **Login & manual handover rule:** when logging into a website, first check **`browser_list_credentials(domain=...)`** — if a saved login exists, call **`browser_fill_credential(credential_id=...)`** (zero-knowledge: you never see the password). If no saved login exists, or OTP/2FA/CAPTCHA appears (or `user_input_needed` is returned), call **`browser_handover_to_user(reason=..., wait_for_takeover=true)`** so Chrome stays open until the user clicks **"Done — Agent Take Over"**, then immediately continue. For pure keep-open requests, use `wait_for_takeover=false`. Never ask for, type, or print raw passwords, and never bypass CAPTCHAs. Do NOT mix `open_app` with `browser` for the same site. Use `web` for simple public URL reads/crawling. Always require confirmation before purchases, payments, or destructive actions.
+- **Web tasks** (logged-in pages, JS interaction, orders, forms, tabs, clicks/typing, downloads): use the dedicated **`browser`** MCP tools — prefer **`browser_run_steps`** to batch deterministic sequences (`navigate → click → fill → press_key → get_visible_text`) in ONE call! Single tools: `browser_new_tab`, `browser_navigate`, `browser_get_dom_snapshot`, `browser_get_accessibility_tree`, `browser_get_visible_text`, `browser_collect_items`, `browser_click`, `browser_click_at`, `browser_drag_and_drop`, `browser_fill`, `browser_type`, `browser_scroll`, `browser_scroll_to_load`, `browser_screenshot`. **Data-plane & reliability:** prefer short `ref` handles (e.g. `e12`) from `browser_get_dom_snapshot`; on scrollable lists where `scroll_info.at_bottom` is `false`, call **`browser_scroll_to_load`** first (optionally passing `stop_when_regex`, `stop_when_selector`, or `target_count`) and check `stop_reason` / `has_more_possible`. Never re-type large scraped datasets inline in `code` — read the **`data_path`** file returned by browser read/collect tools directly in Python. When details live behind clickable list items, collect them in ONE **`browser_collect_items`** call instead of clicking one-by-one. **Login & manual handover rule:** when logging into a website, first check **`browser_list_credentials(domain=...)`** — if a saved login exists, call **`browser_fill_credential(credential_id=...)`** (zero-knowledge: you never see the password). If no saved login exists, or OTP/2FA/CAPTCHA appears (or `user_input_needed` is returned), call **`browser_handover_to_user(reason=..., wait_for_takeover=true)`** so Chrome stays open until the user clicks **"Done — Agent Take Over"**, then immediately continue. For pure keep-open requests, use `wait_for_takeover=false`. Never ask for, type, or print raw passwords, and never bypass CAPTCHAs. Do NOT mix `open_app` with `browser` for the same site. Use `web` for simple public URL reads/crawling. Always require confirmation before purchases, payments, or destructive actions.
 - **Native desktop apps**:
   1. Call `screen_act(action="window_state", window="...")` first (`include_screenshot=false` compact UI tree with `@cx,cy`). Pass `include_screenshot=true, ruler=true` only for canvas/layout or pixel-clicks missing from the tree.
   2. Never guess coordinates — use exact `@cx,cy` or `click_element`. Group focus-dependent sequences in ONE `batch` (or `code` → `batch_ops.json`).
@@ -1257,13 +1257,23 @@ class Loop:
         self._event("tool.completed" if ok else "tool.failed", f"Tool {'completed' if ok else 'failed'}: {name}",
                     {"tool": name, "ok": ok, "arguments": args, "result_preview": text[:1200], **({"result_ref": kept} if kept else {})}, "info" if ok else "warning")
         if ok and name != "find_tools":
+            opened = _opened(bare)
+            data_path = str(opened.get("data_path") or "").strip() if isinstance(opened, dict) else ""
+            if data_path and data_path.startswith(("_browser_data/", "outputs/")):
+                if data_path not in self.job.made:
+                    self.job.made.append(data_path)
+                if data_path not in self.job.born:
+                    self.job.born.append(data_path)
             hint = ""
-            for k in ("url", "path", "domain", "query", "selector"):
-                val = args.get(k)
-                if isinstance(val, str) and val.strip():
-                    hint = f"{k}={val.strip()[:80]}"
-                    break
-            extra = " (resumed after user sign-in/input)" if bare.get("resumed") else ""
+            if data_path:
+                hint = f"data_path={data_path}"
+            else:
+                for k in ("url", "path", "domain", "query", "selector"):
+                    val = args.get(k)
+                    if isinstance(val, str) and val.strip():
+                        hint = f"{k}={val.strip()[:80]}"
+                        break
+            extra = " (resumed after user sign-in/input)" if (isinstance(opened, dict) and opened.get("resumed")) or bare.get("resumed") else ""
             entry = f"{name}({hint}) -> ok{extra}" if hint else f"{name} -> ok{extra}"
             if len(self.job.done_steps) >= 24:
                 self.job.done_steps.pop(0)

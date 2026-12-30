@@ -32,6 +32,15 @@ def default_download_dir() -> Path:
     return Path.home() / "Downloads" / "AgentoodleAIBrowser"
 
 
+def default_workspace_dir() -> Path:
+    """Shared host/container workspace directory so Python sandbox can read AI Browser data_path files directly."""
+    for key in ("AI_BROWSER_WORKSPACE_DIR", "DESKTOP_HOST_WORKSPACE", "WORKSPACE_DIR"):
+        val = (os.environ.get(key) or "").strip()
+        if val:
+            return Path(os.path.expandvars(os.path.expanduser(val)))
+    return Path(__file__).resolve().parents[3] / "workspace"
+
+
 def default_state_dir(profile_dir: Path) -> Path:
     """Metadata/lock/tabs directory beside the Chrome profile (never inside Chrome's own User Data dir)."""
     return profile_dir.parent / "state"
@@ -73,6 +82,7 @@ class AIBrowserConfig:
 
     profile_dir: Path = field(default_factory=default_profile_dir)
     download_dir: Path = field(default_factory=default_download_dir)
+    workspace_dir: Path = field(default_factory=default_workspace_dir)
     action_timeout_ms: int = field(default_factory=lambda: max(1000, int(os.environ.get("AI_BROWSER_TIMEOUT_MS") or "15000")))
     nav_timeout_ms: int = field(default_factory=lambda: max(3000, int(os.environ.get("AI_BROWSER_NAV_TIMEOUT_MS") or "30000")))
     network_buffer_size: int = field(default_factory=lambda: max(50, int(os.environ.get("AI_BROWSER_NETWORK_BUFFER") or "300")))
@@ -96,8 +106,14 @@ class AIBrowserConfig:
     def screenshot_dir(self) -> Path:
         return self.state_dir / "screenshots"
 
+    @property
+    def data_dir(self) -> Path:
+        """Shared workspace subfolder for full untruncated browser extraction files (host <-> Docker)."""
+        return self.workspace_dir / "_browser_data"
+
     def ensure_dirs(self) -> None:
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         self.download_dir.mkdir(parents=True, exist_ok=True)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir.mkdir(parents=True, exist_ok=True)

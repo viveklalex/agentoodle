@@ -734,6 +734,15 @@
   - `src/agentoodle/core/loop.py` — **Layer 5:** Updated `HOW` web guidance to click using `ref` handles from `browser_get_dom_snapshot`, call `browser_scroll_to_load` whenever `scroll_info.at_bottom` is `false` on list/history/orders/feed pages, and inspect `stop_reason` / `has_more_possible`.
   - `tests/test_ai_browser.py` — added live Chrome assertions for nested `params` in `run_steps`, empty-selector fail-fast, `ref` clicking on full-width `cursor: pointer` SPA `<div>` cards, Tier-3 `candidates`, `scroll_to_load` inner container + caller-supplied `stop_when_regex`, plus `test_supervisor_done_steps_provenance_and_no_site_hardcoding`.
   - **Verified:** `py_compile` OK; `pytest -q tests/test_ai_browser.py` **`11 passed in 14.60s`** (caught and fixed two real issues during live testing: full-width `div` card width filter `> 0.96 * innerWidth` and CSS-noise word extraction in `_find_click_candidates`).
+- **Data-Plane Browser Extraction (`data_path`) & Generic Master→Detail Collector (`browser_collect_items`):**
+  - `src/agentoodle/ai_browser/config.py` — added `default_workspace_dir()` and `AIBrowserConfig.data_dir` (`<workspace>/_browser_data`, mounted 1:1 between Windows/macOS/Linux host and Docker `/app/workspace` regardless of `AGENTOODLE_OUTPUT_DIR`).
+  - `src/agentoodle/ai_browser/operations.py` — added `_write_data_file()` saving complete untruncated UTF-8 JSON directly to `_browser_data/<prefix>_<ts>_<id>.json`:
+    - `get_visible_text(save_to_file=True)` and `get_dom_snapshot(save_to_file=True)` now auto-persist full live payloads and return `data_path` (keeping LLM prompts compact while eliminating re-typed inline dicts, dropped rows, and broken CSV quoting).
+    - Added generic site-agnostic `collect_items(refs, item_selector, mode="detail"|"summary", max_items=30, max_seconds=60.0, wait_ms=500)` executing list→detail extraction deterministically in **one** Playwright call (handles both full-page navigation via `go_back()` and modals/drawers via `Escape`, safely skips destructive/payment controls via `requires_confirmation()`, writes all records to `data_path`, and returns compact `{ok, count, succeeded, failed, stop_reason, elapsed_ms, data_path, sample}`).
+  - `src/agentoodle/ai_browser/server.py` — expanded **57 → 58 MCP tools** with `browser_collect_items` (plus `TOOL_ALIASES["browser.collect_items"]`).
+  - `src/agentoodle/core/loop.py` — automatically registers any returned `data_path` under `_browser_data/` or `outputs/` in `self.job.made`, `self.job.born`, and `self.job.done_steps` (platform-verified provenance for Overseer so Python scripts reading `data_path` are never mistaken for hardcoded fake data). Updated `HOW` with one domain-agnostic Data-Plane principle.
+  - `tests/test_ai_browser.py` — updated tool count check `57 → 58` and added live Chrome verification for `data_path` UTF-8 persistence plus `browser_collect_items` (`summary` mode + `detail` mode covering both modal/`Escape` and page-navigation/`go_back`).
+  - **Verified:** `py_compile` OK; `pytest -q tests/test_ai_browser.py` **`11 passed in 17.35s`**.
 
 ---
 
