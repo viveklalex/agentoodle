@@ -472,10 +472,21 @@ def build_app(token: str) -> Starlette:
         mgr = get_browser_manager()
         op = request.path_params["op"]
         try:
+            body = await request.json() if request.method == "POST" else {}
+        except Exception:
+            body = {}
+        try:
             if op == "status":
                 return JSONResponse(mgr.health())
             if op == "monitor":
                 return JSONResponse(mgr.monitor())
+            if op == "acquire" and request.method == "POST":
+                return JSONResponse(mgr.acquire_job(str((body or {}).get("job_id") or "")))
+            if op == "release" and request.method == "POST":
+                return JSONResponse(await mgr.release_job(
+                    str((body or {}).get("job_id") or ""),
+                    close_when_idle=bool((body or {}).get("close_when_idle", True)),
+                ))
             if op == "start" and request.method == "POST":
                 return JSONResponse(await mgr.ensure_started())
             if op == "restart" and request.method == "POST":

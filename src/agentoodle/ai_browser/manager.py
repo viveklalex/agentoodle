@@ -89,6 +89,7 @@ class BrowserManager:
         self.downloads = DownloadRegistry(self.config.download_dir)
         self.audit = ExecutionAuditLog()
         self.recent_dialogs: list[dict[str, Any]] = []
+        self._active_jobs: set[str] = set()
         self._lock = asyncio.Lock()
         self._profile_lock = _ProfileFileLock(self.config.lock_file)
         self._pw: Any = None
@@ -295,6 +296,57 @@ class BrowserManager:
     def save_tabs(self) -> None:
         self._save_tabs_snapshot()
 
+    def acquire_job(self, job_id: str) -> dict[str, Any]:
+        """Register an active job lease so Chrome stays open until every job finishes."""
+        jid = str(job_id or "").strip()
+        if jid:
+            self._active_jobs.add(jid)
+            logger.info("browser_job_acquired", extra={"ai_browser_data": {"job_id": jid, "active_jobs": len(self._active_jobs)}})
+        return {"ok": True, "job_id": jid, "active_jobs_count": len(self._active_jobs), "active_jobs": sorted(self._active_jobs)}
+
+    async def release_job(self, job_id: str, *, close_when_idle: bool = True) -> dict[str, Any]:
+        """Release a job lease; close Chrome ONLY after every active job using the browser has finished."""
+        jid = str(job_id or "").strip()
+        if jid:
+            self._active_jobs.discard(jid)
+            # Clean up any tab explicitly owned by this lease ID so tabs don't pile up while other jobs continue.
+            if self.is_running:
+                for tab_meta in list(self.tabs.list_tabs()):
+                    if tab_meta.get("owner_agent_id") == jid:
+                        try:
+                            tab = self.tabs.get(tab_meta["tab_id"])
+                            if tab is not None:
+                                async with tab.lock:
+                                    await tab.page.close()
+                                self.tabs.remove(tab.tab_id)
+                        except Exception:
+                            pass
+        remaining = len(self._active_jobs)
+        if remaining > 0:
+            logger.info(
+                "browser_job_released_kept_open",
+                extra={"ai_browser_data": {"job_id": jid, "remaining_jobs": remaining}},
+            )
+            return {
+                "ok": True,
+                "job_id": jid,
+                "browser_closed": False,
+                "remaining_jobs": remaining,
+                "active_jobs": sorted(self._active_jobs),
+            }
+        closed = False
+        if close_when_idle and self.is_running:
+            await self.shutdown(save_tabs=False)
+            closed = True
+            logger.info("browser_auto_closed_after_last_job", extra={"ai_browser_data": {"job_id": jid}})
+        return {
+            "ok": True,
+            "job_id": jid,
+            "browser_closed": closed,
+            "remaining_jobs": 0,
+            "active_jobs": [],
+        }
+
     def health(self) -> dict[str, Any]:
         running = self.is_running
         uptime = round(time.monotonic() - self._started_at, 1) if (running and self._started_at is not None) else 0.0
@@ -306,6 +358,8 @@ class BrowserManager:
             "download_dir": str(self.config.download_dir),
             "tabs_count": len(self.tabs.list_tabs()) if running else 0,
             "active_tab_id": self.tabs.active_tab_id if running else "",
+            "active_jobs_count": len(self._active_jobs),
+            "active_jobs": sorted(self._active_jobs),
             "uptime_seconds": uptime,
             "restart_count": self._restart_count,
             "last_error": self._last_error,

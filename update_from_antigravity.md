@@ -692,6 +692,12 @@
   - Rebuilt `agentoodle-app:latest`, recreated all 6 containers, restarted `desktop_host`: **`53` `ai_browser` tools · `0` legacy `playwright` tools**.
   - Live single-call batched `browser_run_steps`: **`9/9` steps passed in `6,037 ms`** (`Main_Page` → smooth human-like click Search → fill `"India"` → Enter → click `States and union territories of India` → extract `39,487` chars).
   - Verified **Observability → Host & World → AI Browser** (`http://localhost:8001/#/overseer`) live: status, profile path, KPI cards (`Open tabs: 3`, `Active ops: 0`, `Succeeded / Failed: 9 / 2`, `Avg / p95 latency`, `Restarts: 0`), open tabs table with owner agent (`shared`, `batch_demo`, `batch_demo2`), `Recent failures`, `Recent execution log`, `Refresh`/`Restart`/`Shutdown` buttons, **`0` console errors**, **`0` HTTP errors**.
+- **Reference-Counted Multi-Job Auto-Close:**
+  - `src/agentoodle/ai_browser/manager.py` — added `acquire_job(job_id)` / `release_job(job_id, close_when_idle=True)` tracking `_active_jobs`; closes the finishing job's owned tabs, keeps Chrome open while any other job still holds a lease, and gracefully shuts down Chrome (preserving cookies/`localStorage`/IndexedDB) **only after the last job completes**.
+  - `src/agentoodle/ai_browser/sessions.py` — fixed `register()` race where `context.on("page")` pre-registered new tabs as `"shared"`, preventing `owner_agent_id` upgrade to the calling job.
+  - `src/agentoodle/desktop_host.py` & `src/agentoodle/core/loop.py` — exposed `POST /ai-browser/{acquire,release}` and wired automatic lease acquire on first `mcp__ai_browser__*` call + release in `Loop._leave_browser()` (`finally:` block).
+  - `src/agentoodle/static/overseer.js` & `index.html` (`?v=133`) — added `Active jobs` KPI and `white-space: nowrap` on `Avg / p95 latency`.
+  - **Verified:** `tests/test_ai_browser.py` **`9 passed in 10.51s`** (including live Chrome `job_A` + `job_B` concurrent tab isolation, keeping Chrome open when `job_A` exits, auto-closing Chrome when `job_B` exits, and full IndexedDB/cookie/`localStorage` persistence on restart).
 
 ---
 

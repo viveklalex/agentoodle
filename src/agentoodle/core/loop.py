@@ -535,6 +535,39 @@ A_WHILE = 30.0                                              # seconds of fetchin
 WHOLE_WORK = {"screen_work", "helpers", "ask_first"}                    # no step but the work of somebody else, with steps of its own: known by heart it would be done the long way for ever
 
 
+def _ai_browser_lease(op: str, job_id: str) -> bool:
+    """Acquire or release a reference-counted AI Browser job lease so Chrome closes ONLY after every job finishes."""
+    if not job_id or op not in {"acquire", "release"}:
+        return False
+    settings = get_settings()
+    if settings.desktop_host_url:
+        try:
+            import httpx
+
+            resp = httpx.post(
+                settings.desktop_host_url.rstrip("/") + f"/ai-browser/{op}",
+                json={"job_id": job_id, "close_when_idle": True},
+                headers={"Authorization": f"Bearer {settings.desktop_host_token}"},
+                timeout=8.0,
+            )
+            return resp.status_code == 200
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("ai_browser %s skipped (%s)", op, exc)
+            return False
+    try:
+        from agentoodle.ai_browser.manager import get_browser_manager
+
+        mgr = get_browser_manager()
+        if op == "acquire":
+            mgr.acquire_job(job_id)
+            return True
+        asyncio.run(mgr.release_job(job_id, close_when_idle=True))
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("ai_browser local %s skipped (%s)", op, exc)
+        return False
+
+
 class Loop:
     def __init__(self, job: Job, key: str, name: str, messages: list[dict[str, Any]], helper: bool = False, kept: bool = False, leads: bool = False) -> None:
         """`kept`: this helper is an agent the person keeps, with what they set up for it. `leads`: it may have helpers of its own."""
@@ -555,6 +588,7 @@ class Loop:
         self.was_read, self.faults, self.resumed = False, "", False      # whether somebody has read the answer, and what they found; whether an earlier run began this job
         self.steps: list[list[dict[str, Any]]] = []        # the calls of each step that worked: one of them may be known by heart from now on (core/known.py)
         self.browser = False
+        self._ai_browser_job_id = ""
         self.was_begun = True                              # whether the call it was cut off at had been made
         self.heard = 0                                     # how many of the words said to this job while it runs it has taken in
         self.screen_dirty = False
@@ -1135,6 +1169,13 @@ class Loop:
                 return dict(cached[1])
         elif name in {"mcp__computer_files__open_app"} or name.startswith(desktop_loop.CUA) and not name.endswith(("list_windows", "list_apps", "get_screen_size", "get_window_state", "screenshot")):
             self._win_list_cache = None
+        if name.startswith("mcp__ai_browser__"):
+            if not self._ai_browser_job_id:
+                lease = f"{self.job.task_id}:{id(self)}"
+                if await off_loop(_ai_browser_lease, "acquire", lease):
+                    self._ai_browser_job_id = lease
+            if self._ai_browser_job_id and not args.get("agent_id"):
+                args = {**args, "agent_id": self._ai_browser_job_id}
         self._event("tool.started", f"Calling tool: {name}", {"tool": name, "arguments": args})
         if as_written:                                         # which of the files it opens are this job's own work: changing its own test database had been blocked (2026-12-26)
             own = {_same(p) for p in self.job.born}
@@ -1289,6 +1330,13 @@ class Loop:
         if self.browser:
             self.browser = False
             _Browser.lock.release()
+        if self._ai_browser_job_id:
+            lease = self._ai_browser_job_id
+            self._ai_browser_job_id = ""
+            try:
+                _ai_browser_lease("release", lease)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("ai_browser release failed for %s: %s", lease, exc)
 
     # ------------------------------------------------------------------ what the loop itself brings
     async def _notes(self, args: dict[str, Any]) -> dict[str, Any]:

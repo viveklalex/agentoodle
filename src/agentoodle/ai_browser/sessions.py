@@ -70,8 +70,11 @@ class TabRegistry:
         existing_id = self._by_page_id.get(pid)
         if existing_id and existing_id in self._tabs:
             tab = self._tabs[existing_id]
+            actor = (owner_agent_id or "shared").strip() or "shared"
+            if actor != "shared" and tab.owner_agent_id == "shared":
+                tab.owner_agent_id = actor
             if make_active:
-                self._set_active(tab.tab_id, owner_agent_id)
+                self._set_active(tab.tab_id, actor)
             return tab
         tab_id = f"tab_{next(self._seq)}"
         owner = (owner_agent_id or "shared").strip() or "shared"

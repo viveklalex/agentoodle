@@ -397,9 +397,10 @@
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px">
           <div class="ov-kpi"><div class="muted small">Open tabs</div><div style="font-size:20px;font-weight:700">${h.tabs_count ?? 0}</div></div>
+          <div class="ov-kpi"><div class="muted small">Active jobs</div><div style="font-size:20px;font-weight:700">${h.active_jobs_count ?? 0}</div></div>
           <div class="ov-kpi"><div class="muted small">Active ops</div><div style="font-size:20px;font-weight:700">${activeOps.length}</div></div>
           <div class="ov-kpi"><div class="muted small">Succeeded / Failed</div><div style="font-size:20px;font-weight:700">${ex.succeeded ?? 0} / ${ex.failed ?? 0}</div></div>
-          <div class="ov-kpi"><div class="muted small">Avg / p95 latency</div><div style="font-size:20px;font-weight:700">${ex.avg_latency_ms ?? 0} / ${ex.p95_latency_ms ?? 0} ms</div></div>
+          <div class="ov-kpi"><div class="muted small">Avg / p95 latency</div><div style="font-size:18px;font-weight:700;white-space:nowrap">${ex.avg_latency_ms ?? 0} / ${ex.p95_latency_ms ?? 0} ms</div></div>
           <div class="ov-kpi"><div class="muted small">Restarts</div><div style="font-size:20px;font-weight:700">${h.restart_count ?? 0}</div></div>
         </div>
         <h3>Open tabs (${tabs.length})</h3>

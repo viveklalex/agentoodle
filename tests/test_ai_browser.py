@@ -344,8 +344,24 @@ def test_live_chrome_persistence_and_mcp_ops():
                 recovered = await ops.navigate(url, agent_id="agent_1")
                 assert recovered["ok"] is True
 
-                # Shutdown + restart cleanly on identical persistent profile.
-                await mgr.shutdown()
+                # Concurrent multi-agent isolation + ref-counted multi-job auto-close:
+                # job_A and job_B share Chrome on different tabs -> releasing job_A keeps Chrome OPEN ->
+                # releasing job_B (last job) closes Chrome gracefully while preserving profile!
+                mgr.acquire_job("job_A")
+                mgr.acquire_job("job_B")
+                t_a = (await ops.new_tab(url=url, agent_id="job_A"))["tab_id"]
+                t_b = (await ops.new_tab(url=url, agent_id="job_B"))["tab_id"]
+                rel_a = await mgr.release_job("job_A", close_when_idle=True)
+                assert rel_a["browser_closed"] is False
+                assert rel_a["remaining_jobs"] == 1
+                assert mgr.is_running is True
+                # job_A's tab closed while job_B's tab is still open and readable
+                open_ids = {t["tab_id"] for t in mgr.tabs.list_tabs()}
+                assert t_a not in open_ids and t_b in open_ids
+                rel_b = await mgr.release_job("job_B", close_when_idle=True)
+                assert rel_b["browser_closed"] is True
+                assert rel_b["remaining_jobs"] == 0
+                assert mgr.is_running is False
                 mgr2 = BrowserManager(cfg)
                 ops2 = AIBrowserOperations(mgr2)
                 try:
