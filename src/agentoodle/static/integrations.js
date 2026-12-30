@@ -415,8 +415,8 @@ ${c.app ? `
       if (act === 'sync') { const r = await api(`/api/v1/integrations/${c.namespace}/sync`, { method: 'POST' }); if (!r.ok) alert(r.error); }
       if (act === 'pause' || act === 'resume') await api(`/api/v1/integrations/${c.namespace}`, { method: 'PATCH', body: JSON.stringify({ status: act === 'pause' ? 'paused' : 'connected' }) });
       if (act === 'disconnect') {
-        if (!confirm(`Disconnect ${c.namespace}? ${c.signed_in ? 'Its access ends at the app too, and' : 'The stored key is deleted and'} every agent loses access.`)) { button.disabled = false; return; }
-        const purge = confirm('Also delete the copied entries and extracted knowledge? (Cancel keeps them for history.)');
+        if (!await AgentoodleUI.confirm(`Disconnect ${c.namespace}? ${c.signed_in ? 'Its access ends at the app too, and' : 'The stored key is deleted and'} every agent loses access.`, { title: 'Disconnect integration', confirmLabel: 'Disconnect', danger: true })) { button.disabled = false; return; }
+        const purge = await AgentoodleUI.confirm('Also delete the copied entries and extracted knowledge? Cancel keeps them for history.', { title: 'Delete copied data?', confirmLabel: 'Delete data', cancelLabel: 'Keep history', danger: true });
         await api(`/api/v1/integrations/${c.namespace}?purge=${purge}`, { method: 'DELETE' });
         state.selected = null;
       }

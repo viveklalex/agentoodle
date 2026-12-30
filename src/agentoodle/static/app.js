@@ -176,7 +176,7 @@ async function agentAction(id, action) {
   catch (error) { alert(error.message); }
 }
 async function deleteAgent(id) {
-  if (!confirm('Delete this agent and all of its subagents, permissions and private memory? Historical task events are retained.')) return;
+  if (!await AgentoodleUI.confirm('Delete this agent and all of its subagents, permissions and private memory? Historical task events are retained.', { title: 'Delete agent', confirmLabel: 'Delete', danger: true })) return;
   try { await api(`/api/v1/agents/${id}?cascade=true`, { method: 'DELETE' }); await refresh(true); }
   catch (error) { alert(error.message); }
 }
@@ -447,7 +447,7 @@ async function boardAction(id, action) {
   } catch (error) { alert(error.message); }
 }
 async function deleteBoard(id) {
-  if (!confirm('Permanently delete this AI Board and its saved versions/lineage?')) return;
+  if (!await AgentoodleUI.confirm('Permanently delete this AI Board and its saved versions/lineage?', { title: 'Delete AI Board', confirmLabel: 'Delete', danger: true })) return;
   try {
     await api(`/api/v1/apps/${id}`, { method: 'DELETE' });
     if (activeAiApp?.id === id) closeAiBoard();
@@ -589,7 +589,7 @@ async function scheduleAction(id, action) {
   catch (error) { alert(error.message); }
 }
 async function deleteSchedule(id) {
-  if (!confirm('Delete this schedule? Future runs will no longer be created. Existing executions are retained.')) return;
+  if (!await AgentoodleUI.confirm('Delete this schedule? Future runs will no longer be created. Existing executions are retained.', { title: 'Delete schedule', confirmLabel: 'Delete', danger: true })) return;
   try { await api(`/api/v1/schedules/${id}`, { method: 'DELETE' }); await refreshAiBoardCatalog(true); }
   catch (error) { alert(error.message); }
 }

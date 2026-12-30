@@ -22,6 +22,7 @@ __all__ = [
     "contracts",
     "fast_path",
     "flywheel",
+    "habits",
     "listed",
     "ple",
     "rules",

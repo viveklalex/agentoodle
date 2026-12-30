@@ -340,7 +340,7 @@
       row.addEventListener('keydown', event => { if (event.key === 'Enter') openSession(row.dataset.session); });
     });
     byId('chatSessionList').querySelectorAll('[data-delete-session]').forEach(button => button.addEventListener('click', async () => {
-      if (!confirm('Delete this chat? Jobs and agents it created are kept.')) return;
+      if (!await AgentoodleUI.confirm('Delete this chat? Jobs and agents it created are kept.', { title: 'Delete chat', confirmLabel: 'Delete', danger: true })) return;
       try {
         await api(`/api/v1/chat/sessions/${button.dataset.deleteSession}`, { method: 'DELETE' });
         if (state.sessionId === button.dataset.deleteSession) newChat();
@@ -696,7 +696,7 @@
       catch (error) { alert(error.message); button.disabled = false; }
     }));
     root.querySelectorAll('[data-tell-job]').forEach(button => button.addEventListener('click', async () => {
-      const text = (prompt('What should this job know or do differently? It hears it before its next step.') || '').trim();
+      const text = ((await AgentoodleUI.prompt('What should this job know or do differently? It hears it before its next step.', '', { title: 'Tell this job', confirmLabel: 'Send' })) || '').trim();
       if (!text) return;
       button.disabled = true;
       try { await api(`/api/v1/tasks/${button.dataset.tellJob}/tell`, { method: 'POST', body: JSON.stringify({ text }) }); button.textContent = 'Told'; }
@@ -708,7 +708,7 @@
       catch (error) { alert(error.message); button.disabled = false; }
     }));
     root.querySelectorAll('[data-stop-job]').forEach(button => button.addEventListener('click', async () => {
-      if (!confirm('Stop this job? Running agents are cancelled.')) return;
+      if (!await AgentoodleUI.confirm('Stop this job? Running agents are cancelled.', { title: 'Stop job', confirmLabel: 'Stop job', danger: true })) return;
       button.disabled = true;
       try { await api(`/api/v1/tasks/${button.dataset.stopJob}/stop`, { method: 'POST' }); await pollJobs(true); }
       catch (error) { alert(error.message); button.disabled = false; }

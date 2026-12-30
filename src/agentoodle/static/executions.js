@@ -103,10 +103,10 @@
       if (name === 'more') { state.full = true; return renderJob(); }
       if (name === 'lineage') { close(); window.AgentoodleLineage?.selectJob(id); return navigate('lineage'); }
       if (name === 'build') { const wf = await api(`/api/v1/workflows/${a.id.split(':')[1]}`); close(); navigate('workflows'); return window.AgentoodleWorkflows?.openBuilder(wf); }
-      if (name === 'tell') { const text = (prompt('What should this job know or do differently? It hears it before its next step.') || '').trim(); if (!text) return; await api(`/api/v1/tasks/${id}/tell`, { method: 'POST', body: JSON.stringify({ text }) }); return say('It hears this before its next step.'); }
-      if (name === 'stop' && !confirm('Stop this job?')) return;
-      if (name === 'delete') { if (!confirm('Delete this run? This cannot be undone.')) return; await api(`/api/v1/tasks/${id}`, { method: 'DELETE' }); close(); return window.AgentoodleJobs?.refresh(); }
-      if (name === 'drop') { if (!confirm('Delete this plan? It will not run again; what it did stays.')) return; await api(`/api/v1/schedules/${plan}`, { method: 'DELETE' }); close(); return window.AgentoodleJobs?.refresh(); }
+      if (name === 'tell') { const text = ((await AgentoodleUI.prompt('What should this job know or do differently? It hears it before its next step.', '', { title: 'Tell this job', confirmLabel: 'Send' })) || '').trim(); if (!text) return; await api(`/api/v1/tasks/${id}/tell`, { method: 'POST', body: JSON.stringify({ text }) }); return say('It hears this before its next step.'); }
+      if (name === 'stop' && !await AgentoodleUI.confirm('Stop this job?', { title: 'Stop job', confirmLabel: 'Stop job', danger: true })) return;
+      if (name === 'delete') { if (!await AgentoodleUI.confirm('Delete this run? This cannot be undone.', { title: 'Delete run', confirmLabel: 'Delete', danger: true })) return; await api(`/api/v1/tasks/${id}`, { method: 'DELETE' }); close(); return window.AgentoodleJobs?.refresh(); }
+      if (name === 'drop') { if (!await AgentoodleUI.confirm('Delete this plan? It will not run again; what it did stays.', { title: 'Delete plan', confirmLabel: 'Delete', danger: true })) return; await api(`/api/v1/schedules/${plan}`, { method: 'DELETE' }); close(); return window.AgentoodleJobs?.refresh(); }
       say('…');
       if (['pause', 'resume', 'stop', 'retry'].includes(name)) await post(`/api/v1/tasks/${id}/${name}`);
       if (name === 'run') await post(`/api/v1/jobs/${plan}/run`);
@@ -193,12 +193,12 @@
     body.querySelectorAll('[data-step-filter]').forEach(b => b.addEventListener('click', () => { state.stepFilter = b.dataset.stepFilter; renderDetail(); }));
     body.querySelector('[data-ex-refresh]').addEventListener('click', load);
     body.querySelectorAll('[data-node-cancel]').forEach(b => b.addEventListener('click', async () => {
-      if (!confirm(`Cancel ${b.dataset.nodeCancel}? Agents that depend on it are cancelled too; the rest of the job continues.`)) return;
+      if (!await AgentoodleUI.confirm(`Cancel ${b.dataset.nodeCancel}? Agents that depend on it are cancelled too; the rest of the job continues.`, { title: 'Cancel agent', confirmLabel: 'Cancel agent', danger: true })) return;
       try { await api(`/api/v1/executions/${state.run}/nodes/${encodeURIComponent(b.dataset.nodeCancel)}/cancel`, { method: 'POST' }); await load(); }
       catch (error) { alert(error.message); }
     }));
     body.querySelector('[data-ex-save-wf]')?.addEventListener('click', async () => {
-      const name = prompt('Name for the saved workflow', d.title || '');
+      const name = await AgentoodleUI.prompt('Name for the saved workflow', d.title || '', { title: 'Save workflow', confirmLabel: 'Save' });
       if (name === null) return;
       try { const wf = await api(`/api/v1/workflows/from-task/${state.run}?name=${encodeURIComponent(name)}`, { method: 'POST' }); close(); navigate('workflows'); window.AgentoodleWorkflows?.openBuilder(await api(`/api/v1/workflows/${wf.id}`)); }
       catch (error) { alert(error.message); }

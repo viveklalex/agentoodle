@@ -113,17 +113,17 @@
     catch (error) { button.disabled = false; button.textContent = error.message; return; }
     shown = ''; await refresh();
   }
-  document.addEventListener('click', event => {
+  document.addEventListener('click', async event => {
     const b = event.target.closest('#activityBody button');
     if (!b) return;
     const s = b.dataset;
-    if (s.acTell) { const text = (prompt('What should this job know or do differently? It hears it before its next step.') || '').trim(); if (text) send(b, `/api/v1/tasks/${s.acTell}/tell`, { text }); }
+    if (s.acTell) { const text = ((await AgentoodleUI.prompt('What should this job know or do differently? It hears it before its next step.', '', { title: 'Tell this job', confirmLabel: 'Send' })) || '').trim(); if (text) send(b, `/api/v1/tasks/${s.acTell}/tell`, { text }); }
     else if (s.acStop) send(b, `/api/v1/activities/${s.acStop}/stop`);
     else if (s.acAnswer) send(b, `/api/v1/activities/${s.acAnswer}/answer`, { option: Number(s.option) });
     else if (s.acVote) send(b, `/api/v1/activities/${s.acVote}/feedback`, { useful: b.classList.contains('on') ? null : s.useful === '1' });
-    else if (s.acDismissAll) { if (confirm('Dismiss all pending autonomous questions?')) send(b, '/api/v1/activities/dismiss-all'); }
+    else if (s.acDismissAll) { if (await AgentoodleUI.confirm('Dismiss all pending autonomous questions?', { title: 'Dismiss all', confirmLabel: 'Dismiss', danger: true })) send(b, '/api/v1/activities/dismiss-all'); }
     else if (s.acMode) send(b, '/api/v1/activities/settings', { mode: s.acMode });
-    else if (s.acClearRules) { if (confirm('Clear all saved Always/Never rules?')) send(b, '/api/v1/activities/settings', { clear_rules: true }); }
+    else if (s.acClearRules) { if (await AgentoodleUI.confirm('Clear all saved Always/Never rules?', { title: 'Clear rules', confirmLabel: 'Clear', danger: true })) send(b, '/api/v1/activities/settings', { clear_rules: true }); }
     else if (s.acMore) { open[s.acMore] += 20; shown = ''; render(); }
     else if (s.acOpen) window.AgentoodleExecutions?.open(s.acOpen);
   });

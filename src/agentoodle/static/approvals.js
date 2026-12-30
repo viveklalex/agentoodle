@@ -146,7 +146,7 @@
         <button class="small-button primary" id="nrSave">Save shared rule</button><p id="nrMsg" class="form-message"></p>
       </div>`;
     body.querySelectorAll('[data-del-rule]').forEach(b => b.addEventListener('click', async () => {
-      if (!confirm('Delete this shared rule? Agents using it stop applying it.')) return;
+      if (!await AgentoodleUI.confirm('Delete this shared rule? Agents using it stop applying it.', { title: 'Delete rule', confirmLabel: 'Delete', danger: true })) return;
       await api(`/api/v1/evaluation-rules/${b.dataset.delRule}`, { method: 'DELETE' }); refresh();
     }));
     byId('nrKind').addEventListener('change', () => { const s = byId('nrKind').value === 'schema'; byId('nrSchema').hidden = !s; byId('nrRuleFields').hidden = s; });
@@ -299,7 +299,7 @@
         <div class="risk-modes">${modes.map(([v, l, d]) => `<label class="risk-mode ${p.high_risk === v ? 'on' : ''}"><input type="radio" name="apRiskMode" value="${v}" ${p.high_risk === v ? 'checked' : ''}><span><b>${l}</b><small>${d}</small></span></label>`).join('')}</div>
         <small class="muted">Always kept: after reading untrusted web pages, files or mail, actions toward people you did not name go to you; the ethics rules and the kill switch apply in every mode. ${p.high_risk_tools.length} installed tools are high-risk. An agent's own settings override this per tool.</small>`;
       box.querySelectorAll('input[name=apRiskMode]').forEach(r => r.addEventListener('change', async e => {
-        if (e.target.value === 'allow' && !confirm('Free use, unchecked?\n\nSending, posting, deleting and payments will then run WITHOUT any check.')) { renderRisk(); return; }
+        if (e.target.value === 'allow' && !await AgentoodleUI.confirm('Free use, unchecked?\n\nSending, posting, deleting and payments will then run WITHOUT any check.', { title: 'Enable unchecked access?', confirmLabel: 'Enable', danger: true })) { renderRisk(); return; }
         try { await api('/api/v1/hitl/risk-policy', { method: 'PUT', body: JSON.stringify({ high_risk: e.target.value }) }); }
         catch (error) { alert(error.message); }
         renderRisk();

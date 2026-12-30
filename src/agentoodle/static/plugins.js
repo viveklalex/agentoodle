@@ -362,7 +362,7 @@
     root.querySelectorAll('[data-signin]').forEach(b => b.addEventListener('click', () =>
       signIn({ catalog_id: b.dataset.signin }, sayIn(b.parentElement.querySelector('[data-signin-msg]'), { catalog_id: b.dataset.signin }))));
     root.querySelectorAll('[data-key-delete]').forEach(b => b.addEventListener('click', async () => {
-      if (!confirm(`Delete the saved key for ${new URL(b.dataset.keyDelete).hostname}? Connect will ask for a new one. Accounts already connected stay connected.`)) return;
+      if (!await AgentoodleUI.confirm(`Delete the saved key for ${new URL(b.dataset.keyDelete).hostname}? Connect will ask for a new one. Accounts already connected stay connected.`, { title: 'Delete saved key', confirmLabel: 'Delete', danger: true })) return;
       b.disabled = true;
       try { state.keys = (await api(`/api/v1/signin/key?issuer=${encodeURIComponent(b.dataset.keyDelete)}`, { method: 'DELETE' })).keys; render(); }
       catch (error) { alert(error.message); b.disabled = false; }
@@ -528,8 +528,8 @@
       catch (error) { out.textContent = error.message; } finally { b.disabled = false; }
     }));
     root.querySelectorAll('[data-ct-status]').forEach(b => b.addEventListener('click', () => act(b, () => api(`/api/v1/custom-tools/${b.dataset.ctStatus}/status`, { method: 'POST', body: JSON.stringify({ status: b.dataset.to }) }))));
-    root.querySelectorAll('[data-ct-delete]').forEach(b => b.addEventListener('click', () => {
-      if (!confirm('Delete this tool? Agents that have it lose it.')) return;
+    root.querySelectorAll('[data-ct-delete]').forEach(b => b.addEventListener('click', async () => {
+      if (!await AgentoodleUI.confirm('Delete this tool? Agents that have it lose it.', { title: 'Delete tool', confirmLabel: 'Delete', danger: true })) return;
       act(b, () => api(`/api/v1/custom-tools/${b.dataset.ctDelete}`, { method: 'DELETE' }));
     }));
     root.querySelectorAll('[data-ct-access]').forEach(b => b.addEventListener('click', () => {
@@ -595,8 +595,8 @@
         await refresh();
       } catch (error) { msg.textContent = error.message; msg.className = 'form-message error'; b.disabled = false; }
     }));
-    root.querySelectorAll('[data-pl-remove]').forEach(b => b.addEventListener('click', () => {
-      if (!confirm(`Uninstall ${b.dataset.plRemove}? Every agent loses access to its tools immediately.`)) return;
+    root.querySelectorAll('[data-pl-remove]').forEach(b => b.addEventListener('click', async () => {
+      if (!await AgentoodleUI.confirm(`Uninstall ${b.dataset.plRemove}? Every agent loses access to its tools immediately.`, { title: 'Uninstall plugin', confirmLabel: 'Uninstall', danger: true })) return;
       act(b, () => api(`/api/v1/plugins/${b.dataset.plRemove}`, { method: 'DELETE' }));
     }));
     root.querySelectorAll('[data-pl-toggle]').forEach(input => input.addEventListener('change', async () => {
@@ -649,8 +649,8 @@
       openAccess({ kind: 'skill', key: s.id, title: s.title, current: s.agents.map(a => a.id), hint: 'Selected agents get these instructions added to their system prompt.' });
     }));
     root.querySelectorAll('[data-known-forget]').forEach(b => b.addEventListener('click', () => act(b, () => api(`/api/v1/tools/known/${b.dataset.knownForget}`, { method: 'DELETE' }))));
-    root.querySelectorAll('[data-sk-delete]').forEach(b => b.addEventListener('click', () => {
-      if (!confirm('Delete this skill? Agents that have it lose it.')) return;
+    root.querySelectorAll('[data-sk-delete]').forEach(b => b.addEventListener('click', async () => {
+      if (!await AgentoodleUI.confirm('Delete this skill? Agents that have it lose it.', { title: 'Delete skill', confirmLabel: 'Delete', danger: true })) return;
       act(b, () => api(`/api/v1/skills/${b.dataset.skDelete}`, { method: 'DELETE' }));
     }));
     byId('plcSignin')?.addEventListener('click', () => {

@@ -40,7 +40,7 @@
   }
 
   async function post(path, confirmText) {
-    if (confirmText && !confirm(confirmText)) return;
+    if (confirmText && !await AgentoodleUI.confirm(confirmText, { danger: true })) return;
     try { await api(path, { method: 'POST', body: JSON.stringify({ reason: 'from Access page' }) }); await reload(); }
     catch (e) { alert(e.message); }
   }

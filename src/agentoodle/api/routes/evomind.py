@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
-from agentoodle.evomind import assurance, cdm, consolidate, context, contradictions, fast_path, flywheel, ple, rules, situation, wem
+from agentoodle.evomind import assurance, cdm, consolidate, context, contradictions, fast_path, flywheel, habits, ple, rules, situation, wem
 from agentoodle.evomind.contracts import BlastRadius, Scope, TaintLevel, VerifierKind
 from agentoodle.evomind.storage import (
     EvoAssertion,
@@ -226,6 +226,56 @@ class MatchFastPathRequest(BaseModel):
     goal: str
     os_family: str = ""
     cell_id: str = "default"
+
+
+class AutomateHabitRequest(BaseModel):
+    habit_id: str
+    name: str
+    prompt: str
+    cron: str = "0 9 * * *"
+    timezone_name: str | None = None
+
+
+class DismissHabitRequest(BaseModel):
+    habit_id: str
+
+
+class HabitSettingsRequest(BaseModel):
+    min_days: int | None = None
+    daily_nudge_minutes: int | None = None
+    lookback_days: int | None = None
+
+
+@router.get("/habits")
+def get_habits(
+    min_days: int | None = None,
+    days: int | None = None,
+    nudge_minutes: int | None = None,
+    tz: str | None = None,
+    db: Session = Depends(get_db),
+):
+    return habits.detect_habits(db, min_days=min_days, days=days, nudge_minutes=nudge_minutes, tz_name=tz)
+
+
+@router.post("/habits/automate")
+def post_automate_habit(payload: AutomateHabitRequest, db: Session = Depends(get_db)):
+    res = habits.automate_habit(db, **payload.model_dump())
+    db.commit()
+    return res
+
+
+@router.post("/habits/dismiss")
+def post_dismiss_habit(payload: DismissHabitRequest, db: Session = Depends(get_db)):
+    res = habits.dismiss_habit(db, payload.habit_id)
+    db.commit()
+    return res
+
+
+@router.put("/habits/settings")
+def put_habit_settings(payload: HabitSettingsRequest, db: Session = Depends(get_db)):
+    res = habits.update_settings(db, **payload.model_dump())
+    db.commit()
+    return {"ok": True, "settings": res}
 
 
 @router.get("/fastpaths")

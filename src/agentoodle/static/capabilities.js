@@ -87,7 +87,7 @@
     r.querySelectorAll('[data-cap-install]').forEach(b => b.addEventListener('click', async () => {
       const item = state.data.items.find(i => i.id === b.dataset.capInstall);
       const big = item?.requirements?.disk === 'high' ? '\nThis is a large download.' : '';
-      if (!confirm(`Install ${item?.title || b.dataset.capInstall}?${big}\nThe package manager accepts its license on your behalf.`)) return;
+      if (!await AgentoodleUI.confirm(`Install ${item?.title || b.dataset.capInstall}?${big}\nThe package manager accepts its license on your behalf.`, { title: 'Install capability', confirmLabel: 'Install', danger: false })) return;
       b.disabled = true;
       try { const res = await api(`/api/v1/capabilities/${b.dataset.capInstall}/install`, { method: 'POST' }); if (res.state === 'manual') alert(res.message); }
       catch (e) { alert(e.message); }

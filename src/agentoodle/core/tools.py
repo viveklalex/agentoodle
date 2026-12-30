@@ -106,7 +106,8 @@ SCREEN_ACT = _spec(
     "  1) `window_state` (with `window` title/app and `include_screenshot=true`, `ruler=true`): returns compact UI controls with window-relative `@cx,cy`, large `areas` (canvas/document rects), `window_bounds`, `frame_scale`, and a pixel-ruler-annotated screenshot so you read exact real coordinates.\n"
     "  2) For exact geometry, math, grids, multi-stroke drawings, or complex sequences, write a Python script with `code` to compute exact window-relative coords (e.g. `math.sin`/`math.cos`, equal bands, table cells) and save a JSON array of generic ops to a workspace file like `batch_ops.json`.\n"
     "  3) `batch` (with `window` + `actions_file=\"batch_ops.json\"` or inline `actions=[...]`): converts window-relative coords to real screen pixels and runs ALL ops in ONE fast round-trip on Windows/macOS/Linux! NEVER guess toolbar, shape, menu, or colour coordinates — always use the exact `@cx,cy` shown on the control row in `window_state` (or `click_element` with the exact control label). Supported ops: `click`, `double_click`, `right_click`, `move`, `drag` (`from_x,from_y,to_x,to_y`), `drag_path` (`points: [[x,y],...]`), `scroll`, `type_text`, `press_key`, `hotkey` (`mod` = Cmd on macOS / Ctrl on Win+Linux), `clipboard_write`, `set_clipboard_image_file` (`path`), `click_element` (`name`), `sleep` (`seconds`).\n"
-    "  4) `window_state` (with `include_screenshot=true`, `ruler=false`) to inspect the clean rendered result and fix anything missing before answering.",
+    "  4) `read_text` (with `window`, optional `x,y`): copies exact UTF-8 DOM/window text (`mod+a`, `mod+c`, restores previous clipboard) — ALWAYS prefer this over screenshot OCR for exact prices, currencies, order IDs, tables, emails, or dates!\n"
+    "  5) `window_state` (with `include_screenshot=true`, `ruler=false`) to inspect the clean rendered result and fix anything missing before answering.",
     {
         "action": {
             "type": "string",
@@ -114,7 +115,7 @@ SCREEN_ACT = _spec(
                 "list_windows", "window_state", "screenshot", "focus", "maximize", "resize",
                 "click", "double_click", "right_click", "drag", "drag_path",
                 "type_text", "press_key", "hotkey", "scroll",
-                "clipboard_write", "clipboard_image_file", "batch",
+                "clipboard_read", "clipboard_write", "clipboard_image_file", "read_text", "batch",
             ],
         },
         "window": {"type": "string", "description": "Window title substring or app name (e.g. 'Paint', 'Calculator', 'Chrome')"},

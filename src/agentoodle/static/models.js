@@ -70,12 +70,12 @@
       byId('regKeyEnv').value = p.api_key_env || ''; byId('regRpm').value = p.requests_per_minute || 0; byId('regPar').value = p.max_parallel || 0;
       t.closest('article').querySelector('details.reg-add').open = true;
     }
-    if (t.dataset.delProv && confirm(`Remove provider ${t.dataset.delProv} and its models?`)) {
+    if (t.dataset.delProv && await AgentoodleUI.confirm(`Remove provider ${t.dataset.delProv} and its models?`, { title: 'Remove provider', confirmLabel: 'Remove', danger: true })) {
       try { await api(`${R}/providers/${encodeURIComponent(t.dataset.delProv)}`, { method: 'DELETE' }); await load(); } catch (e) { alert(e.message); }
     }
     if (t.dataset.useModel) {
       const [provider, model] = t.dataset.useModel.split('\u241f');
-      if (!confirm(`Use ${model} on ${provider} for the whole platform?\n\nEvery agent, plan, check and routing decision moves to it. Screenshots and memory search move to ${provider} models that can do them.${reg.providers.find(p => p.id === provider)?.local ? '' : '\n\nPrompts, files agents read and screenshots will be sent to this provider.'}`)) return;
+      if (!await AgentoodleUI.confirm(`Use ${model} on ${provider} for the whole platform?\n\nEvery agent, plan, check and routing decision moves to it. Screenshots and memory search move to ${provider} models that can do them.${reg.providers.find(p => p.id === provider)?.local ? '' : '\n\nPrompts, files agents read and screenshots will be sent to this provider.'}`, { title: 'Switch platform model', confirmLabel: 'Switch model', danger: false })) return;
       try { await api(`${R}/use`, { method: 'POST', body: JSON.stringify({ provider, model }) }); await load(); if (typeof refreshOllama === 'function') refreshOllama(); } catch (e) { alert(e.message); }
     }
     if (t.dataset.delModel) {

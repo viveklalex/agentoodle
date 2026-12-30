@@ -161,6 +161,15 @@ def test_reflex_removed_and_table_to_chart_rescue():
     assert card is not None
     spec = card["result"]["chart"]
     assert spec["type"] == "line" and spec["y"] == ["Max Temp (°C)", "Min Temp (°C)"]
-    assert len(card["result"]["rows"]) == 3
+    assert card["result"]["rows"] and len(card["result"]["rows"]) == 3
     assert show.rescue_table_chart("what is the current weather here?", md) is None
+
+
+def test_screen_act_exposes_exact_read_text_and_ocr_rule():
+    from agentoodle.core import tools as core_tools
+
+    actions = core_tools.SCREEN_ACT["function"]["parameters"]["properties"]["action"]["enum"]
+    assert "read_text" in actions and "clipboard_read" in actions
+    assert "Never rely on screenshot OCR for exact numbers" in loop.HOW
+    assert 'screen_act(action="read_text"' in loop.HOW
 

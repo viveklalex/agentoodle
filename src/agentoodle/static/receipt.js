@@ -142,7 +142,7 @@
 
   async function undo(id, change) {
     const entry = known.get(id);
-    if (!change && !confirm('Take back everything this job changed? What stands there now is set aside, not lost.')) return;
+    if (!change && !await AgentoodleUI.confirm('Take back everything this job changed? What stands there now is set aside, not lost.', { title: 'Undo changes', confirmLabel: 'Undo changes', danger: false })) return;
     try {
       const done = await api(`/api/v1/tasks/${id}/undo`, { method: 'POST', body: JSON.stringify(change ? { changes: [Number(change)] } : {}) });
       entry.bad = !done.ok;

@@ -61,7 +61,7 @@
     root.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => { window.AgentoodleLineage?.selectJob(b.dataset.open); navigate('lineage'); }));
     root.querySelectorAll('[data-dup]').forEach(b => b.addEventListener('click', async () => { await api(`/api/v1/workflows/${b.dataset.dup}/duplicate`, { method: 'POST' }); refresh(); }));
     root.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', async () => {
-      if (!confirm('Delete this saved workflow? Past runs stay in Executions; its schedule is turned off.')) return;
+      if (!await AgentoodleUI.confirm('Delete this saved workflow? Past runs stay in Executions; its schedule is turned off.', { title: 'Delete workflow', confirmLabel: 'Delete', danger: true })) return;
       await api(`/api/v1/workflows/${b.dataset.del}`, { method: 'DELETE' }); refresh();
     }));
     root.querySelectorAll('[data-sched]').forEach(b => b.addEventListener('click', () => { const f = byId(`sched-${b.dataset.sched}`); f.hidden = !f.hidden; }));

@@ -197,7 +197,7 @@
       try { await api(`/api/v1/memory/nodes/${b.dataset.memExpire}/expire`, { method: 'POST' }); state.selected = null; refresh(true); } catch (e) { alert(e.message); }
     }));
     panel.querySelectorAll('[data-mem-delete]').forEach(b => b.addEventListener('click', async () => {
-      if (!confirm('Delete this memory and its connections? Agents will no longer recall it.')) return;
+      if (!await AgentoodleUI.confirm('Delete this memory and its connections? Agents will no longer recall it.', { title: 'Delete memory', confirmLabel: 'Delete', danger: true })) return;
       try { await api(`/api/v1/memory/nodes/${b.dataset.memDelete}`, { method: 'DELETE' }); state.selected = null; refresh(true); } catch (e) { alert(e.message); }
     }));
   }
@@ -211,10 +211,46 @@
     box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
       <div><strong>EvoMind Intelligence Assurance</strong> · <span class="muted">pgvector: <b>${evo?.pgvector_enabled ? 'native (pg16)' : 'fallback'}</b> · verdict: <b>${esc(latest?.verdict || 'not run yet')}</b> · outcomes: <b>${evo?.outcomes ?? 0}</b> · validated patches: <b>${evo?.patches_validated ?? 0}/${evo?.patches ?? 0}</b> · rules: <b>${evo?.rules_active ?? 0}/${evo?.rules_total ?? 0}</b> · open contradictions: <b>${evo?.contradictions_open ?? 0}</b></span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button id="memScanHabits" type="button" class="button small">Scan habits</button>
         <button id="memRunFlywheel" type="button" class="button small">Run Flywheel Cycle</button>
         <button id="memRunAssurance" type="button" class="button small">Run Assurance Check</button>
       </div>
-    </div>${metricItems ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;margin-top:10px;font-size:12px">${metricItems}</div>` : ''}`;
+    </div>${metricItems ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;margin-top:10px;font-size:12px">${metricItems}</div>` : ''}<div id="memHabits" style="margin-top:12px"></div>`;
+    const loadHabits = async () => {
+      const hbox = byId('memHabits');
+      if (!hbox) return;
+      try {
+        const h = await api('/api/v1/evomind/habits');
+        const routines = h.routines || [];
+        const nudges = h.nudges || [];
+        const auto = h.automated || [];
+        const nudgeHtml = nudges.map(n => `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:8px;background:rgba(220,38,38,0.08);border:1px solid rgba(220,38,38,0.25);margin-top:6px;font-size:12.5px"><span><strong>Screen-time nudge:</strong> ${esc(n.message)}</span><button type="button" class="button small secondary" data-habit-dismiss="${esc(n.nudge_id)}">Dismiss</button></div>`).join('');
+        const routineHtml = routines.map(r => `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;background:rgba(99,102,241,0.07);border:1px solid rgba(99,102,241,0.22);margin-top:6px;font-size:12.5px"><div style="min-width:0;flex:1"><strong>Automate this routine?</strong> ${esc(r.title)} <span class="muted">· ${esc(r.reason)} · cron <code>${esc(r.cron)}</code></span></div><div style="display:flex;gap:6px"><button type="button" class="button small primary" data-habit-auto="${esc(r.habit_id)}">Automate daily</button><button type="button" class="button small secondary" data-habit-dismiss="${esc(r.habit_id)}">Dismiss</button></div></div>`).join('');
+        const autoHtml = auto.length ? `<div class="muted" style="margin-top:8px;font-size:12px">Automated routines: ${auto.map(a => `<b>${esc(a.name)}</b> (<code>${esc(a.cron)}</code>)`).join(', ')}</div>` : '';
+        const awNote = h.activitywatch_titles_enabled ? 'ActivityWatch titles opted in' : 'Privacy mode: ActivityWatch titles masked (tasks + app minutes only)';
+        hbox.innerHTML = `<div style="border-top:1px solid var(--border);padding-top:10px"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12.5px"><strong>Habits &amp; Screen-Time Nudges</strong><span class="muted">${esc(awNote)} · threshold: <b>${esc(h.settings?.daily_nudge_minutes ?? 60)} min/day</b> · min <b>${esc(h.settings?.min_days ?? 3)} days</b></span></div>${nudgeHtml}${routineHtml}${!nudgeHtml && !routineHtml ? `<p class="muted" style="margin:6px 0 0;font-size:12px">No new repeating routines or overuse nudges right now.</p>` : ''}${autoHtml}</div>`;
+        hbox.querySelectorAll('[data-habit-auto]').forEach(btn => btn.addEventListener('click', async () => {
+          const item = routines.find(x => x.habit_id === btn.dataset.habitAuto);
+          if (!item) return;
+          if (window.AgentoodleUI && !await AgentoodleUI.confirm(`Create a daily scheduled briefing job?\n\n${item.suggested_name}\nSchedule: ${item.cron} (${item.timezone})`, { title: 'Automate this routine?', confirmLabel: 'Create schedule', danger: false })) return;
+          btn.disabled = true;
+          try {
+            const out = await api('/api/v1/evomind/habits/automate', { method: 'POST', body: JSON.stringify({ habit_id: item.habit_id, name: item.suggested_name, prompt: item.suggested_prompt, cron: item.cron, timezone_name: item.timezone }) });
+            if (out.ok) window.AgentoodleUI?.toast(`Scheduled: ${out.name} (${out.cron})`, 'success');
+            await loadHabits();
+          } catch (e) { alert(`Could not automate routine: ${e.message}`); btn.disabled = false; }
+        }));
+        hbox.querySelectorAll('[data-habit-dismiss]').forEach(btn => btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try { await api('/api/v1/evomind/habits/dismiss', { method: 'POST', body: JSON.stringify({ habit_id: btn.dataset.habitDismiss }) }); await loadHabits(); }
+          catch (e) { alert(`Could not dismiss: ${e.message}`); btn.disabled = false; }
+        }));
+      } catch (e) {
+        hbox.innerHTML = `<p class="muted" style="font-size:12px;margin:6px 0 0">Habits panel unavailable: ${esc(e.message)}</p>`;
+      }
+    };
+    loadHabits();
+    byId('memScanHabits')?.addEventListener('click', loadHabits);
     byId('memRunFlywheel')?.addEventListener('click', async () => {
       const btn = byId('memRunFlywheel');
       if (btn) { btn.disabled = true; btn.textContent = 'Compiling…'; }

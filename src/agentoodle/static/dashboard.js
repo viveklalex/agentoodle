@@ -213,9 +213,9 @@
     const rerender = () => { save(); render(); };
     root.querySelector('#dbEdit').onclick = () => { editing = !editing; menuFor = null; render(); };
     root.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { st.current = b.dataset.view; menuFor = null; rerender(); });
-    root.querySelector('[data-newview]')?.addEventListener('click', () => { const n = prompt('Name of the new view'); if (n && !st.views[n]) { st.views[n] = { cards: [{ id: 'stats', kind: 'stats' }] }; st.current = n; rerender(); } });
-    root.querySelector('[data-renview]')?.addEventListener('click', () => { const n = prompt('Rename view', st.current); if (n && !st.views[n]) { st.views[n] = view(); delete st.views[st.current]; st.current = n; rerender(); } });
-    root.querySelector('[data-delview]')?.addEventListener('click', () => { if (confirm(`Delete the view “${st.current}”?`)) { delete st.views[st.current]; st.current = Object.keys(st.views)[0]; rerender(); } });
+    root.querySelector('[data-newview]')?.addEventListener('click', async () => { const n = await AgentoodleUI.prompt('Name of the new view', '', { title: 'New view', confirmLabel: 'Create' }); if (n && !st.views[n]) { st.views[n] = { cards: [{ id: 'stats', kind: 'stats' }] }; st.current = n; rerender(); } });
+    root.querySelector('[data-renview]')?.addEventListener('click', async () => { const n = await AgentoodleUI.prompt('Rename view', st.current, { title: 'Rename view', confirmLabel: 'Rename' }); if (n && !st.views[n]) { st.views[n] = view(); delete st.views[st.current]; st.current = n; rerender(); } });
+    root.querySelector('[data-delview]')?.addEventListener('click', async () => { if (await AgentoodleUI.confirm(`Delete the view “${st.current}”?`, { title: 'Delete view', confirmLabel: 'Delete', danger: true })) { delete st.views[st.current]; st.current = Object.keys(st.views)[0]; rerender(); } });
     root.querySelector('[data-resetview]')?.addEventListener('click', () => { st.views[st.current] = fresh(); rerender(); });
     root.querySelector('[data-addcard]')?.addEventListener('change', e => { const k = e.target.value; if (k) { view().cards.push({ id: `${k}-${Date.now().toString(36)}`, kind: k }); rerender(); } });
     root.querySelectorAll('[data-menu]').forEach(b => b.onclick = () => { menuFor = menuFor === b.dataset.menu ? null : b.dataset.menu; render(); });
@@ -244,9 +244,9 @@
     root.querySelectorAll('[data-pin]').forEach(b => b.onclick = () => { const id = b.dataset.pin; st.pinnedJobs = st.pinnedJobs.includes(id) ? st.pinnedJobs.filter(x => x !== id) : [...st.pinnedJobs, id]; rerender(); });
     root.querySelectorAll('[data-unpin]').forEach(b => b.onclick = () => { st.pinnedJobs = st.pinnedJobs.filter(x => x !== b.dataset.unpin); rerender(); });
     root.querySelectorAll('[data-open-task]').forEach(a => a.addEventListener('click', () => setTimeout(() => window.AgentoodleExecutions?.open?.(a.dataset.openTask), 300)));
-    root.querySelector('[data-addshort]')?.addEventListener('click', () => {
-      const label = prompt('Shortcut name'); if (!label) return;
-      const href = prompt('Where to? A page like #/jobs, #/knowledge, #/overseer — or a full URL', '#/jobs'); if (!href) return;
+    root.querySelector('[data-addshort]')?.addEventListener('click', async () => {
+      const label = await AgentoodleUI.prompt('Shortcut name', '', { title: 'Add shortcut', confirmLabel: 'Next' }); if (!label) return;
+      const href = await AgentoodleUI.prompt('Where to? A page like #/jobs, #/knowledge, #/overseer — or a full URL', '#/jobs', { title: 'Shortcut destination', confirmLabel: 'Add' }); if (!href) return;
       st.shortcuts.push({ label, href }); rerender(); });
     root.querySelectorAll('[data-delshort]').forEach(b => b.onclick = () => { st.shortcuts.splice(+b.dataset.delshort, 1); rerender(); });
     if (editing) {

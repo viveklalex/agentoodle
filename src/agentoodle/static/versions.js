@@ -14,7 +14,7 @@
           ${v.running ? '' : v.can_run ? `<button type="button" class="button small secondary" data-version="${esc(v.id)}">${v.newest ? 'Use this one' : 'Go back to this one'}</button>` : '<small class="muted">No longer kept</small>'}</article>`).join('');
   }
   async function use(id, b) {
-    if (!confirm('Agentoodle starts anew with this version. It takes about half a minute, and jobs that run now go on afterwards. Your chats, files and memories stay as they are.')) return;
+    if (!await AgentoodleUI.confirm('Agentoodle starts anew with this version. It takes about half a minute, and jobs that run now go on afterwards. Your chats, files and memories stay as they are.', { title: 'Switch version', confirmLabel: 'Restart with version', danger: false })) return;
     b.disabled = true;
     try { await api(`/api/v1/versions/${id}/use`, { method: 'POST' }); } catch (e) { b.disabled = false; alert(e.message); return; }
     byId('versionsBody').innerHTML = '<p class="empty-note" role="status">Starting anew… this page comes back by itself.</p>';

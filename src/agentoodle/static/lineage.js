@@ -472,7 +472,7 @@
     if (job && ['running', 'queued', 'awaiting_approval'].includes(job.status)) actions.push(`<button class="small-button danger" data-job-stop="${esc(job.id)}">Stop job</button>`);
     byId('lineageJobActions').innerHTML = actions.join('');
     byId('lineageJobActions').querySelectorAll('[data-job-run]').forEach(b => b.addEventListener('click', async () => { try { await api(`/api/v1/tasks/${b.dataset.jobRun}/run`, { method: 'POST' }); refresh(true); } catch (e) { alert(e.message); } }));
-    byId('lineageJobActions').querySelectorAll('[data-job-stop]').forEach(b => b.addEventListener('click', async () => { if (!confirm('Stop this job?')) return; try { await api(`/api/v1/tasks/${b.dataset.jobStop}/stop`, { method: 'POST' }); refresh(true); } catch (e) { alert(e.message); } }));
+    byId('lineageJobActions').querySelectorAll('[data-job-stop]').forEach(b => b.addEventListener('click', async () => { if (!await AgentoodleUI.confirm('Stop this job?', { title: 'Stop job', confirmLabel: 'Stop job', danger: true })) return; try { await api(`/api/v1/tasks/${b.dataset.jobStop}/stop`, { method: 'POST' }); refresh(true); } catch (e) { alert(e.message); } }));
   }
 
   function eventKind(type) {
@@ -685,7 +685,7 @@
     body.querySelectorAll('[data-open-job]').forEach(button => button.addEventListener('click', () => { closeAgent(); selectJob(button.dataset.openJob); navigate('lineage'); }));
     body.querySelectorAll('[data-open-memory]').forEach(button => button.addEventListener('click', () => { closeAgent(); window.AgentoodleMemory?.filter({ agent_id: button.dataset.openMemory }); navigate('memory'); }));
     body.querySelectorAll('[data-revoke]').forEach(button => button.addEventListener('click', async () => {
-      if (!confirm('Revoke this permission now? The agent loses access immediately.')) return;
+      if (!await AgentoodleUI.confirm('Revoke this permission now? The agent loses access immediately.', { title: 'Revoke permission', confirmLabel: 'Revoke', danger: true })) return;
       try { await api(`/api/v1/approvals/grants/${button.dataset.revoke}`, { method: 'DELETE' }); await loadAgent(); } catch (error) { alert(error.message); }
     }));
     body.querySelectorAll('[data-agent-act]').forEach(button => button.addEventListener('click', async () => {

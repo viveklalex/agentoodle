@@ -99,6 +99,32 @@
 
 ## Chronological Change Log
 
+### `2026-12-30` — Privacy-Safe Habit-to-Workflow Detector & Daily Screen-Time Nudges
+- **Added:** `src/agentoodle/evomind/habits.py` — detects recurring routines from two strictly privacy-safe sources:
+  1. Repeated finished non-quiet user `Task` prompts across `>= min_days` (default `3`) distinct local days → computes dominant hour, cron (`0 H * * *`), and 1-click daily briefing proposal.
+  2. Opt-in `ActivityWatch` (`OverseerEvent` `source="activitywatch", kind="activity.summary"`): mines recurring browser/app routines **only** when `allow_titles` provides `data.titles` (never reverses masked `title_hashes`), skips social scrolling apps from automation proposals, and emits daily **screen-time nudges** when social/entertainment apps exceed `daily_nudge_minutes` (default `60 min/day`; non-social apps use `2×` threshold so coding tools don't spam).
+  - Persists dismissed/automated fingerprints & thresholds in `platform_settings` (`key="evomind_habits_state"`).
+  - `automate_habit()` creates a real scheduled briefing job via `jobs.service.define()` and emits `habit.automated`.
+- **Modified:**
+  - `src/agentoodle/evomind/__init__.py` — exported `habits`.
+  - `src/agentoodle/api/routes/evomind.py` — added `GET /api/v1/evomind/habits`, `POST /api/v1/evomind/habits/automate`, `POST /api/v1/evomind/habits/dismiss`, and `PUT /api/v1/evomind/habits/settings`.
+  - `src/agentoodle/static/memory.js` & `src/agentoodle/static/index.html` (`memory.js?v=135`) — added the **Habits & Screen-Time Nudges** panel inside `#memAssurance` (`Scan habits`, 1-click `Automate daily` using custom `AgentoodleUI.confirm`/`toast`, `Dismiss`, automated routine list, privacy-mode indicator).
+- **Added:** `tests/evomind_validation/test_habits.py` (`2` tests covering repeated tasks → real `AgentSchedule`, ActivityWatch privacy masking, Hacker News opt-in routine detection, Instagram overuse nudge vs VSCode non-spam, and persistent dismissal).
+- **Verified:** **`42/42` pytest passed** (`6.35s`) across `tests/evomind_validation/`, `tests/test_evomind.py`, and `tests/test_desktop_speed_and_accuracy.py`; `node --check memory.js` clean.
+
+### `2026-12-30` — Cross-OS Exact `read_text` & `clipboard_read` on `screen_act` (No More OCR Order Errors)
+- **Root cause found in Blinkit task `7b1c6f32` (`"Open blinkit in edge browser and got my orders from account section"`, `14 steps`, `4 min`):** `screen_act` had no `read_text` or `clipboard_read` action, so agents relied on noisy screenshot OCR (`₹482` → `"4B (error)"`, `"2:06/2:08 PM"`).
+- **Modified:**
+  - `src/agentoodle/core/tools.py` — exposed `"clipboard_read"` and `"read_text"` inside `SCREEN_ACT` with explicit guidance to prefer `read_text` over OCR for exact prices, currencies, order IDs, tables, emails, and dates.
+  - `src/agentoodle/core/loop.py` — implemented cross-OS `act == "clipboard_read"` and `act == "read_text"` (`windows`/`macos`/`linux`, uses `cmd` on macOS / `ctrl` on Win+Linux, saves & restores user clipboard, detects bare-URL address-bar focus) and added `HOW` Rule #7 forbidding screenshot OCR for exact numeric/account/order data when text extraction works.
+  - `tests/test_desktop_speed_and_accuracy.py` — added `test_screen_act_exposes_exact_read_text_and_ocr_rule`.
+
+### `2026-12-30` — Custom In-App Modals & Toast Notifications (Zero Native Browser Popups)
+- **Replaced all native browser popups** (`confirm()`, `prompt()`, `alert()`) across the entire web UI with a sleek, theme-aware, keyboard-accessible in-app modal dialog & toast system matching light/dark modes (`Esc` cancels, `Enter` confirms, red danger styling for Stop/Delete/Revoke/Disconnect/Uninstall/Kill, non-blocking bottom-right toasts for fire-and-forget `alert()` notices).
+- **Added:** `src/agentoodle/static/ui-dialog.js` (`window.AgentoodleUI.{confirm, prompt, alert, toast}` + `window.alert` toast upgrade).
+- **Modified:** `src/agentoodle/static/style.css` (`.ag-modal-*` and `.ag-toast-*` rules), `src/agentoodle/static/index.html` (`ui-dialog.js?v=1`, `style.css?v=140`, cache-busted all modified JS tags), and migrated all `47` `confirm()`/`prompt()` call sites across `18` JS files (`access.js`, `activity.js`, `app.js`, `approvals.js`, `capabilities.js`, `chat.js`, `dashboard.js`, `executions.js`, `integrations.js`, `knowledge.js`, `lineage.js`, `memory.js`, `models.js`, `overseer.js`, `plugins.js`, `receipt.js`, `versions.js`, `workflows.js`).
+- **Verified:** `0` native `confirm()`/`prompt()` calls left across `src/agentoodle/static/*.js`; `19/19` JS files passed `node --check`.
+
 ### `2026-12-29` — Removed Split-Brain `core/reflex.py` Fast-Lane (Single Brain Architecture)
 - **Root cause found via live UI verification (task `218c2446`, `"what tool did you use to create this?"`):** Even after `talk.said()` passed `[Record from this turn — tools used: web, show; interactive visuals shown: Nagpur 10-Day High Temperature Forecast (°C) (line)]`, `reflex.step()` + `reflex.done()` hijacked the turn into a pointless `web` search for Nagpur weather instead of letting the main loop answer from turn history. (Turn 1 `9d9cda33` passed cleanly in UI, rendering the interactive SVG line chart directly via `web` + `show`.)
 - **Removed:** `src/agentoodle/core/reflex.py` and `tests/test_reflex.py` (replaced permanently by **EvoMind Fast-Paths** (`5 ms`) → `known.by_heart()` → single `Loop._think()` brain, zero parallel split-brain RPM calls).

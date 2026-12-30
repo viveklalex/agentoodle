@@ -67,6 +67,7 @@ HOW = """You are Agentoodle, an autonomous personal AI agent working directly fo
   4. Search before scrolling: whenever a list, modal, inbox, table, or dialog has a Search/Filter input (or supports `mod+f` / `mod+k`), ALWAYS click it, type the query, and inspect the filtered results in ONE batch FIRST before scrolling. Use scrolling only when no search/filter input exists or after filtering. Explore actively before giving up; ask the user only for info only they can know.
   5. Verify the actual result (live screenshot / file / command output) before answering. If something differs from expected, diagnose the exact cause and fix it instead of repeating the same step.
   6. Never guess or OCR-reconstruct profile/account URLs (e.g. `https://site/<handle>/`) and type them into an address bar — handles often have dots/underscores OCR drops. Click the app's own logged-in Profile/Account control from the live UI tree and verify the loaded page is actually the user's own account before reading personal lists.
+  7. Never rely on screenshot OCR for exact numbers, prices, currencies, order IDs, emails, URLs, or dates from a browser or text window — call `screen_act(action="read_text", window="...")` (or `window_text`) first for exact UTF-8 text! Use screenshot OCR only when text extraction returns empty (canvas, chart, image, or layout check).
 
 ## Grounding, safety & final reply
 - Every fact, number, and claim must come directly from tool output or certain knowledge; calculate sums/dates/totals in `code`, never in your head. Cite full URLs for web facts and full paths for files.
@@ -1606,9 +1607,9 @@ class Loop:
             sc = desktop_loop._sc(raw)
             return {"ok": raw.get("ok") is not False, "windows": sc.get("windows") or []}
 
-        force = act in {"window_state", "focus", "maximize", "resize"}
+        force = act in {"window_state", "focus", "maximize", "resize", "read_text"}
         win, there = await self._resolve_screen_window(args, force_refresh=force)
-        need_win = act in {"window_state", "focus", "maximize", "resize"}
+        need_win = act in {"window_state", "focus", "maximize", "resize", "read_text"}
         if need_win and not win:
             return {"ok": False, "error": f"Window not found for window={args.get('window')!r}, window_id={args.get('window_id')!r}.", "open_windows": [w.get("title") for w in there[:15]]}
         wid = int(win["window_id"]) if win else 0
@@ -1618,6 +1619,48 @@ class Loop:
         rel = bool(args.get("window_relative", bool(win))) if win else False
         win_scope = normalize_scope(app=str((win or {}).get("app_name") or ""), title=str((win or {}).get("title") or "")) if win else "app:desktop"
         target_os = self._detect_target_os()
+
+        if act == "clipboard_read":
+            raw = await self._small(cua + "clipboard_read", {})
+            sc = desktop_loop._sc(raw)
+            return {"ok": raw.get("ok") is not False, "text": str(sc.get("text") or ""), "has_image": bool(sc.get("has_image"))}
+
+        if act == "read_text":
+            prev_raw = await self._small(cua + "clipboard_read", {})
+            prev_sc = desktop_loop._sc(prev_raw)
+            prev_text = str(prev_sc.get("text") or "") if prev_raw.get("ok") is not False and not prev_sc.get("has_image") else None
+            await self._small(cua + "bring_to_front", {"pid": pid, "window_id": wid})
+            mod = "cmd" if target_os == "macos" else "ctrl"
+            ops: list[dict[str, Any]] = []
+            if args.get("x") is not None and args.get("y") is not None:
+                ops.append({"action": "click", "x": ox + float(args["x"]) if rel else float(args["x"]), "y": oy + float(args["y"]) if rel else float(args["y"])})
+                ops.append({"action": "sleep", "seconds": 0.1})
+            ops += [
+                {"action": "hotkey", "keys": [mod, "a"]},
+                {"action": "sleep", "seconds": 0.08},
+                {"action": "hotkey", "keys": [mod, "c"]},
+                {"action": "sleep", "seconds": 0.15},
+            ]
+            batch_res = await self._small(cua + "execute_batch", {"actions": ops, "stop_on_error": True, "target_window_id": wid})
+            if batch_res.get("ok") is False:
+                return {"ok": False, "error": str(batch_res.get("error") or "Failed to copy window text")}
+            copied_raw = await self._small(cua + "clipboard_read", {})
+            copied_sc = desktop_loop._sc(copied_raw)
+            copied = str(copied_sc.get("text") or "")
+            if prev_text is not None and prev_text != copied:
+                await self._small(cua + "clipboard_write", {"text": prev_text})
+            trimmed = copied.strip()
+            looks_like_url_only = bool(re.fullmatch(r"https?://\S+", trimmed))
+            return {
+                "ok": copied_raw.get("ok") is not False and bool(trimmed),
+                "window": win.get("title"),
+                "source": "clipboard_exact_utf8",
+                "text": copied[:20000],
+                "chars": len(copied),
+                "truncated": len(copied) > 20000,
+                **({"hint": "Only a URL was copied (the address bar was focused). Call read_text again with neutral page-body x,y coordinates (e.g. blank margin inside the page)."} if looks_like_url_only else {}),
+                **({"hint": "Window text copy returned empty; fall back to window_state screenshot/OCR only if the content is drawn on a canvas/image."} if not trimmed else {}),
+            }
 
         if act == "window_state":
             inc_shot = bool(args.get("include_screenshot", True))

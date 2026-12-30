@@ -73,11 +73,11 @@
     if (ev.target.id === 'ovKillBtn') {
       if (status?.kill_switch) {
         const phrase = (await api(`${OV}/kill/phrase`)).phrase;
-        const typed = prompt(`Only the owner can restart. Type exactly:\n\n${phrase}`);
+        const typed = await AgentoodleUI.prompt(`Only the owner can restart. Type exactly:\n\n${phrase}`, '', { title: 'Clear kill switch', confirmLabel: 'Restart', danger: true });
         if (!typed) return;
         try { await ownerApi(`${OV}/kill/clear`, { method: 'POST', body: JSON.stringify({ phrase: typed }) }); } catch (e) { alert(e.message); }
       } else {
-        const reason = prompt('KILL SWITCH: stop every agent, and all computer control now. Reason (optional):', '');
+        const reason = await AgentoodleUI.prompt('KILL SWITCH: stop every agent, and all computer control now. Reason (optional):', '', { title: 'Activate Kill Switch', confirmLabel: 'Stop everything', danger: true });
         if (reason === null) return;
         try { await api(`${OV}/kill`, { method: 'POST', body: JSON.stringify({ reason }) }); } catch (e) { alert(e.message); }
       }
@@ -124,7 +124,7 @@
         await redraw(t);
         traceSays(`<div class="ov-trace"><b>Re-organised:</b> ${r.merged.length} merged · ${r.split.length} split · ${r.reclassified.length} reclassified · ${r.connected.length} connected · ${r.archived.length} archived</div>`);
       } else if (t.dataset.auth) {
-        if (t.dataset.auth === '0' && !confirm('Delete the held information in this sensitive domain?')) return;
+        if (t.dataset.auth === '0' && !await AgentoodleUI.confirm('Delete the held information in this sensitive domain?', { title: 'Delete held data', confirmLabel: 'Delete', danger: true })) return;
         await ownerApi(`${OV}/memory/domains/${t.dataset.id}/authorize`, { method: 'POST', body: JSON.stringify({ allow: t.dataset.auth === '1' }) });
         redraw(t);
       } else if (t.closest('.ov-dom') && !t.closest('button') && $('ovDomDetail')) {
@@ -494,7 +494,7 @@
           if (t.dataset.intelConfirm) { await ownerApi(`${OV}/vault/memories/${t.dataset.intelConfirm}/confirm`, { method: 'POST', body: JSON.stringify({ still_true: t.dataset.v === '1' }) }); redraw(el); }
           else if (t.dataset.intelRestore) { await ownerApi(`${OV}/intel/memory/${t.dataset.intelRestore}/restore`, { method: 'POST' }); redraw(el); }
           else if (t.dataset.intelLink) { await ownerApi(`${OV}/intel/links/${t.dataset.intelLink}`, { method: 'POST', body: JSON.stringify({ status: t.dataset.s }) }); redraw(el); }
-          else if (t.dataset.intelCancel) { if (confirm('Cancel this plan?')) { await ownerApi(`${OV}/plans/${t.dataset.intelCancel}`, { method: 'DELETE' }); redraw(el); } }
+          else if (t.dataset.intelCancel) { if (await AgentoodleUI.confirm('Cancel this plan?', { title: 'Cancel plan', confirmLabel: 'Cancel plan', danger: true })) { await ownerApi(`${OV}/plans/${t.dataset.intelCancel}`, { method: 'DELETE' }); redraw(el); } }
         } catch (x) { alert(x.message); }
       };
       el.onchange = async ev => {
@@ -552,7 +552,7 @@
           catch (err) { alert(err.message); }
         });
         el.querySelectorAll('[data-cov-answer]').forEach(b => b.onclick = async () => {
-          const text = prompt(b.dataset.q);
+          const text = await AgentoodleUI.prompt(b.dataset.q, '', { title: 'Answer', confirmLabel: 'Save' });
           if (!text || !text.trim()) return;
           b.disabled = true; b.textContent = 'Remembering…';
           try { await ownerApi(`${OV}/memory/ingest`, { method: 'POST', body: JSON.stringify({ text }) }); b.textContent = '✓ Remembered (Study now to update)'; }
@@ -641,7 +641,7 @@
     if (t.id === 'ovSign') return act(() => ownerApi(`${OV}/constitution/sign`, { method: 'POST' }));
     if (t.id === 'ovCancelAmend') return act(() => ownerApi(`${OV}/constitution/pending`, { method: 'DELETE' }));
     if (t.id === 'ovAmend') {
-      const confirm = prompt('Type: I amend my constitution'); if (!confirm) return;
+      const confirm = await AgentoodleUI.prompt('Type: I amend my constitution', '', { title: 'Amend constitution', confirmLabel: 'Amend', danger: true }); if (!confirm) return;
       return act(async () => { const r = await ownerApi(`${OV}/constitution`, { method: 'PUT', body: JSON.stringify({ text: $('ovConText').value, confirm }) }); alert(r.status === 'pending' ? `Pending until ${fmtDate(r.effective_at)} (loosens class D).` : 'Applied and signed.'); });
     }
     if (t.id === 'ovAddTopic') return filled('ovTopic') && act(() => ownerApi(`${OV}/world/topics`, { method: 'POST', body: JSON.stringify({ topic: $('ovTopic').value, keywords: $('ovKeywords').value.split(',').map(s => s.trim()).filter(Boolean), project: $('ovProject').value || null }) }));
@@ -653,15 +653,15 @@
     }
     if (t.dataset.sensor) return act(() => ownerApi(`${OV}/sensors/${t.dataset.sensor}`, { method: 'PUT', body: JSON.stringify({ enabled: t.dataset.on === '1' }) }));
     if (t.dataset.confirm && t.dataset.true) return act(() => ownerApi(`${OV}/vault/memories/${t.dataset.confirm}/confirm`, { method: 'POST', body: JSON.stringify({ still_true: t.dataset.true === '1' }) }));
-    if (t.dataset.correct) { const s = prompt('Corrected statement:'); if (s) return act(() => ownerApi(`${OV}/vault/memories/${t.dataset.correct}`, { method: 'PUT', body: JSON.stringify({ statement: s }) })); }
-    if (t.dataset.forget) { if (confirm('Delete this memory?')) return act(() => ownerApi(`${OV}/vault/memories/${t.dataset.forget}`, { method: 'DELETE' })); }
+    if (t.dataset.correct) { const s = await AgentoodleUI.prompt('Corrected statement:', '', { title: 'Correct memory', confirmLabel: 'Save' }); if (s) return act(() => ownerApi(`${OV}/vault/memories/${t.dataset.correct}`, { method: 'PUT', body: JSON.stringify({ statement: s }) })); }
+    if (t.dataset.forget) { if (await AgentoodleUI.confirm('Delete this memory?', { title: 'Delete memory', confirmLabel: 'Delete', danger: true })) return act(() => ownerApi(`${OV}/vault/memories/${t.dataset.forget}`, { method: 'DELETE' })); }
     if (t.id === 'ovMemAdd') return filled('ovMemText') && act(() => ownerApi(`${OV}/vault/memories`, { method: 'POST', body: JSON.stringify({ category: $('ovMemCat').value, statement: $('ovMemText').value, temporary_days: +$('ovMemDays').value || null }) }));
     if (t.id === 'ovAccessLog' || t.id === 'ovSlices' || t.id === 'ovExport' || t.id === 'ovRecovery') {
       const path = { ovAccessLog: 'access-log', ovSlices: 'slices', ovExport: 'export', ovRecovery: 'recovery-key' }[t.id];
       try { const d = await ownerApi(`${OV}/vault/${path}`); const box = $('ovProfileExtra'); if (box) box.innerHTML = `<pre class="ov-pre">${esc(JSON.stringify(d, null, 2))}</pre>`;
         if (t.id === 'ovExport') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' })); a.download = 'owner-intelligence-export.json'; a.click(); } } catch (e) { alert(e.message); }
     }
-    if (t.id === 'ovDeleteAll') { const c = prompt('This shreds your whole profile and destroys its key. Type: delete everything about me'); if (c) return act(() => ownerApi(`${OV}/vault/delete-all`, { method: 'POST', body: JSON.stringify({ confirm: c }) })); }
+    if (t.id === 'ovDeleteAll') { const c = await AgentoodleUI.prompt('This shreds your whole profile and destroys its key. Type: delete everything about me', '', { title: 'Delete everything', confirmLabel: 'Shred profile', danger: true }); if (c) return act(() => ownerApi(`${OV}/vault/delete-all`, { method: 'POST', body: JSON.stringify({ confirm: c }) })); }
     if (t.id === 'ovSavePlaybooks') { let body; try { body = JSON.parse($('ovPlaybooks').value); } catch { return alert('Not valid JSON'); } return act(() => ownerApi(`${OV}/playbooks`, { method: 'PUT', body: JSON.stringify(body) })); }
     const d = t.closest?.('[data-ov-decision]'); if (d) showDecision(d.dataset.ovDecision);
   });
@@ -674,7 +674,7 @@
       redraw(t);
     }
     if (t.dataset.consent) {
-      const purge = !t.checked && confirm(`Also delete what was already stored under "${t.dataset.consent}" for "${t.dataset.perm}"?`);
+      const purge = !t.checked && await AgentoodleUI.confirm(`Also delete what was already stored under "${t.dataset.consent}" for "${t.dataset.perm}"?`, { title: 'Delete stored data?', confirmLabel: 'Delete data', cancelLabel: 'Keep data', danger: true });
       try { await ownerApi(`${OV}/vault/consents`, { method: 'PUT', body: JSON.stringify({ category: t.dataset.consent, permission: t.dataset.perm, value: t.checked, purge }) }); } catch (e) { alert(e.message); t.checked = !t.checked; }
     }
   });

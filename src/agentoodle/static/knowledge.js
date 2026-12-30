@@ -57,7 +57,7 @@
     const panel = byId('klFolderPanel');
     panel.querySelectorAll('[data-scan]').forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'Scanning…'; try { await call(`/sources/${b.dataset.scan}/scan`, 'POST'); } catch (e) { alert(e.message); } refresh(); });
     panel.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
-      if (!confirm(`Remove "${b.dataset.name}" from the knowledge layer? Profiles and the index are deleted; your files are not touched.`)) return;
+      if (!await AgentoodleUI.confirm(`Remove "${b.dataset.name}" from the knowledge layer? Profiles and the index are deleted; your files are not touched.`, { title: 'Remove folder', confirmLabel: 'Remove', danger: true })) return;
       await call(`/sources/${b.dataset.del}`, 'DELETE'); refresh();
     });
     byId('klAdd').onsubmit = async e => {
@@ -107,7 +107,7 @@
   function bindDatabases() {
     byId('klList').querySelectorAll('[data-db]').forEach(b => b.onclick = async () => {
       const gone = b.dataset.db === 'remove';
-      if (gone && !confirm(`Disconnect "${b.dataset.name}"? The database itself is not touched; boards built on it stop.`)) return;
+      if (gone && !await AgentoodleUI.confirm(`Disconnect "${b.dataset.name}"? The database itself is not touched; boards built on it stop.`, { title: 'Disconnect database', confirmLabel: 'Disconnect', danger: true })) return;
       b.disabled = true;
       try { await api(`/api/v1/data-sources/${b.dataset.id}${gone ? '' : `/${b.dataset.db}`}`, { method: gone ? 'DELETE' : 'POST' }); } catch (e) { alert(e.message); }
       refresh();
