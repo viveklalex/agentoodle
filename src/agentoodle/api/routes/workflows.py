@@ -18,6 +18,34 @@ from agentoodle.workflow import templates
 router = APIRouter(prefix="/api/v1/workflows", tags=["workflows"], dependencies=[Depends(require_api_key)])
 
 
+@router.get("/compiled")
+def list_compiled_workflows():
+    """List self-compiled deterministic workflow graphs learned from verified runs."""
+    from agentoodle.core import workflow_graph
+
+    items = workflow_graph.list_graphs()
+    return {"ok": True, "count": len(items), "graphs": items}
+
+
+@router.get("/compiled/{graph_id}")
+def get_compiled_workflow(graph_id: str):
+    from agentoodle.core import workflow_graph
+
+    g = workflow_graph.get_graph(graph_id)
+    if not g:
+        raise HTTPException(404, "Compiled workflow graph not found")
+    return {"ok": True, "graph": g}
+
+
+@router.delete("/compiled/{graph_id}")
+def delete_compiled_workflow(graph_id: str):
+    from agentoodle.core import workflow_graph
+
+    if not workflow_graph.delete_graph(graph_id):
+        raise HTTPException(404, "Compiled workflow graph not found")
+    return {"ok": True, "deleted": graph_id}
+
+
 class WorkflowIn(BaseModel):
     name: str = Field(min_length=2, max_length=140)
     description: str = ""

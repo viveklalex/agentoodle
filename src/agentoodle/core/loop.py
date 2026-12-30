@@ -30,7 +30,7 @@ from agentoodle.config import get_settings
 from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
-from agentoodle.core import MODE, agents, begin, gate, known, memory, recovery, show, table, talk, tools
+from agentoodle.core import MODE, agents, begin, gate, known, memory, recovery, show, table, talk, tools, workflow_graph
 from agentoodle.evomind import cdm as evomind_cdm
 from agentoodle.evomind.utils import compile_semantic_recipe, normalize_os, normalize_scope, scrub_secrets
 from agentoodle.db import LightSession, SessionLocal, released
@@ -587,6 +587,7 @@ class Loop:
         self.went_well = False                             # whether every call of the last step worked
         self.brought: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []      # each step of this run with what came back
         self.known_answer = ""                             # what was said when the very same had come back before (core/known.py)
+        self.drifted_graph: tuple[str, str] | None = None  # (graph_id, failed_step_id) when a compiled graph drifted mid-run
         self.was_read, self.faults, self.resumed = False, "", False      # whether somebody has read the answer, and what they found; whether an earlier run began this job
         self.steps: list[list[dict[str, Any]]] = []        # the calls of each step that worked: one of them may be known by heart from now on (core/known.py)
         self.browser = False
@@ -860,7 +861,74 @@ class Loop:
         return True
 
     async def _by_heart(self) -> bool:
-        """The first step for exactly these words is known: it is done before anything is thought about."""
+        """Try a compiled deterministic workflow graph first (0 LLM calls to execute), then single-step known.by_heart."""
+        # 1) Self-compiled deterministic workflow graph (multi-step replay + single-step self-healing on drift)
+        try:
+            hit = await off_loop(workflow_graph.match_goal, self.job.goal)
+        except Exception:  # noqa: BLE001
+            logger.exception("compiled workflow graph lookup failed")
+            hit = None
+        if hit is not None:
+            graph, bindings = hit
+            steps = list(graph.get("steps") or [])
+            if steps and not any(self.hand.outdated(str(s.get("tool") or ""), s.get("args") or {}) for s in steps):
+                await self._may_begin()
+                run_res = await workflow_graph.execute_graph(
+                    graph,
+                    bindings,
+                    lambda t, a: self._one(t, a, ""),
+                )
+                completed = list(run_res.get("executed") if run_res.get("ok") else run_res.get("completed_steps") or [])
+                if completed:
+                    calls = [
+                        {"id": f"wg_{c['step_id']}", "type": "function", "function": {"name": c["tool"], "arguments": json.dumps(c["args"], ensure_ascii=False, default=str)}}
+                        for c in completed
+                    ]
+                    self.messages.append({"role": "assistant", "content": "", "tool_calls": calls})
+                    for c in completed:
+                        self.messages.append({
+                            "role": "tool",
+                            "tool_call_id": f"wg_{c['step_id']}",
+                            "name": c["tool"],
+                            "content": json.dumps(c.get("result"), ensure_ascii=False, default=str)[:8000],
+                        })
+                    self.brought.append((calls, [c.get("result") for c in completed]))
+                if run_res.get("ok"):
+                    self.one_step = self.job.waits
+                    self._event(
+                        "workflow_graph.replayed",
+                        f"Replayed compiled workflow '{graph.get('name')}' ({run_res.get('steps_run')} steps in {run_res.get('elapsed_ms')} ms, 0 LLM calls)",
+                        {"graph_id": graph.get("id"), "version": graph.get("version"), "steps_run": run_res.get("steps_run"), "elapsed_ms": run_res.get("elapsed_ms"), "bindings": bindings},
+                    )
+                    self.messages.append({
+                        "role": "system",
+                        "content": (
+                            f"[Compiled Workflow Graph {graph.get('id')} v{graph.get('version')} executed {run_res.get('steps_run')} "
+                            f"steps deterministically in {run_res.get('elapsed_ms')} ms with all assertions passing. "
+                            "Synthesize the concise final answer strictly from the tool outputs above — do NOT re-run those steps.]"
+                        ),
+                    })
+                    return True
+                gid = str(run_res.get("graph_id") or "")
+                fsid = str(run_res.get("failed_step_id") or "")
+                self.drifted_graph = (gid, fsid)
+                self._event(
+                    "workflow_graph.drifted",
+                    f"Compiled workflow '{graph.get('name')}' drifted at step {fsid} ({run_res.get('failed_tool')}): {run_res.get('failure_reason')} — repairing only this step",
+                    {"graph_id": gid, "failed_step_id": fsid, "failed_tool": run_res.get("failed_tool"), "reason": run_res.get("failure_reason")},
+                    "warning",
+                )
+                self.messages.append({
+                    "role": "system",
+                    "content": (
+                        f"[Compiled Workflow Graph {gid} completed steps 1..{len(completed)} cleanly and drifted ONLY at step "
+                        f"{fsid} ({run_res.get('failed_tool')}: {run_res.get('failure_reason')}). "
+                        "Do NOT restart from step 1. Repair ONLY that failed step and continue from the completed outputs above.]"
+                    ),
+                })
+                return True
+
+        # 2) Fallback: single first-step cache (core/known.py)
         try:
             step = await off_loop(known.by_heart, self.job.goal)
         except Exception:  # noqa: BLE001 - then it is thought about
@@ -2198,6 +2266,35 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
                 await known.learn(main.job.client, main.job.model, main.job.goal, main.steps)
         except Exception:  # noqa: BLE001 - then it is thought about again the next time
             logger.exception("a first step was not kept")
+    if main.job.remember and main.went_well and not main.faults and not main.known_answer:
+        try:
+            if main.drifted_graph and main.brought:
+                gid, fsid = main.drifted_graph
+                last_calls, last_results = main.brought[-1]
+                if last_calls and last_results:
+                    fn = (last_calls[0].get("function") or {}) if isinstance(last_calls[0], dict) else {}
+                    tname = str(fn.get("name") or "")
+                    targs = workflow_graph._parse_call_args(fn.get("arguments"))
+                    ok_patch = workflow_graph.patch_step(gid, fsid, tname, targs) if tname else None
+                    if ok_patch:
+                        with SessionLocal() as db:
+                            add_execution_event(db, "workflow_graph.repaired", f"Patched drifted step {fsid} in compiled workflow {gid} (v{ok_patch.get('version')})", task_id=task_id, details={"graph_id": gid, "step_id": fsid, "version": ok_patch.get("version")})
+                            db.commit()
+            elif len(main.brought) >= 2:
+                compiled = workflow_graph.compile_from_trace(main.job.goal, main.brought)
+                if compiled is not None:
+                    saved_g = await off_loop(workflow_graph.save_graph, compiled)
+                    with SessionLocal() as db:
+                        add_execution_event(
+                            db,
+                            "workflow_graph.compiled",
+                            f"Compiled deterministic workflow '{saved_g.get('name')}' ({len(saved_g.get('steps') or [])} steps, v{saved_g.get('version')})",
+                            task_id=task_id,
+                            details={"graph_id": saved_g.get("id"), "version": saved_g.get("version"), "steps": len(saved_g.get("steps") or []), "params": [p.get("name") for p in saved_g.get("params") or []]},
+                        )
+                        db.commit()
+        except Exception:  # noqa: BLE001
+            logger.exception("compiled workflow graph save/patch failed")
     try:
         with llm_priority("low"):                          # whoever waits for an answer comes first
             better = await main.read_after(answer)

@@ -759,6 +759,16 @@
   - `src/agentoodle/core/tools.py` — `Tools.find()` auto-surfaces `browser_collect_items`, `browser_scroll_to_load`, and `browser_run_steps` on every `group="browser"` lookup so lazy tool loading never hides batch/ETL tools during manual exploration.
   - `tests/test_ai_browser.py` — added live Chrome ledger verification (`already_on_url`, `skipped_reload`, `already_visited_in_task` / `already_read_in_task` after `browser_collect_items`, fresh unvisited `/second`, and `clear_job_ledger`).
   - **Verified:** `py_compile` OK; `pytest -q tests/test_ai_browser.py` **`11 passed in 16.10s`**.
+- **Self-Compiling Workflow Graphs ("Think Once, Run as Deterministic Code Forever"):**
+  - `src/agentoodle/core/workflow_graph.py` — compiles verified multi-step winning runs into parameterized deterministic workflow graphs persisted in `platform_settings` (`key="compiled_workflow_graphs"`, zero DB migration):
+    - Extracts typed parameters (`url`, `domain`, `month`, `year`) via canonical intent keys so parameterized repeats (e.g. swapping `https://example.com` → `https://iana.org`) match **deterministically with 0 LLM calls**.
+    - Auto-links cross-step dataflow (`{{s1.tab_id}}`, `{{s2.data_path}}`), strips ephemeral fields (`agent_id`, `confirm_sensitive`), and **never** compiles unsafe/sensitive/credential/handover/destructive steps.
+    - Generates deterministic post-condition assertions per step (`ok_true`, `key_exists`, `non_empty`, `status_eq`, `min_count`).
+    - Executes natively through the normal tool gate (`execute_graph()`) and isolates drift to **only the single failed step `#k`**, preserving `s1..s_{k-1}` outputs and supporting `patch_step()` to repair only that node (`version++`, `stats.repairs++`).
+  - `src/agentoodle/core/loop.py` — wired compiled graph replay/drift-recovery in `Loop._by_heart()` (ahead of single-step `known.by_heart`) and automatic post-verification compile / single-step repair patching in `_afterwards()`. Emits `workflow_graph.compiled`, `workflow_graph.replayed`, `workflow_graph.drifted`, and `workflow_graph.repaired`.
+  - `src/agentoodle/api/routes/workflows.py` — exposed `GET /api/v1/workflows/compiled`, `GET /api/v1/workflows/compiled/{graph_id}`, and `DELETE /api/v1/workflows/compiled/{graph_id}` (mounted ahead of `/{wid}`).
+  - `tests/test_workflow_graph.py` — added 4 tests covering dataflow compilation/assertions, unsafe-step refusal, 0-LLM parameterized replay + drift isolation, and single-node `patch_step()`.
+  - **Verified:** `py_compile` OK; `pytest -q tests/test_workflow_graph.py` **`4 passed in 0.40s`**.
 
 ---
 
