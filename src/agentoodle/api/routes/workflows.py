@@ -46,6 +46,15 @@ def delete_compiled_workflow(graph_id: str):
     return {"ok": True, "deleted": graph_id}
 
 
+@router.get("/experience")
+def list_experience_graph(limit: int = 30):
+    """Inspect the self-healing Right + Wrong Path Experience Graph across all task types."""
+    from agentoodle.core import experience_graph
+
+    items = experience_graph.list_states(limit=max(1, min(limit, 100)))
+    return {"ok": True, "count": len(items), "states": items}
+
+
 class WorkflowIn(BaseModel):
     name: str = Field(min_length=2, max_length=140)
     description: str = ""

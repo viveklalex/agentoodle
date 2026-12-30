@@ -30,7 +30,7 @@ from agentoodle.config import get_settings
 from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
-from agentoodle.core import MODE, agents, begin, gate, known, memory, recovery, show, table, talk, tools, workflow_graph
+from agentoodle.core import MODE, agents, begin, experience_graph, gate, known, memory, recovery, show, table, talk, tools, workflow_graph
 from agentoodle.evomind import cdm as evomind_cdm
 from agentoodle.evomind.utils import compile_semantic_recipe, normalize_os, normalize_scope, scrub_secrets
 from agentoodle.db import LightSession, SessionLocal, released
@@ -1183,12 +1183,40 @@ class Loop:
     def _only_looks(self, name: str, args: dict[str, Any], wrong: str) -> bool:
         return bool(wrong) or not self._changes(name, args, wrong) and name not in {"notes", "helpers", "ask_first"} and not name.startswith(("mcp__ai_browser__", desktop_loop.CUA, "custom__"))
 
+    _LOOP_EXEMPT = frozenset({
+        "notes", "find_tools", "result_read",
+        "mcp__ai_browser__browser_scroll",
+        "mcp__ai_browser__browser_get_active_tab",
+        "mcp__ai_browser__browser_get_tabs",
+    })
+
+    def _call_sig(self, name: str, args: dict[str, Any]) -> str:
+        sig_args = {k: v for k, v in (args or {}).items() if k != "agent_id"}
+        return hashlib.sha256(json.dumps([name, sig_args], sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
     async def _one(self, name: str, args: dict[str, Any], wrong: str) -> dict[str, Any]:
-        """One call; whatever happens comes back as a result."""
+        """One call; whatever happens comes back as a result. Hard circuit-breaker stops exact 3x loops across ANY tool."""
         if wrong:
             result = {"ok": False, "not_run": True, "error": wrong}
             self._log(name, args, result)
             return result
+        if name not in self._LOOP_EXEMPT:
+            sig = self._call_sig(name, args)
+            prior = self.job.call_counts.get(sig, 0)
+            if prior >= 2:
+                self.job.call_counts[sig] = prior + 1
+                blocked = {
+                    "ok": False,
+                    "blocked_by_loop_guard": True,
+                    "repeat_count": prior + 1,
+                    "error": (
+                        f"Hard loop circuit-breaker: identical {name} call already ran {prior} times in this task. "
+                        "Do NOT repeat the same arguments — reuse prior results/data_path, pick a different target, "
+                        "or switch to a batch tool (e.g. browser_collect_items / browser_run_steps)."
+                    ),
+                }
+                self._log(name, args, blocked)
+                return blocked
         own = {tools.LOOK: self._look, "notes": self._notes, "code": self._code, "memory": self._memory, "helpers": self._helpers, "ask_first": self._ask_first, "schedule": self._schedule, "window_text": self._window_text, "screen_act": self._screen_act, "screen_work": self._screen, "show": self._show, "picture": self._image, "agents": self._agents}.get(name)
         try:
             result = await (own(args) if own else self._to_the_end(name, args))
@@ -1309,18 +1337,41 @@ class Loop:
                 elif result.get("ok") is not False:
                     rec.reset(scope, sig)
         self._log(name, args, result)
-        # General within-task anti-loop guard: alert any agent repeating the exact same (tool, args) call.
-        if name not in {"notes", "find_tools", "result_read", "mcp__ai_browser__browser_scroll", "mcp__ai_browser__browser_get_active_tab", "mcp__ai_browser__browser_get_tabs"}:
-            sig_args = {k: v for k, v in (args or {}).items() if k != "agent_id"}
-            sig = hashlib.sha256(json.dumps([name, sig_args], sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+        # Self-healing Right + Wrong Path Experience Graph (general across browser, SQL, files, APIs, desktop).
+        try:
+            if name not in self._LOOP_EXEMPT:
+                opened_eg = _opened(result)
+                cur_url = str(opened_eg.get("url") or "") if isinstance(opened_eg, dict) else ""
+                _sc, skey = experience_graph.state_key_for(name, args, current_url=cur_url)
+                ok_eg = result.get("ok") is not False and not result.get("blocked_by_loop_guard")
+                err_eg = "" if ok_eg else str(result.get("error") or "")[:180]
+                if not result.get("blocked_by_loop_guard"):
+                    edge = await off_loop(experience_graph.record_outcome, skey, name, args, ok=ok_eg, error=err_eg)
+                    if not ok_eg:
+                        adv = await off_loop(experience_graph.advise, skey)
+                        if adv.get("preferred") or edge.get("status") == "avoid":
+                            result = {
+                                **result,
+                                "_experience_hint": {
+                                    "state": skey,
+                                    "edge_status": edge.get("status"),
+                                    "preferred_alternatives": adv.get("preferred", [])[:3],
+                                    "avoid_edges": adv.get("avoid", [])[:3],
+                                },
+                            }
+        except Exception:  # noqa: BLE001
+            logger.debug("experience_graph update skipped", exc_info=True)
+        # General within-task anti-loop guard: warn on repeat #2; hard circuit-breaker blocks repeat #3+ in _one().
+        if name not in self._LOOP_EXEMPT:
+            sig = self._call_sig(name, args)
             cnt = self.job.call_counts.get(sig, 0) + 1
             self.job.call_counts[sig] = cnt
             if cnt >= 2 and isinstance(result, dict) and not result.get("blocked_by"):
                 result = {
                     **result,
                     "_loop_warning": (
-                        f"Repeated identical call (#{cnt}) in this task. Do not repeat the same arguments — "
-                        "reuse the prior result/data_path, pick a different target, or switch to a batch tool."
+                        f"Repeated identical call (#{cnt}) in this task — next identical call will be hard-blocked. "
+                        "Reuse the prior result/data_path, pick a different target, or switch to a batch tool."
                     ),
                 }
         return result

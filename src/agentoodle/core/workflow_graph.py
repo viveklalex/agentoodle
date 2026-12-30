@@ -452,6 +452,13 @@ async def execute_graph(
             elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
             if persist_stats:
                 _record_stats(str(graph.get("id") or ""), passed=False, elapsed_ms=elapsed_ms)
+                try:
+                    from agentoodle.core import experience_graph
+
+                    _sc, skey = experience_graph.state_key_for(tool, args)
+                    experience_graph.record_outcome(skey, tool, args, ok=False, error=reason)
+                except Exception:  # noqa: BLE001
+                    pass
             return {
                 "ok": False,
                 "mode": "compiled_graph_drifted",

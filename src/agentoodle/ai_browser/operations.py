@@ -861,6 +861,7 @@ class AIBrowserOperations:
             }
             if save_to_file:
                 payload["data_path"] = self._write_data_file("dom", payload)
+                payload["data_schema"] = "dict: {url, title, nodes: [{ref, tag, role?, id?, name?, type?, text?, href?}], total_found, truncated, scroll_info}"
             return untrusted_payload(payload)
 
         return await self._audit_run("get_dom_snapshot", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
@@ -909,6 +910,7 @@ class AIBrowserOperations:
                     "scroll_info": scroll_info,
                     "text": s,
                 })
+                out["data_schema"] = "dict: {url, title, total_chars, scroll_info, text}"
             return untrusted_payload(out)
 
         return await self._audit_run("get_visible_text", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
@@ -1141,6 +1143,7 @@ class AIBrowserOperations:
                     "stop_reason": stop_reason,
                     "elapsed_ms": elapsed_ms,
                     "data_path": data_path,
+                    "data_schema": "dict: {list_url, mode, count, succeeded, failed, stop_reason, items: [{index, ref, ok, summary_text, detail_mode?, detail_url?, detail_text?}]}",
                     "sample": sample,
                 })
 

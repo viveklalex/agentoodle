@@ -769,6 +769,18 @@
   - `src/agentoodle/api/routes/workflows.py` — exposed `GET /api/v1/workflows/compiled`, `GET /api/v1/workflows/compiled/{graph_id}`, and `DELETE /api/v1/workflows/compiled/{graph_id}` (mounted ahead of `/{wid}`).
   - `tests/test_workflow_graph.py` — added 4 tests covering dataflow compilation/assertions, unsafe-step refusal, 0-LLM parameterized replay + drift isolation, and single-node `patch_step()`.
   - **Verified:** `py_compile` OK; `pytest -q tests/test_workflow_graph.py` **`4 passed in 0.40s`**.
+- **Self-Healing Right + Wrong Path Experience Graph, Aliases, `data_schema` & Hard Loop Breaker (Post-`f907960e` RCA):**
+  - `src/agentoodle/core/experience_graph.py` — universal directed `(state -> action)` graph persisted in `platform_settings` (`key="experience_graph_v1"`, zero DB migration), scoped across **browser, SQL/data, desktop, Python, and any tool**:
+    - Generalizes numeric URL IDs (`/orders/123` → `/orders/<id>`), strips secrets/tokens/ephemeral IDs (`password` → `<redacted>`).
+    - Tracks `wins`, `fails`, `consecutive_fails`, `avg_ms`, `last_error`, and a recency-weighted sliding window (`DECAY=0.78`, last `10` outcomes).
+    - **Self-healing drift reversal:** previously **RIGHT** edges that hit `consecutive_fails >= 2` (or `score < 0.35`) automatically flip `preferred → avoid` and surface proven backup alternatives; previously **WRONG** edges that succeed again automatically heal back `avoid → recovering → preferred`.
+  - `src/agentoodle/ai_browser/server.py` — added `selector_or_ref` alias across all 9 element-targeting tools (`browser_click`, `browser_double_click`, `browser_fill`, `browser_type`, `browser_press_key`, `browser_select_option`, `browser_check`, `browser_uncheck`, `browser_hover`) and `selector` alias on `browser_collect_items`.
+  - `src/agentoodle/ai_browser/operations.py` — added exact **`data_schema`** hints alongside every `data_path` (`get_dom_snapshot`, `get_visible_text`, `collect_items`) to eliminate Python `KeyError: 'steps'` / `AttributeError: 'str'` parse guesses.
+  - `src/agentoodle/core/loop.py` — upgraded `Job.call_counts` from advisory warning to **hard circuit-breaker on repeat `#3+`** (`ok: False, blocked_by_loop_guard: True` across ANY tool, before invoking the tool); wired `experience_graph.record_outcome()` + `_experience_hint` (with `preferred_alternatives` and `avoid_edges`) on every tool call.
+  - `src/agentoodle/core/workflow_graph.py` — records workflow step drift directly into `experience_graph` so drifted "right" edges flip automatically.
+  - `src/agentoodle/api/routes/workflows.py` — exposed `GET /api/v1/workflows/experience` for live inspection.
+  - `tests/test_experience_graph.py` — added alias checks, right→wrong→heal drift reversal tests, secret-stripping & non-browser scope tests, and quantitative A/B benchmark reproducing `f907960e`.
+  - **Verified:** `py_compile` OK; `pytest -q -s tests/test_experience_graph.py tests/test_workflow_graph.py tests/test_ai_browser.py` **`19 passed in 18.46s`**; **`AB_BENCHMARK: failures 5->0 (100% reduction), wasted_calls 7->1 (86% reduction)`**.
 
 ---
 
