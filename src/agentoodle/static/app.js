@@ -289,8 +289,8 @@ const DEFAULT_ROUTE = 'dashboard';
 // Simple navigation: a few sections in the sidebar; each section's pages are tabs at the top of the page.
 // Every page and function is still here — only grouped.
 const SECTIONS = {
-  agents: [['agents', 'Agents'], ['memory', 'Memory'], ['lineage', 'Lineage']],
-  profile: [['profile', 'Profile'], ['memory', 'Memory']],
+  agents: [['agents', 'Agents'], ['lineage', 'Lineage']],
+  knowledge: [['knowledge', 'Sources'], ['memory', 'Memory']],
   jobs: [['jobs', 'Jobs'], ['schedules', 'Scheduled'], ['activity', 'Autonomous']],
   tools: [['tools', 'Plugins & tools']],
   models: [['models', 'Models'], ['versions', 'Versions']],

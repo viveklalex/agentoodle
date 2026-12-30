@@ -142,6 +142,7 @@
         <span class="small muted">${allThreads.length} thread${allThreads.length === 1 ? '' : 's'} · <strong>${totalUnread}</strong> unread</span>
         <div class="tg-toolbar-actions">
           <button type="button" class="small-button${unreadOnly ? ' active' : ''}" id="tgUnreadOnly" aria-pressed="${unreadOnly}">${unreadOnly ? 'Showing unread' : 'Unread only'}</button>
+          <button type="button" class="small-button" id="tgPruneOld" title="Delete read passive updates (job-updates, digest, notifications) older than 30 days">Prune &gt;30d</button>
           <button type="button" class="small-button" id="tgMarkAllRead"${totalUnread ? '' : ' disabled'}>Mark all read${totalUnread ? ` (${totalUnread})` : ''}</button>
         </div>
       </div>`;
@@ -381,6 +382,16 @@
     const b = ev.target.closest('button');
     if (!b) return;
     if (b.id === 'tgUnreadOnly') { unreadOnly = !unreadOnly; renderMessages(); return; }
+    if (b.id === 'tgPruneOld') {
+      b.disabled = true;
+      try {
+        const res = await api(`${OV}/chat/prune`, json('POST', { days: 30 }));
+        b.textContent = res.pruned ? `Pruned ${res.pruned}` : 'Nothing >30d';
+        if (res.pruned) await renderMessages();
+        setTimeout(() => { if (byId('tgPruneOld')) { byId('tgPruneOld').textContent = 'Prune >30d'; byId('tgPruneOld').disabled = false; } }, 2500);
+      } catch (e) { b.disabled = false; alert(e.message); }
+      return;
+    }
     if (b.id === 'tgMarkAllRead') {
       b.disabled = true;
       try { await api(`${OV}/chat/mark-all-read`, json('POST', {})); await renderMessages(); updateBadge(); }

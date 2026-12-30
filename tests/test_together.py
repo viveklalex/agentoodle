@@ -199,6 +199,30 @@ def test_the_page(db):
         assert '#/together' in c.get("/").text
         assert 'briefings.js' not in c.get("/").text
         assert 'data-route="briefings"' not in c.get("/").text
+        assert 'palette.js' in c.get("/").text
+
+
+def test_chat_prune_only_removes_old_read_passive_messages(db):
+    from agentoodle.main import app
+
+    old = now() - timedelta(days=45)
+    recent = now() - timedelta(days=2)
+    db.add_all([
+        OverseerMessage(thread="job-updates", role="assistant", text="old read job", initiated=False, read=True, refs={}, created_at=old),
+        OverseerMessage(thread="digest", role="assistant", text="old read digest", initiated=False, read=True, refs={}, created_at=old),
+        OverseerMessage(thread="n-abc12345", role="assistant", text="old read notif", initiated=False, read=True, refs={}, created_at=old),
+        OverseerMessage(thread="job-updates", role="assistant", text="old unread job", initiated=False, read=False, refs={}, created_at=old),
+        OverseerMessage(thread="job-updates", role="assistant", text="recent read job", initiated=False, read=True, refs={}, created_at=recent),
+        OverseerMessage(thread="together", role="assistant", text="old diary msg", initiated=False, read=True, refs={}, created_at=old),
+        OverseerMessage(thread="main", role="owner", text="old user chat", initiated=False, read=True, refs={}, created_at=old),
+    ])
+    db.commit()
+
+    with TestClient(app) as c:
+        res = c.post("/api/v1/overseer/chat/prune", json={"days": 30})
+        assert res.status_code == 200 and res.json() == {"pruned": 3, "days": 30}
+        remaining = {m.text for m in db.scalars(select(OverseerMessage))}
+        assert remaining == {"old unread job", "recent read job", "old diary msg", "old user chat"}
 
 
 def test_chat_mark_all_read_long_thread_and_delete(db):
