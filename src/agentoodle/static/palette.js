@@ -71,10 +71,12 @@
     lastFetch = Date.now();
     const out = [];
     const safeGet = p => api(p).catch(() => null);
-    const [agents, jobs, sources] = await Promise.all([
+    const [agents, jobs, sources, chats, threads] = await Promise.all([
       safeGet('/api/v1/agents'),
       safeGet('/api/v1/tasks?limit=15'),
       safeGet('/api/v1/knowledge/sources'),
+      safeGet('/api/v1/chat/sessions'),
+      safeGet('/api/v1/overseer/chat/threads'),
     ]);
     for (const a of (Array.isArray(agents) ? agents : agents?.items || []).slice(0, 20)) {
       if (a?.name) out.push({ kind: 'Agent', title: a.name, hint: (a.role || a.status || 'agent').slice(0, 70), go: '#/agents' });
@@ -85,6 +87,17 @@
     }
     for (const s of (Array.isArray(sources) ? sources : sources?.sources || []).slice(0, 15)) {
       if (s?.name) out.push({ kind: 'Source', title: s.name, hint: s.kind || 'knowledge', go: '#/knowledge' });
+    }
+    for (const c of (Array.isArray(chats) ? chats : chats?.sessions || chats?.items || []).slice(0, 15)) {
+      const title = String(c?.title || '').trim();
+      if (title) out.push({ kind: 'Chat', title: title.slice(0, 72), hint: 'conversation', go: '#/home' });
+    }
+    for (const t of (Array.isArray(threads) ? threads : []).slice(0, 15)) {
+      const label = t?.title || t?.thread;
+      if (label) {
+        const badge = t.unread_recent ? `${t.unread_recent} recent unread` : (t.unread ? `${t.unread} unread` : `${t.messages || 0} messages`);
+        out.push({ kind: 'Together', title: String(label).slice(0, 72), hint: badge, go: '#/together?tab=messages' });
+      }
     }
     dynamicItems = out;
     if (!overlay.hidden) render();

@@ -225,6 +225,25 @@ def test_chat_prune_only_removes_old_read_passive_messages(db):
         assert remaining == {"old unread job", "recent read job", "old diary msg", "old user chat"}
 
 
+def test_chat_recent_unread_badge_and_archive_stale(db):
+    from agentoodle.main import app
+
+    stale = now() - timedelta(days=12)
+    fresh = now() - timedelta(hours=3)
+    db.add_all([
+        OverseerMessage(thread="overseer-initiated", role="overseer", text="stale q", initiated=True, read=False, refs={}, created_at=stale),
+        OverseerMessage(thread="overseer-initiated", role="overseer", text="fresh q", initiated=True, read=False, refs={}, created_at=fresh),
+    ])
+    db.commit()
+
+    with TestClient(app) as c:
+        t = next(x for x in c.get("/api/v1/overseer/chat/threads").json() if x["thread"] == "overseer-initiated")
+        assert t["unread"] == 2 and t["unread_recent"] == 1 and t["unread_stale"] == 1
+        assert c.post("/api/v1/overseer/chat/archive-stale", json={"days": 7}).json() == {"archived": 1, "days": 7}
+        t = next(x for x in c.get("/api/v1/overseer/chat/threads").json() if x["thread"] == "overseer-initiated")
+        assert t["unread"] == 1 and t["unread_recent"] == 1 and t["unread_stale"] == 0
+
+
 def test_chat_mark_all_read_long_thread_and_delete(db):
     from agentoodle.main import app
 

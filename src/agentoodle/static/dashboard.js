@@ -23,6 +23,45 @@
   const esc = v => named(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const ago = t => { const s = Math.max(0, (Date.now() - new Date(t)) / 1000); return s < 60 ? `${s | 0}s ago` : s < 3600 ? `${s / 60 | 0}m ago` : s < 86400 ? `${s / 3600 | 0}h ago` : `${s / 86400 | 0}d ago`; };
   let editing = false, data = null, timer = null, menuFor = null;
+  let needs = null, needsAt = 0;
+
+  async function loadNeeds() {
+    if (Date.now() - needsAt < 15000) return needs;
+    needsAt = Date.now();
+    const key = document.getElementById('apiKey')?.value;
+    const hdr = key ? { 'X-API-Key': key } : {};
+    const get = p => fetch(p, { headers: hdr }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    const [threads, act, appr] = await Promise.all([
+      get('/api/v1/overseer/chat/threads'),
+      get('/api/v1/activities'),
+      get('/api/v1/approvals?status=pending'),
+    ]);
+    const recentMsgs = Array.isArray(threads)
+      ? threads.reduce((s, t) => s + (typeof t.unread_recent === 'number' ? t.unread_recent : (t.unread || 0)), 0)
+      : 0;
+    const triage = Array.isArray(act?.needs_you) ? act.needs_you.length : 0;
+    const approvals = Array.isArray(appr) ? appr.length : Array.isArray(appr?.items) ? appr.items.length : 0;
+    const jobsQueued = ((data?.tasks) || []).filter(t => ['queued', 'awaiting_approval', 'needs_configuration'].includes(t.status)).length;
+    needs = { recentMsgs, triage, approvals, jobsQueued };
+    const slot = document.getElementById('dbNeedsStrip');
+    if (slot) slot.innerHTML = needsHtml();
+    return needs;
+  }
+
+  function needsHtml() {
+    if (!needs) return '';
+    const pills = [
+      needs.recentMsgs ? ['#/together?tab=messages', 'Together', `${needs.recentMsgs} recent (7d)`] : null,
+      needs.triage ? ['#/activity', 'Autonomous', `${needs.triage} to triage`] : null,
+      needs.approvals ? ['#/approvals', 'Access', `${needs.approvals} approval${needs.approvals === 1 ? '' : 's'}`] : null,
+      needs.jobsQueued ? ['#/jobs', 'Jobs', `${needs.jobsQueued} queued/waiting`] : null,
+    ].filter(Boolean);
+    if (!pills.length) return '';
+    return `<div class="db-needs" role="region" aria-label="Needs your attention">
+      <span class="db-needs-label">Needs you</span>
+      ${pills.map(([href, title, meta]) => `<a class="db-need-pill" href="${href}"><strong>${esc(title)}</strong><span>${esc(meta)}</span></a>`).join('')}
+    </div>`;
+  }
 
   async function load() {
     const key = document.getElementById('apiKey')?.value;
@@ -156,6 +195,7 @@
         <h2>${esc(greet)} <span class="wave">👋</span></h2><p>${m0.running_tasks ? `${m0.running_tasks} job${m0.running_tasks > 1 ? 's' : ''} running${m0.waiting_for_you ? `, ${m0.waiting_for_you} waiting for your answer` : ''} · ` : ''}Your agent workspace is ${m0.active_agents ? 'active' : 'ready'}${m0.success_rate == null ? '' : ` · ${rate(m0.success_rate)} of the last 7 days’ jobs succeeded`}.</p>
         <div class="db-hero-actions"><a class="button primary" href="#/home">Ask Agentoodle</a>
         <button type="button" class="button secondary" id="dbEdit">${editing ? 'Done' : 'Customize'}</button></div></div></div>
+      <div id="dbNeedsStrip">${needsHtml()}</div>
       <div class="db-views">${Object.keys(st.views).map(n => `<button type="button" data-view="${esc(n)}" class="${n === st.current ? 'active' : ''}">${esc(n)}</button>`).join('')}
         ${editing ? `<button type="button" data-newview>+ View</button>${Object.keys(st.views).length > 1 ? '<button type="button" data-delview>Delete this view</button>' : ''}
           <button type="button" data-renview>Rename</button><select data-addcard><option value="">+ Add card…</option>${missing.map(k => `<option value="${k}">${KINDS[k]}</option>`).join('')}</select>
@@ -165,6 +205,7 @@
           <span class="db-tools">${editing ? '<span class="db-handle" title="Drag to move">⋮⋮</span>' : ''}<button type="button" class="db-more" data-menu="${esc(c.id)}" aria-label="Edit card">⋯</button></span></header>
         ${menuFor === c.id ? menu(c) : ''}${body(c)}${editing ? '<span class="db-resize" title="Drag to resize"></span>' : ''}</section>`).join('') || '<p class="muted">This view is empty — Customize → Add card.</p>'}</div>`;
     wire(root);
+    loadNeeds();
   }
 
   function wire(root) {

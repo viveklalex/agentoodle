@@ -115,18 +115,45 @@ async def chat(body: ChatBody, db: Session = Depends(get_db)):
     return await answer(db, body.text, body.thread, body.reply_to)
 
 
+ACTIONABLE_DAYS = 7
+
+
+def prune_old_messages(db: Session, days: int = 30) -> int:
+    """Delete ONLY already-read passive messages (job-updates, digest, n-*) older than `days` (min 7)."""
+    days = max(7, min(365, int(days)))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    res = db.execute(
+        delete(OverseerMessage).where(
+            OverseerMessage.read.is_(True),
+            OverseerMessage.created_at < cutoff,
+            or_(OverseerMessage.thread.in_(PASSIVE_THREADS), OverseerMessage.thread.like("n-%")),
+        )
+    )
+    db.commit()
+    return int(res.rowcount or 0)
+
+
 @router.get("/chat/threads", dependencies=api)
 def chat_threads(db: Session = Depends(get_db)):
+    since = datetime.now(timezone.utc) - timedelta(days=ACTIONABLE_DAYS)
     rows = db.execute(select(OverseerMessage.thread, func.max(OverseerMessage.created_at), func.count())
                       .group_by(OverseerMessage.thread).order_by(func.max(OverseerMessage.created_at).desc())).all()
     unread = dict(db.execute(select(OverseerMessage.thread, func.count()).where(OverseerMessage.read.is_(False), OverseerMessage.role != "owner")
                              .group_by(OverseerMessage.thread)).all())
+    unread_recent = dict(db.execute(select(OverseerMessage.thread, func.count()).where(
+        OverseerMessage.read.is_(False), OverseerMessage.role != "owner", OverseerMessage.created_at >= since)
+        .group_by(OverseerMessage.thread)).all())
     titles = {}
     for t, *_ in rows:
         if t.startswith("n-"):
             first = db.scalar(select(OverseerMessage).where(OverseerMessage.thread == t).order_by(OverseerMessage.created_at).limit(1))
             titles[t] = ((first.refs or {}).get("title") if first else None) or "Notification"
-    return [{"thread": t, "title": titles.get(t), "last": _iso(last), "messages": n, "unread": unread.get(t, 0)} for t, last, n in rows]
+    out = []
+    for t, last, n in rows:
+        u = unread.get(t, 0)
+        ur = unread_recent.get(t, 0)
+        out.append({"thread": t, "title": titles.get(t), "last": _iso(last), "messages": n, "unread": u, "unread_recent": ur, "unread_stale": max(0, u - ur)})
+    return out
 
 
 class MarkReadBody(BaseModel):
@@ -143,6 +170,22 @@ def chat_mark_all_read(body: MarkReadBody | None = None, db: Session = Depends(g
     return {"marked": int(res.rowcount or 0)}
 
 
+class ArchiveBody(BaseModel):
+    days: int = ACTIONABLE_DAYS
+
+
+@router.post("/chat/archive-stale", dependencies=api)
+def chat_archive_stale(body: ArchiveBody | None = None, db: Session = Depends(get_db)):
+    """Mark unread messages older than `days` (default 7) as read so stale questions stop screaming."""
+    days = max(1, min(365, int(body.days if body else ACTIONABLE_DAYS)))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    res = db.execute(
+        update(OverseerMessage).where(OverseerMessage.read.is_(False), OverseerMessage.created_at < cutoff).values(read=True)
+    )
+    db.commit()
+    return {"archived": int(res.rowcount or 0), "days": days}
+
+
 class PruneBody(BaseModel):
     days: int = 30
 
@@ -151,16 +194,7 @@ class PruneBody(BaseModel):
 def chat_prune(body: PruneBody | None = None, db: Session = Depends(get_db)):
     """Delete ONLY already-read passive messages (job-updates, digest, n-*) older than `days` (min 7)."""
     days = max(7, min(365, int(body.days if body else 30)))
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    res = db.execute(
-        delete(OverseerMessage).where(
-            OverseerMessage.read.is_(True),
-            OverseerMessage.created_at < cutoff,
-            or_(OverseerMessage.thread.in_(PASSIVE_THREADS), OverseerMessage.thread.like("n-%")),
-        )
-    )
-    db.commit()
-    return {"pruned": int(res.rowcount or 0), "days": days}
+    return {"pruned": prune_old_messages(db, days), "days": days}
 
 
 @router.get("/chat/{thread}", dependencies=api)

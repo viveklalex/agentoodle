@@ -87,12 +87,14 @@
     refreshActive();
   }
 
-  // ------------------------------------------------------------------ Badge (real unread count across threads)
+  // ------------------------------------------------------------------ Badge (actionable last-7-days unread count)
+  const recentUnread = t => (typeof t.unread_recent === 'number' ? t.unread_recent : (t.unread || 0));
+
   async function updateBadge() {
     try {
       const threads = await api(`${OV}/chat/threads`);
       threadsCache = threads;
-      const total = threads.reduce((s, t) => s + (t.unread || 0), 0);
+      const total = threads.reduce((s, t) => s + recentUnread(t), 0);
       const navB = byId('navTogetherBadge');
       if (navB) { navB.hidden = !total; navB.textContent = total > 99 ? '99+' : String(total); }
       const tabB = byId('tgTabMsgCount');
@@ -132,16 +134,20 @@
       const allThreads = (await api(`${OV}/chat/threads`)).sort((a, b) => (b.last || '').localeCompare(a.last || ''));
       threadsCache = allThreads;
       const totalUnread = allThreads.reduce((s, t) => s + (t.unread || 0), 0);
+      const actionableUnread = allThreads.reduce((s, t) => s + recentUnread(t), 0);
+      const staleUnread = Math.max(0, totalUnread - actionableUnread);
       const navB = byId('navTogetherBadge');
-      if (navB) { navB.hidden = !totalUnread; navB.textContent = totalUnread > 99 ? '99+' : String(totalUnread); }
+      if (navB) { navB.hidden = !actionableUnread; navB.textContent = actionableUnread > 99 ? '99+' : String(actionableUnread); }
       const tabB = byId('tgTabMsgCount');
-      if (tabB) { tabB.hidden = !totalUnread; tabB.textContent = totalUnread > 99 ? '99+' : String(totalUnread); }
+      if (tabB) { tabB.hidden = !actionableUnread; tabB.textContent = actionableUnread > 99 ? '99+' : String(actionableUnread); }
 
-      const shownThreads = unreadOnly ? allThreads.filter(t => t.unread > 0) : allThreads;
+      const shownThreads = unreadOnly ? allThreads.filter(t => recentUnread(t) > 0 || (t.unread || 0) > 0) : allThreads;
+      const summaryText = `${allThreads.length} thread${allThreads.length === 1 ? '' : 's'} · <strong>${actionableUnread}</strong> recent (7d)${staleUnread ? ` · <span class="muted">${staleUnread} older</span>` : ''}`;
       const toolbar = `<div class="tg-toolbar">
-        <span class="small muted">${allThreads.length} thread${allThreads.length === 1 ? '' : 's'} · <strong>${totalUnread}</strong> unread</span>
+        <span class="small muted">${summaryText}</span>
         <div class="tg-toolbar-actions">
           <button type="button" class="small-button${unreadOnly ? ' active' : ''}" id="tgUnreadOnly" aria-pressed="${unreadOnly}">${unreadOnly ? 'Showing unread' : 'Unread only'}</button>
+          ${staleUnread ? `<button type="button" class="small-button" id="tgArchiveStale" title="Mark unread messages older than 7 days as read">Archive &gt;7d (${staleUnread})</button>` : ''}
           <button type="button" class="small-button" id="tgPruneOld" title="Delete read passive updates (job-updates, digest, notifications) older than 30 days">Prune &gt;30d</button>
           <button type="button" class="small-button" id="tgMarkAllRead"${totalUnread ? '' : ' disabled'}>Mark all read${totalUnread ? ` (${totalUnread})` : ''}</button>
         </div>
@@ -163,9 +169,11 @@
 
       el.innerHTML = `${toolbar}<div class="bf-split">
         <ul class="bf-threads">${shownThreads.map(t => {
-          const u = t.thread === thread ? 0 : (t.unread || 0);
+          const u = t.thread === thread ? 0 : recentUnread(t);
+          const stale = t.thread === thread ? 0 : (t.unread_stale || 0);
+          const badge = u ? `<span class="nav-badge">${u > 99 ? '99+' : u}</span>` : (stale ? `<span class="muted small">${stale} old</span>` : '');
           return `<li><button type="button" data-thread="${esc(t.thread)}" class="${t.thread === thread ? 'active' : ''}">
-            <span>${esc(threadLabel(t))}</span>${u ? `<span class="nav-badge">${u > 99 ? '99+' : u}</span>` : ''}
+            <span>${esc(threadLabel(t))}</span>${badge}
             <small>${esc(when(t.last))}</small></button></li>`;
         }).join('')}</ul>
         <div class="bf-thread">
@@ -382,6 +390,15 @@
     const b = ev.target.closest('button');
     if (!b) return;
     if (b.id === 'tgUnreadOnly') { unreadOnly = !unreadOnly; renderMessages(); return; }
+    if (b.id === 'tgArchiveStale') {
+      b.disabled = true;
+      try {
+        await api(`${OV}/chat/archive-stale`, json('POST', { days: 7 }));
+        await renderMessages();
+        updateBadge();
+      } catch (e) { b.disabled = false; alert(e.message); }
+      return;
+    }
     if (b.id === 'tgPruneOld') {
       b.disabled = true;
       try {

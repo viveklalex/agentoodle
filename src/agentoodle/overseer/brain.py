@@ -507,9 +507,15 @@ class Brain:
             await asyncio.sleep(self.s.observe_seconds)
 
 
+_last_prune_at: float = 0.0
+
+
 async def attend() -> None:
-    """One round for the owner: job updates, new entries in their apps, what they showed by words and decisions. One that fails leaves the others alone."""
+    """One round for the owner: job updates, new entries in their apps, what they showed by words and decisions, and daily message retention."""
+    import time
+
     from agentoodle.agents import owner_model
+    from agentoodle.api.routes.overseer_comms import prune_old_messages
     from agentoodle.jobs.updates import tell
     from agentoodle.overseer import hands, watch
 
@@ -517,8 +523,16 @@ async def attend() -> None:
         tell(db)
         hands.bring_back(db)
 
+    async def retention(db: Session) -> None:
+        global _last_prune_at
+        now_m = time.monotonic()
+        if _last_prune_at and now_m - _last_prune_at < 86400:
+            return
+        _last_prune_at = now_m
+        prune_old_messages(db, 30)
+
     for name, work in (("job updates", updates), ("looking at what is new in the apps", watch.look), ("learning what matters in the apps", watch.learn),
-                       ("learning from the owner", owner_model.learn)):
+                       ("learning from the owner", owner_model.learn), ("daily passive message retention", retention)):
         try:
             with SessionLocal() as db:
                 await work(db)
