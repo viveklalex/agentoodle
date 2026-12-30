@@ -421,11 +421,13 @@ class BrowserController:
                     self._context = await launcher.launch_persistent_context(user_dir, **launch_kwargs)
                 except Exception as exc:
                     msg = str(exc).lower()
-                    # Only fall back to bundled Chromium when the requested browser/channel is genuinely
-                    # missing/not installed — never silently hijack a real Edge/Chrome/Brave/Opera run
-                    # into "Google Chrome for Testing" on a transient lock or launch error.
-                    missing_browser = any(
-                        tok in msg for tok in ("executable doesn't exist", "not found", "cannot find", "no such file", "is not installed")
+                    # Only fall back to bundled Chromium when the requested browser/channel executable
+                    # is genuinely missing — never on a profile lock, downgrade_utils error, or exitCode!=0.
+                    is_profile_error = any(
+                        tok in msg for tok in ("downgrade_utils", "shaderCache", "user data directory", "already in use", "exitcode=33", "access is denied")
+                    ) or "downgrade" in msg or "access is denied" in msg
+                    missing_browser = (not is_profile_error) and any(
+                        tok in msg for tok in ("executable doesn't exist", "distribution 'msedge' is not found", "distribution 'chrome' is not found", "is not installed")
                     )
                     removed_ch = launch_kwargs.pop("channel", None) if missing_browser else None
                     removed_exe = launch_kwargs.pop("executable_path", None) if missing_browser else None
@@ -847,7 +849,7 @@ class BrowserController:
                     results.append({"step": idx + 1, "op": "click", "ok": bool(res.get("ok")), **({"error": res.get("error")} if not res.get("ok") else {})})
                     if not res.get("ok"):
                         break
-                elif op == "press":
+                elif op in {"press", "press_key"}:
                     key = str(raw.get("key") or "Enter")
                     page = self._active_page()
                     if page is not None:
@@ -867,8 +869,8 @@ class BrowserController:
                     else:
                         results.append({"step": idx + 1, "op": "scroll", "ok": False, "error": "no_active_page"})
                         break
-                elif op == "wait":
-                    secs = max(0.1, min(float(raw.get("seconds") or 1.0), 10.0))
+                elif op in {"wait", "wait_for"}:
+                    secs = max(0.1, min(float(raw.get("seconds") or raw.get("time") or 1.0), 10.0))
                     await asyncio.sleep(secs)
                     results.append({"step": idx + 1, "op": "wait", "ok": True, "seconds": secs})
                 elif op == "snapshot":

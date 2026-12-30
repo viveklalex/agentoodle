@@ -611,7 +611,13 @@
   - `src/agentoodle/plugins/catalog.py` & `.env.example` — updated `playwright` entry to `--extension` and documented optional `DESKTOP_HOST_BROWSER_EXTENSION` & `PLAYWRIGHT_MCP_EXTENSION_TOKEN`.
   - `src/agentoodle/core/loop.py` — updated `HOW` to pass `browser="edge"` (or requested browser), prefer composite `browser_run`, and avoid `browser_take_screenshot` unless visually verifying layout.
 - **Added:** `tests/test_playwright_extension_and_composite.py` — verifies extension mode flag switching, `ten.groups()` routing, composite `run_steps()` execution, and `browser_navigate`/`browser_run` contracts.
-- **Verified:** `py_compile` passed on all 6 files; **`26 passed, 1 warning in 13.76s`** (`test_playwright_extension_and_composite`, `test_browser_first_and_lean_state`, `test_ten_tools`, `test_many_tools`, `test_daily_quota_failfast`); deploying across all 6 containers on `agentoodle-app:latest`.
+- **Verified:** `py_compile` passed on all 6 files; **`26 passed, 1 warning in 13.76s`** (`test_playwright_extension_and_composite`, `test_browser_first_and_lean_state`, `test_ten_tools`, `test_many_tools`, `test_daily_quota_failfast`); deployed to all 6 containers and restarted Windows `desktop_host` (`8765`).
+- **Live Chat UI Run (`83006070` — `"Open blinkit in edge browser and click on account"`):**
+  - **Browser DOM speed confirmed blazing fast:** `browser_snapshot` **`100–140 ms`**, `browser_click` **`210 ms`** (~`0.57s` total browser interaction!).
+  - **Two bugs caught & fixed in `src/agentoodle/web/browser_controller.py`:**
+    1. `msedge.exe` hit a `downgrade_utils.cc` / `ShaderCache` `Access is denied` (`exitCode=33`) on `BrowserProfiles\chromium-msedge`, and `"cannot find the path specified"` in that error falsely triggered fallback to bundled Chromium (`channel: null`). Fixed `missing_browser` check so profile lock/downgrade errors never silently swap Edge for bundled Chromium.
+    2. Added `press_key` → `press`, `wait_for` → `wait`, and `time` → `seconds` aliases in `run_steps()`.
+  - **Verified:** `8 passed in 2.30s` (`test_playwright_extension_and_composite`, `test_browser_first_and_lean_state`).
 
 ---
 
