@@ -12,15 +12,19 @@ TOOL_ALIASES: dict[str, str] = {
     "browser.go_back": "browser_go_back",
     "browser.go_forward": "browser_go_forward",
     "browser.reload": "browser_reload",
+    "browser.stop_loading": "browser_stop_loading",
     "browser.get_url": "browser_get_url",
     "browser.get_title": "browser_get_title",
     "browser.get_tabs": "browser_get_tabs",
+    "browser.get_active_tab": "browser_get_active_tab",
     "browser.new_tab": "browser_new_tab",
     "browser.switch_tab": "browser_switch_tab",
     "browser.close_tab": "browser_close_tab",
     "browser.duplicate_tab": "browser_duplicate_tab",
     "browser.click": "browser_click",
+    "browser.click_at": "browser_click_at",
     "browser.double_click": "browser_double_click",
+    "browser.drag_and_drop": "browser_drag_and_drop",
     "browser.fill": "browser_fill",
     "browser.type": "browser_type",
     "browser.press_key": "browser_press_key",
@@ -29,6 +33,8 @@ TOOL_ALIASES: dict[str, str] = {
     "browser.uncheck": "browser_uncheck",
     "browser.hover": "browser_hover",
     "browser.scroll": "browser_scroll",
+    "browser.scroll_to_load": "browser_scroll_to_load",
+    "browser.run_steps": "browser_run_steps",
     "browser.get_dom_snapshot": "browser_get_dom_snapshot",
     "browser.get_accessibility_tree": "browser_get_accessibility_tree",
     "browser.get_visible_text": "browser_get_visible_text",
@@ -50,9 +56,11 @@ TOOL_ALIASES: dict[str, str] = {
     "browser.get_downloads": "browser_get_downloads",
     "browser.get_cookies": "browser_get_cookies",
     "browser.get_storage_state": "browser_get_storage_state",
+    "browser.get_storage_metadata": "browser_get_storage_metadata",
     "browser.get_permissions": "browser_get_permissions",
     "browser.get_local_storage": "browser_get_local_storage",
     "browser.get_health": "browser_get_health",
+    "browser.get_browser_status": "browser_get_browser_status",
 }
 
 
@@ -85,6 +93,11 @@ def build_server(manager: BrowserManager | None = None):
         return await ops.reload(tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
+    async def browser_stop_loading(tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Stop loading the current tab (window.stop())."""
+        return await ops.stop_loading(tab_id=tab_id, agent_id=agent_id)
+
+    @mcp.tool()
     async def browser_get_url(tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """Return the current URL of a tab."""
         return await ops.get_url(tab_id=tab_id, agent_id=agent_id)
@@ -99,6 +112,11 @@ def build_server(manager: BrowserManager | None = None):
     async def browser_get_tabs() -> dict[str, Any]:
         """List all open tabs with their owner_agent_id and URL."""
         return await ops.get_tabs()
+
+    @mcp.tool()
+    async def browser_get_active_tab(agent_id: str = "") -> dict[str, Any]:
+        """Return the active tab for ``agent_id`` (or globally)."""
+        return await ops.get_active_tab(agent_id=agent_id)
 
     @mcp.tool()
     async def browser_new_tab(url: str = "about:blank", agent_id: str = "") -> dict[str, Any]:
@@ -122,14 +140,24 @@ def build_server(manager: BrowserManager | None = None):
 
     # Page interaction
     @mcp.tool()
-    async def browser_click(selector: str, tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
-        """Click an element matching ``selector`` (CSS, ``text=...``, or ``role=...``). Requires ``confirm_sensitive=true`` on payment/delete actions."""
-        return await ops.click(selector, tab_id=tab_id, agent_id=agent_id, confirm_sensitive=confirm_sensitive)
+    async def browser_click(selector: str, tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False, human_like: bool = False) -> dict[str, Any]:
+        """Click an element matching ``selector`` (prefers visible match, verifies state change). Set ``human_like=true`` for smooth eased mouse movement."""
+        return await ops.click(selector, tab_id=tab_id, agent_id=agent_id, confirm_sensitive=confirm_sensitive, human_like=human_like)
+
+    @mcp.tool()
+    async def browser_click_at(x: float, y: float, button: str = "left", click_count: int = 1, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Move smoothly and click explicit viewport coordinates (x, y)."""
+        return await ops.click_at(x, y, button=button, click_count=click_count, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
     async def browser_double_click(selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """Double-click an element matching ``selector``."""
         return await ops.double_click(selector, tab_id=tab_id, agent_id=agent_id)
+
+    @mcp.tool()
+    async def browser_drag_and_drop(source_selector: str, target_selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Smoothly drag ``source_selector`` onto ``target_selector``."""
+        return await ops.drag_and_drop(source_selector, target_selector, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
     async def browser_fill(selector: str, value: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -170,6 +198,16 @@ def build_server(manager: BrowserManager | None = None):
     async def browser_scroll(direction: str = "down", amount: int = 600, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """Scroll the page (``down``, ``up``, ``left``, ``right``)."""
         return await ops.scroll(direction=direction, amount=amount, tab_id=tab_id, agent_id=agent_id)
+
+    @mcp.tool()
+    async def browser_scroll_to_load(max_scrolls: int = 6, pause_seconds: float = 0.5, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Incrementally scroll down to trigger lazy-loaded content until height stabilizes."""
+        return await ops.scroll_to_load(max_scrolls=max_scrolls, pause_seconds=pause_seconds, tab_id=tab_id, agent_id=agent_id)
+
+    @mcp.tool()
+    async def browser_run_steps(steps: list[dict[str, Any]], tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Execute a deterministic multi-step browser sequence in ONE tool call (huge speed win over per-click AI roundtrips). Stops on failure with classification + escalation hint."""
+        return await ops.run_steps(steps, tab_id=tab_id, agent_id=agent_id)
 
     # Page understanding
     @mcp.tool()
@@ -282,6 +320,11 @@ def build_server(manager: BrowserManager | None = None):
         return await ops.get_storage_state()
 
     @mcp.tool()
+    async def browser_get_storage_metadata(tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Inspect non-sensitive storage counts, key names, and IndexedDB database names (never exposes values/tokens)."""
+        return await ops.get_storage_metadata(tab_id=tab_id, agent_id=agent_id)
+
+    @mcp.tool()
     async def browser_get_permissions(origin: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """Inspect site permission states (geolocation, notifications, clipboard, camera, microphone)."""
         return await ops.get_permissions(origin=origin, tab_id=tab_id, agent_id=agent_id)
@@ -291,10 +334,15 @@ def build_server(manager: BrowserManager | None = None):
         """Inspect localStorage keys with sensitive/token values redacted."""
         return await ops.get_local_storage(tab_id=tab_id, agent_id=agent_id)
 
-    # Health
+    # Health & Monitoring
     @mcp.tool()
     async def browser_get_health() -> dict[str, Any]:
         """Return AI Browser Manager health status (profile path, Chrome status, tab count, uptime)."""
         return await ops.get_health()
+
+    @mcp.tool()
+    async def browser_get_browser_status() -> dict[str, Any]:
+        """Return full monitoring payload (health, tabs, ownership, active/failed ops, latency, downloads, dialogs)."""
+        return await ops.get_browser_status()
 
     return mcp

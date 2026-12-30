@@ -36,10 +36,41 @@ def test_all_spec_mcp_tools_registered():
     mcp = build_server()
     registered = {t.name for t in mcp._tool_manager.list_tools()}
     expected = set(TOOL_ALIASES.values())
-    assert len(expected) == 45
+    assert len(expected) == 53
     missing = expected - registered
     assert not missing, f"Missing MCP tools: {sorted(missing)}"
     assert ten.of("mcp__ai_browser__browser_navigate") == "browser"
+    assert ten.of("mcp__ai_browser__browser_run_steps") == "browser"
+
+
+def test_verifier_and_audit_log():
+    from agentoodle.ai_browser.audit import ExecutionAuditLog
+    from agentoodle.ai_browser.verifier import PageState, classify_failure
+
+    s1 = PageState(url="https://a.test", title="A", text_hash="1", text_len=10, active_tag="body", active_val_hash="0")
+    s2 = PageState(url="https://a.test/next", title="B", text_hash="2", text_len=20, active_tag="input", active_val_hash="9")
+    assert s2.changed_from(s1)["url_changed"] is True
+    assert s2.any_change(s1) is True
+    assert s1.any_change(s1) is False
+
+    assert classify_failure("element intercepts pointer events")["category"] == "intercepted_by_overlay"
+    assert classify_failure("element is not visible")["category"] == "hidden_element"
+    assert classify_failure("strict mode violation: resolved to 2 elements")["category"] == "ambiguous_locator"
+    assert classify_failure("Element was detached from the DOM")["retryable"] is True
+    assert classify_failure("Timeout 15000ms exceeded waiting for locator('#x')")["escalate_to"] == "accessibility_then_vision"
+
+    audit = ExecutionAuditLog()
+    op1, t1 = audit.start(action="click", agent_id="agent_a", tab_id="tab_1")
+    assert len(audit.summary()["active_operations"]) == 1
+    audit.finish(op1, t1, ok=True, verified=True)
+    op2, t2 = audit.start(action="fill", agent_id="agent_b", tab_id="tab_2")
+    audit.finish(op2, t2, ok=False, failure_reason="hidden")
+    summary = audit.summary()
+    assert summary["total_operations"] == 2
+    assert summary["succeeded"] == 1
+    assert summary["failed"] == 1
+    assert len(summary["active_operations"]) == 0
+    assert len(summary["recent_failures"]) == 1
 
 
 def test_cross_platform_profile_paths(monkeypatch):
@@ -248,16 +279,72 @@ def test_live_chrome_persistence_and_mcp_ops():
                 blocked = await ops.navigate("https://example.com", tab_id=t1, agent_id="agent_2")
                 assert blocked["ok"] is False and "TabAccessDenied" in blocked["error"]
 
-                # Persist a cookie + localStorage value, shut down Chrome, restart on SAME profile.
+                # Batch deterministic runner (1 call -> navigate, fill, human-like click, read text)
+                batch = await ops.run_steps(
+                    [
+                        {"op": "fill", "selector": "#name", "value": "BatchUser"},
+                        {"op": "click", "selector": "#go", "human_like": True},
+                        {"op": "get_visible_text"},
+                    ],
+                    tab_id=t1,
+                    agent_id="agent_1",
+                )
+                assert batch["ok"] is True
+                assert batch["completed_steps"] == 3
+                assert "Hi BatchUser" in batch["steps"][2]["text"]
+
+                # New spec tools: active tab, stop_loading, click_at, scroll_to_load, storage metadata, browser status
+                assert (await ops.get_active_tab(agent_id="agent_1"))["ok"] is True
+                assert (await ops.stop_loading(tab_id=t1, agent_id="agent_1"))["stopped"] is True
+                assert (await ops.click_at(20, 20, tab_id=t1, agent_id="agent_1"))["ok"] is True
+                assert (await ops.scroll_to_load(max_scrolls=2, pause_seconds=0.1, tab_id=t1, agent_id="agent_1"))["ok"] is True
+                st_meta = await ops.get_storage_metadata(tab_id=t1, agent_id="agent_1")
+                assert st_meta["ok"] is True and st_meta["redacted"] is True
+                mon = await ops.get_browser_status()
+                assert mon["ok"] is True and mon["execution"]["total_operations"] >= 10
+
+                # Concurrent multi-agent isolation: agent_2 creates its own tab while agent_1 reads concurrently.
+                t2_res = await ops.new_tab(url=url, agent_id="agent_2")
+                t2 = t2_res["tab_id"]
+                r_a, r_b = await asyncio.gather(
+                    ops.get_visible_text(tab_id=t1, agent_id="agent_1"),
+                    ops.fill("#name", "AgentTwo", tab_id=t2, agent_id="agent_2"),
+                )
+                assert r_a["ok"] is True and r_b["ok"] is True
+                assert (await ops.close_tab(tab_id=t2, agent_id="agent_2"))["ok"] is True
+
+                # Persist cookie + localStorage + IndexedDB, simulate crash/shutdown, restart on SAME profile.
                 tab = mgr.tabs.require_tab(t1, agent_id="agent_1")
-                await tab.page.evaluate("() => { document.cookie = 'persist_test=alive; max-age=3600; path=/'; localStorage.setItem('theme_pref', 'solarized'); }")
+                await tab.page.evaluate(
+                    """async () => {
+                        document.cookie = 'persist_test=alive; max-age=3600; path=/';
+                        localStorage.setItem('theme_pref', 'solarized');
+                        await new Promise((resolve, reject) => {
+                            const req = indexedDB.open('ai_browser_persist_db', 1);
+                            req.onupgradeneeded = () => req.result.createObjectStore('kv');
+                            req.onsuccess = () => {
+                                const tx = req.result.transaction('kv', 'readwrite');
+                                tx.objectStore('kv').put('idb-survived', 'marker');
+                                tx.oncomplete = () => { req.result.close(); resolve(true); };
+                                tx.onerror = () => reject(tx.error);
+                            };
+                            req.onerror = () => reject(req.error);
+                        });
+                    }"""
+                )
                 cookies_redacted = await ops.get_cookies([url])
                 assert cookies_redacted["ok"] is True
                 assert any(c["name"] == "persist_test" and c["value"] == REDACTED for c in cookies_redacted["cookies"])
                 ls_before = await ops.get_local_storage(tab_id=t1, agent_id="agent_1")
                 assert ls_before["local_storage"]["theme_pref"] == "solarized"
 
-                # Shutdown + restart on identical persistent profile.
+                # Simulate unexpected browser crash (context closed outside shutdown), verify auto-recovery!
+                await mgr.context.close()
+                await asyncio.sleep(0.2)
+                recovered = await ops.navigate(url, agent_id="agent_1")
+                assert recovered["ok"] is True
+
+                # Shutdown + restart cleanly on identical persistent profile.
                 await mgr.shutdown()
                 mgr2 = BrowserManager(cfg)
                 ops2 = AIBrowserOperations(mgr2)
@@ -265,10 +352,23 @@ def test_live_chrome_persistence_and_mcp_ops():
                     nav2 = await ops2.navigate(url, agent_id="agent_1")
                     assert nav2["ok"] is True
                     persisted = await mgr2.tabs.require_tab(nav2["tab_id"], agent_id="agent_1").page.evaluate(
-                        "() => ({cookie: document.cookie, theme: localStorage.getItem('theme_pref')})"
+                        """async () => {
+                            const idbVal = await new Promise((resolve) => {
+                                const req = indexedDB.open('ai_browser_persist_db', 1);
+                                req.onsuccess = () => {
+                                    const tx = req.result.transaction('kv', 'readonly');
+                                    const getReq = tx.objectStore('kv').get('marker');
+                                    getReq.onsuccess = () => { req.result.close(); resolve(getReq.result); };
+                                    getReq.onerror = () => resolve(null);
+                                };
+                                req.onerror = () => resolve(null);
+                            });
+                            return {cookie: document.cookie, theme: localStorage.getItem('theme_pref'), idb: idbVal};
+                        }"""
                     )
                     assert "persist_test=alive" in persisted["cookie"]
                     assert persisted["theme"] == "solarized"
+                    assert persisted["idb"] == "idb-survived"
                 finally:
                     await mgr2.shutdown()
             finally:

@@ -160,7 +160,7 @@
     overview: [['overview', 'Overview']],
     safety: [['approvals', 'Approvals'], ['permissions', 'Permissions'], ['constitution', 'Constitution'], ['playbooks', 'Playbooks']],
     activity: [['decisions', 'Decisions'], ['fleet', 'Fleet & trust'], ['commitments', 'Commitments']],
-    host: [['computer', 'Computer'], ['world', 'World radar']],
+    host: [['computer', 'Computer'], ['ai_browser', 'AI Browser'], ['world', 'World radar']],
     vault: [['profile', 'Privacy Vault'], ['memory', 'Memory Domains'], ['understanding', 'Understanding'], ['intelligence', 'Intelligence'], ['audit', 'Audit']],
   };
   const GROUP_OF = Object.fromEntries(Object.entries(GROUPS).flatMap(([g, items]) => items.map(([k]) => [k, g])));
@@ -369,6 +369,61 @@
         ${owner() ? `<div class="ov-row"><input id="ovTopic" placeholder="Topic (e.g. local LLM runtimes)"><input id="ovKeywords" placeholder="keywords, comma separated"><input id="ovProject" placeholder="project (optional)"><button class="button small primary" id="ovAddTopic">Add</button><button class="button small" id="ovPollNow">Poll now</button></div>` : needOwner('edit topics')}
         <h3>Recent items</h3><p class="muted">Feed text is untrusted data — shown, never followed.</p>
         ${items.filter(w => w.source !== 'market').map(w => `<div class="ov-item"><span class="ov-pill">${esc(w.source)}</span> <a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer">${esc(w.title || w.url)}</a> <small>relevance ${w.relevance}</small><div class="muted small">${esc(w.summary).slice(0, 220)}</div></div>`).join('') || '<p class="muted">Nothing yet.</p>'}`;
+    },
+
+    async ai_browser(el) {
+      const m = await api('/api/v1/desktop/ai-browser/monitor');
+      if (m?.unreachable) {
+        el.innerHTML = `<div class="ov-need-owner">${esc(m.unreachable)}</div>`;
+        return;
+      }
+      const h = m?.health || {};
+      const ex = m?.execution || {};
+      const tabs = Array.isArray(m?.tabs) ? m.tabs : [];
+      const activeOps = Array.isArray(ex.active_operations) ? ex.active_operations : [];
+      const failures = Array.isArray(ex.recent_failures) ? ex.recent_failures : [];
+      const events = Array.isArray(ex.recent_events) ? ex.recent_events : [];
+      const ctrl = (op, label) => `<button type="button" class="button small" data-aib-op="${op}">${label}</button>`;
+      el.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+          <div>
+            <b>${h.running ? '🟢 Running' : '⚪ Standby'}</b>
+            <span class="muted small"> · Google Chrome Stable (persistent) · ${esc(h.profile_dir || '')}</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${ctrl('refresh', 'Refresh')}
+            ${h.running ? ctrl('restart', 'Restart') + ' ' + ctrl('stop', 'Shutdown') : ctrl('start', 'Launch Chrome')}
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px">
+          <div class="ov-kpi"><div class="muted small">Open tabs</div><div style="font-size:20px;font-weight:700">${h.tabs_count ?? 0}</div></div>
+          <div class="ov-kpi"><div class="muted small">Active ops</div><div style="font-size:20px;font-weight:700">${activeOps.length}</div></div>
+          <div class="ov-kpi"><div class="muted small">Succeeded / Failed</div><div style="font-size:20px;font-weight:700">${ex.succeeded ?? 0} / ${ex.failed ?? 0}</div></div>
+          <div class="ov-kpi"><div class="muted small">Avg / p95 latency</div><div style="font-size:20px;font-weight:700">${ex.avg_latency_ms ?? 0} / ${ex.p95_latency_ms ?? 0} ms</div></div>
+          <div class="ov-kpi"><div class="muted small">Restarts</div><div style="font-size:20px;font-weight:700">${h.restart_count ?? 0}</div></div>
+        </div>
+        <h3>Open tabs (${tabs.length})</h3>
+        <table class="ov-table"><tr><th>Tab</th><th>Owner agent</th><th>Active</th><th>URL</th></tr>
+          ${tabs.map(t => `<tr><td><code>${esc(t.tab_id)}</code></td><td>${esc(t.owner_agent_id)}</td><td>${t.active ? '●' : ''}</td><td style="word-break:break-all">${esc(t.url)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Chrome launches on first browser task (or click Launch Chrome).</td></tr>'}
+        </table>
+        ${failures.length ? `<h3>Recent failures (${failures.length})</h3><div class="ov-hist">${failures.map(f => `<div class="ov-ev sev-high"><time>${fmtTime(f.ts)}</time> <b>${esc(f.action)}</b> [${esc(f.agent_id)}] · ${f.duration_ms}ms · ${esc(f.failure_reason)}</div>`).join('')}</div>` : ''}
+        <details class="ov-log-fold" open><summary>Recent execution log <span class="muted small">(${events.length} events)</span></summary>
+          ${events.slice().reverse().map(e => `<div class="ov-ev"><time>${fmtTime(e.ts)}</time> ${e.ok ? '✅' : '❌'} <b>${esc(e.action)}</b> <small class="muted">[${esc(e.agent_id)} · ${esc(e.tab_id || '—')} · ${esc(e.method)} · ${e.duration_ms}ms${e.verified === true ? ' · verified' : e.verified === false ? ' · unverified' : ''}]</small></div>`).join('') || '<p class="muted">No operations recorded yet.</p>'}
+        </details>`;
+      el.querySelectorAll('[data-aib-op]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const op = btn.dataset.aibOp;
+          if (op === 'refresh') { renderTab(); return; }
+          btn.disabled = true;
+          try {
+            await api(`/api/v1/desktop/ai-browser/${op}`, { method: 'POST' });
+            renderTab();
+          } catch (e) {
+            alert(e.message);
+            btn.disabled = false;
+          }
+        });
+      });
     },
 
     async computer(el) {

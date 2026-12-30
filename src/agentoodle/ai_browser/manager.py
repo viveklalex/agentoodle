@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from agentoodle.ai_browser.audit import ExecutionAuditLog
 from agentoodle.ai_browser.config import AIBrowserConfig, get_logger
 from agentoodle.ai_browser.sessions import ManagedTab, TabRegistry
 from agentoodle.ai_browser.telemetry import DownloadRegistry
@@ -86,6 +87,8 @@ class BrowserManager:
         self.config = config or AIBrowserConfig()
         self.tabs = TabRegistry(network_buffer_size=self.config.network_buffer_size)
         self.downloads = DownloadRegistry(self.config.download_dir)
+        self.audit = ExecutionAuditLog()
+        self.recent_dialogs: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
         self._profile_lock = _ProfileFileLock(self.config.lock_file)
         self._pw: Any = None
@@ -141,6 +144,25 @@ class BrowserManager:
             except RuntimeError:
                 pass
 
+        def _on_dialog(dialog: Any) -> None:
+            info = {
+                "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                "tab_id": tab.tab_id,
+                "type": str(getattr(dialog, "type", "") or ""),
+                "message": str(getattr(dialog, "message", "") or "")[:200],
+            }
+            self.recent_dialogs.append(info)
+            if len(self.recent_dialogs) > 30:
+                self.recent_dialogs.pop(0)
+            logger.info("dialog_detected", extra={"ai_browser_data": info})
+            # Dismiss alert/beforeunload safely only — never auto-accept confirms/prompts.
+            dtype = info["type"].lower()
+            if dtype in {"alert", "beforeunload"}:
+                try:
+                    asyncio.get_running_loop().create_task(dialog.dismiss())
+                except Exception:
+                    pass
+
         def _on_close(*_: Any) -> None:
             self.tabs.remove(tab.tab_id)
             self._save_tabs_snapshot()
@@ -149,6 +171,7 @@ class BrowserManager:
             page.on("request", _on_request)
             page.on("response", _on_response)
             page.on("download", _on_download)
+            page.on("dialog", _on_dialog)
             page.on("close", _on_close)
             tab.listeners_attached = True
         except Exception:
@@ -288,6 +311,16 @@ class BrowserManager:
             "last_error": self._last_error,
             "pid": os.getpid(),
             "platform": sys.platform,
+        }
+
+    def monitor(self, *, recent_limit: int = 40) -> dict[str, Any]:
+        """Full payload for the Observability Browser Monitoring panel."""
+        return {
+            "health": self.health(),
+            "tabs": self.tabs.list_tabs() if self.is_running else [],
+            "downloads": self.downloads.list_downloads(limit=20),
+            "dialogs": list(self.recent_dialogs[-10:]),
+            "execution": self.audit.summary(recent_limit=recent_limit),
         }
 
     async def restart(self) -> dict[str, Any]:

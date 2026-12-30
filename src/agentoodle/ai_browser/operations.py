@@ -1,11 +1,19 @@
-"""All 45 AI Browser operations implementing the MCP tool contract with ownership, locking, and secret redaction."""
+"""All 53 AI Browser operations with ownership, locking, verification, human-like interaction, audit logging, and secret redaction."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import time
 from pathlib import Path
 from typing import Any
 
+from agentoodle.ai_browser.interaction import (
+    click_coordinates,
+    detect_modals,
+    drag_and_drop as smooth_drag_and_drop,
+    scroll_to_load as lazy_scroll_to_load,
+    smooth_click_element,
+)
 from agentoodle.ai_browser.manager import BrowserManager
 from agentoodle.ai_browser.security import (
     is_allowed_url,
@@ -16,6 +24,7 @@ from agentoodle.ai_browser.security import (
     untrusted_payload,
 )
 from agentoodle.ai_browser.sessions import ManagedTab, TabAccessDenied
+from agentoodle.ai_browser.verifier import capture_page_state, classify_failure
 
 
 class AIBrowserOperations:
@@ -38,52 +47,127 @@ class AIBrowserOperations:
         return tab
 
     def _err(self, exc: Exception) -> dict[str, Any]:
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "failure": classify_failure(exc)}
+
+    async def _locate_best(self, page: Any, selector: str, *, prefer_visible: bool = True) -> Any:
+        """Prefer a visible match when duplicate DOM nodes exist (e.g. collapsed nav/search boxes on Wikipedia)."""
+        raw = str(selector or "").strip()
+        base = page.get_by_text(raw[5:], exact=False) if raw.startswith("text=") else page.locator(raw)
+        if prefer_visible:
+            try:
+                vis = base.and_(page.locator("visible=true"))
+                if await vis.count() > 0:
+                    return vis.first
+            except Exception:
+                pass
+        return base.first
+
+    def _locate(self, page: Any, selector: str) -> Any:
+        raw = str(selector or "").strip()
+        if raw.startswith("text="):
+            return page.get_by_text(raw[5:], exact=False).first
+        return page.locator(raw).first
+
+    async def _audit_run(
+        self,
+        action: str,
+        coro_fn,
+        *,
+        agent_id: str = "",
+        task_id: str = "",
+        tab_id: str = "",
+        method: str = "dom",
+    ) -> dict[str, Any]:
+        op_id, t0 = self.manager.audit.start(
+            action=action, agent_id=agent_id, task_id=task_id, tab_id=tab_id, method=method
+        )
+        try:
+            result = await coro_fn()
+            ok = bool(result.get("ok"))
+            self.manager.audit.finish(
+                op_id,
+                t0,
+                ok=ok,
+                tab_id=str(result.get("tab_id") or tab_id),
+                method=str(result.get("method") or method),
+                verified=result.get("verified"),
+                failure_reason="" if ok else str(result.get("error") or ""),
+                recovery_attempts=int(result.get("recovery_attempts") or 0),
+            )
+            return result
+        except Exception as exc:  # noqa: BLE001
+            out = self._err(exc)
+            self.manager.audit.finish(
+                op_id, t0, ok=False, tab_id=tab_id, method=method, failure_reason=out["error"]
+            )
+            return out
 
     # ------------------------------------------------------------------ Navigation
     async def navigate(self, url: str, tab_id: str = "", agent_id: str = "", wait_until: str = "domcontentloaded") -> dict[str, Any]:
         ok, err = is_allowed_url(url)
         if not ok:
             return {"ok": False, "error": err}
-        norm = url.strip() if (url.strip().startswith(("http://", "https://", "about:"))) else f"https://{url.strip()}"
+        norm = url.strip() if url.strip().startswith(("http://", "https://", "about:")) else f"https://{url.strip()}"
         mode = wait_until if wait_until in {"load", "domcontentloaded", "networkidle", "commit"} else "domcontentloaded"
-        try:
+
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
+                before = await capture_page_state(tab.page)
                 resp = await tab.page.goto(norm, wait_until=mode, timeout=self.manager.config.nav_timeout_ms)
+                after = await capture_page_state(tab.page)
                 self.manager.save_tabs()
+                changed = after.changed_from(before) if (before and after) else {}
                 return {
                     "ok": True,
                     "tab_id": tab.tab_id,
                     "url": str(tab.page.url or norm),
                     "title": await tab.page.title(),
                     "status": getattr(resp, "status", None) if resp is not None else None,
+                    "verified": bool(after and after.url),
+                    "changes": changed,
                 }
-        except (TabAccessDenied, LookupError, Exception) as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("navigate", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
 
     async def go_back(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
+                before = await capture_page_state(tab.page)
                 await tab.page.go_back(wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                after = await capture_page_state(tab.page)
                 self.manager.save_tabs()
-                return {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "title": await tab.page.title()}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+                return {
+                    "ok": True,
+                    "tab_id": tab.tab_id,
+                    "url": str(tab.page.url or ""),
+                    "title": await tab.page.title(),
+                    "verified": bool(before and after and after.url != before.url),
+                }
+
+        return await self._audit_run("go_back", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
 
     async def go_forward(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
+                before = await capture_page_state(tab.page)
                 await tab.page.go_forward(wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                after = await capture_page_state(tab.page)
                 self.manager.save_tabs()
-                return {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "title": await tab.page.title()}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+                return {
+                    "ok": True,
+                    "tab_id": tab.tab_id,
+                    "url": str(tab.page.url or ""),
+                    "title": await tab.page.title(),
+                    "verified": bool(before and after and after.url != before.url),
+                }
+
+        return await self._audit_run("go_forward", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
 
     async def reload(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 resp = await tab.page.reload(wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
@@ -93,9 +177,19 @@ class AIBrowserOperations:
                     "url": str(tab.page.url or ""),
                     "title": await tab.page.title(),
                     "status": getattr(resp, "status", None) if resp is not None else None,
+                    "verified": True,
                 }
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("reload", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
+
+    async def stop_loading(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        async def _go() -> dict[str, Any]:
+            tab = await self._tab(tab_id, agent_id, mutate=True)
+            async with tab.lock:
+                await tab.page.evaluate("() => window.stop()")
+                return {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "stopped": True}
+
+        return await self._audit_run("stop_loading", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
 
     async def get_url(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         try:
@@ -121,12 +215,24 @@ class AIBrowserOperations:
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
+    async def get_active_tab(self, agent_id: str = "") -> dict[str, Any]:
+        try:
+            await self.manager.ensure_started()
+            self.manager.sync_tabs()
+            tab = self.manager.tabs.get("", agent_id=agent_id)
+            if tab is None:
+                return {"ok": False, "error": "No active tab is open."}
+            return {"ok": True, "tab": tab.meta(active_tab_id=self.manager.tabs.active_tab_id)}
+        except Exception as exc:  # noqa: BLE001
+            return self._err(exc)
+
     async def new_tab(self, url: str = "about:blank", agent_id: str = "") -> dict[str, Any]:
         if url and url != "about:blank":
             ok, err = is_allowed_url(url)
             if not ok:
                 return {"ok": False, "error": err}
-        try:
+
+        async def _go() -> dict[str, Any]:
             await self.manager.ensure_started()
             page = await self.manager.context.new_page()
             tab = self.manager.tabs.register(page, owner_agent_id=agent_id or "shared", make_active=True)
@@ -137,11 +243,11 @@ class AIBrowserOperations:
                     await page.goto(norm, wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
             self.manager.save_tabs()
             return {"ok": True, "tab_id": tab.tab_id, "owner_agent_id": tab.owner_agent_id, "url": str(page.url or "")}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("new_tab", _go, agent_id=agent_id, method="playwright")
 
     async def switch_tab(self, tab_id: str, agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             await self.manager.ensure_started()
             self.manager.sync_tabs()
             tab = self.manager.tabs.switch(tab_id, agent_id=agent_id)
@@ -150,57 +256,43 @@ class AIBrowserOperations:
             except Exception:
                 pass
             return {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or "")}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("switch_tab", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
 
     async def close_tab(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             closed_id = tab.tab_id
             async with tab.lock:
                 await tab.page.close()
             self.manager.tabs.remove(closed_id)
             self.manager.save_tabs()
-            return {"ok": True, "closed_tab_id": closed_id}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+            return {"ok": True, "closed_tab_id": closed_id, "tab_id": closed_id}
+
+        return await self._audit_run("close_tab", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
 
     async def duplicate_tab(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         try:
             src = await self._tab(tab_id, agent_id, mutate=False)
-            url = str(src.page.url or "about:blank")
-            return await self.new_tab(url=url, agent_id=agent_id)
+            return await self.new_tab(url=str(src.page.url or "about:blank"), agent_id=agent_id)
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
-    # ------------------------------------------------------------------ Page Interaction
-    def _locate(self, page: Any, selector: str) -> Any:
-        raw = str(selector or "").strip()
-        if raw.startswith("text="):
-            return page.get_by_text(raw[5:], exact=False).first
-        if raw.startswith("role="):
-            return page.locator(raw).first
-        return page.locator(raw).first
-
-    async def _locate_best(self, page: Any, selector: str, *, prefer_visible: bool = True) -> Any:
-        """Prefer a visible match when duplicate DOM nodes exist (e.g. collapsed nav/search boxes on Wikipedia)."""
-        raw = str(selector or "").strip()
-        base = page.get_by_text(raw[5:], exact=False) if raw.startswith("text=") else page.locator(raw)
-        if prefer_visible:
-            try:
-                vis = base.and_(page.locator("visible=true"))
-                if await vis.count() > 0:
-                    return vis.first
-            except Exception:
-                pass
-        return base.first
-
-    async def click(self, selector: str, tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
+    # ------------------------------------------------------------------ Page Interaction (DOM + Smooth Human-like + Verify)
+    async def click(
+        self,
+        selector: str,
+        tab_id: str = "",
+        agent_id: str = "",
+        confirm_sensitive: bool = False,
+        human_like: bool = False,
+    ) -> dict[str, Any]:
         if not confirm_sensitive:
             reason = requires_confirmation(selector)
             if reason:
                 return {"ok": False, "requires_confirmation": True, "error": reason}
-        try:
+
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 loc = await self._locate_best(tab.page, selector, prefer_visible=True)
@@ -209,45 +301,96 @@ class AIBrowserOperations:
                         txt = (await loc.inner_text(timeout=1500)) or ""
                         reason = requires_confirmation(txt)
                         if reason:
-                            return {"ok": False, "requires_confirmation": True, "error": reason}
+                            return {"ok": False, "requires_confirmation": True, "tab_id": tab.tab_id, "error": reason}
                     except Exception:
                         pass
-                await loc.click(timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "url": str(tab.page.url or "")}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+                before = await capture_page_state(tab.page)
+                if human_like:
+                    meta = await smooth_click_element(tab.page, loc, timeout_ms=self.manager.config.action_timeout_ms)
+                    method = str(meta.get("method") or "dom+smooth_mouse")
+                else:
+                    await loc.click(timeout=self.manager.config.action_timeout_ms)
+                    method = "dom"
+                after = await capture_page_state(tab.page)
+                changes = after.changed_from(before) if (before and after) else {}
+                modals = await detect_modals(tab.page) if not any(changes.values()) else []
+                return {
+                    "ok": True,
+                    "tab_id": tab.tab_id,
+                    "selector": selector,
+                    "method": method,
+                    "url": str(tab.page.url or ""),
+                    "verified": any(changes.values()) if changes else None,
+                    "changes": changes,
+                    **({"modals": modals} if modals else {}),
+                }
+
+        return await self._audit_run("click", _go, agent_id=agent_id, tab_id=tab_id, method="dom+smooth_mouse" if human_like else "dom")
+
+    async def click_at(self, x: float, y: float, button: str = "left", click_count: int = 1, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        async def _go() -> dict[str, Any]:
+            tab = await self._tab(tab_id, agent_id, mutate=True)
+            async with tab.lock:
+                before = await capture_page_state(tab.page)
+                meta = await click_coordinates(tab.page, x, y, button=button, click_count=click_count)
+                after = await capture_page_state(tab.page)
+                changes = after.changed_from(before) if (before and after) else {}
+                return {"ok": True, "tab_id": tab.tab_id, **meta, "verified": any(changes.values()) if changes else None, "changes": changes}
+
+        return await self._audit_run("click_at", _go, agent_id=agent_id, tab_id=tab_id, method="coordinates")
 
     async def double_click(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 await (await self._locate_best(tab.page, selector)).dblclick(timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("double_click", _go, agent_id=agent_id, tab_id=tab_id)
+
+    async def drag_and_drop(self, source_selector: str, target_selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        async def _go() -> dict[str, Any]:
+            tab = await self._tab(tab_id, agent_id, mutate=True)
+            async with tab.lock:
+                src = await self._locate_best(tab.page, source_selector)
+                dst = await self._locate_best(tab.page, target_selector)
+                before = await capture_page_state(tab.page)
+                meta = await smooth_drag_and_drop(tab.page, src, dst, timeout_ms=self.manager.config.action_timeout_ms)
+                after = await capture_page_state(tab.page)
+                changes = after.changed_from(before) if (before and after) else {}
+                return {"ok": True, "tab_id": tab.tab_id, **meta, "verified": any(changes.values()) if changes else None, "changes": changes}
+
+        return await self._audit_run("drag_and_drop", _go, agent_id=agent_id, tab_id=tab_id, method="smooth_drag")
 
     async def fill(self, selector: str, value: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await (await self._locate_best(tab.page, selector)).fill(value, timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+                loc = await self._locate_best(tab.page, selector)
+                await loc.fill(value, timeout=self.manager.config.action_timeout_ms)
+                verified = False
+                try:
+                    verified = (await loc.input_value(timeout=1500)) == value
+                except Exception:
+                    pass
+                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": verified}
+
+        return await self._audit_run("fill", _go, agent_id=agent_id, tab_id=tab_id)
 
     async def type_text(self, selector: str, text: str, delay_ms: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await (await self._locate_best(tab.page, selector)).press_sequentially(
+                loc = await self._locate_best(tab.page, selector)
+                await loc.press_sequentially(
                     text, delay=max(0, min(int(delay_ms or 0), 250)), timeout=self.manager.config.action_timeout_ms
                 )
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("type", _go, agent_id=agent_id, tab_id=tab_id)
 
     async def press_key(self, key: str, selector: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 if selector:
@@ -255,44 +398,46 @@ class AIBrowserOperations:
                 else:
                     await tab.page.keyboard.press(key)
                 return {"ok": True, "tab_id": tab.tab_id, "key": key}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("press_key", _go, agent_id=agent_id, tab_id=tab_id)
 
     async def select_option(self, selector: str, value: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 chosen = await (await self._locate_best(tab.page, selector)).select_option(value, timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "selected": chosen}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "selected": chosen, "verified": bool(chosen)}
+
+        return await self._audit_run("select_option", _go, agent_id=agent_id, tab_id=tab_id)
 
     async def check(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await (await self._locate_best(tab.page, selector)).check(timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "checked": True}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+                loc = await self._locate_best(tab.page, selector)
+                await loc.check(timeout=self.manager.config.action_timeout_ms)
+                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "checked": True, "verified": await loc.is_checked()}
+
+        return await self._audit_run("check", _go, agent_id=agent_id, tab_id=tab_id)
 
     async def uncheck(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await (await self._locate_best(tab.page, selector)).uncheck(timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "checked": False}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+                loc = await self._locate_best(tab.page, selector)
+                await loc.uncheck(timeout=self.manager.config.action_timeout_ms)
+                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "checked": False, "verified": not await loc.is_checked()}
+
+        return await self._audit_run("uncheck", _go, agent_id=agent_id, tab_id=tab_id)
 
     async def hover(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 await (await self._locate_best(tab.page, selector)).hover(timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("hover", _go, agent_id=agent_id, tab_id=tab_id)
 
     async def scroll(self, direction: str = "down", amount: int = 600, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         amt = max(50, min(int(amount or 600), 5000))
@@ -304,13 +449,111 @@ class AIBrowserOperations:
             dx, dy = (-amt, 0)
         elif d == "right":
             dx, dy = (amt, 0)
-        try:
+
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 await tab.page.mouse.wheel(dx, dy)
                 return {"ok": True, "tab_id": tab.tab_id, "direction": d, "amount": amt}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("scroll", _go, agent_id=agent_id, tab_id=tab_id)
+
+    async def scroll_to_load(self, max_scrolls: int = 6, pause_seconds: float = 0.5, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        async def _go() -> dict[str, Any]:
+            tab = await self._tab(tab_id, agent_id, mutate=True)
+            async with tab.lock:
+                info = await lazy_scroll_to_load(tab.page, max_scrolls=max_scrolls, pause_seconds=pause_seconds)
+                return {"ok": True, "tab_id": tab.tab_id, **info}
+
+        return await self._audit_run("scroll_to_load", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
+
+    # ------------------------------------------------------------------ Batched Deterministic Sequence Runner
+    async def run_steps(self, steps: list[dict[str, Any]], tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Execute a deterministic sequence of browser ops in ONE tool call (avoids AI -> click -> AI -> type roundtrips).
+
+        Stops immediately on failure (returning classified failure + escalation hint: DOM -> Accessibility -> Vision).
+        """
+        if not isinstance(steps, list) or not steps:
+            return {"ok": False, "error": "steps must be a non-empty list"}
+        op_id, t0 = self.manager.audit.start(action="run_steps", agent_id=agent_id, tab_id=tab_id, method="batch_dom")
+        results: list[dict[str, Any]] = []
+        active_tid = tab_id
+        all_ok = True
+        fail_reason = ""
+        for idx, raw in enumerate(steps[:25]):
+            if not isinstance(raw, dict):
+                results.append({"step": idx + 1, "ok": False, "error": "step must be an object"})
+                all_ok, fail_reason = False, "step must be an object"
+                break
+            op = str(raw.get("op") or raw.get("action") or "").strip().lower()
+            try:
+                if op in {"navigate", "goto"}:
+                    r = await self.navigate(str(raw.get("url") or ""), tab_id=active_tid, agent_id=agent_id)
+                elif op == "new_tab":
+                    r = await self.new_tab(str(raw.get("url") or "about:blank"), agent_id=agent_id)
+                elif op == "click":
+                    r = await self.click(
+                        str(raw.get("selector") or raw.get("target") or ""),
+                        tab_id=active_tid,
+                        agent_id=agent_id,
+                        confirm_sensitive=bool(raw.get("confirm_sensitive", False)),
+                        human_like=bool(raw.get("human_like", False)),
+                    )
+                elif op == "click_at":
+                    r = await self.click_at(float(raw.get("x") or 0), float(raw.get("y") or 0), tab_id=active_tid, agent_id=agent_id)
+                elif op == "fill":
+                    r = await self.fill(str(raw.get("selector") or raw.get("target") or ""), str(raw.get("value") or raw.get("text") or ""), tab_id=active_tid, agent_id=agent_id)
+                elif op == "type":
+                    r = await self.type_text(str(raw.get("selector") or raw.get("target") or ""), str(raw.get("text") or raw.get("value") or ""), delay_ms=int(raw.get("delay_ms") or 0), tab_id=active_tid, agent_id=agent_id)
+                elif op == "press_key":
+                    r = await self.press_key(str(raw.get("key") or "Enter"), selector=str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
+                elif op == "select_option":
+                    r = await self.select_option(str(raw.get("selector") or ""), str(raw.get("value") or ""), tab_id=active_tid, agent_id=agent_id)
+                elif op == "check":
+                    r = await self.check(str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
+                elif op == "uncheck":
+                    r = await self.uncheck(str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
+                elif op == "hover":
+                    r = await self.hover(str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
+                elif op == "scroll":
+                    r = await self.scroll(str(raw.get("direction") or "down"), int(raw.get("amount") or 600), tab_id=active_tid, agent_id=agent_id)
+                elif op == "scroll_to_load":
+                    r = await self.scroll_to_load(int(raw.get("max_scrolls") or 6), float(raw.get("pause_seconds") or 0.5), tab_id=active_tid, agent_id=agent_id)
+                elif op == "scroll_into_view":
+                    r = await self.scroll_into_view(str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
+                elif op == "drag_and_drop":
+                    r = await self.drag_and_drop(str(raw.get("source_selector") or ""), str(raw.get("target_selector") or ""), tab_id=active_tid, agent_id=agent_id)
+                elif op == "wait":
+                    secs = max(0.05, min(float(raw.get("seconds") or 0.5), 10.0))
+                    await asyncio.sleep(secs)
+                    r = {"ok": True, "seconds": secs, "tab_id": active_tid}
+                elif op == "get_visible_text":
+                    r = await self.get_visible_text(max_chars=int(raw.get("max_chars") or 0), tab_id=active_tid, agent_id=agent_id)
+                elif op == "get_dom_snapshot":
+                    r = await self.get_dom_snapshot(max_nodes=int(raw.get("max_nodes") or 120), tab_id=active_tid, agent_id=agent_id)
+                elif op == "get_accessibility_tree":
+                    r = await self.get_accessibility_tree(selector=str(raw.get("selector") or "body"), tab_id=active_tid, agent_id=agent_id)
+                elif op == "screenshot":
+                    r = await self.screenshot(full_page=bool(raw.get("full_page", False)), tab_id=active_tid, agent_id=agent_id)
+                else:
+                    r = {"ok": False, "error": f"Unsupported step op: {op}"}
+            except Exception as exc:  # noqa: BLE001
+                r = self._err(exc)
+            if r.get("tab_id"):
+                active_tid = str(r["tab_id"])
+            results.append({"step": idx + 1, "op": op, **r})
+            if not r.get("ok"):
+                all_ok = False
+                fail_reason = str(r.get("error") or "")
+                break
+        self.manager.audit.finish(op_id, t0, ok=all_ok, tab_id=active_tid, method="batch_dom", verified=all_ok, failure_reason=fail_reason)
+        return {
+            "ok": all_ok,
+            "tab_id": active_tid,
+            "completed_steps": sum(1 for x in results if x.get("ok")),
+            "total_steps": len(steps[:25]),
+            "steps": results,
+        }
 
     # ------------------------------------------------------------------ Page Understanding
     async def get_dom_snapshot(self, max_nodes: int = 150, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -335,15 +578,17 @@ class AIBrowserOperations:
           }
           return {url: location.href, title: document.title, nodes: out};
         }"""
-        try:
+
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             data = await tab.page.evaluate(js, cap)
-            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, **(data or {})})
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+            modals = await detect_modals(tab.page)
+            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, **(data or {}), **({"modals": modals} if modals else {})})
+
+        return await self._audit_run("get_dom_snapshot", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
 
     async def get_accessibility_tree(self, selector: str = "body", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             aria = await self._locate(tab.page, selector or "body").aria_snapshot()
             cap = self.manager.config.max_text_chars
@@ -354,12 +599,13 @@ class AIBrowserOperations:
                 "accessibility_tree": str(aria or "")[:cap],
                 "truncated": len(str(aria or "")) > cap,
             })
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("get_accessibility_tree", _go, agent_id=agent_id, tab_id=tab_id, method="accessibility")
 
     async def get_visible_text(self, max_chars: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         cap = min(int(max_chars or self.manager.config.max_text_chars), 100000)
-        try:
+
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             txt = await tab.page.evaluate("() => (document.body ? document.body.innerText : '')")
             s = str(txt or "")
@@ -371,12 +617,13 @@ class AIBrowserOperations:
                 "truncated": len(s) > cap,
                 "total_chars": len(s),
             })
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("get_visible_text", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
 
     async def get_page_html(self, max_chars: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         cap = min(int(max_chars or self.manager.config.max_text_chars), 200000)
-        try:
+
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             html = str(await tab.page.content() or "")
             return untrusted_payload({
@@ -387,8 +634,8 @@ class AIBrowserOperations:
                 "truncated": len(html) > cap,
                 "total_chars": len(html),
             })
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("get_page_html", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
 
     async def get_links(self, limit: int = 100, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         cap = max(1, min(int(limit or 100), 500))
@@ -463,9 +710,9 @@ class AIBrowserOperations:
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
-    # ------------------------------------------------------------------ Visual Capabilities
+    # ------------------------------------------------------------------ Visual Capabilities (On Demand Only)
     async def screenshot(self, full_page: bool = False, return_base64: bool = False, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             self.manager.config.ensure_dirs()
             out_path = self.manager.config.screenshot_dir / f"{tab.tab_id}_{int(time.time() * 1000)}.png"
@@ -474,11 +721,11 @@ class AIBrowserOperations:
             if return_base64:
                 res["base64_png"] = base64.b64encode(data).decode("ascii")
             return res
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("screenshot", _go, agent_id=agent_id, tab_id=tab_id, method="vision")
 
     async def screenshot_element(self, selector: str, return_base64: bool = False, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             self.manager.config.ensure_dirs()
             out_path = self.manager.config.screenshot_dir / f"{tab.tab_id}_el_{int(time.time() * 1000)}.png"
@@ -487,8 +734,8 @@ class AIBrowserOperations:
             if return_base64:
                 res["base64_png"] = base64.b64encode(data).decode("ascii")
             return res
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("screenshot_element", _go, agent_id=agent_id, tab_id=tab_id, method="vision")
 
     async def get_viewport(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         try:
@@ -499,13 +746,13 @@ class AIBrowserOperations:
             return self._err(exc)
 
     async def scroll_into_view(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 await (await self._locate_best(tab.page, selector)).scroll_into_view_if_needed(timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+
+        return await self._audit_run("scroll_into_view", _go, agent_id=agent_id, tab_id=tab_id)
 
     # ------------------------------------------------------------------ Network Capabilities
     async def monitor_requests(self, url_contains: str = "", limit: int = 50, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -549,16 +796,17 @@ class AIBrowserOperations:
         path = Path(file_path).expanduser()
         if not path.is_file():
             return {"ok": False, "error": f"File not found: {path}"}
-        try:
+
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 await self._locate(tab.page, selector).set_input_files(str(path), timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "file": str(path)}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "file": str(path), "verified": True}
+
+        return await self._audit_run("upload_file", _go, agent_id=agent_id, tab_id=tab_id)
 
     async def download_file(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        try:
+        async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             self.manager.config.ensure_dirs()
             async with tab.lock:
@@ -568,9 +816,9 @@ class AIBrowserOperations:
                 entry = self.manager.downloads.register(getattr(dl, "suggested_filename", "download"), getattr(dl, "url", ""))
                 await dl.save_as(entry["path"])
                 self.manager.downloads.mark_complete(entry)
-                return {"ok": True, "tab_id": tab.tab_id, "download": entry}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+                return {"ok": True, "tab_id": tab.tab_id, "download": entry, "verified": True}
+
+        return await self._audit_run("download_file", _go, agent_id=agent_id, tab_id=tab_id)
 
     async def get_downloads(self, limit: int = 50) -> dict[str, Any]:
         items = self.manager.downloads.list_downloads(limit=int(limit or 50))
@@ -591,6 +839,34 @@ class AIBrowserOperations:
             await self.manager.ensure_started()
             state = await self.manager.context.storage_state()
             return {"ok": True, **redact_storage_state(state)}
+        except Exception as exc:  # noqa: BLE001
+            return self._err(exc)
+
+    async def get_storage_metadata(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Return strictly non-sensitive storage counts & key/database names (never raw values/tokens)."""
+        js = """async () => {
+          const ls_keys = [];
+          for (let i = 0; i < localStorage.length; i++) ls_keys.push(localStorage.key(i));
+          const ss_keys = [];
+          for (let i = 0; i < sessionStorage.length; i++) ss_keys.push(sessionStorage.key(i));
+          let idb_names = [];
+          try {
+            if (indexedDB.databases) idb_names = (await indexedDB.databases()).map(d => d.name || '').filter(Boolean);
+          } catch (e) {}
+          return {
+            origin: location.origin,
+            local_storage_count: localStorage.length,
+            local_storage_keys: ls_keys.slice(0, 100),
+            session_storage_count: sessionStorage.length,
+            session_storage_keys: ss_keys.slice(0, 100),
+            indexed_db_databases: idb_names.slice(0, 50),
+          };
+        }"""
+        try:
+            tab = await self._tab(tab_id, agent_id, mutate=False)
+            meta = await tab.page.evaluate(js)
+            cookie_count = len(await self.manager.context.cookies([str(tab.page.url or "")])) if str(tab.page.url or "").startswith(("http://", "https://")) else 0
+            return {"ok": True, "tab_id": tab.tab_id, "redacted": True, "cookie_count": cookie_count, **(meta or {})}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
@@ -627,6 +903,9 @@ class AIBrowserOperations:
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
-    # ------------------------------------------------------------------ Lifecycle / Health
+    # ------------------------------------------------------------------ Lifecycle / Health / Monitor
     async def get_health(self) -> dict[str, Any]:
         return {"ok": True, **self.manager.health()}
+
+    async def get_browser_status(self) -> dict[str, Any]:
+        return {"ok": True, **self.manager.monitor(recent_limit=20)}

@@ -420,3 +420,37 @@ def teach_schedule(payload: TeachScheduleRequest, db: Session = Depends(get_db))
     if not res.get("ok"):
         raise HTTPException(400, res.get("error") or "Could not schedule workflow")
     return res
+
+
+@router.get("/ai-browser/monitor")
+def ai_browser_monitor():
+    """Live Browser Monitoring payload (Chrome status, tabs, ownership, active/failed ops, latency)."""
+    settings = get_settings()
+    if settings.desktop_host_url:
+        res = host_call("GET", "/ai-browser/monitor")
+        if "unreachable" in res:
+            return {"unreachable": res["unreachable"], "health": {"running": False, "channel": "chrome"}, "tabs": [], "execution": {}}
+        return res
+    from agentoodle.ai_browser.manager import get_browser_manager
+
+    return get_browser_manager().monitor()
+
+
+@router.post("/ai-browser/{op}")
+async def ai_browser_action(op: str):
+    if op not in {"start", "restart", "stop"}:
+        raise HTTPException(404, f"Unknown ai-browser op: {op}")
+    settings = get_settings()
+    if settings.desktop_host_url:
+        res = host_call("POST", f"/ai-browser/{op}")
+        if "unreachable" in res:
+            raise HTTPException(503, res["unreachable"])
+        return res
+    from agentoodle.ai_browser.manager import get_browser_manager
+
+    mgr = get_browser_manager()
+    if op == "start":
+        return await mgr.ensure_started()
+    if op == "restart":
+        return await mgr.restart()
+    return await mgr.shutdown()

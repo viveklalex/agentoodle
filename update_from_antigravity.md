@@ -675,6 +675,20 @@
 - **Auto-start `desktop_host` (AI Browser + host tools) with Agentoodle:**
   - Updated `scripts/start.ps1` (Windows) and `scripts/start.sh` (macOS/Linux) so starting Agentoodle automatically checks `http://127.0.0.1:<port>/status` and launches `agentoodle.desktop_host` hidden in the background if not already running (no separate manual step, no duplicate process).
 
+### `2026-12-30` — AI Browser Complete Upgrade (All 5 Spec Gaps Closed: 53 MCP Tools, Human-Like Interaction, Verify/Classify, Batch Runner, Monitor UI)
+- **Added:**
+  - `src/agentoodle/ai_browser/interaction.py` — smooth eased mouse movement, coordinate click (`click_at`), smooth `drag_and_drop`, visible modal detector, and lazy-load `scroll_to_load` (zero fingerprint spoofing / CAPTCHA bypass).
+  - `src/agentoodle/ai_browser/verifier.py` — deterministic before/after `PageState` fingerprinting (`url`/`title`/`dom`/`focus` delta verification) and `classify_failure()` with escalation routing (`DOM → Accessibility → Vision`).
+  - `src/agentoodle/ai_browser/audit.py` — bounded per-action `ExecutionAuditLog` tracking `agent_id`, `task_id`, `tab_id`, `method`, `duration_ms`, `ok`, `verified`, `failure_reason`, `recovery_attempts`, active in-flight ops, and avg/p95 latency.
+- **Modified:**
+  - `src/agentoodle/ai_browser/manager.py` — attached `audit` log, safe `dialog` listener (records all dialogs; auto-dismisses only `alert`/`beforeunload`, never accepts confirms/prompts), and `monitor()` payload.
+  - `src/agentoodle/ai_browser/operations.py` & `server.py` — expanded from **45 → 53 MCP tools** (added `stop_loading`, `get_active_tab`, `click_at`, `drag_and_drop`, `scroll_to_load`, `run_steps` batched deterministic sequence runner, `get_storage_metadata`, and `get_browser_status`), wired automatic state verification & audit logging on mutating calls, and human-like `human_like=true` option on `click`.
+  - `src/agentoodle/desktop_host.py` — added `/ai-browser/monitor`.
+  - `src/agentoodle/api/routes/desktop.py` — added `/api/v1/desktop/ai-browser/monitor` and `POST /api/v1/desktop/ai-browser/{start,restart,stop}`.
+  - `src/agentoodle/static/overseer.js` & `index.html` (`?v=132`) — added **AI Browser** monitoring tab under **Observability → Host & World** showing Chrome status, profile path, open tabs & agent ownership, active ops, succeeded/failed counts, avg/p95 latency, recent failures, execution audit log, and Launch/Restart/Shutdown/Refresh buttons.
+  - `src/agentoodle/core/loop.py` — updated `HOW` to prefer batched `browser_run_steps`.
+- **Expanded & Verified:** `tests/test_ai_browser.py` **`9 passed in 13.55s`** covering all 53 tools, verifier/failure classification, audit log, batched `browser_run_steps`, new spec tools, **live Chrome IndexedDB + cookie + `localStorage` persistence across restart**, **concurrent multi-agent tab isolation**, and **simulated crash auto-recovery**; `node --check overseer.js` OK.
+
 ---
 
 ## Template for Future Entries

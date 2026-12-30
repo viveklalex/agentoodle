@@ -474,6 +474,8 @@ def build_app(token: str) -> Starlette:
         try:
             if op == "status":
                 return JSONResponse(mgr.health())
+            if op == "monitor":
+                return JSONResponse(mgr.monitor())
             if op == "start" and request.method == "POST":
                 return JSONResponse(await mgr.ensure_started())
             if op == "restart" and request.method == "POST":
