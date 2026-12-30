@@ -258,6 +258,13 @@ def effects(name: str, args: dict[str, Any] | None) -> list[Effect]:
         from agentoodle.hitl.controller import is_high_risk
 
         return [Effect("control", "desktop")] if is_high_risk(name, args) else []
+    if name.startswith("mcp__ai_browser__"):
+        short = name.split("__")[-1].lower()
+        if short in {"browser_upload_file", "browser_download_file"}:
+            return [Effect("execute", f"{name} {json.dumps(args, default=str)[:300]}")]
+        # Navigation, reading, clicking, and deterministic browser_run_steps run directly in the dedicated AI Browser;
+        # sensitive clicks (pay/checkout/delete) are gated inside ai_browser/operations.py.
+        return []
     if name.startswith("mcp__") and not name.startswith(("mcp__computer_files__", "mcp__terminal__")):
         from agentoodle.hitl.controller import is_high_risk
 

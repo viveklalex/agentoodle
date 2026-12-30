@@ -764,7 +764,38 @@ def build_server():
                                 norm_url = parsed._replace(netloc=f"{host}.com").geturl()
                             except OSError:
                                 return {"ok": False, "error": f"Could not resolve {raw_addr!r}. Pass a full domain/URL like https://{host}.com."}
-                return await asyncio.to_thread(apps.open_app, name, norm_url, not bool(in_background), another_window)
+                # Route ALL web URLs straight into the single dedicated AI Browser (Google Chrome Stable) —
+                # never call os.startfile(url), which launches the OS default browser (e.g. Brave).
+                tok = (os.environ.get("DESKTOP_HOST_TOKEN") or "").strip()
+                if tok:
+                    import urllib.request
+
+                    port = (os.environ.get("DESKTOP_HOST_PORT") or "8765").strip()
+                    req_body = json.dumps({"url": norm_url, "agent_id": "open_app"}).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/ai-browser/open",
+                        data=req_body,
+                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"},
+                        method="POST",
+                    )
+                    def _call_host() -> dict[str, Any]:
+                        with urllib.request.urlopen(req, timeout=35) as resp:
+                            return json.loads(resp.read().decode("utf-8"))
+                    try:
+                        res = await asyncio.to_thread(_call_host)
+                        if res.get("ok"):
+                            res["note"] = "Opened in the dedicated AI Browser (Google Chrome Stable, persistent profile)."
+                        return res
+                    except Exception as exc:  # noqa: BLE001
+                        return {"ok": False, "error": f"Could not open URL in dedicated AI Browser: {exc}"}
+                from agentoodle.ai_browser.manager import get_browser_manager
+                from agentoodle.ai_browser.operations import AIBrowserOperations
+
+                mgr = get_browser_manager()
+                res = await AIBrowserOperations(mgr).navigate(norm_url, agent_id="open_app")
+                if res.get("ok"):
+                    res["note"] = "Opened in the dedicated AI Browser (Google Chrome Stable, persistent profile)."
+                return res
 
         return await asyncio.to_thread(apps.open_app, name, address, not bool(in_background), another_window)
 

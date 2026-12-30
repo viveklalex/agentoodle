@@ -487,6 +487,12 @@ def build_app(token: str) -> Starlette:
                     str((body or {}).get("job_id") or ""),
                     close_when_idle=bool((body or {}).get("close_when_idle", True)),
                 ))
+            if op == "open" and request.method == "POST":
+                from agentoodle.ai_browser.operations import AIBrowserOperations
+
+                url = str((body or {}).get("url") or "").strip()
+                agent_id = str((body or {}).get("agent_id") or "open_app")
+                return JSONResponse(await AIBrowserOperations(mgr).navigate(url, agent_id=agent_id))
             if op == "start" and request.method == "POST":
                 return JSONResponse(await mgr.ensure_started())
             if op == "restart" and request.method == "POST":

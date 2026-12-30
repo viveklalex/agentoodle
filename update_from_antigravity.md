@@ -698,6 +698,10 @@
   - `src/agentoodle/desktop_host.py` & `src/agentoodle/core/loop.py` — exposed `POST /ai-browser/{acquire,release}` and wired automatic lease acquire on first `mcp__ai_browser__*` call + release in `Loop._leave_browser()` (`finally:` block).
   - `src/agentoodle/static/overseer.js` & `index.html` (`?v=133`) — added `Active jobs` KPI and `white-space: nowrap` on `Avg / p95 latency`.
   - **Verified:** `tests/test_ai_browser.py` **`9 passed in 10.51s`** (including live Chrome `job_A` + `job_B` concurrent tab isolation, keeping Chrome open when `job_A` exits, auto-closing Chrome when `job_B` exits, and full IndexedDB/cookie/`localStorage` persistence on restart).
+- **Root-Cause Fix: Stop `open blinkit.com` From Falling Back to Brave:**
+  - `src/agentoodle/fsguard.py` — `browser_run_steps` matched the generic substring regex `run`, triggering `WAITS` ("Not run yet — waits until the person has said yes"), causing the model to fall back to `open_app("https://blinkit.com")` → Windows `os.startfile` → **Brave**. Exempted `mcp__ai_browser__` (keeping `browser_upload_file` / `browser_download_file` gated; sensitive clicks already gated inside `operations.py`).
+  - `src/agentoodle/desktop_host.py` & `src/agentoodle/mcp_servers/local_files.py` — added `POST /ai-browser/open` and routed all web URLs in `open_app()` directly to the single-owner dedicated AI Browser (Google Chrome Stable), never calling `os.startfile(url)` (so Brave/OS default browser is never launched).
+  - Deleted 2 stale cached `known_steps` rows referencing `open_app` / `blinkit` / `brave` / `playwright`.
 
 ---
 
