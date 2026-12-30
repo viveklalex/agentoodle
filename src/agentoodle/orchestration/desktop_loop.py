@@ -26,7 +26,7 @@ from typing import Any, Awaitable, Callable
 from agentoodle.hitl import supervisor
 from agentoodle.mcp_servers.hand import HOW as HAND_LINES
 from agentoodle.tools import inside
-from agentoodle.web import browser_controller, cdp_browser
+from agentoodle.web import browser_controller
 
 logger = logging.getLogger(__name__)
 CUA = "mcp__cua__"
@@ -1221,24 +1221,10 @@ class DesktopLoop:
         the one that owns the window (browsers, store apps), so compare the window list before and after."""
         pages = [*(args.get("urls") or []), *(x for x in args.get("additional_arguments") or [] if re.match(r"https?://", x))]
         hosts = [re.sub(r"^https?://(www\.)?", "", u).split("/")[0].lower() for u in pages]
-        # Tier-1 browser fast path managed internally by Agentoodle:
-        #   1) Attach immediately if an external CDP endpoint is already alive.
-        #   2) Otherwise launch/reuse the warm internal BrowserController
-        #      (Playwright + CDP for Chromium/Edge/Chrome, BiDi/Playwright for Firefox, WebKit).
+        # Tier-1 browser path managed via Playwright (no custom CDP WebSocket client).
         if pages and not args.get("arguments"):
             browser_name = str(args.get("name") or "")
-            cdp_ready = await cdp_browser.cdp_version(timeout=0.15)
-            if cdp_ready:
-                opened = await cdp_browser.open_or_focus_url(pages[0])
-                for extra_url in pages[1:]:
-                    await cdp_browser.open_or_focus_url(extra_url, reuse_host=False)
-                if opened.get("ok"):
-                    self._cdp_target = opened
-                    self._cdp_hosts = hosts
-                    self.event(f"{self.KIND}.cdp_fastpath", f"Opened via CDP: {pages[0]}", {"target": opened, "urls": pages})
-                    label = opened.get("title") or opened.get("url") or pages[0]
-                    return f"CONFIRMED (CDP fast path): {', '.join(pages)} is open in external browser ({label})."
-            elif browser_controller.controller_enabled():
+            if browser_controller.controller_enabled():
                 ctrl = browser_controller.get_browser_controller()
                 opened = await ctrl.open_url(pages[0], browser_hint=browser_name)
                 for extra_url in pages[1:]:
@@ -1674,15 +1660,8 @@ class DesktopLoop:
     async def judge(self, goal: str, said: str = "") -> dict[str, Any]:
         """Verify strictly against a FRESH screenshot/observation of the current window (never trusting the actor's claim)."""
         # Deterministic browser fast-verify: skip screenshot + vision LLM call for pure URL navigation tasks.
-        if (self._browser_ctrl or self._cdp_target) and self._cdp_hosts and cdp_browser.is_simple_navigation_goal(goal):
-            live = (
-                await self._browser_ctrl.verify_hosts(self._cdp_hosts)
-                if self._browser_ctrl is not None
-                else await cdp_browser.verify_hosts_live(
-                    self._cdp_hosts,
-                    target_ws=str((self._cdp_target or {}).get("ws_url") or ""),
-                )
-            )
+        if self._browser_ctrl and self._cdp_hosts and browser_controller.is_simple_navigation_goal(goal):
+            live = await self._browser_ctrl.verify_hosts(self._cdp_hosts)
             if live:
                 title = str(live.get("title") or "")
                 url = str(live.get("url") or "")
@@ -1811,7 +1790,7 @@ class DesktopLoop:
                     messages,
                     json_mode=True,
                     schema=schema,
-                    think=not cdp_browser.is_simple_navigation_goal(goal),
+                    think=not browser_controller.is_simple_navigation_goal(goal),
                 )
                 text = reply.get("content") or ""
                 queue = _parse_many(text, self.ACTION_SET)

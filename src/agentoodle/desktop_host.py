@@ -232,19 +232,19 @@ def files_params() -> StdioServerParameters:
 
 
 def browser_extension_mode() -> bool:
-    raw = (os.environ.get("DESKTOP_HOST_BROWSER_EXTENSION") or "").strip().lower()
+    raw = (os.environ.get("DESKTOP_HOST_BROWSER_EXTENSION") or _env_value("DESKTOP_HOST_BROWSER_EXTENSION") or "").strip().lower()
     if raw in {"1", "true", "yes", "on"}:
         return True
     if raw in {"0", "false", "no", "off"}:
         return False
-    return bool((os.environ.get("PLAYWRIGHT_MCP_EXTENSION_TOKEN") or "").strip())
+    return bool((os.environ.get("PLAYWRIGHT_MCP_EXTENSION_TOKEN") or _env_value("PLAYWRIGHT_MCP_EXTENSION_TOKEN") or "").strip())
 
 
 def browser_params() -> StdioServerParameters:
     """Playwright MCP on this computer:
     - Extension mode (`DESKTOP_HOST_BROWSER_EXTENSION=true` or `PLAYWRIGHT_MCP_EXTENSION_TOKEN` set):
       uses official `npx @playwright/mcp@latest --extension` to attach straight to the user's real
-      logged-in Edge/Chrome tabs (no debugging port 9222, no second browser, pure DOM snapshots).
+      logged-in Edge/Chrome tabs (no debugging port, no second browser, pure DOM snapshots).
     - Default isolated mode: drives installed Chrome/Edge in a temporary profile.
     """
     import shutil
@@ -279,6 +279,20 @@ SERVICES = {"terminal": Upstream(terminal_params), "files": Upstream(files_param
 terminal_upstream = SERVICES["terminal"]
 
 
+def _browser_cli_summary() -> dict[str, Any]:
+    try:
+        from agentoodle.web import pw_cli
+
+        return {
+            "backend": pw_cli.configured_backend(),
+            "installed": pw_cli.cli_available(),
+            "mode": "extension" if pw_cli.extension_mode() else "isolated",
+            "session": pw_cli.session_name(),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"backend": "cli", "installed": False, "error": str(exc)}
+
+
 def status() -> dict[str, Any]:
     backend = active_backend()
     driver = locate_driver()
@@ -296,6 +310,7 @@ def status() -> dict[str, Any]:
                 "install_command": INSTALL_SOURCES.get(SYSTEM), "docs": DOCS, "needs_permissions": SYSTEM == "Darwin"},
         "services": {name: {"running": up.session is not None, "error": up.error} for name, up in SERVICES.items()},
         "browser_mode": "extension" if browser_extension_mode() else "isolated",
+        "browser_cli": _browser_cli_summary(),
         "terminal": {"workspace": str(WORKSPACE), "running": terminal_upstream.session is not None, "error": terminal_upstream.error},
         "installer": {"state": job.state, "started_at": job.started_at, "finished_at": job.finished_at,
                       "exit_code": job.exit_code, "error": job.error, "log": job.tail()},

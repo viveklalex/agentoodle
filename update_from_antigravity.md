@@ -619,6 +619,26 @@
     2. Added `press_key` → `press`, `wait_for` → `wait`, and `time` → `seconds` aliases in `run_steps()`.
   - **Verified:** `8 passed in 2.30s` (`test_playwright_extension_and_composite`, `test_browser_first_and_lean_state`).
 
+### `2026-12-30` — Default `@playwright/cli` Browser Engine & Full Legacy CDP Removal
+- **Deleted:**
+  - `src/agentoodle/web/cdp_browser.py` — removed legacy custom WebSocket CDP client & port `9222` helpers.
+  - `tests/test_cdp_browser_fastpath.py` — removed legacy CDP test suite.
+- **Added:**
+  - `src/agentoodle/web/pw_cli.py` — default cross-OS (`win32`/`darwin`/`linux`) async adapter for official Microsoft `@playwright/cli@latest` (`0.1.27`):
+    - Extension mode (`DESKTOP_HOST_BROWSER_EXTENSION=true` or `PLAYWRIGHT_MCP_EXTENSION_TOKEN`): verifies `extensionInstalled` via `playwright-cli list --all --json` and attaches straight to the user's real logged-in Edge/Chrome tabs via `playwright-cli -s=<session> attach --extension=<channel> --session-color=blue`. Refuses silent fallback to Brave or bundled Chromium with an exact actionable error naming the browser/profiles checked.
+    - Isolated mode: opens persistent sessions via `playwright-cli -s=<session> open [url] --browser=<channel> --persistent`.
+    - Supports `goto`, `snapshot` (partial `target` + `--depth`), `find` (targeted snapshot search saving tokens), `click`, `fill`/`type`, `press`, `scroll`, `eval_js`, and composite `run_steps()` (up to 20 ops in ONE tool call), plus anti-retry-loop block detection.
+  - `tests/test_playwright_cli_default.py` — covers command building, channel resolution, missing-extension refusal, `--extension=msedge` attach, composite `find`+`eval`, isolated mode, and zero legacy CDP references.
+- **Modified:**
+  - `src/agentoodle/mcp_servers/local_files.py` — routes `browser_navigate`, `browser_run`, `browser_snapshot`, `browser_click`, and `browser_type` through `pw_cli` by default (falling back to `BrowserController` only if `@playwright/cli` is not installed); added `browser_find` and `browser_eval`.
+  - `src/agentoodle/tools/ten.py` — unified `browser` tool surface: defaults to `@playwright/cli` (`computer_files__browser_*` including `browser_find`, `browser_eval`, `browser_run`), hiding duplicate `mcp__playwright__*` tools unless `AGENTOODLE_BROWSER_BACKEND=mcp`.
+  - `src/agentoodle/desktop_host.py` — `browser_extension_mode()` now reads `.env` fallback too; `status()` reports `browser_mode` and `browser_cli`; removed legacy `9222` comment.
+  - `src/agentoodle/web/browser_controller.py` & `src/agentoodle/orchestration/desktop_loop.py` — removed all `cdp_browser`, `cdp_url`, `cdp_fallback`, `connect_over_cdp`, and `9222` references; inlined pure stdlib URL/host/binary helpers.
+  - `src/agentoodle/core/loop.py` — updated `HOW` to teach `@playwright/cli` default (`browser_run`, `browser_find`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_eval`).
+  - `scripts/desktop-host.ps1` & `scripts/desktop-host.sh` — cross-OS parity forwarding `DESKTOP_HOST_BROWSER_EXTENSION`, `PLAYWRIGHT_MCP_EXTENSION_TOKEN`, and `AGENTOODLE_BROWSER_BACKEND` (default `cli`), with install hint if `playwright-cli` is missing.
+  - Updated `tests/test_browser_controller.py`, `tests/test_browser_first_and_lean_state.py`, and `tests/test_playwright_extension_and_composite.py`.
+- **Verified:** **`63 passed, 1 warning in 15.22s`** across all browser & core test suites; zero remaining `cdp_browser|connect_over_cdp|cdp_fallback|9222` references in `src/`; installed `@playwright/cli@latest` (`0.1.27`) globally on Windows.
+
 ---
 
 ## Template for Future Entries

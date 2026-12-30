@@ -16,7 +16,7 @@ TEN: dict[str, str] = {
     "files": "Files and folders, on the person's computer and in the workspace: list, find, read, write, move, delete. A report, letter or other document, also as PDF or "
              "Word, is made with the action document_write. Any format: what cannot be read here is opened with code",
     "code": "Calculate, work with tables and data, write a program and run it. What no other tool can do is done by a program you write",
-    "browser": "Managed web browser (Edge/Chrome via Playwright+CDP, Firefox, WebKit): use FIRST for ANY web task that needs JavaScript interaction, reading logged-in pages/orders/tables, clicking, or typing — gives instant exact DOM snapshots (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`) with zero screenshots and zero OCR errors! Auto-attaches to an existing CDP port (9222) when running, or uses a persistent browser profile so logins stay saved. Not needed for simple public URL text reads (use `web` for those). A page that asks whether you are a robot has said no: leave it alone and go another way",
+    "browser": "Official Microsoft Playwright CLI browser (default `@playwright/cli` — token-efficient YAML snapshots, targeted `browser_find`, exact `browser_eval`, and composite `browser_run` with zero screenshots and zero debugging ports; in extension mode attaches straight to your real logged-in Edge/Chrome tabs). Use FIRST for ANY web task needing JS interaction, logged-in pages/orders/tables, clicking, or typing. Batch multi-step flows in `browser_run`. Use `web` for simple public URL reads. A page that asks whether you are a robot has said no: leave it alone and go another way",
     "screen": "The screen of the person's computer: take a picture of it, see which programs and windows are open, start or close a program, read the clipboard. Use `open_app` only when the user wants a program or webpage visibly opened on their screen (not merely to fetch text, data, or images from a URL). For clicking/typing inside a native app window, call `screen_act` or `screen_work`. `open_app` opens URLs as a new tab in the current browser window by default — keep `another_window=false` unless the user explicitly asks for a new/separate window (`in_background=true` only if asked). close_app closes a whole program. What you opened only to get something done you close again when you are done, never anything of the person",
     "terminal": "Run a command in the shell of the person's computer. What does more than look there waits until the person has said yes. What does not need their computer is done with code; for files, the screen and the clipboard there are tools of their own",
     "apps": "The person's connected accounts and apps, and their boards and records",
@@ -44,8 +44,10 @@ def of(name: str) -> str:
     if name in {
         "mcp__computer_files__browser_navigate",
         "mcp__computer_files__browser_snapshot",
+        "mcp__computer_files__browser_find",
         "mcp__computer_files__browser_click",
         "mcp__computer_files__browser_type",
+        "mcp__computer_files__browser_eval",
         "mcp__computer_files__browser_run",
     }:
         return "browser"
@@ -142,22 +144,27 @@ def playwright_extension_enabled() -> bool:
 
 
 def groups(specs: list[dict[str, Any]] | None) -> dict[str, list[dict[str, Any]]]:
+    import os
+
     found: dict[str, list[dict[str, Any]]] = {}
     for spec in specs or []:
         found.setdefault(of(_fn(spec).get("name") or ""), []).append(spec)
     if "browser" in found:
         has_pw = any((_fn(s).get("name") or "").startswith("mcp__playwright__") for s in found["browser"])
         has_bc = any((_fn(s).get("name") or "").startswith("mcp__computer_files__browser_") for s in found["browser"])
-        if playwright_extension_enabled() and has_pw:
-            # Official Playwright MCP --extension drives the user's real logged-in Edge/Chrome tabs directly.
-            # Hide duplicate single-step BrowserController tools while keeping composite `browser_run`.
+        backend = (os.environ.get("AGENTOODLE_BROWSER_BACKEND") or "cli").strip().lower()
+        prefer_mcp = backend in {"mcp", "playwright-mcp", "playwright_mcp"} or (
+            playwright_extension_enabled() and has_pw and backend != "cli"
+        )
+        if prefer_mcp and has_pw:
+            # Explicit Playwright MCP mode: keep composite `browser_run` alongside mcp__playwright__*.
             found["browser"] = [
                 s for s in found["browser"]
                 if (_fn(s).get("name") or "") == "mcp__computer_files__browser_run"
                 or not (_fn(s).get("name") or "").startswith("mcp__computer_files__browser_")
             ]
         elif has_bc:
-            # Default isolated mode: hide separate headless --isolated mcp__playwright__* tools.
+            # Default unified mode (@playwright/cli + composite browser_run): hide duplicate mcp__playwright__* tools.
             found["browser"] = [
                 s for s in found["browser"]
                 if not (_fn(s).get("name") or "").startswith("mcp__playwright__")

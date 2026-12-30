@@ -10,6 +10,15 @@ if (-not $TokenLine) { throw "Add DESKTOP_HOST_TOKEN=<random 32+ characters> and
 $env:DESKTOP_HOST_TOKEN = $TokenLine.Matches[0].Groups[1].Value
 $PortLine = Select-String -Path $EnvFile -Pattern '^\s*DESKTOP_HOST_PORT\s*=\s*(\d+)' | Select-Object -First 1
 $Port = if ($PortLine) { $PortLine.Matches[0].Groups[1].Value } else { '8765' }
+$ExtLine = Select-String -Path $EnvFile -Pattern '^\s*DESKTOP_HOST_BROWSER_EXTENSION\s*=\s*(\S+)' | Select-Object -First 1
+if ($ExtLine) { $env:DESKTOP_HOST_BROWSER_EXTENSION = $ExtLine.Matches[0].Groups[1].Value }
+$PwTokLine = Select-String -Path $EnvFile -Pattern '^\s*PLAYWRIGHT_MCP_EXTENSION_TOKEN\s*=\s*(\S+)' | Select-Object -First 1
+if ($PwTokLine) { $env:PLAYWRIGHT_MCP_EXTENSION_TOKEN = $PwTokLine.Matches[0].Groups[1].Value }
+$BackendLine = Select-String -Path $EnvFile -Pattern '^\s*AGENTOODLE_BROWSER_BACKEND\s*=\s*(\S+)' | Select-Object -First 1
+if ($BackendLine) { $env:AGENTOODLE_BROWSER_BACKEND = $BackendLine.Matches[0].Groups[1].Value } else { $env:AGENTOODLE_BROWSER_BACKEND = 'cli' }
+if (-not (Get-Command playwright-cli -ErrorAction SilentlyContinue)) {
+    Write-Host "Hint: install default @playwright/cli with: npm install -g @playwright/cli@latest" -ForegroundColor Yellow
+}
 
 $Venv = Join-Path $ProjectRoot '.venv-desktop-host'
 $Python = Join-Path $Venv 'Scripts\python.exe'

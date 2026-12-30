@@ -6,14 +6,15 @@ from pathlib import Path
 
 from agentoodle.core import loop, tools
 from agentoodle.tools import ten
-from agentoodle.web import browser_controller, cdp_browser
+from agentoodle.web import browser_controller
 
 
-def test_browser_controller_defaults_to_cdp_auto_attach(monkeypatch):
-    monkeypatch.delenv("AGENTOODLE_CDP_URL", raising=False)
+def test_browser_controller_has_no_legacy_cdp_port_default():
     bc = browser_controller.BrowserController()
-    assert bc.cdp_url == cdp_browser.cdp_base_url()
-    assert "9222" in bc.cdp_url
+    assert not hasattr(bc, "cdp_url")
+    assert browser_controller.host_matches("https://www.blinkit.com/account", ["blinkit.com"])
+    assert browser_controller.is_simple_navigation_goal("open blinkit.com") is True
+    assert browser_controller.is_simple_navigation_goal("open blinkit and click account") is False
 
 
 def test_open_app_prevents_second_browser_window():

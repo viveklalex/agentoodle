@@ -1,23 +1,8 @@
 """Unified Browser Controller managed internally by Agentoodle.
 
-Architecture:
-    AI Agent
-       |
-    BrowserController (this module — lazy warm lifecycle, zero external scripts)
-       |
-    Playwright (persistent context so logins stay saved)
-       |
-    +-------------------+-------------------+-------------------+
-    | Chromium          | Firefox           | WebKit            |
-    | (Edge / Chrome /  | (Playwright       | (Playwright       |
-    |  bundled Chromium)|  Firefox / BiDi)  |  WebKit engine*)  |
-    | -> CDP session    | -> PW ARIA/DOM    | -> PW ARIA/DOM    |
-    +-------------------+-------------------+-------------------+
-
-*Note: Playwright's WebKit engine is not the same as automating the installed Safari browser.
-
-If Playwright is not installed in the current Python environment, Chromium/Edge tasks
-transparently fall back to ``agentoodle.web.cdp_browser`` (stdlib RFC 6455 CDP client).
+Note: By default, Agentoodle drives browsers via official Microsoft ``@playwright/cli``
+(``agentoodle.web.pw_cli``) with ``--extension`` support for real logged-in Edge/Chrome tabs.
+This module is the fallback Python Playwright controller when ``@playwright/cli`` is not installed.
 """
 from __future__ import annotations
 
@@ -25,15 +10,97 @@ import asyncio
 import logging
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
-
-from agentoodle.web import cdp_browser
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
 VALID_ENGINES = ("chromium", "firefox", "webkit")
+
+_SIMPLE_NAV_RE = re.compile(
+    r"^(?:please\s+)?(?:open|go\s+to|navigate\s+to|visit|load|launch|show)\b", re.IGNORECASE
+)
+_ACTION_FOLLOWUP_RE = re.compile(
+    r"\b(?:click|type|write|fill|submit|search|buy|order|add\s+to\s+cart|checkout|pay|send|reply|"
+    r"delete|remove|download|upload|screenshot|summarize|read|extract|compare|find|check\s+if|"
+    r"log\s*in|sign\s*in|then)\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_host(url: str) -> str:
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    if "://" not in s:
+        s = "https://" + s
+    try:
+        host = (urlparse(s).hostname or "").lower()
+    except ValueError:
+        return ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def host_matches(url: str, hosts: list[str]) -> bool:
+    actual = normalize_host(url)
+    if not actual:
+        return False
+    for h in hosts:
+        want = normalize_host(h)
+        if want and (actual == want or actual.endswith("." + want)):
+            return True
+    return False
+
+
+def is_simple_navigation_goal(goal: str) -> bool:
+    text = (goal or "").strip()
+    if not text:
+        return False
+    return bool(_SIMPLE_NAV_RE.match(text)) and not bool(_ACTION_FOLLOWUP_RE.search(text))
+
+
+def _resolve_browser_binary(browser: str = "msedge") -> str | None:
+    key = (browser or "msedge").strip().lower()
+    if key in {"edge", "msedge", "microsoft edge"}:
+        candidates = [
+            "msedge",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ]
+    elif key in {"chrome", "google chrome"}:
+        candidates = [
+            "chrome",
+            "google-chrome",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ]
+    elif key in {"brave", "brave browser"}:
+        local = os.getenv("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        candidates = [
+            "brave",
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            str(Path(local) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe"),
+        ]
+    elif key in {"opera", "opera browser", "opera gx"}:
+        local = os.getenv("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        candidates = [
+            "opera",
+            str(Path(local) / "Programs" / "Opera" / "opera.exe"),
+            str(Path(local) / "Programs" / "Opera GX" / "opera.exe"),
+            r"C:\Program Files\Opera\opera.exe",
+        ]
+    else:
+        candidates = [browser]
+    for cand in candidates:
+        found = shutil.which(cand)
+        if found:
+            return found
+        if os.path.isabs(cand) and os.path.exists(cand):
+            return cand
+    return None
 
 
 def configured_engine() -> str:
@@ -73,7 +140,7 @@ def configured_channel(engine: str | None = None) -> str | None:
         detected = _windows_default_browser_channel()
         if detected:
             return detected
-        if cdp_browser._resolve_browser_binary("msedge"):
+        if _resolve_browser_binary("msedge"):
             return "msedge"
     return None
 
@@ -308,11 +375,6 @@ class BrowserController:
         self.engine = engine or configured_engine()
         self.channel = channel if channel is not None else configured_channel(self.engine)
         self.headless = browser_headless() if headless is None else bool(headless)
-        self.cdp_url = (
-            cdp_base
-            if (cdp_base := (cdp_url or os.getenv("AGENTOODLE_CDP_URL") or "").strip())
-            else cdp_browser.cdp_base_url()
-        )
 
         self._lock = asyncio.Lock()
         self._pw: Any = None
@@ -320,8 +382,7 @@ class BrowserController:
         self._context: Any = None
         self._page: Any = None
         self._cdp_session: Any = None
-        self._mode: str = ""  # "playwright+cdp" | "playwright+bidi" | "playwright+webkit" | "cdp_fallback"
-        self._cdp_target: dict[str, Any] | None = None
+        self._mode: str = ""  # "playwright+cdp" | "playwright+bidi" | "playwright+webkit"
         self._refs: dict[str, int] = {}
         self._ref_labels: dict[str, tuple[str, str]] = {}
         self._auto_install_tried: set[str] = set()
@@ -329,8 +390,6 @@ class BrowserController:
 
     @property
     def is_running(self) -> bool:
-        if self._mode == "cdp_fallback":
-            return self._cdp_target is not None
         return self._context is not None and self._page is not None
 
     def set_preferred_browser(self, browser_hint: str) -> None:
@@ -391,16 +450,6 @@ class BrowserController:
                 if self._pw is None:
                     self._pw = await async_playwright().start()
 
-                # If Chromium and a CDP endpoint is already listening, attach directly over CDP.
-                if self.engine == "chromium" and self.cdp_url and await cdp_browser.cdp_version(self.cdp_url, timeout=0.15):
-                    self._browser = await self._pw.chromium.connect_over_cdp(self.cdp_url)
-                    self._context = self._browser.contexts[0] if self._browser.contexts else await self._browser.new_context()
-                    pages = [p for p in self._context.pages if not p.is_closed()]
-                    self._page = pages[0] if pages else await self._context.new_page()
-                    self._mode = "playwright+cdp"
-                    await self._attach_cdp_session(self._page)
-                    return {"ok": True, **self.backend_info()}
-
                 launcher = getattr(self._pw, self.engine, None) or self._pw.chromium
                 user_dir = profile_dir_for(self.engine, self.channel)
                 Path(user_dir).mkdir(parents=True, exist_ok=True)
@@ -408,7 +457,7 @@ class BrowserController:
                 if self.engine == "chromium":
                     launch_kwargs["args"] = ["--no-first-run", "--no-default-browser-check"]
                     if self.channel in {"brave", "opera"}:
-                        exe = cdp_browser._resolve_browser_binary(self.channel)
+                        exe = _resolve_browser_binary(self.channel)
                         if exe:
                             launch_kwargs["executable_path"] = exe
                         else:
@@ -468,16 +517,7 @@ class BrowserController:
                 await self._attach_cdp_session(self._page)
                 return {"ok": True, **self.backend_info()}
 
-            # 2. Fallback when Playwright is not installed in this venv: stdlib CDP for Chromium/Edge.
-            if self.engine == "chromium":
-                ver = await cdp_browser.cdp_version(self.cdp_url, timeout=0.15)
-                if not ver:
-                    ver = await cdp_browser.ensure_browser_with_cdp(browser=self.channel or "msedge")
-                if ver:
-                    self._mode = "cdp_fallback"
-                    return {"ok": True, **self.backend_info()}
-
-            return {"ok": False, "error": f"No browser backend available for engine={self.engine!r}"}
+            return {"ok": False, "error": f"Playwright is not available for engine={self.engine!r}. Install playwright or use official Playwright MCP --extension mode."}
 
     async def open_url(self, url: str, *, browser_hint: str = "", reuse_host: bool = True) -> dict[str, Any]:
         """Open or navigate to URL in the managed warm browser (never retry-loops blocked hosts)."""
@@ -488,7 +528,7 @@ class BrowserController:
             return {"ok": False, "error": "empty_url"}
         if "://" not in target:
             target = "https://" + target
-        want_host = cdp_browser.normalize_host(target)
+        want_host = normalize_host(target)
 
         # Hard anti-retry-loop guard: refuse hammering a host that just returned 403/429/CAPTCHA.
         blocked_until = self._blocked_hosts.get(want_host, 0.0)
@@ -508,17 +548,11 @@ class BrowserController:
         if not started.get("ok"):
             return started
 
-        if self._mode == "cdp_fallback":
-            opened = await cdp_browser.open_or_focus_url(target, base_url=self.cdp_url, reuse_host=reuse_host)
-            if opened.get("ok"):
-                self._cdp_target = opened
-            return {**opened, "driver": self._mode, "engine": self.engine, "channel": self.channel}
-
         page = None
         reused = False
         if reuse_host and want_host and self._context is not None:
             for p in self._context.pages:
-                if not p.is_closed() and cdp_browser.host_matches(p.url or "", [want_host]):
+                if not p.is_closed() and host_matches(p.url or "", [want_host]):
                     page = p
                     reused = True
                     break
@@ -574,12 +608,6 @@ class BrowserController:
         }
 
     async def page_info(self) -> dict[str, Any]:
-        if self._mode == "cdp_fallback":
-            ws_url = str((self._cdp_target or {}).get("ws_url") or "")
-            if not ws_url:
-                return {"ok": False, "error": "no_active_target"}
-            info = await cdp_browser.page_info(ws_url)
-            return {**info, "driver": self._mode, "engine": self.engine, "channel": self.channel}
         page = self._active_page()
         if page is None:
             return {"ok": False, "error": "no_active_page"}
@@ -598,15 +626,7 @@ class BrowserController:
         }
 
     async def snapshot(self, *, max_nodes: int = 120) -> dict[str, Any]:
-        """Return a tiny interactive accessibility snapshot (CDP AXTree on Chromium, ARIA on Firefox/WebKit)."""
-        if self._mode == "cdp_fallback":
-            ws_url = str((self._cdp_target or {}).get("ws_url") or "")
-            if not ws_url:
-                return {"ok": False, "error": "no_active_target"}
-            snap = await cdp_browser.snapshot_aom(ws_url, max_nodes=max_nodes)
-            self._refs = dict(snap.get("refs") or {})
-            return {**snap, "driver": self._mode}
-
+        """Return a tiny interactive DOM / ARIA accessibility snapshot."""
         page = self._active_page()
         if page is None:
             return {"ok": False, "error": "no_active_page"}
@@ -637,28 +657,7 @@ class BrowserController:
         except Exception as exc:
             logger.debug("DOM interactive snapshot failed, falling back to AX/ARIA: %s", exc)
 
-        # Chromium/Edge fallback: direct CDP Accessibility.getFullAXTree.
-        if self._cdp_session is not None:
-            try:
-                ax = await self._cdp_session.send("Accessibility.getFullAXTree")
-                info = await self.page_info()
-                text, refs = cdp_browser.format_ax_snapshot(
-                    ax.get("nodes") or [],
-                    url=info.get("url", ""),
-                    title=info.get("title", ""),
-                    max_nodes=max_nodes,
-                )
-                self._refs = refs
-                return {
-                    "ok": True,
-                    "url": info.get("url", ""),
-                    "title": info.get("title", ""),
-                    "snapshot": text,
-                    "refs": refs,
-                    "driver": self._mode,
-                }
-            except Exception as exc:
-                logger.debug("CDP AXTree failed, falling back to Playwright aria_snapshot: %s", exc)
+        # Fallback: Playwright ARIA snapshot (works identically across Chromium/Edge/Firefox/WebKit).
 
         # Firefox (BiDi) / WebKit / fallback: Playwright aria_snapshot().
         info = await self.page_info()
@@ -696,12 +695,6 @@ class BrowserController:
                 raw = m_lbl.group(1).strip()
         if not raw:
             return {"ok": False, "error": "empty_target"}
-        if self._mode == "cdp_fallback":
-            ws_url = str((self._cdp_target or {}).get("ws_url") or "")
-            if raw in self._refs:
-                return await cdp_browser.click_backend_node(ws_url, self._refs[raw])
-            return await cdp_browser.click_text(ws_url, raw)
-
         page = self._active_page()
         if page is None:
             return {"ok": False, "error": "no_active_page"}
@@ -780,9 +773,6 @@ class BrowserController:
 
     async def type_text(self, target: str, text: str, *, submit: bool = False) -> dict[str, Any]:
         """Fill an input matching ``target`` (placeholder, label, name, or CSS selector)."""
-        if self._mode == "cdp_fallback":
-            ws_url = str((self._cdp_target or {}).get("ws_url") or "")
-            return await cdp_browser.type_into(ws_url, target, text, submit=submit)
         page = self._active_page()
         if page is None:
             return {"ok": False, "error": "no_active_page"}
@@ -905,17 +895,11 @@ class BrowserController:
 
     async def verify_hosts(self, hosts: list[str]) -> dict[str, Any] | None:
         """Deterministic fast check verifying the active tab matches ``hosts``."""
-        clean = [h for h in (cdp_browser.normalize_host(x) for x in hosts) if h]
+        clean = [h for h in (normalize_host(x) for x in hosts) if h]
         if not clean:
             return None
-        if self._mode == "cdp_fallback":
-            return await cdp_browser.verify_hosts_live(
-                clean,
-                base_url=self.cdp_url,
-                target_ws=str((self._cdp_target or {}).get("ws_url") or ""),
-            )
         info = await self.page_info()
-        if info.get("ok") and cdp_browser.host_matches(info.get("url", ""), clean) and info.get("ready") != "loading":
+        if info.get("ok") and host_matches(info.get("url", ""), clean) and info.get("ready") != "loading":
             return info
         return None
 

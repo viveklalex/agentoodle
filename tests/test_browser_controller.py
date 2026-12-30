@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 
 from agentoodle.orchestration import desktop_loop
-from agentoodle.web import browser_controller, cdp_browser
+from agentoodle.web import browser_controller
 
 
 def test_engine_and_channel_resolution(monkeypatch):
@@ -84,7 +84,6 @@ def test_desktop_loop_uses_internal_browser_controller(monkeypatch):
     async def fake_read(*a, **kw):
         return None
 
-    monkeypatch.setattr(cdp_browser, "cdp_version", no_cdp)
     monkeypatch.setattr(browser_controller, "controller_enabled", lambda: True)
     monkeypatch.setattr(browser_controller, "get_browser_controller", lambda: FakeController())
 
@@ -104,23 +103,13 @@ def test_desktop_loop_uses_internal_browser_controller(monkeypatch):
     assert verified == [["blinkit.com"]]
 
 
-def test_controller_falls_back_to_cdp_when_playwright_missing(monkeypatch):
+def test_controller_reports_missing_playwright_cleanly(monkeypatch):
     ctrl = browser_controller.BrowserController(engine="chromium", channel="msedge")
-
-    async def fake_ver(base_url=None, timeout=0.15):
-        return {"Browser": "Edg/132.0", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser/1"}
-
-    async def fake_open(url, *, base_url=None, reuse_host=True, timeout=3.0):
-        return {"ok": True, "url": url, "title": "Blinkit", "ws_url": "ws://127.0.0.1:9222/devtools/page/1"}
-
     monkeypatch.setattr(browser_controller, "playwright_available", lambda: False)
-    monkeypatch.setattr(cdp_browser, "cdp_version", fake_ver)
-    monkeypatch.setattr(cdp_browser, "open_or_focus_url", fake_open)
 
     res = asyncio.run(ctrl.open_url("blinkit.com"))
-    assert res["ok"] is True
-    assert res["driver"] == "cdp_fallback"
-    assert res["url"] == "https://blinkit.com"
+    assert res["ok"] is False
+    assert "Playwright is not available" in res["error"]
 
 
 def test_ten_routes_browser_tools_together_and_gate_fast_allows():
