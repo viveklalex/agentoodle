@@ -38,6 +38,12 @@ def test_all_spec_mcp_tools_registered():
     expected = set(TOOL_ALIASES.values())
     assert len(expected) == 58
     assert "browser_collect_items" in expected
+    # Verify element-targeting tools expose optional `ref` alias so LLM calls like browser_click(ref="e12") never fail schema validation
+    tool_map = {t.name: t for t in mcp._tool_manager.list_tools()}
+    for tname in ("browser_click", "browser_fill", "browser_type", "browser_hover", "browser_double_click", "browser_select_option", "browser_check", "browser_uncheck"):
+        props = (tool_map[tname].parameters or {}).get("properties", {})
+        assert "ref" in props and "selector" in props, f"{tname} missing ref/selector"
+        assert "selector" not in (tool_map[tname].parameters or {}).get("required", []), f"{tname} should not require selector when ref is given"
     missing = expected - registered
     assert not missing, f"Missing MCP tools: {sorted(missing)}"
     assert ten.of("mcp__ai_browser__browser_navigate") == "browser"
@@ -390,6 +396,25 @@ def test_live_chrome_persistence_and_mcp_ops():
                 c_res = await ops.click(card_node["ref"], tab_id=t1, agent_id="agent_1")
                 assert c_res["ok"] is True and c_res["method"] == "ref"
                 assert "CARD_OPENED" in (await ops.get_visible_text(tab_id=t1, agent_id="agent_1"))["text"]
+                # Innermost :has-text match: nested wrapper div must NOT hijack click away from tiny inner button
+                await mgr.tabs.require_tab(t1, agent_id="agent_1").page.evaluate(
+                    """() => {
+                      const outer = document.createElement('div');
+                      outer.id = 'giant-wrap';
+                      outer.style.cssText = 'padding:60px;border:1px solid #aaa;margin-top:10px';
+                      outer.onclick = () => { document.getElementById('out').textContent = 'WRONG_OUTER'; };
+                      const inner = document.createElement('div');
+                      inner.style.cssText = 'display:inline-block;padding:4px 8px;cursor:pointer';
+                      inner.textContent = 'ExactMenuLabel';
+                      inner.onclick = (e) => { e.stopPropagation(); document.getElementById('out').textContent = 'RIGHT_INNER'; };
+                      outer.appendChild(inner);
+                      document.body.appendChild(outer);
+                    }"""
+                )
+                inn = await ops.click("div:has-text('ExactMenuLabel')", tab_id=t1, agent_id="agent_1")
+                assert inn["ok"] is True and inn["method"] == "dom_innermost"
+                assert "RIGHT_INNER" in (await ops.get_visible_text(tab_id=t1, agent_id="agent_1"))["text"]
+
                 # Tier-3 missing click returns structured candidates quickly (no 15s hang)
                 miss = await ops.click("div.no-such-class:has-text('Order Card ZZZ')", tab_id=t1, agent_id="agent_1")
                 assert miss["ok"] is False and "candidates" in miss

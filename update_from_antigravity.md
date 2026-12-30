@@ -743,6 +743,13 @@
   - `src/agentoodle/core/loop.py` — automatically registers any returned `data_path` under `_browser_data/` or `outputs/` in `self.job.made`, `self.job.born`, and `self.job.done_steps` (platform-verified provenance for Overseer so Python scripts reading `data_path` are never mistaken for hardcoded fake data). Updated `HOW` with one domain-agnostic Data-Plane principle.
   - `tests/test_ai_browser.py` — updated tool count check `57 → 58` and added live Chrome verification for `data_path` UTF-8 persistence plus `browser_collect_items` (`summary` mode + `detail` mode covering both modal/`Escape` and page-navigation/`go_back`).
   - **Verified:** `py_compile` OK; `pytest -q tests/test_ai_browser.py` **`11 passed in 17.35s`**.
+- **AI Browser `ref` Aliases, Innermost `:has-text` Resolution & Playwright `.filter(visible=True)` Fix:**
+  - `src/agentoodle/ai_browser/server.py` — added optional `ref: str = ""` alias (alongside optional `selector: str = ""`) across all 9 element-targeting MCP tools (`browser_click`, `browser_double_click`, `browser_fill`, `browser_type`, `browser_press_key`, `browser_select_option`, `browser_check`, `browser_uncheck`, `browser_hover`) via `_target(selector, ref)`, fixing MCP schema rejections when models pass `ref="e16"` directly.
+  - `src/agentoodle/ai_browser/operations.py` —
+    - Replaced all 5 broken `.and_(page.locator("visible=true"))` calls (which returned `0` matches in Playwright Python!) with `.filter(visible=True)` — fixing `_locate_best()`, Tier-2 `accessibility_fallback` / `text_fallback`, `collect_items()` fallback, and innermost matching!
+    - Added **innermost (smallest-area) match selection** for `:has-text(...)` CSS selectors matching nested wrappers (`method="dom_innermost"`), so `div:has-text('Account')` clicks the real button instead of a giant outer container.
+  - `tests/test_ai_browser.py` — added schema test asserting optional `ref` + non-required `selector` on all 8 interaction tools, plus live Chrome test asserting `div:has-text('ExactMenuLabel')` hits the inner button (`dom_innermost` → `RIGHT_INNER`), never the outer wrapper.
+  - **Verified:** `py_compile` OK; `pytest -q tests/test_ai_browser.py` **`11 passed in 18.85s`**.
 
 ---
 

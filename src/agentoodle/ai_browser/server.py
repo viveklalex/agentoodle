@@ -143,11 +143,14 @@ def build_server(manager: BrowserManager | None = None):
         """Open a new tab at the same URL as ``tab_id``."""
         return await ops.duplicate_tab(tab_id=tab_id, agent_id=agent_id)
 
+    def _target(selector: str = "", ref: str = "") -> str:
+        return (selector or ref or "").strip()
+
     # Page interaction
     @mcp.tool()
-    async def browser_click(selector: str, tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False, human_like: bool = False) -> dict[str, Any]:
-        """Click an element matching ``selector`` (prefers visible match, verifies state change). Set ``human_like=true`` for smooth eased mouse movement."""
-        return await ops.click(selector, tab_id=tab_id, agent_id=agent_id, confirm_sensitive=confirm_sensitive, human_like=human_like)
+    async def browser_click(selector: str = "", ref: str = "", tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False, human_like: bool = False) -> dict[str, Any]:
+        """Click an element matching ``selector`` or snapshot ``ref`` handle (e.g. ``ref="e12"`` or ``selector="e12"``). Prefers innermost visible match and verifies state change. Set ``human_like=true`` for smooth eased mouse movement."""
+        return await ops.click(_target(selector, ref), tab_id=tab_id, agent_id=agent_id, confirm_sensitive=confirm_sensitive, human_like=human_like)
 
     @mcp.tool()
     async def browser_click_at(x: float, y: float, button: str = "left", click_count: int = 1, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -155,9 +158,9 @@ def build_server(manager: BrowserManager | None = None):
         return await ops.click_at(x, y, button=button, click_count=click_count, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_double_click(selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Double-click an element matching ``selector``."""
-        return await ops.double_click(selector, tab_id=tab_id, agent_id=agent_id)
+    async def browser_double_click(selector: str = "", ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Double-click an element matching ``selector`` or snapshot ``ref``."""
+        return await ops.double_click(_target(selector, ref), tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
     async def browser_drag_and_drop(source_selector: str, target_selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -165,39 +168,39 @@ def build_server(manager: BrowserManager | None = None):
         return await ops.drag_and_drop(source_selector, target_selector, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_fill(selector: str, value: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Replace an input's value using Playwright locator ``fill``."""
-        return await ops.fill(selector, value, tab_id=tab_id, agent_id=agent_id)
+    async def browser_fill(selector: str = "", value: str = "", ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Replace an input's value using Playwright locator ``fill`` (accepts ``selector`` or snapshot ``ref``)."""
+        return await ops.fill(_target(selector, ref), value, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_type(selector: str, text: str, delay_ms: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Type text sequentially into an element matching ``selector``."""
-        return await ops.type_text(selector, text, delay_ms=delay_ms, tab_id=tab_id, agent_id=agent_id)
+    async def browser_type(selector: str = "", text: str = "", delay_ms: int = 0, ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Type text sequentially into an element matching ``selector`` or snapshot ``ref``."""
+        return await ops.type_text(_target(selector, ref), text, delay_ms=delay_ms, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_press_key(key: str, selector: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def browser_press_key(key: str, selector: str = "", ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """Press a keyboard key (e.g. ``Enter``, ``Escape``, ``Tab``)."""
-        return await ops.press_key(key, selector=selector, tab_id=tab_id, agent_id=agent_id)
+        return await ops.press_key(key, selector=_target(selector, ref), tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_select_option(selector: str, value: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Select an option in a ``<select>`` element."""
-        return await ops.select_option(selector, value, tab_id=tab_id, agent_id=agent_id)
+    async def browser_select_option(selector: str = "", value: str = "", ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Select an option in a ``<select>`` element (accepts ``selector`` or snapshot ``ref``)."""
+        return await ops.select_option(_target(selector, ref), value, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_check(selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Check a checkbox or radio button."""
-        return await ops.check(selector, tab_id=tab_id, agent_id=agent_id)
+    async def browser_check(selector: str = "", ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Check a checkbox or radio button (accepts ``selector`` or snapshot ``ref``)."""
+        return await ops.check(_target(selector, ref), tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_uncheck(selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Uncheck a checkbox."""
-        return await ops.uncheck(selector, tab_id=tab_id, agent_id=agent_id)
+    async def browser_uncheck(selector: str = "", ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Uncheck a checkbox (accepts ``selector`` or snapshot ``ref``)."""
+        return await ops.uncheck(_target(selector, ref), tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_hover(selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Hover over an element matching ``selector``."""
-        return await ops.hover(selector, tab_id=tab_id, agent_id=agent_id)
+    async def browser_hover(selector: str = "", ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Hover over an element matching ``selector`` or snapshot ``ref``."""
+        return await ops.hover(_target(selector, ref), tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
     async def browser_scroll(direction: str = "down", amount: int = 600, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:

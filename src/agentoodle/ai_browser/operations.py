@@ -82,7 +82,7 @@ class AIBrowserOperations:
         base = page.get_by_text(raw[5:], exact=False) if raw.startswith("text=") else page.locator(raw)
         if prefer_visible:
             try:
-                vis = base.and_(page.locator("visible=true"))
+                vis = base.filter(visible=True)
                 if await vis.count() > 0:
                     return vis.first
             except Exception:
@@ -142,9 +142,38 @@ class AIBrowserOperations:
         raw = str(selector or "").strip()
         if not raw:
             return None, "", "click requires a non-empty selector or ref handle (e.g. 'e12')"
+        # Tier 1: direct ref / CSS / text= locator
         norm = self._normalize_selector(raw)
         is_ref = bool(_REF_RE.match(raw))
-        loc = await self._locate_best(page, norm, prefer_visible=True)
+        base = page.get_by_text(norm[5:], exact=False) if norm.startswith("text=") else page.locator(norm)
+        vis = base.filter(visible=True)
+        try:
+            vis_count = await vis.count()
+        except Exception:
+            vis_count = 0
+        # For :has-text(...) CSS selectors matching nested wrappers (e.g. `div:has-text('Account')`),
+        # pick the INNERMOST (smallest-area) visible match so we never click a full-page container!
+        if not is_ref and vis_count > 1 and ":has-text(" in norm and ":nth-" not in norm:
+            try:
+                best_idx = await vis.evaluate_all(
+                    """(els) => {
+                      let best = 0;
+                      let bestArea = Infinity;
+                      for (let i = 0; i < els.length; i++) {
+                        const r = els[i].getBoundingClientRect();
+                        if (r.width < 8 || r.height < 8) continue;
+                        const area = r.width * r.height;
+                        if (area < bestArea) { bestArea = area; best = i; }
+                      }
+                      return best;
+                    }"""
+                )
+                picked = vis.nth(int(best_idx or 0))
+                await picked.wait_for(state="visible", timeout=min(primary_timeout_ms, 5000))
+                return picked, "dom_innermost", ""
+            except Exception:
+                pass
+        loc = vis.first if vis_count > 0 else base.first
         try:
             if await loc.count() > 0:
                 await loc.wait_for(state="visible", timeout=min(primary_timeout_ms, 5000))
@@ -168,13 +197,13 @@ class AIBrowserOperations:
         for chunk in chunks[:4]:
             for role in ("button", "link", "tab"):
                 try:
-                    rloc = page.get_by_role(role, name=re.compile(re.escape(chunk), re.IGNORECASE)).and_(page.locator("visible=true")).first
+                    rloc = page.get_by_role(role, name=re.compile(re.escape(chunk), re.IGNORECASE)).filter(visible=True).first
                     if await rloc.count() > 0:
                         return rloc, f"accessibility_fallback({role})", ""
                 except Exception:
                     pass
             try:
-                tloc = page.get_by_text(chunk, exact=False).and_(page.locator("visible=true")).first
+                tloc = page.get_by_text(chunk, exact=False).filter(visible=True).first
                 if await tloc.count() > 0:
                     return tloc, "text_fallback", ""
             except Exception:
@@ -946,7 +975,7 @@ class AIBrowserOperations:
                         cnt = 0
                     if cnt == 0 and sel and not ref_list:
                         # SPA re-render after go_back() may clear data-ab-collect attributes — fall back to nth visible match
-                        loc = page.locator(sel).and_(page.locator("visible=true")).nth(idx - 1)
+                        loc = page.locator(sel).filter(visible=True).nth(idx - 1)
                         try:
                             cnt = await loc.count()
                         except Exception:
