@@ -54,7 +54,7 @@ def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
     is_google = "generativelanguage.googleapis.com" in base_url
     strict_openai = any(
         h in base_url
-        for h in ("generativelanguage.googleapis.com", "api.openai.com", "api.groq.com", "api.mistral.ai")
+        for h in ("generativelanguage.googleapis.com", "api.openai.com", "api.groq.com", "api.mistral.ai", "api.cloudflare.com")
     )
     messages: list[dict[str, Any]] = []
     waiting: list[str] = []         # ids of tool calls whose results have not come yet
@@ -123,10 +123,10 @@ def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
         from agentoodle.llm.context import CHARS_PER_TOKEN
         said = len(json.dumps([{**m, "content": [p for p in m["content"] if p.get("type") == "text"]} if isinstance(m.get("content"), list) else m for m in messages] + (body.get("tools") or []),
                               ensure_ascii=False)) / CHARS_PER_TOKEN + 3000 * sum(isinstance(m.get("content"), list) for m in messages)
-        cap = int(ctx - said)
+        cap = max(256, int(ctx - said - max(512, int(ctx * 0.02))))
         if strict_openai:
-            cap = min(cap, 65536)            # Gemini/OpenAI reject max_tokens > model output limit
-        body["max_tokens"] = max(int(body["max_tokens"] or 0) + 4096, cap)
+            cap = min(cap, 65536)            # Strict OpenAI endpoints reject max_tokens > model output limit
+        body["max_tokens"] = min(cap, max(int(body["max_tokens"] or 0) + 4096, cap)) if strict_openai else max(int(body["max_tokens"] or 0) + 4096, cap)
     fmt = payload.get("format")
     if fmt == "json":
         body["response_format"] = {"type": "json_object"}

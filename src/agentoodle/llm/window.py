@@ -45,7 +45,7 @@ async def _reads(client: httpx.AsyncClient, target: registry.Target, chars: int)
         await registry.take(target)
         strict_openai = any(
             h in (getattr(target, "base_url", "") or "").lower()
-            for h in ("generativelanguage.googleapis.com", "api.openai.com", "api.groq.com", "api.mistral.ai")
+            for h in ("generativelanguage.googleapis.com", "api.openai.com", "api.groq.com", "api.mistral.ai", "api.cloudflare.com")
         )
         body = {
             "model": target.model, "messages": [{"role": "user", "content": f"{text}\n\nWhat is the password of this text? Answer with that one word."}],

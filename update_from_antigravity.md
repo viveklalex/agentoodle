@@ -544,9 +544,14 @@
   - `decision`, `vision` → `cloudflare` / `@cf/google/gemma-4-26b-a4b-it`
   - `embedding` → `nvidia` / `nvidia/nemotron-3.5-embed-1b` (kept pinned so existing `pgvector` dimensions remain intact)
 - **Modified:**
-  - `src/agentoodle/llm/llamacpp.py` (`list_models`) — added Cloudflare Workers AI fallback (`GET /ai/v1/models` returning `404`/`405` → `GET /ai/models/search?per_page=100`, parsing `result[].name`) so health checks report accurately.
+  - `src/agentoodle/llm/llamacpp.py` (`list_models`, `to_openai`) — added Cloudflare Workers AI fallback (`GET /ai/v1/models` returning `404`/`405` → `GET /ai/models/search?per_page=100`, parsing `result[].name`); added `api.cloudflare.com` to `strict_openai` (skips `chat_template_kwargs`, caps `max_tokens <= 65536`) and added a `max(512, int(ctx * 0.02))` tokenizer safety buffer on `cap` so `prompt_tokens + max_tokens` never overshoots `ctx` (fixed `@cf/google/gemma-4-26b-a4b-it` `HTTP 400: 256003 > 256000`).
+  - `src/agentoodle/llm/window.py` (`_reads`) — added `api.cloudflare.com` to `strict_openai`.
   - `src/agentoodle/api/routes/model_registry.py` (`provider_models`) — matching `/ai/models/search?per_page=100` fallback so **Load provider's models** works in the Models UI.
-- **Verified:** All 6 containers recreated on `agentoodle-app:latest`; `GET /api/v1/ollama/status` returned `{"connected": true, "backend": "cloudflare", "configured_model": "@cf/qwen/qwen3.8-27b", "model_available": true}`; `GET /api/v1/settings/registry/providers/cloudflare/models` returned `53` models.
+- **Verified:** All 6 containers recreated on `agentoodle-app:latest`; `GET /api/v1/ollama/status` returned `{"connected": true, "backend": "cloudflare", "configured_model": "@cf/qwen/qwen3.8-27b", "model_available": true}`; `GET /api/v1/settings/registry/providers/cloudflare/models` returned `53` models; live `/api/v1/settings/registry/test` passed:
+  - `cloudflare/@cf/qwen/qwen3.8-27b` (`chat`): `ok: true`, `"OK"`, `1761 ms`
+  - `cloudflare/@cf/google/gemma-4-26b-a4b-it` (`chat`): `ok: true`, `"OK"`, `4808 ms`
+  - `cloudflare/@cf/google/gemma-4-26b-a4b-it` (`vision`): `ok: true`, `"Red"`, `4669 ms`
+  - `nvidia/nvidia/nemotron-3.5-embed-1b` (`embedding`): currently returning upstream NVIDIA error `DEGRADED function cannot be invoked` (kept pinned to preserve `pgvector` dimensions).
 
 ---
 
