@@ -688,6 +688,10 @@
   - `src/agentoodle/static/overseer.js` & `index.html` (`?v=132`) — added **AI Browser** monitoring tab under **Observability → Host & World** showing Chrome status, profile path, open tabs & agent ownership, active ops, succeeded/failed counts, avg/p95 latency, recent failures, execution audit log, and Launch/Restart/Shutdown/Refresh buttons.
   - `src/agentoodle/core/loop.py` — updated `HOW` to prefer batched `browser_run_steps`.
 - **Expanded & Verified:** `tests/test_ai_browser.py` **`9 passed in 13.55s`** covering all 53 tools, verifier/failure classification, audit log, batched `browser_run_steps`, new spec tools, **live Chrome IndexedDB + cookie + `localStorage` persistence across restart**, **concurrent multi-agent tab isolation**, and **simulated crash auto-recovery**; `node --check overseer.js` OK.
+- **Live Deploy & UI Verification (`7d92667`):**
+  - Rebuilt `agentoodle-app:latest`, recreated all 6 containers, restarted `desktop_host`: **`53` `ai_browser` tools · `0` legacy `playwright` tools**.
+  - Live single-call batched `browser_run_steps`: **`9/9` steps passed in `6,037 ms`** (`Main_Page` → smooth human-like click Search → fill `"India"` → Enter → click `States and union territories of India` → extract `39,487` chars).
+  - Verified **Observability → Host & World → AI Browser** (`http://localhost:8001/#/overseer`) live: status, profile path, KPI cards (`Open tabs: 3`, `Active ops: 0`, `Succeeded / Failed: 9 / 2`, `Avg / p95 latency`, `Restarts: 0`), open tabs table with owner agent (`shared`, `batch_demo`, `batch_demo2`), `Recent failures`, `Recent execution log`, `Refresh`/`Restart`/`Shutdown` buttons, **`0` console errors**, **`0` HTTP errors**.
 
 ---
 
