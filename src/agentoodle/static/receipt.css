@@ -38,3 +38,7 @@
 .rc-keep { cursor: pointer; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 45%, var(--border)); background: color-mix(in srgb, var(--accent, #6366f1) 12%, var(--surface)); color: var(--accent, #4f46e5); }
 .rc-keep:hover { background: color-mix(in srgb, var(--accent, #6366f1) 20%, var(--surface)); }
 .rc-kept { font-size: 12px; font-weight: 600; color: var(--green, #15803d); text-decoration: none; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, var(--green, #16a34a) 12%, transparent); }
+.rc-stamp { cursor: pointer; display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
+.rc-stamp.ok { background: color-mix(in srgb, var(--green, #16a34a) 14%, transparent); color: var(--green, #15803d); border-color: color-mix(in srgb, var(--green, #16a34a) 40%, transparent); }
+.rc-stamp.gap { background: color-mix(in srgb, var(--amber, #d97706) 16%, transparent); color: var(--amber, #b45309); border-color: color-mix(in srgb, var(--amber, #d97706) 45%, transparent); }
+.rc-stamp.eyes { background: color-mix(in srgb, var(--blue, #2563eb) 10%, transparent); color: var(--muted); border-color: var(--border); }

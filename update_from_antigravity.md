@@ -479,6 +479,16 @@
   - `tests/test_receipt.py` — added `test_compounding_receipt_and_keep_team` (verifying `run_number=2`, `speedup=4.0`, `token_saved_pct=70`, and idempotent `keep-team` promotion).
 - **Verified:** `node --check` passed on `receipt.js` and `chat.js`; **`9 passed, 1 warning in 3.63s`** (`tests/test_receipt.py`); deployed to all 4 containers (`agentoodle-api`, `agentoodle-worker`, `agentoodle-overseer`, `agentoodle-scheduler`); `API_HEALTH_OK (200)`, `HAS_RECEIPT_129=True`, `HAS_CHAT_132=True`, `HAS_STYLE_139=True`; live `#DCF357` receipt returned **`DCF357_HELPERS=20`**, `SECONDS=241.7`, `TOKENS=437701`, `COMPOUNDING=False` (first run baseline).
 
+### `2026-12-30` — Outcome Contracts v1 (Deterministic Zero-Check Verifier)
+- **Added:**
+  - `src/agentoodle/core/contract.py` — pure Python deterministic verifier (`verify_task()`, **zero LLM calls**, zero app-specific hardcoding) checking 5 objective clauses against real execution records: `tool_reliability`, `links_grounded`, `numbers_grounded` (currency, `%`, decimals, comma-grouped, `>= 100`; skips ISO dates, clock times, bare 4-digit years), `files_verified`, and `no_silent_side_effects` (matched against approved `ApprovalRequest` rows). Subjective / no-lookup claims are honestly marked `needs_eyes` — never `proved`.
+  - `tests/test_contract.py` — 4 tests verifying all-proved happy path, hallucinated number/link/missing-file gap detection, no-lookup `needs_eyes` honesty, and unapproved vs approved external actions.
+- **Modified:**
+  - `src/agentoodle/receipt.py` — attached `contract` summary to `receipt.of()` for completed/failed jobs.
+  - `src/agentoodle/static/receipt.js` (`?v=130`), `src/agentoodle/static/receipt.css` (`?v=130`), `src/agentoodle/static/index.html` — rendered clickable **`✓ N/N Proved`** / **`⚠ X/Y Proved · Z gap`** / **`◎ X proved · Y needs eyes`** stamp at the top of receipts, expanding directly onto the **Outcome Contract** clause breakdown; updated `[data-rc-open]` binding to wire all toggle triggers.
+- **Verified:** `node --check receipt.js` passed; **`13 passed, 1 warning in 6.17s`** (`tests/test_contract.py` + `tests/test_receipt.py`); deployed to all 4 containers (`API_HEALTH_OK (200)`).
+- **Live `#DCF357` contract check:** **`VERDICT=gap PROVED=3 GAPS=1 TOTAL=4`** — proved `Steps completed cleanly (3/3)`, `Files verified on disk (1)`, `No silent external actions`, and **caught 10 ungrounded AI-invented figures (`500`, `70%`, `99.9%`, `0.1%`, `$0.10`, `$2.00`…) instead of bluffing green.**
+
 ---
 
 ## Template for Future Entries

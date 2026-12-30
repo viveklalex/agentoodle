@@ -172,15 +172,18 @@ def of(db: Session, task: Task) -> dict[str, Any]:
                 lasting.append({"n": n, "tool": name, "what": doing("tool.started", "", d), "with": args})                     # a message that is out does not come back
     read, usage = last.get("answer.read_over"), (task.result or {}).get("usage") or {} if isinstance(task.result, dict) else {}
     proof = last.get("answer.proof")
+    from agentoodle.core import contract as outcome_contract
+
     cur_tokens = int(usage.get("total_tokens") or 0)
     cur_seconds = round((task.finished_at - task.started_at).total_seconds(), 1) if task.finished_at and task.started_at else None
     helpers = _helpers(db, task)
     compounding = _compounding(db, task, cur_tokens, cur_seconds)
+    contract = outcome_contract.verify_task(db, task, rows, changes, lasting) if task.status in {"completed", "failed"} else None
     return {"task_id": str(task.id), "status": task.status, "steps": rows, "failed": sum(not r["ok"] for r in rows), "pages": list(looked), "changes": changes, "lasting": lasting,
             "can_undo": any(c["can_undo"] for c in changes),
             "checked": {"fine": not (read.details or {}).get("found"), "found": (read.details or {}).get("found") or "", "put_right": "answer.put_right" in last} if read is not None else None,
             "tokens": cur_tokens, "seconds": cur_seconds,
-            "helpers": helpers, "compounding": compounding,
+            "helpers": helpers, "compounding": compounding, "contract": contract,
             "proof": (proof.details or {}).get("statements") if proof is not None else None,
             "rated": {"right": (last[RATED].details or {}).get("right"), "words": (last[RATED].details or {}).get("words") or ""} if RATED in last else None}
 

@@ -33,13 +33,25 @@
     }).join('')}</ul>`;
   }
 
+  function contractHtml(entry) {
+    const ct = entry.data.contract;
+    if (!ct || !Array.isArray(ct.clauses) || !ct.clauses.length) return '';
+    const icon = st => st === 'proved' ? '✓' : st === 'gap' ? '!' : '◎';
+    const cls = st => st === 'proved' ? 'ok' : st === 'gap' ? 'no' : 'own';
+    return `<section><h4>Outcome Contract <small class="muted">deterministic code checks — zero LLM</small></h4>
+      <ul class="rc-list">${ct.clauses.map(c => `<li class="rc-${cls(c.status)}"><i aria-hidden="true">${icon(c.status)}</i>
+        <div><span><strong>${esc(c.label)}</strong> — ${esc(c.detail)}</span>
+          ${c.items?.length ? `<small>${esc(c.items.join(' · '))}</small>` : ''}</div></li>`).join('')}</ul></section>`;
+  }
+
   function body(entry) {
     const r = entry.data;
     const steps = r.steps.map(s => `<li class="${s.ok ? '' : 'rc-failed'}"><details><summary><b>${s.n}</b> ${esc(s.what || s.tool)}${s.ok ? '' : ' <em>did not work</em>'}</summary>
       <pre>${esc(JSON.stringify(s.with, null, 1))}\n\n${esc(s.came_back)}</pre></details></li>`).join('');
     const changes = r.changes.map(c => `<li><div><span>${UNDONE[c.did] || c.did} <code>${esc(c.path)}</code>${c.from ? ` from <code>${esc(c.from)}</code>` : ''}</span></div>
       ${c.undone ? '<small>Taken back</small>' : c.can_undo ? `<button class="small-button" data-rc-undo="${c.id}">Undo</button>` : '<small>No earlier version was kept</small>'}</li>`).join('');
-    return `${r.steps.length || r.proof ? `<section><h4>What each statement rests on</h4>${statements(entry)}</section>` : ''}
+    return `${contractHtml(entry)}
+      ${r.steps.length || r.proof ? `<section><h4>What each statement rests on</h4>${statements(entry)}</section>` : ''}
       ${changes ? `<section><h4>What was changed${r.can_undo && r.changes.length > 1 ? '<button class="small-button" data-rc-undo="">Undo everything</button>' : ''}</h4><ul class="rc-changes">${changes}</ul>
         ${entry.said ? `<p class="rc-note ${entry.bad ? 'bad' : ''}">${esc(entry.said)}</p>` : ''}</section>` : ''}
       ${r.lasting.length ? `<section><h4>What cannot be taken back</h4><ul>${r.lasting.map(x => `<li>Step ${x.n}: ${esc(x.what || x.tool)}</li>`).join('')}</ul></section>` : ''}
@@ -68,6 +80,16 @@
   function wowRow(entry) {
     const r = entry.data;
     const parts = [];
+    const ct = r.contract;
+    if (ct && ct.total) {
+      if (ct.gaps > 0) {
+        parts.push(`<button type="button" class="rc-stamp gap" data-rc-open title="Click to inspect unproved clauses">⚠ ${ct.proved}/${ct.total} Proved · ${ct.gaps} gap${ct.gaps === 1 ? '' : 's'}</button>`);
+      } else if (ct.verdict === 'proved') {
+        parts.push(`<button type="button" class="rc-stamp ok" data-rc-open title="Verified deterministically in Python">✓ ${ct.proved}/${ct.total} Proved</button>`);
+      } else {
+        parts.push(`<button type="button" class="rc-stamp eyes" data-rc-open title="Some claims require your judgment">◎ ${ct.proved} proved · ${ct.needs_eyes} needs eyes</button>`);
+      }
+    }
     const c = r.compounding;
     if (c && c.run_number >= 2) {
       const bits = [`Run #${c.run_number}`];
@@ -131,7 +153,7 @@
 
   function wire(box) {
     const id = box.dataset.receipt;
-    box.querySelector('[data-rc-open]')?.addEventListener('click', () => { const e = known.get(id); e.open = !e.open; redraw(id); if (e.open && e.data.steps.length) prove(id); });
+    box.querySelectorAll('[data-rc-open]').forEach(btn => btn.addEventListener('click', () => { const e = known.get(id); e.open = !e.open; redraw(id); if (e.open && e.data.steps.length) prove(id); }));
     box.querySelectorAll('[data-rc-rate]').forEach(b => b.addEventListener('click', () => rate(id, b.dataset.rcRate === '1')));
     box.querySelector('[data-rc-tell]')?.addEventListener('submit', e => {
       e.preventDefault();
