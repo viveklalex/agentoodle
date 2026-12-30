@@ -611,6 +611,20 @@ def test_memory_tool_forwards_agent_and_recent_without_noise():
     assert "agent" in props and "recent" in props
 
 
+def test_activities_topic_signature_and_standing_rule_matching():
+    from agentoodle import activities
+
+    s1 = activities._topic_sig("Should I verify this external news claim before suggesting plan changes?")
+    s2 = activities._topic_sig("Verify external news claim before suggesting plan changes")
+    s3 = activities._topic_sig("Backup PostgreSQL database weekly to encrypted archive")
+    assert activities._sig_matches(s1, s2) is True
+    assert activities._sig_matches(s1, s3) is False
+    cfg = {"always_allow": [s3], "never_ask": [s1]}
+    assert activities._match_rule(cfg, "Verify this external news claim before plan changes") == "leave"
+    assert activities._match_rule(cfg, "Backup PostgreSQL database weekly to encrypted archive") == "start"
+    assert activities._match_rule(cfg, "Draft quarterly board slides from revenue sheet") is None
+
+
 
 
 

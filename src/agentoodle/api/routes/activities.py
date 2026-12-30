@@ -23,6 +23,12 @@ class Feedback(BaseModel):
     useful: bool | None = None
 
 
+class AutonomySettings(BaseModel):
+    mode: str | None = None
+    daily_token_budget: int | None = None
+    clear_rules: bool = False
+
+
 def _one(db: Session, activity_id: uuid.UUID) -> activities.Activity:
     a = db.get(activities.Activity, activity_id)
     if a is None:
@@ -33,6 +39,19 @@ def _one(db: Session, activity_id: uuid.UUID) -> activities.Activity:
 @router.get("")
 def page(db: Session = Depends(get_db)) -> dict[str, Any]:
     return activities.page(db)
+
+
+@router.post("/dismiss-all")
+def dismiss_all(db: Session = Depends(get_db)) -> dict[str, Any]:
+    return {"ok": True, "dismissed": activities.dismiss_all(db)}
+
+
+@router.post("/settings")
+def update_settings(body: AutonomySettings, db: Session = Depends(get_db)) -> dict[str, Any]:
+    try:
+        return {"ok": True, "settings": activities.update_settings(db, mode=body.mode, daily_token_budget=body.daily_token_budget, clear_rules=body.clear_rules)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/{activity_id}/answer")

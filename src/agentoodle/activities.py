@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from statistics import median
@@ -32,6 +33,134 @@ OVER = {"completed", "failed", "cancelled", "blocked", "needs_configuration"}
 PUT_OFF = datetime(9000, 1, 1, tzinfo=timezone.utc)      # a job the platform gave itself is "available" from then on: it stands in the line, but nobody takes it before it was weighed
 AGAIN = timedelta(days=1)            # what was put off is weighed again after this
 RUNS = 3                             # so many new runs of repeating work make its next review worth while
+SETTINGS_KEY = "autonomy.settings"
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "mode": "balanced",               # quiet | balanced | proactive
+    "daily_token_budget": 10_000_000,
+    "always_allow": [],               # list[str] normalized topic signatures
+    "never_ask": [],                  # list[str] normalized topic signatures
+}
+_SIG_STOP = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "before", "by", "can", "check", "confirm", "do", "does", "for", "from",
+    "has", "have", "i", "if", "in", "into", "is", "it", "its", "me", "my", "no", "not", "of", "on", "or", "our", "out",
+    "shall", "should", "so", "tell", "that", "the", "their", "them", "there", "these", "this", "to", "verify", "was",
+    "were", "what", "when", "whether", "which", "who", "will", "with", "would", "you", "your",
+})
+
+
+def _topic_tokens(text: str) -> set[str]:
+    return {t for t in re.findall(r"[a-z0-9]{3,}", (text or "").lower()) if t not in _SIG_STOP}
+
+
+def _topic_sig(text: str) -> str:
+    return " ".join(sorted(_topic_tokens(text))[:10])
+
+
+def _sig_matches(sig_a: str, sig_b: str, threshold: float = 0.6) -> bool:
+    a = set((sig_a or "").split())
+    b = set((sig_b or "").split())
+    if not a or not b:
+        return False
+    return (len(a & b) / len(a | b)) >= threshold
+
+
+def get_settings(db: Session) -> dict[str, Any]:
+    from agentoodle.models import PlatformSetting
+
+    row = db.get(PlatformSetting, SETTINGS_KEY)
+    raw = row.value if row and isinstance(row.value, dict) else {}
+    mode = str(raw.get("mode") or DEFAULT_SETTINGS["mode"]).lower()
+    if mode not in {"quiet", "balanced", "proactive"}:
+        mode = "balanced"
+    try:
+        budget = max(100_000, int(raw.get("daily_token_budget") or DEFAULT_SETTINGS["daily_token_budget"]))
+    except (TypeError, ValueError):
+        budget = int(DEFAULT_SETTINGS["daily_token_budget"])
+    allow = [str(x).strip() for x in (raw.get("always_allow") or []) if str(x).strip()][:50]
+    never = [str(x).strip() for x in (raw.get("never_ask") or []) if str(x).strip()][:50]
+    return {"mode": mode, "daily_token_budget": budget, "always_allow": allow, "never_ask": never}
+
+
+def update_settings(
+    db: Session,
+    *,
+    mode: str | None = None,
+    daily_token_budget: int | None = None,
+    clear_rules: bool = False,
+) -> dict[str, Any]:
+    from agentoodle.models import PlatformSetting
+
+    cur = get_settings(db)
+    if mode is not None:
+        m = str(mode).strip().lower()
+        if m not in {"quiet", "balanced", "proactive"}:
+            raise ValueError("mode must be quiet, balanced, or proactive")
+        cur["mode"] = m
+    if daily_token_budget is not None:
+        cur["daily_token_budget"] = max(100_000, int(daily_token_budget))
+    if clear_rules:
+        cur["always_allow"] = []
+        cur["never_ask"] = []
+    row = db.get(PlatformSetting, SETTINGS_KEY)
+    if row is None:
+        row = PlatformSetting(key=SETTINGS_KEY, value=cur)
+        db.add(row)
+    else:
+        row.value = dict(cur)
+    db.commit()
+    return cur
+
+
+def _record_rule(db: Session, kind: str, text: str) -> None:
+    from agentoodle.models import PlatformSetting
+
+    sig = _topic_sig(text)
+    if not sig:
+        return
+    cur = get_settings(db)
+    other = "never_ask" if kind == "always_allow" else "always_allow"
+    cur[other] = [s for s in cur[other] if not _sig_matches(s, sig)]
+    if not any(_sig_matches(s, sig) for s in cur[kind]):
+        cur[kind] = [*cur[kind][-49:], sig]
+    row = db.get(PlatformSetting, SETTINGS_KEY)
+    if row is None:
+        db.add(PlatformSetting(key=SETTINGS_KEY, value=cur))
+    else:
+        row.value = dict(cur)
+
+
+def _match_rule(settings: dict[str, Any], text: str) -> str | None:
+    sig = _topic_sig(text)
+    if not sig:
+        return None
+    if any(_sig_matches(r, sig) for r in settings.get("never_ask") or []):
+        return "leave"
+    if any(_sig_matches(r, sig) for r in settings.get("always_allow") or []):
+        return "start"
+    return None
+
+
+def _estimate_tokens(db: Session) -> int:
+    rows = [int(t) for t in db.scalars(select(Activity.tokens).where(Activity.source == "job", Activity.tokens > 0).order_by(Activity.created_at.desc()).limit(30))]
+    return int(median(rows)) if rows else 45_000
+
+
+def dismiss_all(db: Session) -> int:
+    """Dismiss every pending `needs_you` activity cleanly (cancelling its queued/waiting item)."""
+    from agentoodle.cognition.models import Investigation
+    from agentoodle.models import Task
+
+    rows = list(db.scalars(select(Activity).where(Activity.status == "needs_you")))
+    count = 0
+    for a in rows:
+        if a.source == "idea":
+            it = db.get(Task, a.task_id) if a.task_id else (db.get(Investigation, a.investigation_id) if a.investigation_id else None)
+            if it is not None and it.status in {"waiting", "queued"}:
+                _settle(it, a, "leave", 0, "dismissed in bulk")
+        a.status, a.decided, a.question, a.finished_at = "left_out", "Dismissed in bulk.", {}, _now()
+        count += 1
+    db.commit()
+    return count
 
 
 class Activity(Base):
@@ -196,11 +325,37 @@ async def weigh(db: Session, chat: Any) -> dict[str, int]:
         WAITING=[{"n": n, "what": i.prompt, "came from": (i.trigger_json or {}).get("reason") or "", "waits since": i.created_at} if isinstance(i, Task) else {"n": n, "what": i.objective, "by": i.title, "came from": (i.scope or {}).get("why") or (i.scope or {}).get("context") or i.created_by, "about": {k: v for k, v in (i.scope or {}).items() if k in {"project", "paths", "area"}},
                   **({"would repeat": i.recurring} if i.recurring else {}), "may change things": i.capability == "change", "waits since": i.created_at} for n, i in enumerate(waiting, 1)],
         BEFORE=[_line(a) for a in sorted(before.values(), key=lambda a: a.created_at)], TODAY=today(db), REPEATING=[{"what": p.name, "rhythm": p.cron_expression} for p in _plans(db)], PERSON={"known": _person(db), "asked lately": _asked_lately(db)}, NOW=_now())}], _WEIGH)
+    cfg = get_settings(db)
+    day_stats = today(db)
+    over_budget = day_stats["tokens"] >= cfg["daily_token_budget"]
+    seen_ask_sigs: list[str] = [
+        _topic_sig(f"{x.title} {x.question.get('text') or ''}" if isinstance(x.question, dict) else x.title)
+        for x in db.scalars(select(Activity).where(Activity.status == "needs_you"))
+    ]
     out: dict[str, int] = {}
     for item in _said(reply).get("items") or []:
         if not isinstance(item, dict) or not isinstance(n := item.get("n"), int) or not 0 < n <= len(waiting):
             continue
         inv, decision = waiting[n - 1], str(item.get("decision"))
+        raw_title = str(item.get("title") or "")
+        raw_q = str(item.get("question") or raw_title)
+        sig = _topic_sig(f"{raw_title} {raw_q}")
+        rule = _match_rule(cfg, f"{raw_title} {raw_q}")
+        if rule:
+            decision = rule
+            item = {**item, "reason": "Matched your standing rule."}
+        elif over_budget and decision == "start" and int(item.get("urgency") or 0) < 8:
+            decision = "later"
+            item = {**item, "reason": "Deferred: daily autonomous token budget reached."}
+        elif decision == "ask":
+            if cfg["mode"] == "quiet" and int(item.get("risk") or 0) < 4 and int(item.get("benefit") or 0) < 7:
+                decision = "leave"
+                item = {**item, "reason": "Auto-skipped in Quiet mode (low benefit / risk)."}
+            elif any(_sig_matches(s, sig) for s in seen_ask_sigs):
+                decision = "leave"
+                item = {**item, "reason": "Duplicate of an open question already waiting for you."}
+            elif sig:
+                seen_ask_sigs.append(sig)
         its = {"task_id": inv.id} if isinstance(inv, Task) else {"investigation_id": inv.id}
         a = db.scalar(select(Activity).where(Activity.source == "idea").filter_by(**its)) or Activity(source="idea", title="", **its)
         a.title, a.why, a.expects, a.decided = (str(item.get(k) or "") for k in ("title", "why", "expects", "reason"))
@@ -208,7 +363,12 @@ async def weigh(db: Session, chat: Any) -> dict[str, int]:
         a.status = {"start": "waiting", "later": "later", "leave": "left_out", "ask": "needs_you"}.get(decision, "later")
         _settle(inv, a, decision, item.get("rank"), a.decided)
         if decision == "ask":
-            a.question = {"text": str(item.get("question") or a.title), "options": [{"label": "Yes, do it", "do": "start"}, {"label": "No", "do": "leave"}]}
+            a.question = {"text": raw_q, "options": [
+                {"label": "Yes", "do": "start"},
+                {"label": "Always", "do": "always"},
+                {"label": "No", "do": "leave"},
+                {"label": "Never", "do": "never"},
+            ]}
         db.add(a)
         out[decision] = out.get(decision, 0) + 1
     db.commit()
@@ -448,18 +608,26 @@ def answer(db: Session, a: Activity, option: int) -> Activity:
     if not 0 <= option < len(options):
         raise ValueError("There is no such answer")
     said = options[option]
+    action_do = str(said.get("do") or "")
     if a.source == "idea":
         it = db.get(Task, a.task_id) if a.task_id else db.get(Investigation, a.investigation_id)
         if it is None or it.status not in {"waiting", "queued"}:
             raise ValueError("This is over already")
-        a.status = "waiting" if said["do"] == "start" else "left_out"
-        _settle(it, a, said["do"], 0, "you did not want it")
+        if action_do in {"always", "never"}:
+            rule_text = f"{a.title} {(a.question or {}).get('text') or ''}"
+            _record_rule(db, "always_allow" if action_do == "always" else "never_ask", rule_text)
+            settle_do = "start" if action_do == "always" else "leave"
+            a.status = "waiting" if settle_do == "start" else "left_out"
+            _settle(it, a, settle_do, 0, "standing rule saved: always allow" if settle_do == "start" else "standing rule saved: never ask")
+        else:
+            a.status = "waiting" if action_do == "start" else "left_out"
+            _settle(it, a, action_do, 0, "you did not want it")
     else:
         plan = db.get(AgentSchedule, a.schedule_id) if a.schedule_id else None
         if plan is None:
             raise ValueError("This work does not exist any more")
-        if said["do"] in {"off", "cron", "back"}:
-            _change(db, plan, "off" if said["do"] == "off" else "cron", said.get("cron") or "")
+        if action_do in {"off", "cron", "back"}:
+            _change(db, plan, "off" if action_do == "off" else "cron", said.get("cron") or "")
         a.status, a.finished_at = "done", _now()
         a.found = f"You decided: {said['label']}."
     a.question = {}
@@ -551,7 +719,44 @@ def page(db: Session) -> dict[str, Any]:
         plans.append({"id": str(p.id), "name": said.title if said else p.name, "cron": p.cron_expression, "next": p.next_run_at, "by": "me" if own(p) else "you", "runs": len(runs), "tokens": sum(r.tokens for r in runs),
                       "worth": round(sum(judged) / len(judged), 1) if judged else None, "review": said.decided if said else ""})
     lessons = [a for a in of("done", "failed", "stopped", source="job", most=60) if a.lesson]
+    cfg = get_settings(db)
+    est = _estimate_tokens(db)
+    day_stats = today(db)
+    week_stats = today(db, 168)
+    raw_needs = of("needs_you")
+    needs_cards: list[dict[str, Any]] = []
+    sigs: list[str] = []
+    for a in raw_needs:
+        card = _card(db, a)
+        # Ensure older queued questions also get Always/Never actions cleanly in UI.
+        opts = list((card.get("question") or {}).get("options") or [])
+        if a.source == "idea" and opts and not any(o.get("do") == "always" for o in opts):
+            card["question"] = {
+                **(card.get("question") or {}),
+                "options": [
+                    {"label": "Yes", "do": "start"},
+                    {"label": "Always", "do": "always"},
+                    {"label": "No", "do": "leave"},
+                    {"label": "Never", "do": "never"},
+                ],
+            }
+        card["est_tokens"] = est
+        sig = _topic_sig(f"{a.title} {(a.question or {}).get('text') or ''}")
+        dup_idx = next((idx for idx, s in enumerate(sigs) if _sig_matches(s, sig)), None)
+        if dup_idx is not None:
+            needs_cards[dup_idx]["dup_count"] = needs_cards[dup_idx].get("dup_count", 1) + 1
+            card["is_dup"] = True
+        sigs.append(sig)
+        needs_cards.append(card)
+    budget = cfg["daily_token_budget"]
     return {"now": [{**_card(db, a, live=True), **({"waits_for": blocked[a.task_id].description or blocked[a.task_id].resource_name} if a.task_id in blocked else {})} for a in running],
-            "needs_you": [_card(db, a) for a in of("needs_you")], "next": sorted((_card(db, a) for a in of("waiting", "later", source="idea")), key=lambda c: c["status"] == "later"),
+            "needs_you": needs_cards, "next": sorted((_card(db, a) for a in of("waiting", "later", source="idea")), key=lambda c: c["status"] == "later"),
             "done": [_card(db, a) for a in of("done", "failed", "stopped")], "left_out": [_card(db, a) for a in of("left_out")], "plans": plans,
-            "lessons": [{"text": a.lesson, "from": a.title, "at": a.finished_at} for a in lessons[:15]], "day": today(db), "week": today(db, 168)}
+            "lessons": [{"text": a.lesson, "from": a.title, "at": a.finished_at} for a in lessons[:15]], "day": day_stats, "week": week_stats,
+            "settings": {
+                "mode": cfg["mode"],
+                "daily_token_budget": budget,
+                "budget_pct": min(999, round(100 * day_stats["tokens"] / budget)) if budget else 0,
+                "always_allow_count": len(cfg["always_allow"]),
+                "never_ask_count": len(cfg["never_ask"]),
+            }}
