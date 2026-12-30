@@ -110,6 +110,30 @@ def requires_confirmation(text: str) -> str | None:
     return None
 
 
+_CAPTCHA_RE = re.compile(
+    r"\b(?:captcha|recaptcha|hcaptcha|turnstile|verify\s+you\s+are\s+human|are\s+you\s+a\s+robot|"
+    r"just\s+a\s+moment|security\s+check|human\s+verification)\b",
+    re.IGNORECASE,
+)
+_AUTH_PROMPT_RE = re.compile(
+    r"\b(?:sign\s*in|log\s*in|create\s+account|sign\s*up|enter\s+(?:otp|verification\s+code|password|phone\s+number)|"
+    r"two[- ]factor|2fa|one[- ]time\s+password)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_user_input_needed(title: str = "", url: str = "", visible_text: str = "", *, has_password_field: bool = False) -> str | None:
+    """Detect when a page requires manual user handover (CAPTCHA, login, signup, OTP/2FA)."""
+    sample = f"{title}\n{url}\n{(visible_text or '')[:1500]}"
+    if _CAPTCHA_RE.search(sample):
+        return "CAPTCHA or human verification detected — handing control to the user."
+    if has_password_field:
+        return "Password / login form detected — handing control to the user."
+    if _AUTH_PROMPT_RE.search(f"{title}\n{url}"):
+        return "Login, signup, or OTP verification page detected — handing control to the user."
+    return None
+
+
 def is_allowed_url(url: str) -> tuple[bool, str]:
     """Allow only standard web/blank/file-safe navigation schemes."""
     raw = str(url or "").strip()

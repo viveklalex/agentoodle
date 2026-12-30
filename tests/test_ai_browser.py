@@ -36,7 +36,7 @@ def test_all_spec_mcp_tools_registered():
     mcp = build_server()
     registered = {t.name for t in mcp._tool_manager.list_tools()}
     expected = set(TOOL_ALIASES.values())
-    assert len(expected) == 53
+    assert len(expected) == 55
     missing = expected - registered
     assert not missing, f"Missing MCP tools: {sorted(missing)}"
     assert ten.of("mcp__ai_browser__browser_navigate") == "browser"
@@ -107,6 +107,13 @@ def test_security_redaction_and_guards():
     assert is_allowed_url("https://example.com")[0] is True
     assert is_allowed_url("javascript:alert(1)")[0] is False
     assert is_allowed_url("file:///etc/passwd")[0] is False
+
+    from agentoodle.ai_browser.security import detect_user_input_needed
+
+    assert "CAPTCHA" in (detect_user_input_needed(title="Just a moment...", url="https://example.com") or "")
+    assert "Password" in (detect_user_input_needed(url="https://example.com", has_password_field=True) or "")
+    assert "Login" in (detect_user_input_needed(title="Sign In", url="https://example.com/login") or "")
+    assert detect_user_input_needed(title="Example Domain", url="https://example.com") is None
 
 
 def test_multi_agent_tab_ownership():
@@ -343,6 +350,19 @@ def test_live_chrome_persistence_and_mcp_ops():
                 await asyncio.sleep(0.2)
                 recovered = await ops.navigate(url, agent_id="agent_1")
                 assert recovered["ok"] is True
+
+                # Handover to user: keeps Chrome open even after the requesting job finishes, until released!
+                mgr.acquire_job("job_login")
+                t_login = (await ops.new_tab(url=url, agent_id="job_login"))["tab_id"]
+                ho = await ops.handover_to_user(reason="Manual login needed", tab_id=t_login, agent_id="job_login")
+                assert ho["ok"] is True and ho["browser_kept_open"] is True
+                rel_login = await mgr.release_job("job_login", close_when_idle=True)
+                assert rel_login["browser_closed"] is False
+                assert mgr.is_running is True
+                assert mgr.health()["user_hold"]["reason"] == "Manual login needed"
+                rel_hold = await ops.release_user_hold(close_when_idle=True, agent_id="user")
+                assert rel_hold["ok"] is True and rel_hold["browser_closed"] is True
+                assert mgr.is_running is False
 
                 # Concurrent multi-agent isolation + ref-counted multi-job auto-close:
                 # job_A and job_B share Chrome on different tabs -> releasing job_A keeps Chrome OPEN ->

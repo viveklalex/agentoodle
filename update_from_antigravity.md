@@ -702,6 +702,13 @@
   - `src/agentoodle/fsguard.py` — `browser_run_steps` matched the generic substring regex `run`, triggering `WAITS` ("Not run yet — waits until the person has said yes"), causing the model to fall back to `open_app("https://blinkit.com")` → Windows `os.startfile` → **Brave**. Exempted `mcp__ai_browser__` (keeping `browser_upload_file` / `browser_download_file` gated; sensitive clicks already gated inside `operations.py`).
   - `src/agentoodle/desktop_host.py` & `src/agentoodle/mcp_servers/local_files.py` — added `POST /ai-browser/open` and routed all web URLs in `open_app()` directly to the single-owner dedicated AI Browser (Google Chrome Stable), never calling `os.startfile(url)` (so Brave/OS default browser is never launched).
   - Deleted 2 stale cached `known_steps` rows referencing `open_app` / `blinkit` / `brave` / `playwright`.
+- **Manual User Handover (Login / Signup / OTP / CAPTCHA / "Keep Open"):**
+  - `src/agentoodle/ai_browser/security.py` — added `detect_user_input_needed()` flagging CAPTCHA, password inputs, login/signup/OTP pages.
+  - `src/agentoodle/ai_browser/manager.py` — added `handover_to_user(reason, tab_id)` (brings tab to front, marks tab owner `"user"`, sets `_user_hold` preventing auto-close when jobs finish) and `release_user_hold(close_when_idle=True)`.
+  - `src/agentoodle/ai_browser/operations.py` & `server.py` — expanded **53 → 55 MCP tools** with `browser_handover_to_user` and `browser_release_user_hold`, and attached `user_input_needed` detection on `navigate()`.
+  - `src/agentoodle/desktop_host.py`, `src/agentoodle/api/routes/desktop.py`, `src/agentoodle/static/overseer.js` (`?v=134` in `index.html`) — exposed `POST /ai-browser/{handover,release-hold}` and added the **Handed over to you** banner + **Done — Release & Close** button in **Observability → Host & World → AI Browser**.
+  - `src/agentoodle/core/loop.py` — updated `HOW` so the agent immediately calls `browser_handover_to_user` and stops touching the page whenever manual login, signup, OTP, CAPTCHA, or *"keep the browser open"* is needed.
+  - **Verified:** `node --check overseer.js` OK; `tests/test_ai_browser.py` **`9 passed in 16.51s`** (incl. live Chrome handover keeping Chrome open after job completion and closing cleanly on release).
 
 ---
 

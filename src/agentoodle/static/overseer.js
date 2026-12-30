@@ -384,7 +384,13 @@
       const failures = Array.isArray(ex.recent_failures) ? ex.recent_failures : [];
       const events = Array.isArray(ex.recent_events) ? ex.recent_events : [];
       const ctrl = (op, label) => `<button type="button" class="button small" data-aib-op="${op}">${label}</button>`;
-      el.innerHTML = `
+      const holdBanner = h.user_hold
+        ? `<div class="ov-need-owner" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+             <div><b>Handed over to you</b> — ${esc(h.user_hold.reason || 'Manual input needed')}${h.user_hold.url ? ` <span class="muted small">(${esc(h.user_hold.url)})</span>` : ''}</div>
+             ${ctrl('release-hold', 'Done — Release & Close')}
+           </div>`
+        : '';
+      el.innerHTML = `${holdBanner}
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
           <div>
             <b>${h.running ? '🟢 Running' : '⚪ Standby'}</b>

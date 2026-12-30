@@ -61,6 +61,8 @@ TOOL_ALIASES: dict[str, str] = {
     "browser.get_local_storage": "browser_get_local_storage",
     "browser.get_health": "browser_get_health",
     "browser.get_browser_status": "browser_get_browser_status",
+    "browser.handover_to_user": "browser_handover_to_user",
+    "browser.release_user_hold": "browser_release_user_hold",
 }
 
 
@@ -344,5 +346,16 @@ def build_server(manager: BrowserManager | None = None):
     async def browser_get_browser_status() -> dict[str, Any]:
         """Return full monitoring payload (health, tabs, ownership, active/failed ops, latency, downloads, dialogs)."""
         return await ops.get_browser_status()
+
+    @mcp.tool()
+    async def browser_handover_to_user(reason: str = "Manual login, signup, OTP, or CAPTCHA needed", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Hand control of the visible Chrome AI Browser window to the user and KEEP IT OPEN even after this job finishes.
+        Use whenever the user wants to log in, sign up, enter OTP/2FA, solve a CAPTCHA, or explicitly asks to keep the browser open."""
+        return await ops.handover_to_user(reason=reason, tab_id=tab_id, agent_id=agent_id)
+
+    @mcp.tool()
+    async def browser_release_user_hold(close_when_idle: bool = True, agent_id: str = "") -> dict[str, Any]:
+        """Release the manual user hold after login/verification completes (closes Chrome only if no other jobs are active)."""
+        return await ops.release_user_hold(close_when_idle=close_when_idle, agent_id=agent_id)
 
     return mcp

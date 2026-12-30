@@ -90,6 +90,7 @@ class BrowserManager:
         self.audit = ExecutionAuditLog()
         self.recent_dialogs: list[dict[str, Any]] = []
         self._active_jobs: set[str] = set()
+        self._user_hold: dict[str, Any] | None = None
         self._lock = asyncio.Lock()
         self._profile_lock = _ProfileFileLock(self.config.lock_file)
         self._pw: Any = None
@@ -304,12 +305,57 @@ class BrowserManager:
             logger.info("browser_job_acquired", extra={"ai_browser_data": {"job_id": jid, "active_jobs": len(self._active_jobs)}})
         return {"ok": True, "job_id": jid, "active_jobs_count": len(self._active_jobs), "active_jobs": sorted(self._active_jobs)}
 
+    async def handover_to_user(self, reason: str, *, tab_id: str = "") -> dict[str, Any]:
+        """Keep Chrome open and bring the tab to front so the user can handle login, signup, OTP, or CAPTCHA manually."""
+        await self.ensure_started()
+        self.sync_tabs()
+        target_tab = self.tabs.get(tab_id) if tab_id else self.tabs.get("")
+        url = ""
+        tid = ""
+        if target_tab is not None:
+            tid = target_tab.tab_id
+            # Mark shared/unassigned so releasing the requesting job never closes the tab the user is logging into.
+            target_tab.owner_agent_id = "user"
+            try:
+                url = str(target_tab.page.url or "")
+                await target_tab.page.bring_to_front()
+            except Exception:
+                pass
+        self._user_hold = {
+            "reason": str(reason or "Manual user input needed").strip()[:240],
+            "tab_id": tid,
+            "url": url,
+            "since": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        logger.info("browser_handed_over_to_user", extra={"ai_browser_data": self._user_hold})
+        return {"ok": True, "user_hold": dict(self._user_hold), "browser_kept_open": True}
+
+    async def release_user_hold(self, *, close_when_idle: bool = True) -> dict[str, Any]:
+        """Clear manual user hold and close Chrome gracefully if no active jobs remain."""
+        prev = self._user_hold
+        self._user_hold = None
+        # Return user-held tabs to shared so future cleanup/closing works cleanly.
+        for tab in list(self.tabs._tabs.values()):
+            if tab.owner_agent_id == "user":
+                tab.owner_agent_id = "shared"
+        closed = False
+        if close_when_idle and not self._active_jobs and self.is_running:
+            await self.shutdown(save_tabs=False)
+            closed = True
+        logger.info("browser_user_hold_released", extra={"ai_browser_data": {"had_hold": prev is not None, "browser_closed": closed}})
+        return {
+            "ok": True,
+            "released": prev is not None,
+            "browser_closed": closed,
+            "remaining_jobs": len(self._active_jobs),
+        }
+
     async def release_job(self, job_id: str, *, close_when_idle: bool = True) -> dict[str, Any]:
-        """Release a job lease; close Chrome ONLY after every active job using the browser has finished."""
+        """Release a job lease; close Chrome ONLY after every active job finishes AND no user hold is active."""
         jid = str(job_id or "").strip()
         if jid:
             self._active_jobs.discard(jid)
-            # Clean up any tab explicitly owned by this lease ID so tabs don't pile up while other jobs continue.
+            # Clean up any tab explicitly owned by this lease ID (never touches 'user'-held tabs!).
             if self.is_running:
                 for tab_meta in list(self.tabs.list_tabs()):
                     if tab_meta.get("owner_agent_id") == jid:
@@ -322,16 +368,17 @@ class BrowserManager:
                         except Exception:
                             pass
         remaining = len(self._active_jobs)
-        if remaining > 0:
+        if remaining > 0 or self._user_hold is not None:
             logger.info(
                 "browser_job_released_kept_open",
-                extra={"ai_browser_data": {"job_id": jid, "remaining_jobs": remaining}},
+                extra={"ai_browser_data": {"job_id": jid, "remaining_jobs": remaining, "user_hold": bool(self._user_hold)}},
             )
             return {
                 "ok": True,
                 "job_id": jid,
                 "browser_closed": False,
                 "remaining_jobs": remaining,
+                "user_hold": dict(self._user_hold) if self._user_hold else None,
                 "active_jobs": sorted(self._active_jobs),
             }
         closed = False
@@ -344,6 +391,7 @@ class BrowserManager:
             "job_id": jid,
             "browser_closed": closed,
             "remaining_jobs": 0,
+            "user_hold": None,
             "active_jobs": [],
         }
 
@@ -360,6 +408,7 @@ class BrowserManager:
             "active_tab_id": self.tabs.active_tab_id if running else "",
             "active_jobs_count": len(self._active_jobs),
             "active_jobs": sorted(self._active_jobs),
+            "user_hold": dict(self._user_hold) if self._user_hold else None,
             "uptime_seconds": uptime,
             "restart_count": self._restart_count,
             "last_error": self._last_error,
@@ -387,6 +436,7 @@ class BrowserManager:
         """Gracefully shut down Chrome Stable (only called by Browser Manager, never per task)."""
         async with self._lock:
             self._shutting_down = True
+            self._user_hold = None
             if save_tabs and self.is_running:
                 self._save_tabs_snapshot()
             ctx, self._context = self._context, None

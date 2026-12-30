@@ -493,6 +493,15 @@ def build_app(token: str) -> Starlette:
                 url = str((body or {}).get("url") or "").strip()
                 agent_id = str((body or {}).get("agent_id") or "open_app")
                 return JSONResponse(await AIBrowserOperations(mgr).navigate(url, agent_id=agent_id))
+            if op == "handover" and request.method == "POST":
+                return JSONResponse(await mgr.handover_to_user(
+                    str((body or {}).get("reason") or "Manual user input needed"),
+                    tab_id=str((body or {}).get("tab_id") or ""),
+                ))
+            if op == "release-hold" and request.method == "POST":
+                return JSONResponse(await mgr.release_user_hold(
+                    close_when_idle=bool((body or {}).get("close_when_idle", True)),
+                ))
             if op == "start" and request.method == "POST":
                 return JSONResponse(await mgr.ensure_started())
             if op == "restart" and request.method == "POST":

@@ -16,6 +16,7 @@ from agentoodle.ai_browser.interaction import (
 )
 from agentoodle.ai_browser.manager import BrowserManager
 from agentoodle.ai_browser.security import (
+    detect_user_input_needed,
     is_allowed_url,
     redact_cookies,
     redact_kv_map,
@@ -102,6 +103,27 @@ class AIBrowserOperations:
             )
             return out
 
+    async def _check_user_input_needed(self, page: Any) -> str | None:
+        try:
+            info = await page.evaluate(
+                """() => ({
+                  title: document.title || '',
+                  url: location.href || '',
+                  hasPwd: !!document.querySelector('input[type="password"]'),
+                  sample: (document.body ? document.body.innerText : '').slice(0, 1200)
+                })"""
+            )
+            if not isinstance(info, dict):
+                return None
+            return detect_user_input_needed(
+                title=str(info.get("title") or ""),
+                url=str(info.get("url") or ""),
+                visible_text=str(info.get("sample") or ""),
+                has_password_field=bool(info.get("hasPwd")),
+            )
+        except Exception:
+            return None
+
     # ------------------------------------------------------------------ Navigation
     async def navigate(self, url: str, tab_id: str = "", agent_id: str = "", wait_until: str = "domcontentloaded") -> dict[str, Any]:
         ok, err = is_allowed_url(url)
@@ -118,6 +140,7 @@ class AIBrowserOperations:
                 after = await capture_page_state(tab.page)
                 self.manager.save_tabs()
                 changed = after.changed_from(before) if (before and after) else {}
+                user_needed = await self._check_user_input_needed(tab.page)
                 return {
                     "ok": True,
                     "tab_id": tab.tab_id,
@@ -126,6 +149,7 @@ class AIBrowserOperations:
                     "status": getattr(resp, "status", None) if resp is not None else None,
                     "verified": bool(after and after.url),
                     "changes": changed,
+                    **({"user_input_needed": user_needed} if user_needed else {}),
                 }
 
         return await self._audit_run("navigate", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
@@ -903,7 +927,26 @@ class AIBrowserOperations:
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
-    # ------------------------------------------------------------------ Lifecycle / Health / Monitor
+    # ------------------------------------------------------------------ Lifecycle / Health / Monitor / Handover
+    async def handover_to_user(self, reason: str = "Manual login, signup, OTP, or CAPTCHA needed", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Hand control of the visible Chrome AI Browser to the user and keep it open across job completion."""
+        return await self._audit_run(
+            "handover_to_user",
+            lambda: self.manager.handover_to_user(reason, tab_id=tab_id),
+            agent_id=agent_id,
+            tab_id=tab_id,
+            method="user_handover",
+        )
+
+    async def release_user_hold(self, close_when_idle: bool = True, agent_id: str = "") -> dict[str, Any]:
+        """Release the user hold once manual input is finished (closes Chrome only if no active jobs remain)."""
+        return await self._audit_run(
+            "release_user_hold",
+            lambda: self.manager.release_user_hold(close_when_idle=close_when_idle),
+            agent_id=agent_id,
+            method="user_handover",
+        )
+
     async def get_health(self) -> dict[str, Any]:
         return {"ok": True, **self.manager.health()}
 
