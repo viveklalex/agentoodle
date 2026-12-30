@@ -54,6 +54,28 @@ if ($Backend -eq "llamacpp" -and -not $HostOllama) {
 }
 $env:COMPOSE_PROFILES = ($Profiles | Select-Object -Unique) -join ","
 
+# Start the desktop host helper (dedicated AI Browser Chrome Stable MCP + files/terminal/omni_desktop) automatically.
+$HostToken = Get-EnvValue "DESKTOP_HOST_TOKEN"
+$HostPort = Get-EnvValue "DESKTOP_HOST_PORT"; if (-not $HostPort) { $HostPort = "8765" }
+if ($HostToken) {
+    $hostUp = $false
+    try {
+        Invoke-RestMethod -Uri "http://127.0.0.1:$HostPort/status" -Headers @{ Authorization = "Bearer $HostToken" } -TimeoutSec 2 | Out-Null
+        $hostUp = $true
+    } catch {}
+    if (-not $hostUp) {
+        $hostPy = Join-Path (Get-Location) ".venv-desktop-host\Scripts\pythonw.exe"
+        if (-not (Test-Path $hostPy)) { $hostPy = Join-Path (Get-Location) ".venv-desktop-host\Scripts\python.exe" }
+        if (-not (Test-Path $hostPy)) { $hostPy = "python" }
+        $env:DESKTOP_HOST_TOKEN = $HostToken
+        $env:PYTHONPATH = Join-Path (Get-Location) "src"
+        Start-Process -FilePath $hostPy -ArgumentList "-m", "agentoodle.desktop_host", "--port", $HostPort -WorkingDirectory (Get-Location) -WindowStyle Hidden
+        Write-Host "Started desktop host helper (AI Browser + host tools) on :$HostPort." -ForegroundColor Green
+    } else {
+        Write-Host "Desktop host helper already running on :$HostPort." -ForegroundColor Green
+    }
+}
+
 docker compose up --build -d
 if ($LASTEXITCODE -ne 0) { throw "docker compose up failed" }
 

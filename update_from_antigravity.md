@@ -672,6 +672,8 @@
   - **Full live interactive multi-page Wikipedia benchmark (13/13 PASS, `6.4 s` total incl. `3.3 s` sleeps = `~3.1 s` real work):**
     - `new_tab(Main_Page)` `1,203 ms` → `click(Search)` `102 ms` → `fill("India")` **`37 ms`** → `press_key(Enter)` **`647 ms`** → landed on `/wiki/India` (`12 ms`) → `scroll` **`125 ms`** → `scroll_into_view(#firstHeading)` **`239 ms`** → `hover` **`186 ms`** → `screenshot_element` **`104 ms`** → `click(States and union territories of India)` **`362 ms`** → `get_url` **`11 ms`** → `get_visible_text(39,487 chars)` **`24 ms`** → `close_tab` **`39 ms`**.
     - All read/state/network/tab calls benchmarked live at **`9–61 ms`**.
+- **Auto-start `desktop_host` (AI Browser + host tools) with Agentoodle:**
+  - Updated `scripts/start.ps1` (Windows) and `scripts/start.sh` (macOS/Linux) so starting Agentoodle automatically checks `http://127.0.0.1:<port>/status` and launches `agentoodle.desktop_host` hidden in the background if not already running (no separate manual step, no duplicate process).
 
 ---
 

@@ -32,6 +32,21 @@ else
 fi
 export COMPOSE_PROFILES="$profiles"
 
+# Start the desktop host helper (dedicated AI Browser Chrome Stable MCP + files/terminal/omni_desktop) automatically.
+host_token="$(env_value DESKTOP_HOST_TOKEN)"
+host_port="$(env_value DESKTOP_HOST_PORT)"; host_port="${host_port:-8765}"
+if [[ -n "$host_token" ]]; then
+  if ! curl -fsS -m 2 -H "Authorization: Bearer $host_token" "http://127.0.0.1:${host_port}/status" >/dev/null 2>&1; then
+    host_py=".venv-desktop-host/bin/python"
+    [[ -x "$host_py" ]] || host_py="python3"
+    mkdir -p "$HOME/.agentoodle-desktop-host"
+    DESKTOP_HOST_TOKEN="$host_token" PYTHONPATH="$PWD/src" nohup "$host_py" -m agentoodle.desktop_host --port "$host_port" >>"$HOME/.agentoodle-desktop-host/desktop-host.log" 2>&1 &
+    echo "Started desktop host helper (AI Browser + host tools) on :${host_port}."
+  else
+    echo "Desktop host helper already running on :${host_port}."
+  fi
+fi
+
 docker compose up --build -d
 if [[ "$host_ollama" == 2 ]]; then
   :
