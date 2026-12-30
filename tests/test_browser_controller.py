@@ -602,6 +602,11 @@ def test_memory_tool_forwards_agent_and_recent_without_noise():
     assert out["ok"] is True
     assert calls == [("history_search", {"query": "", "agent": "antigravity", "recent": True})]
     assert out["old_chats"]["results"][0]["agent"] == "antigravity"
+    # Echoing the agent slug into query with recent=True must still run a pure timeline lookup (no work_memory noise).
+    calls.clear()
+    out2 = asyncio.run(memory.run({"action": "search", "query": "antigravity", "agent": "antigravity", "recent": True}, fake_older))
+    assert out2["ok"] is True
+    assert calls == [("history_search", {"query": "", "agent": "antigravity", "recent": True})]
     props = memory.SPEC["function"]["parameters"]["properties"]
     assert "agent" in props and "recent" in props
 

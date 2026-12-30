@@ -118,12 +118,14 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
         agent_slug = str(args.get("agent") or "").strip()
         recent = bool(args.get("recent"))
         if agent_slug or recent:
-            hist_args: dict[str, Any] = {"query": query}
+            # If the caller echoed the agent slug itself into query alongside recent=true, treat it as a pure timeline listing.
+            effective_q = "" if (recent and agent_slug and query.casefold().replace("-", "_").replace(" ", "_") == agent_slug.casefold()) else query
+            hist_args: dict[str, Any] = {"query": effective_q}
             if agent_slug:
                 hist_args["agent"] = agent_slug
             if recent:
                 hist_args["recent"] = True
-            if not query:
+            if not effective_q:
                 res = await older("history_search", hist_args)
                 return {"ok": True, "old_chats": res}
             asked = (("earlier_work", "work_memory_search"), ("the_persons_world", "world_recall"), ("old_chats", "history_search"))
