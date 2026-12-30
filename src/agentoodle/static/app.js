@@ -291,7 +291,7 @@ const DEFAULT_ROUTE = 'dashboard';
 const SECTIONS = {
   agents: [['agents', 'Agents'], ['memory', 'Memory'], ['lineage', 'Lineage']],
   profile: [['profile', 'Profile'], ['memory', 'Memory']],
-  jobs: [['jobs', 'Jobs'], ['schedules', 'Scheduled']],
+  jobs: [['jobs', 'Jobs'], ['schedules', 'Scheduled'], ['activity', 'Autonomous']],
   tools: [['tools', 'Plugins & tools']],
   models: [['models', 'Models'], ['versions', 'Versions']],
   overseer: [['overseer', 'Watch'], ['overseer-live', 'Live events'], ['overview', 'Metrics']],
