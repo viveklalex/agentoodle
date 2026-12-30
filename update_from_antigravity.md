@@ -567,6 +567,31 @@
 - **Added:** `tests/test_browser_first_and_lean_state.py` — contract tests verifying CDP auto-attach default, `open_app` note, lean `get_window_state` defaults, and `HOW`/`SCREEN_ACT`/`ten.TEN["browser"]` rules.
 - **Verified:** `py_compile` passed on all 6 files; **`16 passed in 4.59s`** (`test_browser_first_and_lean_state.py`, `test_antigravity_pillars.py`, `test_production_contracts.py`); overlay built and all 6 containers recreating on `agentoodle-app:latest`.
 
+### `2026-12-30` — Google Gemini + NVIDIA Role Split & Fail-Fast Daily-Quota Detection (`4006`)
+- **Root Cause:** Cloudflare Workers Free quota (`10,000` Neurons/day) hit `HTTP 429 code 4006` (*"you have used up your daily free allocation of 10,000 neurons"*). `ollama.py` treated every `HTTP 429` as transient `model.busy` and retried for `240s` as `"overloaded"`.
+- **Role Assignments (`platform_settings["model_registry"]`):**
+  - `main`, `coding`, `vision` → `google` / `models/gemini-3-flash-preview` (`1.59–1.93s` live verified; NVIDIA vision timed out)
+  - `decision` → `google` / `models/gemini-3.5-flash-lite` (`2.20s` live verified)
+  - `plan`, `critic` → `nvidia` / `nvidia/nemotron-3-ultra-550b-a55b` (`1.53s` live verified; isolates background reasoning from Gemini RPM)
+  - `embedding` → `nvidia` / `nvidia/nemotron-3.5-embed-1b` (pinned to preserve `pgvector` dimensions)
+- **Modified:** `src/agentoodle/llm/ollama.py` — added `_is_hard_quota_exhausted(status_code, body_text)` detecting Cloudflare `code 4006`, `"daily free allocation"`, `"used up your daily"`, `"insufficient_quota"`, and `"exceeded your current quota"`; raises `OllamaError("Daily quota reached...")` immediately instead of looping `240s` as `model.busy`.
+- **Added:** `tests/test_daily_quota_failfast.py` — verifies Cloudflare `4006` & `insufficient_quota` fail fast while transient `429`/`503` still retry (`2 passed in 0.70s`).
+
+### `2026-12-30` — Cut Static Prompt & Tool Schema Bloat by `~5,450` Tokens/Step
+- **Root Cause Measured (`agentoodle-worker` live catalog = `241` tools):**
+  - `many.room()` scaled linearly with the full `1M` context window (`367K` chars), so `apps` (`133` ClickUp/Gmail/Telegram tools) **never** entered lazy search mode — dumping **`15,857` chars (`~3,964` tok)** on every single turn even for unrelated tasks.
+  - Verbose prose inside `loop.HOW`, `SCREEN_ACT`, `SCHEDULE`, `CODE`, and `HELPERS` added another `~3K` static tokens/step.
+- **Modified:**
+  - `src/agentoodle/tools/many.py` — added `MAX_ROOM = 4_000` (`~1K` tok cap per group) so large groups like `apps` automatically switch to `many.Many.find()` search mode (`15,857 → 1,041` chars, **`-93.4%`**).
+  - `src/agentoodle/core/tools.py` — tightened `SCREEN_ACT` (`4,414 → 3,225`), `SCHEDULE` (`3,870 → 1,576`), `CODE` (`2,135 → 1,562`), and `HELPERS` (`1,369 → 759`) keeping every op, parameter, and contract intact.
+  - `src/agentoodle/core/loop.py` — tightened `HOW` (`4,947 → 2,639` chars, **`-47%`**) keeping every grounding, safety, Playwright/CDP, `read_text`, `show`, `plotly`, and GFM table rule verbatim.
+- **Measured Before → After (`agentoodle-worker` live):**
+  - `apps`: `15,857` → `1,041` chars (`-93.4%`)
+  - Total `_shown` tools (`20`): `52,875` (`~13,218` tok) → `33,393` (`~8,348` tok)
+  - `loop.HOW`: `4,947` (`~1,236` tok) → `2,639` (`~659` tok)
+  - **Net savings: `~5,450` tokens/step** with zero feature loss (`searched groups: ['apps']` live confirmed).
+- **Verified:** **`50/50` passed** (`test_many_tools`, `test_ten_tools`, `test_browser_first_and_lean_state`, `test_antigravity_pillars`, `test_desktop_speed_and_accuracy`, `test_living_table`, `test_daily_quota_failfast`, `test_production_contracts`); Cloudflare `4006` fail-fast verified live (`1.15s`, clear `"Daily quota reached"` message); all 6 containers healthy/running on `agentoodle-app:latest`.
+
 ---
 
 ## Template for Future Entries

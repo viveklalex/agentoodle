@@ -41,6 +41,21 @@ class OllamaError(RuntimeError):
     pass
 
 
+def _is_hard_quota_exhausted(status_code: int, body_text: str) -> bool:
+    """True for hard daily/billing quota exhaustion (e.g. Cloudflare Workers AI code 4006) where retrying immediately cannot help."""
+    if status_code != 429:
+        return False
+    low = (body_text or "").lower()
+    return (
+        '"code":4006' in low
+        or '"code": 4006' in low
+        or "daily free allocation" in low
+        or "used up your daily" in low
+        or "insufficient_quota" in low
+        or "exceeded your current quota" in low
+    )
+
+
 class ModelAway(OllamaError):
     """The model service is down, overloaded or not reachable just now. Nothing is wrong with the work: whoever asked keeps its place and goes on later."""
 
@@ -341,6 +356,12 @@ class OllamaClient:
                     options["repeat_penalty"] = 1.15 + 0.1 * attempt
                     options["seed"] = attempt * 7919
                     continue
+                if _is_hard_quota_exhausted(exc.response.status_code, exc.response.text):
+                    server = target.provider if target is not None else "model server"
+                    raise OllamaError(
+                        f"Daily quota reached on provider '{server}' ({payload.get('model')}): "
+                        f"{exc.response.text[:260]} — switch provider in Models or wait for the quota reset."
+                    ) from exc
                 away = exc.response.status_code >= 500 or exc.response.status_code == 429
                 if remote and exc.response.status_code == 429 and not exc.response.headers.get("retry-after") and perf_counter() - started < REFUSED_FOR:
                     attempt, refusals = attempt - 1, refusals + 1         # it says no at once and means "not now": no fault of the question

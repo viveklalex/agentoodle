@@ -16,6 +16,7 @@ from typing import Any
 from agentoodle.tools import semantic, ten
 
 SHARE = 10                   # when the tools of one kind would take more than a tenth of what the model can read at once, they are searched for (the measure Claude Code uses)
+MAX_ROOM = 4_000             # hard cap (~1K tokens per group) so 1M-context hosted models never pay thousands of tokens/step for unused app schemas
 AT_ONCE = 8                  # found ones told whole in one answer; the next ones with `start`
 FIND = "find"
 
@@ -25,7 +26,7 @@ def room(model: str | None) -> int:
     from agentoodle.llm import context
 
     tokens, _ = context.window(model)
-    return int(tokens * context.CHARS_PER_TOKEN) // SHARE
+    return min(int(tokens * context.CHARS_PER_TOKEN) // SHARE, MAX_ROOM)
 
 
 def length(specs: list[dict[str, Any]]) -> int:

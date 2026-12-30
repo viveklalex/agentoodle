@@ -49,47 +49,34 @@ def _told(spec: dict[str, Any]) -> dict[str, Any]:
 
 NOTES = _spec("notes", "Your plan and what you found out so far, for yourself. Worth it when a task has several parts: write the parts down, and write the notes anew as you get on. "
               "Each call replaces what stood there; it stays in front of you when the talk grows long.", {"text": {"type": "string"}}, ["text"])
-CODE = _spec("code", "Write a program and run it: to calculate, to work with tables, documents and data in any format, for anything no other tool does. {there}It opens the folder where things made for the person are kept by its full path; what is meant for them goes there. Print every value you will need.\n"
-             "The program does not see the rest of the person's disk by itself. A file whose full path stands in the program is brought here and opened by the very same path, and what the program "
-             "changed or made there is put in its place (the earlier version is kept). Name under `files` what the program cannot name itself: a folder, or files whose names it puts together. This holds for the text you give here, not for programs that lie in files "
-             "and are started from it: in a program you save, write paths from the place of the program itself, then it runs here and on their computer alike.",
+CODE = _spec("code", "Run Python or JavaScript in the sandbox: calculate, parse data/tables/documents, or write scripts. {there}Save user-facing outputs there and print needed values. Named full paths are mounted into the sandbox automatically (pass folders/computed paths in `files`). For saved scripts, use relative paths.",
              {"program": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}, "description": "full paths on the person's computer"},
-              "language": {"type": "string", "enum": ["python", "javascript"]}, "timeout_seconds": {"type": "integer", "description": "60 when not given, at most 600"}}, ["program"])
-HELPERS = _spec("helpers", "Give parts of the work to helpers. Each is an agent like you with the same tools and a fresh head: it knows only what you write to it, works by itself, and its report comes back to "
-                "you here; all of them work at the same time. Worth it when several things can be looked up or done independently of one another (one helper for each), or when something important that "
-                "is finished should be looked at by somebody who did not make it. Not worth it for a single thing, or for steps that build on one another: do those yourself.",
+              "language": {"type": "string", "enum": ["python", "javascript"]}, "timeout_seconds": {"type": "integer", "description": "60 default, max 600"}}, ["program"])
+HELPERS = _spec("helpers", "Spawn parallel sub-agents (fresh context, same tools) for independent tasks or independent review. Don't use for single or sequential steps.",
                 {"tasks": {"type": "array", "items": {"type": "object", "properties": {
-                    "name": {"type": "string", "description": "a short name for this helper"},
-                    "task": {"type": "string", "description": "everything it needs: the aim, what is known already, the exact paths and addresses, what it must not do, and what its report has to contain"},
-                    "agent": {"type": "string", "description": "only when one of the agents the person keeps is to do it: its name"},
-                    "leads": {"type": "boolean", "description": "true only for a part that is a project of its own, with parts that several can work on at once: then this helper has helpers too, plans its part and puts their results together"}},
+                    "name": {"type": "string", "description": "short helper name"},
+                    "task": {"type": "string", "description": "goal, known facts, exact paths/URLs, constraints, and expected report"},
+                    "agent": {"type": "string", "description": "persistent agent name if reusing one"},
+                    "leads": {"type": "boolean", "description": "true only if this helper should manage its own sub-helpers"}},
                     "required": ["name", "task"]}}}, ["tasks"])
 ASK_FIRST = _spec("ask_first", "Lay something before the person in the middle of the work and wait for their yes. Only when they said that they want to see or decide it first: the plan, a draft, which of several ways. "
                   "They want everything else done without being asked, and what needs their permission by the rules is asked for by itself. In a talk where nothing is begun yet, simply end your answer with the question instead. "
                   "They can say yes, say no and why, or change the text; you go on from what comes back, also when that is tomorrow.",
                   {"show": {"type": "string", "description": "what they are to decide on, complete: the steps of the plan, the whole draft, each way with what speaks for it"}, "question": {"type": "string"}}, ["show"])
-SCHEDULE = _spec("schedule", "Work that is to be done later, again and again, all the time, or the moment something happens, by an agent like you that starts then, also at night and when this chat is closed. For a plain reminder take the reminder of the tool message instead. Choose an action:\n"
-                 "- create: `task` is what is to be done each time, complete in itself, with what the person wants to hear of and how they want to be told. When it starts follows from what they want, they need not say it; exactly one of:\n"
-                 "  `watch`: as soon as something changes: they want to know when something comes, appears, moves or is over (\"tell me when\", \"watch this\", \"keep an eye on\"). Nothing is spent as long as nothing changes, so it is better than looking by a plan. "
-                 "What is new is put into the hands of the agent that starts, whose answer goes to the person.\n"
-                 "  `cron` (minute hour day month weekday): at fixed times. - `at` (2026-12-31T18:00): once, at that time. - `pause`: work that never ends: it begins anew so many seconds after it was done; it uses the model all the time, so only when there is always something to do.\n"
-                 "  With `once` a watch ends when the person was told: for one thing they wait for; without it, it goes on until they stop it.\n"
-                 "- list: what is planned, and the workflows the person saved. - stop: switch off the plan with this `id`. - run: start the plan or saved workflow with this `id` now, as a job of its own.\n"
-                 "- jobs: what is at work, waits in line or is paused now. - pause / resume: hold the job with this `id` where it is, or let it go on from there. - end: stop it for good.",
+SCHEDULE = _spec("schedule", "Run work later, on a schedule, or when something changes (for plain reminders, use `message` reminder). Actions: `create` (pass `task` + one of `watch`, `cron`, `at`, `pause`; `once=true` ends a watch after first alert), `list`, `stop`, `run`, `jobs`, `pause`, `resume`, `end`.",
                  {"action": {"type": "string", "enum": ["create", "list", "stop", "run", "jobs", "pause", "resume", "end"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
-                  "watch": {"type": "object", "description": "one place to look at, the one that tells it best: small, and changing only with what the person wants to know. It is looked at right away, and you are told what stands there.", "properties": {
-                      "repository": {"type": "string", "description": "a git repository, by the web address it is cloned from: every new commit, branch and tag, with who made it and its words"},
-                      "branch": {"type": "string", "description": "only this branch of the repository"},
-                      "address": {"type": "string", "description": "any web address. A feed (RSS, Atom) or an API (JSON) of what they want to know is better than a page made for reading, and most sites have one"},
-                      "path": {"type": "string", "description": "a file or folder on the person's computer; known within a second"},
-                      "app": {"type": "string", "description": "a connected app, by its name: new mails, messages, entries"},
-                      "tool": {"type": "string", "description": "one of your tools that only reads, asked again and again with `arguments`: for what needs a sign-in, or what no address tells"},
+                  "watch": {"type": "object", "description": "Trigger source to monitor (checked immediately).", "properties": {
+                      "repository": {"type": "string", "description": "git clone URL"},
+                      "branch": {"type": "string", "description": "optional branch"},
+                      "address": {"type": "string", "description": "URL, RSS/Atom feed, or JSON API"},
+                      "path": {"type": "string", "description": "local file or folder"},
+                      "app": {"type": "string", "description": "connected app name"},
+                      "tool": {"type": "string", "description": "read-only tool name"},
                       "arguments": {"type": "object"},
-                      "every": {"type": "integer", "description": "seconds between two looks, when it should be other than usual (10 for a repository, 30 for an address or app, 60 for a tool)"},
-                      "as_it_is": {"type": "boolean", "description": "who tells them. true: the platform itself, within a second, in the words of the place (of a commit: who, when, its message; of a file: its name and size; of an entry: all of it). Right whenever they want to hear of every change that comes. "
-                                                                     "false: an agent starts first and does `task` with it, which takes a minute or more. Right only when something is to be judged, left out, summed up, translated or done"}}, "required": ["as_it_is"]},
+                      "every": {"type": "integer", "description": "poll interval in seconds"},
+                      "as_it_is": {"type": "boolean", "description": "true: notify raw changes immediately; false: run agent on `task` first"}}, "required": ["as_it_is"]},
                   "once": {"type": "boolean"}, "pause": {"type": "integer"},
-                  "timezone": {"type": "string", "description": "the person's own when not given"}, "id": {"type": "string"}}, ["action"])
+                  "timezone": {"type": "string", "description": "defaults to user timezone"}, "id": {"type": "string"}}, ["action"])
 WINDOW_TEXT = _spec("window_text", "Read what a program on the person's computer shows, as text, at once: everything in its window, also what lies below the part one sees, and also when it is minimized or behind others. Nothing on their screen moves and no picture is taken. "
                     "The first way to anything that stands in an open program: a message, a name in a list, a value, what is chosen. Several windows of one program are all read. Some programs draw what they hold and tell little of it as text: when what you need is not in the text although it should show there, ask again with `picture`. "
                     "Without `window` you are told which windows are open. What only shows after a click (another chat, page or folder) is the work of screen_work.",
@@ -101,13 +88,10 @@ SCREEN_WORK = _spec("screen_work", "Autonomous sub-loop for working inside a des
                     "Never use `code` with `pyautogui`/`win32gui`/`PIL` directly to pretend you drove the screen (Python runs inside a sandbox). Say in `goal` everything that is to be done and how one sees it is done.", {"goal": {"type": "string"}}, ["goal"])
 SCREEN_ACT = _spec(
     "screen_act",
-    "Direct, cross-platform (Windows/macOS/Linux) desktop control right in this loop alongside `code`. Zero nested sub-loops — every result and screenshot comes straight back to you!\n"
-    "Best-practice Antigravity workflow for ANY desktop app:\n"
-    "  1) `window_state` (with `window` title/app): defaults to a fast compact UI tree (`include_screenshot=false`, `max_elements=400`, `tree_format=\"markdown\"`) with window-relative `@cx,cy` controls — zero image overhead! Pass `include_screenshot=true, ruler=true` ONLY for canvas/drawing/visual layout or pixel coordinates missing from the tree.\n"
-    "  2) For exact geometry, math, grids, multi-stroke drawings, or complex sequences, write a Python script with `code` to compute exact window-relative coords (e.g. `math.sin`/`math.cos`, equal bands, table cells) and save a JSON array of generic ops to a workspace file like `batch_ops.json`.\n"
-    "  3) `batch` (with `window` + `actions_file=\"batch_ops.json\"` or inline `actions=[...]`): converts window-relative coords to real screen pixels and runs ALL ops in ONE fast round-trip on Windows/macOS/Linux! NEVER guess toolbar, shape, menu, or colour coordinates — always use the exact `@cx,cy` shown on the control row in `window_state` (or `click_element` with the exact control label). Supported ops: `click`, `double_click`, `right_click`, `move`, `drag` (`from_x,from_y,to_x,to_y`), `drag_path` (`points: [[x,y],...]`), `scroll`, `type_text`, `press_key`, `hotkey` (`mod` = Cmd on macOS / Ctrl on Win+Linux), `clipboard_write`, `set_clipboard_image_file` (`path`), `click_element` (`name`), `sleep` (`seconds`).\n"
-    "  4) `read_text` (with `window`, optional `x,y`): copies exact UTF-8 DOM/window text (`mod+a`, `mod+c`, restores previous clipboard) — ALWAYS prefer this over screenshot OCR for exact prices, currencies, order IDs, tables, emails, or dates!\n"
-    "  5) `window_state` (with `include_screenshot=true`, `ruler=false`) to inspect the clean rendered result and fix anything missing before answering.",
+    "Direct cross-OS (Windows/macOS/Linux) desktop control.\n"
+    "1) `window_state(window=...)`: fast compact UI tree with `@cx,cy` (`include_screenshot=false`, `max_elements=400`, `tree_format=\"markdown\"`). Set `include_screenshot=true, ruler=true` ONLY for canvas/layout or missing tree coords.\n"
+    "2) `read_text(window=..., x?, y?)`: exact UTF-8 text via copy/restore — always prefer over OCR for prices, IDs, tables, URLs, or dates.\n"
+    "3) `batch(window=..., actions=[...] or actions_file=\"batch_ops.json\")`: run window-relative ops in one call (`click`, `double_click`, `right_click`, `move`, `drag`, `drag_path`, `scroll`, `type_text`, `press_key`, `hotkey` [`mod`=Cmd/Ctrl], `clipboard_write`, `set_clipboard_image_file`, `click_element`, `sleep`). Never guess coords — use `@cx,cy` or `click_element`.",
     {
         "action": {
             "type": "string",
