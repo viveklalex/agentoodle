@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=134">
+  <link rel="stylesheet" href="/static/style.css?v=136">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/static/overseer.css?v=128">
   <link rel="stylesheet" href="/static/theme.css?v=128">
@@ -65,9 +65,8 @@
         <a href="#/boards" data-route="boards"><svg><use href="#i-board"/></svg>AI Boards<span class="nav-count" id="navBoardCount" hidden></span></a>
         <a href="#/tools" data-route="tools"><svg><use href="#i-plug"/></svg>Plugins &amp; tools</a>
         <a href="#/models" data-route="models"><svg><use href="#i-spark"/></svg>Models</a>
-        <a href="#/briefings" data-route="briefings"><svg><use href="#i-inbox"/></svg>Briefings<span class="nav-badge" id="navBriefBadge" hidden>0</span></a>
         <a href="#/overseer" data-route="overseer"><svg><use href="#i-pulse"/></svg>Observability<span class="nav-badge" id="navOverseerBadge" hidden>0</span></a>
-        <a href="#/together" data-route="together"><svg><use href="#i-heart"/></svg>Together</a>
+        <a href="#/together" data-route="together"><svg><use href="#i-heart"/></svg>Together<span class="nav-badge" id="navTogetherBadge" hidden>0</span></a>
         <a href="#/profile" data-route="profile"><svg><use href="#i-brain"/></svg>Profile</a>
         <a href="#/approvals" data-route="approvals"><svg><use href="#i-shield"/></svg>Access<span class="nav-badge" id="navHitlBadge" hidden>0</span></a>
       </nav>
@@ -159,11 +158,7 @@
           <div id="activityBody"><p class="empty-note">Loading…</p></div>
         </section>
 
-        <!-- ------------------------------ BRIEFINGS AND LIVE EVENTS ------------------------------ -->
-        <section class="page" data-page="briefings" id="briefingsSection" data-title="Briefings" data-subtitle="Messages and questions for you, your replies, the daily briefing and when it arrives." hidden>
-          <nav class="ov-tabs" id="bfTabs"><button data-tab="messages" class="active">Messages</button><button data-tab="briefings">Briefings</button><button data-tab="settings">Settings</button></nav>
-          <div id="bfPanel" class="card"></div>
-        </section>
+        <!-- ------------------------------ LIVE EVENTS ------------------------------ -->
         <section class="page page-overseer-live" data-page="overseer-live" id="overseerLiveSection" data-title="Live events" data-subtitle="What is noticed, decided, said and done, as it happens." hidden>
           <div class="ov-live-toolbar">
             <div class="ov-seg" id="ovLiveMode"><button data-mode="timeline" class="active">Timeline</button><button data-mode="columns">Six streams</button></div>
@@ -209,16 +204,27 @@
           </div>
         </section>
 
-        <section class="page" data-page="together" id="togetherSection" data-title="Together" data-subtitle="Our diary, your last sign of life, and what I thought of for you." hidden>
-          <div class="tg">
-            <div class="tg-main">
-              <form id="tgWrite" class="card tg-write"><label for="tgText">What should we remember?</label>
-                <textarea id="tgText" rows="3" placeholder="A good moment, a bad day, something funny…"></textarea>
-                <footer><button class="button primary small" type="submit">Write it down</button><span id="tgSays" class="muted small" aria-live="polite"></span></footer></form>
-              <div id="tgDiary"><p class="empty-note">Loading…</p></div>
-              <button class="button ghost small" type="button" id="tgOlder" hidden>Show earlier days</button>
+        <section class="page" data-page="together" id="togetherSection" data-title="Together" data-subtitle="Messages, daily briefings, shared diary, and presence in one place." hidden>
+          <nav class="ov-tabs tg-tabs" id="tgTabs" aria-label="Together sections">
+            <button type="button" data-tg-tab="messages" class="active">Messages <span class="tg-tab-count" id="tgTabMsgCount" hidden>0</span></button>
+            <button type="button" data-tg-tab="briefings">Briefings</button>
+            <button type="button" data-tg-tab="diary">Diary &amp; Presence</button>
+          </nav>
+
+          <div id="tgMessagesPane" class="card tg-pane"></div>
+          <div id="tgBriefingsPane" class="card tg-pane" hidden></div>
+
+          <div id="tgDiaryPane" class="tg-pane" hidden>
+            <div class="tg">
+              <div class="tg-main">
+                <form id="tgWrite" class="card tg-write"><label for="tgText">What should we remember?</label>
+                  <textarea id="tgText" rows="3" placeholder="A good moment, a bad day, something funny…"></textarea>
+                  <footer><button class="button primary small" type="submit">Write it down</button><span id="tgSays" class="muted small" aria-live="polite"></span></footer></form>
+                <div id="tgDiary"><p class="empty-note">Loading…</p></div>
+                <button class="button ghost small" type="button" id="tgOlder" hidden>Show earlier days</button>
+              </div>
+              <aside id="tgSide" class="tg-side"></aside>
             </div>
-            <aside id="tgSide" class="tg-side"></aside>
           </div>
         </section>
 
@@ -519,7 +525,7 @@
       <div id="drawerBody" class="drawer-body"></div>
     </div>
   </aside>
-  <script src="/static/app.js?v=130"></script>
+  <script src="/static/app.js?v=131"></script>
   <script src="/static/receipt.js?v=128"></script>
   <script src="/static/chat.js?v=131"></script>
   <script src="/static/viz.js?v=128"></script>
@@ -543,9 +549,8 @@
   <script src="/static/workflows.js?v=128"></script>
   <script src="/static/notifications.js?v=128"></script>
   <script src="/static/overseer.js?v=128"></script>
-  <script src="/static/briefings.js?v=128"></script>
   <script src="/static/activity.js?v=129"></script>
-  <script src="/static/together.js?v=128"></script>
+  <script src="/static/together.js?v=129"></script>
   <script src="/static/versions.js?v=128"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>
 </body>

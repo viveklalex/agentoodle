@@ -197,3 +197,32 @@ def test_the_page(db):
         assert c.delete(f"{at}/diary/{e['id']}").json()["diary"] == []             # the answer goes with it
         assert c.put(at, json={"on": False}).json()["on"] is False
         assert '#/together' in c.get("/").text
+        assert 'briefings.js' not in c.get("/").text
+        assert 'data-route="briefings"' not in c.get("/").text
+
+
+def test_chat_mark_all_read_long_thread_and_delete(db):
+    from agentoodle.main import app
+
+    base = now() - timedelta(hours=3)
+    for i in range(120):
+        db.add(OverseerMessage(thread="bulk-test", role="assistant", text=f"msg {i}", initiated=True, read=False, refs={}, created_at=base + timedelta(seconds=i)))
+    db.add(OverseerMessage(thread="other-test", role="assistant", text="hello", initiated=True, read=False, refs={}, created_at=now()))
+    db.commit()
+
+    with TestClient(app) as c:
+        threads = {t["thread"]: t for t in c.get("/api/v1/overseer/chat/threads").json()}
+        assert threads["bulk-test"]["unread"] == 120
+        assert threads["other-test"]["unread"] == 1
+        # Opening a thread with >100 unread rows marks ALL of them read, not just the latest limit window.
+        assert len(c.get("/api/v1/overseer/chat/bulk-test?limit=50").json()) == 50
+        threads = {t["thread"]: t for t in c.get("/api/v1/overseer/chat/threads").json()}
+        assert threads["bulk-test"]["unread"] == 0
+        assert threads["other-test"]["unread"] == 1
+        # Mark all read clears remaining threads cleanly.
+        assert c.post("/api/v1/overseer/chat/mark-all-read", json={}).json()["marked"] == 1
+        assert all(t["unread"] == 0 for t in c.get("/api/v1/overseer/chat/threads").json())
+        # Delete thread removes all rows cleanly.
+        assert c.delete("/api/v1/overseer/chat/other-test").json()["deleted"] == 1
+        assert c.delete("/api/v1/overseer/chat/other-test").status_code == 404
+        assert "other-test" not in {t["thread"] for t in c.get("/api/v1/overseer/chat/threads").json()}

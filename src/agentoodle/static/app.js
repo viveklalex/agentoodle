@@ -319,6 +319,12 @@ function navigate(route) {
 function showRoute() {
   let route = (location.hash.match(/^#\/([\w-]+)/) || [])[1] || DEFAULT_ROUTE;
   if (route === 'permissions' || route === 'access') route = 'approvals';  // one Access page
+  if (route === 'briefings') {                                             // merged into Together
+    const qs = new URLSearchParams(location.hash.split('?')[1] || '');
+    const tab = qs.get('tab') === 'briefings' ? 'briefings' : 'messages';
+    history.replaceState(null, '', `#/together?tab=${tab}`);
+    route = 'together';
+  }
   if (route === 'executions' || route === 'deliveries') {                  // older links: every run and what it brought is a card on Jobs
     const run = new URLSearchParams(location.hash.split('?')[1] || '').get('task');
     history.replaceState(null, '', run ? `#/jobs?open=run:${run}` : '#/jobs'); route = 'jobs';

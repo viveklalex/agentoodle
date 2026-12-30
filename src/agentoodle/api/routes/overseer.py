@@ -656,7 +656,7 @@ async def chat(body: ChatBody, db: Session = Depends(get_db)):
 def chat_threads(db: Session = Depends(get_db)):
     rows = db.execute(select(OverseerMessage.thread, func.max(OverseerMessage.created_at), func.count())
                       .group_by(OverseerMessage.thread).order_by(func.max(OverseerMessage.created_at).desc())).all()
-    unread = dict(db.execute(select(OverseerMessage.thread, func.count()).where(OverseerMessage.read.is_(False))
+    unread = dict(db.execute(select(OverseerMessage.thread, func.count()).where(OverseerMessage.read.is_(False), OverseerMessage.role != "owner")
                              .group_by(OverseerMessage.thread)).all())
     titles = {}
     for t, *_ in rows:
@@ -666,14 +666,43 @@ def chat_threads(db: Session = Depends(get_db)):
     return [{"thread": t, "title": titles.get(t), "last": _iso(last), "messages": n, "unread": unread.get(t, 0)} for t, last, n in rows]
 
 
+class MarkReadBody(BaseModel):
+    thread: str | None = None
+
+
+@router.post("/chat/mark-all-read", dependencies=api)
+def chat_mark_all_read(body: MarkReadBody | None = None, db: Session = Depends(get_db)):
+    from sqlalchemy import update
+
+    stmt = update(OverseerMessage).where(OverseerMessage.read.is_(False))
+    if body and body.thread:
+        stmt = stmt.where(OverseerMessage.thread == body.thread)
+    res = db.execute(stmt.values(read=True))
+    db.commit()
+    return {"marked": int(res.rowcount or 0)}
+
+
 @router.get("/chat/{thread}", dependencies=api)
 def chat_thread(thread: str, limit: int = 100, db: Session = Depends(get_db)):
-    rows = list(db.scalars(select(OverseerMessage).where(OverseerMessage.thread == thread).order_by(OverseerMessage.created_at.desc()).limit(limit)))
-    for r in rows:
-        r.read = True
+    from sqlalchemy import update
+
+    # Mark ALL unread messages in this thread read (not just the latest `limit` window), so long threads reach 0 unread.
+    db.execute(update(OverseerMessage).where(OverseerMessage.thread == thread, OverseerMessage.read.is_(False)).values(read=True))
     db.commit()
+    rows = list(db.scalars(select(OverseerMessage).where(OverseerMessage.thread == thread).order_by(OverseerMessage.created_at.desc()).limit(limit)))
     return [{"id": str(r.id), "created_at": _iso(r.created_at), "role": r.role, "text": r.text, "initiated": r.initiated, "refs": r.refs}
             for r in reversed(rows)]
+
+
+@router.delete("/chat/{thread}", dependencies=api)
+def delete_chat_thread(thread: str, db: Session = Depends(get_db)):
+    from sqlalchemy import delete
+
+    res = db.execute(delete(OverseerMessage).where(OverseerMessage.thread == thread))
+    db.commit()
+    if not res.rowcount:
+        raise HTTPException(404, "thread not found")
+    return {"deleted": int(res.rowcount)}
 
 
 class InvestigateBody(BaseModel):
