@@ -344,7 +344,14 @@ async def _streamed(client: httpx.AsyncClient, url: str, body: dict[str, Any], h
 
 
 async def list_models(base_url: str, target=None) -> list[dict[str, Any]]:
-    response = await asyncio.to_thread(net.get, target.url("models") if target else base_url.rstrip("/") + "/v1/models", timeout=15.0,
-                                       headers=target.headers() if target else headers())
+    url = target.url("models") if target else base_url.rstrip("/") + "/v1/models"
+    hdrs = target.headers() if target else headers()
+    response = await asyncio.to_thread(net.get, url, timeout=15.0, headers=hdrs)
+    # Cloudflare Workers AI serves OpenAI-compatible /ai/v1/chat/completions, but uses /ai/models/search for listing.
+    if response.status_code in (404, 405) and "/ai/v1/models" in url:
+        alt = url.replace("/ai/v1/models", "/ai/models/search?per_page=100")
+        response = await asyncio.to_thread(net.get, alt, timeout=15.0, headers=hdrs)
+        response.raise_for_status()
+        return [{"name": m.get("name")} for m in response.json().get("result") or [] if m.get("name")]
     response.raise_for_status()
     return [{"name": m.get("id")} for m in response.json().get("data") or []]

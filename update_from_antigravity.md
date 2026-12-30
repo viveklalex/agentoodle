@@ -531,6 +531,23 @@
 - **Bugs caught & fixed:** Browser verification caught long job chips overflowing horizontally in **Activity → Fleet & trust** into the `✓ / ✗ / Violations` column and minor subtitle truncation at desktop width; fixed in `overseer.css?v=131` and `index.html`, redeployed, and re-verified clean (`overlaps: false`).
 - **Verified:** `node --check overseer.js` & `app.js` exit `0`; CSS braces balanced (`227/227`); `agentoodle-app:latest` overlay built & `agentoodle-api` healthy; live browser verified **8/8 PASS** (`Metrics #/overview`, `Overview`, `Playbooks`, `Constitution`, `Fleet & trust`, `Commitments`, `Audit`, compact signed-out `Intelligence`), **`0` JS console errors, `0` HTTP errors**.
 
+### `2026-12-30` — Registered Cloudflare Workers AI Provider (`CLOUD_FARE_API`)
+- **Added (Live Model Registry `platform_settings["model_registry"]`):**
+  - Provider `cloudflare` (`Cloudflare Workers AI`), adapter `openai`, base URL `https://api.cloudflare.com/client/v4/accounts/cf5c0b4b3700f153211a3d42bb7c5462/ai/v1`, `api_key_env: "CLOUD_FARE_API"` (verified loaded in all 6 running containers — key never printed).
+  - Registered `@cf/deepseek-ai/deepseek-v4.1-flash-1017` (ready for Workers Paid) plus verified Free-tier models: `@cf/qwen/qwen3.8-27b` (`262K`, reasoning/tools/vision), `@cf/google/gemma-4-26b-a4b-it` (`256K`, reasoning/tools/vision), `@cf/zai-org/glm-4.7-flash` (`131K`, reasoning/tools), `@cf/meta/llama-4-scout-17b-16e-instruct` (`131K`, tools/vision), and `@cf/qwen/qwen3-embedding-0.6b` (`8K`, embedding).
+- **Important Check:** Both Cloudflare's OpenAI-compatible `/ai/v1/chat/completions` and REST `/ai/run/@cf/deepseek-ai/deepseek-v4.1-flash-1017` return **`HTTP 403` (code `5035`: `not available on the Workers Free plan`, `require_workers_paid: true`, aliased to `deepseek-v4.1-flash-1214`)**. Kept active roles on working `nvidia` models instead of breaking every request.
+- **Verified:** Agentoodle `/api/v1/settings/registry/test` succeeded on `@cf/qwen/qwen3.8-27b` (`ok: true`, `latency_ms: 1807`, `routed_to: cloudflare`) and confirmed tool calling (`tool_calls=1`) across `qwen3.8-27b`, `gemma-4-26b-a4b-it`, `glm-4.7-flash`, and `llama-4-scout-17b-16e-instruct`.
+
+### `2026-12-30` — Activated Cloudflare Qwen + Gemma Role Split & Fixed `/ai/models/search` Fallback
+- **Role Assignments (`platform_settings["model_registry"]`):**
+  - `main`, `plan`, `coding`, `critic` → `cloudflare` / `@cf/qwen/qwen3.8-27b`
+  - `decision`, `vision` → `cloudflare` / `@cf/google/gemma-4-26b-a4b-it`
+  - `embedding` → `nvidia` / `nvidia/nemotron-3.5-embed-1b` (kept pinned so existing `pgvector` dimensions remain intact)
+- **Modified:**
+  - `src/agentoodle/llm/llamacpp.py` (`list_models`) — added Cloudflare Workers AI fallback (`GET /ai/v1/models` returning `404`/`405` → `GET /ai/models/search?per_page=100`, parsing `result[].name`) so health checks report accurately.
+  - `src/agentoodle/api/routes/model_registry.py` (`provider_models`) — matching `/ai/models/search?per_page=100` fallback so **Load provider's models** works in the Models UI.
+- **Verified:** All 6 containers recreated on `agentoodle-app:latest`; `GET /api/v1/ollama/status` returned `{"connected": true, "backend": "cloudflare", "configured_model": "@cf/qwen/qwen3.8-27b", "model_available": true}`; `GET /api/v1/settings/registry/providers/cloudflare/models` returned `53` models.
+
 ---
 
 ## Template for Future Entries

@@ -150,7 +150,13 @@ async def provider_models(pid: str):
                 r = await c.get(p["base_url"].rstrip("/") + "/api/tags")
                 r.raise_for_status()
                 return {"models": sorted(m.get("name") for m in r.json().get("models") or [])}
-            r = await c.get(target.url("models"), headers=target.headers())
+            url = target.url("models")
+            r = await c.get(url, headers=target.headers())
+            if r.status_code in (404, 405) and "/ai/v1/models" in url:
+                alt = url.replace("/ai/v1/models", "/ai/models/search?per_page=100")
+                r = await c.get(alt, headers=target.headers())
+                r.raise_for_status()
+                return {"models": sorted(str(m.get("name")) for m in r.json().get("result") or [] if m.get("name"))}
             r.raise_for_status()
             return {"models": sorted(str(m.get("id")) for m in r.json().get("data") or [])}
     except httpx.HTTPError as exc:
