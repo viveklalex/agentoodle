@@ -46,7 +46,12 @@ async function apiForm(path, formData) {
 
 // What records of earlier days call by the names of the old engine.
 function named(text) {
-  return String(text ?? '').replace(/(?<!restart )\b(?:[Tt]he )?(?:Main Orchestrator|Orchestrator|Overseer)\b/g, 'Agentoodle').replace(/Agentoodle's overseer/g, 'Agentoodle');
+  return String(text ?? '')
+    .replace(/Agentoodle\s+(?:Overseer|Orchestrator)/g, 'Agentoodle')
+    .replace(/(?<!restart )\b(?:[Tt]he )?(?:Main Orchestrator|Orchestrator|Overseer)\b/g, 'Agentoodle')
+    .replace(/Agentoodle's overseer/g, 'Agentoodle')
+    .replace(/Agentoodle\s+Agentoodle/g, 'Agentoodle')
+    .replace(/Agentoodle\s*→\s*Policies\s*→\s*Constitution\s*→\s*Sign/g, 'Observability → Safety → Constitution → Sign');
 }
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

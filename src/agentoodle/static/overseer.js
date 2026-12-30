@@ -191,36 +191,58 @@
     const el = Object.assign(document.createElement('div'), { innerHTML: '<p class="muted">Loading…</p>' });
     el.dataset.ofTab = tab;
     const y = at.firstElementChild?.dataset.ofTab === tab ? window.scrollY : null;
+    at.classList.remove('is-locked');
     at.replaceChildren(el);
     try { await (TABS[tab] || TABS.overview)(el); } catch (e) { el.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+    // Keep locked owner-gated panels compact instead of displaying an empty 300px rectangle.
+    const onlyGate = el.children.length === 1 && el.firstElementChild?.classList?.contains('ov-need-owner');
+    at.classList.toggle('is-locked', onlyGate);
     if (y !== null && el.isConnected) window.scrollTo({ top: y, behavior: 'instant' });       // the same tab again: stay where the person was reading
   }
 
   const TABS = {
     async overview(el) {
-      await refreshStatus();
-      const stats = await api(`${OV}/stream/stats`);
-      const sOnline = status.sensors.filter(s => s.healthy).length;
+      const [, stats, allSensors, evo] = await Promise.all([
+        refreshStatus(),
+        api(`${OV}/stream/stats`),
+        api(`${OV}/sensors`).catch(() => status?.sensors || []),
+        api('/api/v1/evomind/status').catch(() => null),
+      ]);
+      const sensors = Array.isArray(allSensors) && allSensors.length ? allSensors : (status.sensors || []);
+      const sHealthy = sensors.filter(s => s.healthy === true).length;
+      const sFailing = sensors.filter(s => s.enabled && s.healthy === false).length;
+      const sEnabled = sensors.filter(s => s.enabled).length;
+      const evoCounts = evo?.counts || {};
       el.innerHTML = `
         <div class="ov-grid">
-          <div class="ov-tile"><small>State</small><b>${esc(status.state)}</b></div>
-          <div class="ov-tile"><small>Autonomy</small><b>${esc(status.autonomy)}</b></div>
-          <div class="ov-tile"><small>Approvals waiting</small><b>${status.pending_approvals}</b></div>
-          <div class="ov-tile"><small>Events / min</small><b>${stats.events_per_min}</b></div>
-          <div class="ov-tile"><small>Decisions / hour</small><b>${stats.thinking_calls_per_hour}</b></div>
-          <div class="ov-tile"><small>LLM calls saved (1h)</small><b>${stats.llm_calls_saved_by_detectors}</b></div>
+          <div class="ov-tile"><small>Approvals waiting</small><b>${status.pending_approvals}</b><span class="ov-tile-sub">${status.pending_approvals ? 'Action needed in Safety' : 'Queue clear'}</span></div>
+          <div class="ov-tile"><small>Events / min</small><b>${stats.events_per_min}</b><span class="ov-tile-sub">${stats.observations_per_hour ?? 0} observations / hr</span></div>
+          <div class="ov-tile"><small>Decisions / hour</small><b>${stats.thinking_calls_per_hour}</b><span class="ov-tile-sub">Policy v${status.policy_version ?? '—'}</span></div>
+          <div class="ov-tile"><small>LLM calls saved (1h)</small><b>${stats.llm_calls_saved_by_detectors}</b><span class="ov-tile-sub">Filtered by deterministic detectors</span></div>
+          <div class="ov-tile"><small>Healthy sensors</small><b>${sHealthy}/${sEnabled}</b><span class="ov-tile-sub">${sFailing ? `${sFailing} failing · ` : ''}${sensors.length} total configured</span></div>
+          <div class="ov-tile"><small>EvoMind assertions</small><b>${evo ? Number(evoCounts.assertions_active || 0).toLocaleString() : '—'}</b><span class="ov-tile-sub">${evo ? `${evoCounts.patches || 0} CDM patches · ${evoCounts.outcomes || 0} outcomes` : 'EvoMind status unavailable'}</span></div>
         </div>
         ${!status.constitution.ok ? `<div class="ov-warn">The constitution is not active (${esc(status.constitution.reason)}). The platform only watches (<b>observe-only</b>) mode until the owner signs it in Safety → Constitution.</div>` : ''}
+        <div class="ov-jumps">
+          <button type="button" class="ov-jump" data-ov-jump="intelligence"><b>Intelligence</b><small>Review queue, forecasts &amp; plans</small></button>
+          <a class="ov-jump" href="#/memory"><b>EvoMind Memory</b><small>WEM, CDM patches &amp; Assurance</small></a>
+          <a class="ov-jump" href="#/overseer-live"><b>Live events</b><small>Real-time 6-stream telemetry</small></a>
+          <button type="button" class="ov-jump" data-ov-jump="approvals"><b>Safety &amp; Approvals</b><small>${status.pending_approvals} waiting · Policy v${status.policy_version ?? '—'}</small></button>
+        </div>
         <h3>Services</h3>
-        <table class="ov-table"><tr><th>Service</th><th>Mode</th><th>Healthy</th></tr>
-          ${Object.entries(status.services).map(([k, v]) => `<tr><td>${k}</td><td>${esc(v.mode)}</td><td>${v.ok === null ? '—' : v.ok ? '✅' : '❌ ' + esc(v.error || '')}</td></tr>`).join('')}</table>
-        <h3>Sensors <small class="muted">(${sOnline}/${status.sensors.length} healthy · <a href="#" data-ov-jump="computer">manage in Host &amp; World</a>)</small></h3>
-        <div class="ov-sensor-pills">${status.sensors.map(s => `<span class="ov-pill ${s.healthy ? 'ok' : ''}">${s.healthy ? '✅' : /^idle/.test(s.detail || '') ? '⏸' : '•'} ${esc(s.name)}</span>`).join('') || '<span class="muted small">No sensors reported yet.</span>'}</div>
+        <div class="ov-table-wrap"><table class="ov-table"><tr><th>Service</th><th>Mode</th><th>Health</th></tr>
+          ${Object.entries(status.services).map(([k, v]) => `<tr><td><b>${esc(k)}</b></td><td>${esc(v.mode)}</td><td>${v.ok === null ? '<span class="ov-pill muted">unknown</span>' : v.ok ? '<span class="ov-pill ok">Healthy</span>' : `<span class="ov-pill bad">Degraded</span> ${esc(v.error || '')}`}</td></tr>`).join('')}</table></div>
+        <h3>Sensors <small class="muted">(${sHealthy}/${sEnabled} enabled healthy · ${sensors.length} total · <a href="#" data-ov-jump="computer">manage in Host &amp; World</a>)</small></h3>
+        <div class="ov-sensor-pills">${sensors.map(s => {
+          const cls = !s.enabled ? 'muted' : s.healthy === true ? 'ok' : s.healthy === false ? 'bad' : 'warn';
+          const tag = !s.enabled ? 'off' : s.healthy === true ? 'ok' : s.healthy === false ? 'failing' : (/^idle/.test(s.detail || '') ? 'idle' : 'no data');
+          return `<span class="ov-pill ${cls}" title="${esc(s.detail || tag)}">${esc(s.name)} · ${tag}</span>`;
+        }).join('') || '<span class="muted small">No sensors reported yet.</span>'}</div>
         <div class="ov-maint-row">
           <span class="small muted">Daily briefings live in <a href="#/together?tab=briefings">Together → Briefings</a>. Operational logs auto-prune daily (audit chain is never modified).</span>
           <button type="button" class="small-button" id="ovPruneLogs">Prune old logs</button>
         </div>`;
-      el.querySelector('[data-ov-jump]')?.addEventListener('click', ev => { ev.preventDefault(); openTab(ev.currentTarget.dataset.ovJump); });
+      el.querySelectorAll('[data-ov-jump]').forEach(node => node.addEventListener('click', ev => { ev.preventDefault(); openTab(ev.currentTarget.dataset.ovJump); }));
       el.querySelector('#ovPruneLogs')?.addEventListener('click', async ev => {
         const b = ev.currentTarget; b.disabled = true; b.textContent = 'Pruning…';
         try {
@@ -276,17 +298,32 @@
     async fleet(el) {
       const f = await api(`${OV}/fleet`);
       const earlier = f.agents.filter(a => a.status === 'retired');
-      const table = list => `<table class="ov-table"><tr><th>Agent</th><th>Status</th><th>Trust</th><th>State</th><th>Jobs</th><th>✓/✗/violations</th><th></th></tr>
-        ${list.map(a => `<tr><td><b>${esc(a.name)}</b><br><small>${esc(a.role)}</small></td><td>${esc(a.status)}</td>
-          <td><div class="ov-bar"><i style="width:${(a.trust.trust * 100).toFixed(0)}%"></i></div>${a.trust.trust}</td><td>${esc(a.trust.state)}${a.trust.probation_remaining ? ` (${a.trust.probation_remaining} left)` : ''}</td>
-          <td>${a.jobs.map(j => `<div class="small">${esc(j.prompt)} <b>${esc(j.status)}</b></div>`).join('') || '—'}</td>
-          <td>${a.trust.successes ?? 0}/${a.trust.failures ?? 0}/${a.trust.violations ?? 0}</td>
-          <td>${owner() ? (a.trust.state === 'suspended' || a.status === 'suspended'
-            ? `<button class="button small" data-owner-action="resume_agent" data-target="${a.id}">Resume (probation)</button>`
-            : `<button class="button small danger" data-owner-action="suspend_agent" data-target="${a.id}">Suspend</button>`) : ''}</td></tr>`).join('')}</table>`;
-      el.innerHTML = `${f.overseer_trust ? `<p>Trust in its own decisions: <b>${f.overseer_trust.trust}</b></p>` : ''}
+      const renderJobs = jobs => {
+        if (!jobs || !jobs.length) return '<span class="muted small">—</span>';
+        const top = jobs.slice(0, 3);
+        const rest = jobs.slice(3);
+        const chip = j => `<div class="ov-job-chip"><span title="${esc(j.prompt)}">${esc(j.prompt)}</span><span class="ov-pill ${j.status === 'failed' ? 'bad' : j.status === 'running' ? 'ok' : ''}">${esc(j.status)}</span></div>`;
+        return `<div class="ov-job-list">${top.map(chip).join('')}${rest.length ? `<details class="ov-job-more"><summary>+${rest.length} more</summary><div class="ov-job-list" style="margin-top:4px">${rest.map(chip).join('')}</div></details>` : ''}</div>`;
+      };
+      const table = list => `<div class="ov-table-wrap"><table class="ov-table"><tr><th>Agent</th><th>Status</th><th>Trust</th><th>Jobs</th><th class="ov-nowrap">✓ / ✗ / Violations</th><th></th></tr>
+        ${list.map(a => {
+          const suspended = a.trust.state === 'suspended' || a.status === 'suspended';
+          const statusCls = suspended ? 'bad' : a.status === 'active' ? 'ok' : 'muted';
+          const trustNote = a.trust.state && a.trust.state !== a.status ? a.trust.state : '';
+          return `<tr>
+            <td><b>${esc(a.name)}</b><br><small class="muted">${esc(a.role)}</small></td>
+            <td class="ov-nowrap"><span class="ov-pill ${statusCls}">${esc(a.status)}</span>${trustNote ? `<div class="small muted">${esc(trustNote)}${a.trust.probation_remaining ? ` (${a.trust.probation_remaining} left)` : ''}</div>` : (a.trust.probation_remaining ? `<div class="small muted">${a.trust.probation_remaining} probation left</div>` : '')}</td>
+            <td class="ov-nowrap"><div class="ov-bar"><i style="width:${(a.trust.trust * 100).toFixed(0)}%"></i></div><small>${a.trust.trust}</small></td>
+            <td>${renderJobs(a.jobs)}</td>
+            <td class="ov-nowrap">${a.trust.successes ?? 0} / ${a.trust.failures ?? 0} / ${a.trust.violations ?? 0}</td>
+            <td class="ov-nowrap">${owner() ? (suspended
+              ? `<button class="button small" data-owner-action="resume_agent" data-target="${a.id}">Resume (probation)</button>`
+              : `<button class="button small danger" data-owner-action="suspend_agent" data-target="${a.id}">Suspend</button>`) : ''}</td>
+          </tr>`;
+        }).join('')}</table></div>`;
+      el.innerHTML = `${f.overseer_trust ? `<div class="ov-item-meta" style="margin-bottom:10px"><span>Trust in its own decisions:</span><span class="ov-pill info">${f.overseer_trust.trust}</span></div>` : ''}
         ${table(f.agents.filter(a => a.status !== 'retired').sort((a, b) => b.jobs.length - a.jobs.length))}
-        ${earlier.length ? `<details><summary>${earlier.length} earlier agents, made for one job and kept as a record</summary>${table(earlier)}</details>` : ''}`;
+        ${earlier.length ? `<details class="ov-log-fold"><summary>${earlier.length} earlier agents (kept as a record)</summary>${table(earlier)}</details>` : ''}`;
     },
 
     async permissions(el) {
@@ -409,69 +446,187 @@
 
 
     async intelligence(el) {
-      if (!owner()) { el.innerHTML = needOwner('see how it thinks'); return; }
-      el.innerHTML = '<p class="muted">Loading…</p>';
-      let d;
-      try { d = await ownerApi(`${OV}/intel`); } catch (e) { el.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
+      if (!owner()) { el.innerHTML = needOwner('see how it thinks, forecasts, and plans'); return; }
+      el.innerHTML = '<p class="muted">Loading intelligence console…</p>';
+      let d, evo = null;
+      try {
+        [d, evo] = await Promise.all([
+          ownerApi(`${OV}/intel`),
+          api('/api/v1/evomind/status').catch(() => null),
+        ]);
+      } catch (e) { el.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
       const when = s => s ? esc(String(s).slice(0, 16).replace('T', ' ')) : '';
-      const none = t => `<p class="muted">${t}</p>`;
+      const none = t => `<p class="ov-empty-inline">${t}</p>`;
       const SENS = ['calendar', 'email', 'messages', 'screen'];
       let sensors = [];
       try { sensors = (await api(`${OV}/sensors`)).filter(x => SENS.includes(x.name)); } catch (e) { /* optional */ }
       const HOW = {
-        calendar: 'Set OVERSEER_CALENDAR_ICS in .env to your calendar\'s secret iCal link (Google: Settings → your calendar → "Secret address in iCal format") or an .ics file.',
-        email: 'Set OVERSEER_IMAP_HOST, OVERSEER_IMAP_USER and OVERSEER_IMAP_PASSWORD (an app password) in .env. Read-only: senders and subjects, never bodies.',
-        messages: 'Learns from chats already connected under Integrations (e.g. Telegram). Off until you switch it on.',
-        screen: 'Off until you switch it on AND start the host agent with --screen 10. The local vision model says what kind of work is on screen; the image is never stored.' };
+        calendar: 'Set OVERSEER_CALENDAR_ICS in .env to your calendar\'s secret iCal link or local .ics file.',
+        email: 'Set OVERSEER_IMAP_HOST, OVERSEER_IMAP_USER and OVERSEER_IMAP_PASSWORD (app password) in .env. Read-only: senders & subjects only.',
+        messages: 'Learns from chats already connected under Integrations (e.g. Telegram). Off until enabled.',
+        screen: 'Off until enabled AND host agent runs with --screen 10. Vision label only; images are never stored.',
+      };
       const cal = d.calibration || {};
-      el.innerHTML = `<div class="ov-cov-top"><div><h3>🧠 Intelligence</h3><p class="muted">How Agentoodle checks, links, explains, forecasts and learns. What it knows is stored on this computer; the thinking is done by the model you chose in Models.</p></div>
-        <div><button class="button primary" id="ovIntelRun">Think now</button> <button class="button" id="ovIntelForecast">Forecast now</button></div></div>
+      const openPreds = (d.predictions || []).filter(p => p.status === 'open').length;
+      const activePlans = (d.plans || []).filter(p => p.status === 'active').length;
+      const evoC = evo?.counts || {};
+      const evoA = evo?.assurance_latest || null;
+      const evoVerdict = evoA?.verdict || 'unknown';
+      const evoVerdictCls = evoVerdict === 'healthy' ? 'ok' : evoVerdict === 'degraded' ? 'warn' : 'muted';
+      const card = (title, count, body, sub = '') => `
+        <section class="ov-section-card">
+          <div class="ov-section-head">
+            <h4>${title}${count !== null ? ` <span class="ov-pill${count > 0 && title === 'Contradictions' ? ' warn' : ''}">${count}</span>` : ''}</h4>
+            ${sub ? `<span class="ov-section-sub">${sub}</span>` : ''}
+          </div>
+          <div class="ov-section-body">${body}</div>
+        </section>`;
+      const bridgeHtml = evo ? `
+        <div class="ov-bridge-bar">
+          <div class="ov-bridge-info">
+            <span class="ov-bridge-title">EvoMind Cognitive Foundation</span>
+            <span class="ov-pill ${evoVerdictCls}">Assurance: ${esc(evoVerdict)}</span>
+            ${evo.pgvector_enabled ? '<span class="ov-pill info">pgvector</span>' : ''}
+          </div>
+          <div class="ov-bridge-stats">
+            <span><b>${Number(evoC.assertions_active || 0).toLocaleString()}</b> assertions</span>
+            <span><b>${Number(evoC.patches || 0).toLocaleString()}</b> CDM patches</span>
+            <span><b>${Number(evoC.outcomes || 0).toLocaleString()}</b> outcomes</span>
+            <span><b>${Number(evoC.rules_active || 0)}/${Number(evoC.rules_total || 0)}</b> rules</span>
+            ${evoC.contradictions_open ? `<span class="ov-pill warn">${evoC.contradictions_open} open conflicts</span>` : ''}
+            <a class="ov-bridge-link" href="#/memory">Open EvoMind →</a>
+          </div>
+        </div>` : '';
 
-        <h3>❓ Is this still true?</h3>${d.review.length ? d.review.map(q => `<div class="ov-item"><b>“${esc(q.statement)}”</b>${whyBtn('memory', q.id)}<br><small class="muted">${esc(q.why)}</small><br>
-          <button class="small-button success" data-intel-confirm="${q.id}" data-v="1">Still true</button> <button class="small-button danger" data-intel-confirm="${q.id}" data-v="0">Not any more</button></div>`).join('')
-          : none('Nothing to check. Facts get a shelf life by kind (changing 30 days, preferences 120, stable 365); then I ask here.')}
-        ${d.faded.length ? `<details><summary>${d.faded.length} faded fact(s) (no answer for 30 days; kept, not used)</summary>${d.faded.map(f => `<div class="ov-item">${esc(f.statement)} <button class="small-button" data-intel-restore="${f.id}">Restore</button></div>`).join('')}</details>` : ''}
+      const reviewBody = `${d.review.length ? d.review.map(q => `
+        <div class="ov-item">
+          <div class="ov-item-head"><span class="ov-item-title">“${esc(q.statement)}”</span>${whyBtn('memory', q.id)}</div>
+          <div class="ov-item-meta">${esc(q.why)}</div>
+          <div class="ov-item-actions">
+            <button class="small-button success" data-intel-confirm="${q.id}" data-v="1">Still true</button>
+            <button class="small-button danger" data-intel-confirm="${q.id}" data-v="0">Not any more</button>
+          </div>
+        </div>`).join('') : none('All facts are within shelf life (30d volatile · 120d preferences · 365d stable).')}
+        ${d.faded.length ? `<details class="ov-log-fold"><summary>${d.faded.length} faded fact(s) (kept, not used)</summary>${d.faded.map(f => `<div class="ov-item"><div class="ov-item-head"><span>${esc(f.statement)}</span><button class="small-button" data-intel-restore="${f.id}">Restore</button></div></div>`).join('')}</details>` : ''}`;
 
-        <h3>⚖️ Contradictions</h3>${d.contradictions.length ? d.contradictions.map(c => `<div class="ov-item"><b>${esc(c.a.type)}:</b> ${esc(c.a.text)}${['memory', 'world'].includes(c.a.type) ? whyBtn(c.a.type, c.a.id) : ''}<br><b>${esc(c.b.type)}:</b> ${esc(c.b.text)}${['memory', 'world'].includes(c.b.type) ? whyBtn(c.b.type, c.b.id) : ''}<br><small class="muted">${esc(c.note)} · ${pct(c.score)} sure</small>${whyBtn('link', c.id)}<br>
-          <button class="small-button" data-intel-link="${c.id}" data-s="resolved">Resolved</button> <button class="small-button" data-intel-link="${c.id}" data-s="dismissed">Not a contradiction</button></div>`).join('')
-          : none('None found across your facts, the world model and recent agent answers.')}
+      const contradictionsBody = d.contradictions.length ? d.contradictions.map(c => `
+        <div class="ov-item">
+          <div class="ov-compare-pair">
+            <div class="ov-compare-box"><b>${esc(c.a.type)}</b>${esc(c.a.text)}${['memory', 'world'].includes(c.a.type) ? whyBtn(c.a.type, c.a.id) : ''}</div>
+            <div class="ov-compare-box"><b>${esc(c.b.type)}</b>${esc(c.b.text)}${['memory', 'world'].includes(c.b.type) ? whyBtn(c.b.type, c.b.id) : ''}</div>
+          </div>
+          <div class="ov-item-meta"><span>${esc(c.note)}</span><span class="ov-pill warn">${pct(c.score)} sure</span>${whyBtn('link', c.id)}</div>
+          <div class="ov-item-actions">
+            <button class="small-button" data-intel-link="${c.id}" data-s="resolved">Resolved</button>
+            <button class="small-button ghost" data-intel-link="${c.id}" data-s="dismissed">Not a contradiction</button>
+          </div>
+        </div>`).join('') : none('No open conflicts across owner facts, world model, or recent answers.');
 
-        <h3>📰 News linked to you</h3>${d.world_links.length ? `<table class="ov-table"><tr><th>Link</th><th>How</th><th></th></tr>${d.world_links.map(x =>
-          `<tr><td>${esc(x.note)}${whyBtn('link', x.id)}</td><td><small>${esc(x.detail.method || '')} · ${pct(x.score)}</small></td><td>${x.status === 'open' ? `<button class="small-button" data-intel-link="${x.id}" data-s="dismissed">Not relevant</button>` : esc(x.status)}</td></tr>`).join('')}</table>`
-          : none('Nothing in the news touches what I know about you yet.')}
+      const whatIfBody = `
+        <p class="ov-empty-inline">Simulate a change before acting. Nothing is modified.</p>
+        <div class="ov-ask"><input id="ovWhatIf" class="input" placeholder="What if I move the FreightLane call to next week?"><button class="button small primary" id="ovWhatIfGo">Simulate</button></div>
+        <div id="ovWhatIfOut"></div>`;
 
-        <h3>🔀 Causes I inferred</h3>${d.causes.length ? `<table class="ov-table"><tr><th>Cause</th><th>Effect</th><th>How</th><th>Sure</th><th>Second opinion</th></tr>${d.causes.map(c =>
-          `<tr><td>${esc(c.a.text)}</td><td>${esc(c.b.text)}</td><td>${esc(c.note)}${whyBtn('link', c.id)}</td><td>${pct(c.score)}</td><td><small>${esc((c.detail.second_opinion || {}).verdict || '')} (${esc((c.detail.second_opinion || {}).checker || '')})</small></td></tr>`).join('')}</table>`
-          : none('No cause-and-effect links yet. I look for them once a day.')}
+      const plansBody = `
+        <div class="ov-ask"><input id="ovPlanText" class="input" placeholder="Follow up with Priya on Friday if there's no reply"><button class="button small primary" id="ovPlanGo">Make plan</button><button class="button small" id="ovPlanCheck">Check now</button></div>
+        ${d.plans.length ? d.plans.map(p => `
+          <div class="ov-item">
+            <div class="ov-item-head">
+              <span class="ov-item-title">${esc(p.goal)}</span>
+              <span class="ov-item-row"><span class="ov-pill ${p.status === 'active' ? 'info' : 'muted'}">${esc(p.status)}</span>${p.status === 'active' ? `<button class="small-button danger" data-intel-cancel="${p.id}">Cancel</button>` : ''}</span>
+            </div>
+            <div class="ov-table-wrap"><table class="ov-table"><tr><th>Step</th><th>When</th><th>Only if</th><th>Action</th><th>Status</th></tr>
+              ${p.steps.map(s => `<tr><td>${esc(s.title)}</td><td class="ov-nowrap">${when(s.when)}</td><td>${s.condition.type === 'always' ? '—' : esc(s.condition.type.replace(/_/g, ' ') + ' ' + s.condition.who)}</td><td>${esc(s.action)} <small class="muted">(${esc(s.class)})</small></td><td><span class="ov-pill">${esc(s.status)}</span>${s.result ? `<div class="small muted">${esc(s.result)}</div>` : ''}</td></tr>`).join('')}
+            </table></div>
+            <details class="ov-log-fold"><summary>Check-ins (${p.log.length})</summary>${p.log.map(l => `<div class="small muted">${when(l.at)} — ${esc(l.what)}</div>`).join('') || '<span class="small muted">None yet.</span>'}</details>
+          </div>`).join('') : none('No multi-day plans scheduled yet.')}`;
 
-        <h3>🔮 Forecasts and calibration</h3><p><b>${esc(cal.summary || '')}</b></p>
-        ${(cal.buckets || []).length ? `<table class="ov-table"><tr><th>I said</th><th>Forecasts</th><th>Came true</th></tr>${cal.buckets.map(b => `<tr><td>${esc(b.said)}</td><td>${b.n}</td><td>${pct(b.came_true)}</td></tr>`).join('')}</table>` : ''}
-        ${d.predictions.length ? `<table class="ov-table"><tr><th>Forecast</th><th>Chance</th><th>Check by</th><th>Result</th><th>Second opinion</th></tr>${d.predictions.map(p =>
-          `<tr><td>${esc(p.statement)}${whyBtn('prediction', p.id)}<br><small class="muted">${esc(p.basis)}</small></td><td>${pct(p.probability)}<br><small>${esc(p.in_words)}</small></td><td>${when(p.resolve_by)}<br><small>${esc(p.check.type === 'market' ? `${p.check.symbol} ${p.check.op} ${p.check.value}` : 'news')}</small></td>
-           <td>${p.status === 'open' ? '⏳' : p.status === 'true' ? '✅ came true' : p.status === 'false' ? '❌ did not' : '❔ unknown'}<br><small>${esc(p.resolution)}</small></td><td><small>${esc((p.detail.second_opinion || {}).verdict || '')}</small></td></tr>`).join('')}</table>`
-          : none('No forecasts yet. I make a few each day and check them when they are due.')}
+      const forecastsBody = `
+        ${cal.summary ? `<div class="ov-item-meta"><span class="ov-pill info">Calibration</span><span>${esc(cal.summary)}</span></div>` : ''}
+        ${(cal.buckets || []).length ? `<div class="ov-table-wrap"><table class="ov-table"><tr><th>Stated chance</th><th>Forecasts</th><th>Came true</th></tr>${cal.buckets.map(b => `<tr><td>${esc(b.said)}</td><td>${b.n}</td><td>${pct(b.came_true)}</td></tr>`).join('')}</table></div>` : ''}
+        ${d.predictions.length ? `<div class="ov-table-wrap"><table class="ov-table"><tr><th>Forecast</th><th>Chance</th><th>Due</th><th>Result</th><th>2nd opinion</th></tr>${d.predictions.map(p => {
+          const stCls = p.status === 'true' ? 'ok' : p.status === 'false' ? 'bad' : p.status === 'open' ? 'info' : 'muted';
+          const stLabel = p.status === 'open' ? 'Open' : p.status === 'true' ? 'True' : p.status === 'false' ? 'False' : 'Unknown';
+          return `<tr>
+            <td>${esc(p.statement)}${whyBtn('prediction', p.id)}<div class="small muted">${esc(p.basis)}</div></td>
+            <td class="ov-nowrap"><b>${pct(p.probability)}</b><div class="small muted">${esc(p.in_words)}</div></td>
+            <td class="ov-nowrap">${when(p.resolve_by)}<div class="small muted">${esc(p.check.type === 'market' ? `${p.check.symbol} ${p.check.op} ${p.check.value}` : 'news')}</div></td>
+            <td><span class="ov-pill ${stCls}">${stLabel}</span>${p.resolution ? `<div class="small muted">${esc(p.resolution)}</div>` : ''}</td>
+            <td><small class="muted">${esc((p.detail.second_opinion || {}).verdict || '—')}</small></td>
+          </tr>`;
+        }).join('')}</table></div>` : none('No forecasts yet. Click "Forecast now" above or wait for the daily cycle.')}`;
 
-        <h3>🤔 What if…?</h3><p class="muted">Simulate before acting. Nothing is changed.</p>
-        <div class="ov-ask"><input id="ovWhatIf" class="input" style="flex:1" placeholder="What if I move the FreightLane call to next week?"><button class="button" id="ovWhatIfGo">Simulate</button></div><div id="ovWhatIfOut"></div>
+      const causesBody = d.causes.length ? `<div class="ov-table-wrap"><table class="ov-table"><tr><th>Cause</th><th>Effect</th><th>Basis</th><th>Sure</th><th>2nd opinion</th></tr>${d.causes.map(c =>
+        `<tr><td>${esc(c.a.text)}</td><td>${esc(c.b.text)}</td><td>${esc(c.note)}${whyBtn('link', c.id)}</td><td class="ov-nowrap">${pct(c.score)}</td><td><small class="muted">${esc((c.detail.second_opinion || {}).verdict || '—')}${(c.detail.second_opinion || {}).checker ? ` (${esc(c.detail.second_opinion.checker)})` : ''}</small></td></tr>`).join('')}</table></div>`
+        : none('No cause-and-effect links inferred yet.');
 
-        <h3>🗓 Plans over days</h3><p class="muted">Each step checks its condition when due, then goes through the Guardian (sending always needs your approval).</p>
-        <div class="ov-ask"><input id="ovPlanText" class="input" style="flex:1" placeholder="Follow up with Priya on Friday if there's no reply"><button class="button" id="ovPlanGo">Make plan</button> <button class="button" id="ovPlanCheck">Check now</button></div>
-        ${d.plans.length ? d.plans.map(p => `<div class="ov-item"><b>${esc(p.goal)}</b> <span class="ov-pill">${esc(p.status)}</span> ${p.status === 'active' ? `<button class="small-button danger" data-intel-cancel="${p.id}">Cancel</button>` : ''}
-          <table class="ov-table"><tr><th>Step</th><th>When</th><th>Only if</th><th>Action</th><th>Status</th></tr>${p.steps.map(s => `<tr><td>${esc(s.title)}</td><td>${when(s.when)}</td><td>${s.condition.type === 'always' ? '—' : esc(s.condition.type.replace(/_/g, ' ') + ' ' + s.condition.who)}</td><td>${esc(s.action)} <small>(class ${esc(s.class)})</small></td><td>${esc(s.status)}<br><small>${esc(s.result)}</small></td></tr>`).join('')}</table>
-          <details><summary>Check-ins (${p.log.length})</summary>${p.log.map(l => `<div><small>${when(l.at)} — ${esc(l.what)}</small></div>`).join('')}</details></div>`).join('') : none('No plans yet.')}
+      const linksBody = d.world_links.length ? `<div class="ov-table-wrap"><table class="ov-table"><tr><th>Link</th><th>Method</th><th></th></tr>${d.world_links.map(x =>
+        `<tr><td>${esc(x.note)}${whyBtn('link', x.id)}</td><td class="ov-nowrap"><small class="muted">${esc(x.detail.method || '')} · ${pct(x.score)}</small></td><td class="ov-nowrap">${x.status === 'open' ? `<button class="small-button" data-intel-link="${x.id}" data-s="dismissed">Dismiss</button>` : `<span class="ov-pill muted">${esc(x.status)}</span>`}</td></tr>`).join('')}</table></div>`
+        : none('Nothing in recent news touches your tracked context yet.');
 
-        <h3>📈 What works for which tasks</h3>${d.learning.kinds.length ? `<table class="ov-table"><tr><th>Kind of task</th><th>Runs</th><th>OK</th><th>Best agent</th><th>Tools that fail</th></tr>${d.learning.kinds.map(k =>
-          `<tr><td>${esc(k.kind)}</td><td>${k.runs}</td><td>${pct(k.success_rate)}</td><td>${k.agents[0] ? esc(k.agents[0].name) + ` (${pct(k.agents[0].success_rate)})` : '—'}</td><td>${esc(k.tools.filter(t => t.runs >= 2 && t.success_rate < 0.5).map(t => `${t.name} ${pct(1 - t.success_rate)}`).join(', ') || '—')}</td></tr>`).join('')}</table>` : none('No finished jobs learned from yet.')}
-        ${d.learning.procedures.length ? `<details><summary>${d.learning.procedures.length} reusable procedure(s)</summary>${d.learning.procedures.map(p => `<div class="ov-item"><b>${esc(p.kind)}</b> · ${p.successes} ok / ${p.failures} failed · offered ${p.uses}×<br><small>${p.steps.map(s => esc(s.tool + (s.action ? `(${s.action})` : ''))).join(' → ')}</small><br><small class="muted">e.g. ${esc(p.example)}</small></div>`).join('')}</details>` : ''}
-        ${(d.learning.playbooks || []).length ? `<details open><summary>What the agents wrote down for themselves (a new guide stays only if jobs are graded at least as well with it)</summary>${d.learning.playbooks.map(p => `<div class="ov-item"><b>${p.tool ? 'Tool: ' : ''}${esc(p.name)}</b>${p.guide.text ? ` <span class="ov-pill">${p.on_trial ? 'on trial' : 'in use'}</span> · version ${esc(p.guide.version)}${p.guide.grades.length ? ` · grades ${esc(p.guide.grades.join(', '))}` : ''}${p.before.length ? ` (before: ${esc(p.before.join(', '))})` : ''}` : ''}${p.taken_back ? ` · ${p.taken_back} version(s) taken back` : ''}${p.guide.text ? `<br><small>${esc(p.guide.text).replace(/\n/g, '<br>')}</small>` : ''}${p.notes.map(n => `<div><small>• ${esc(n.text)} (helped ${n.helped}, harmed ${n.hurt})</small></div>`).join('')}</div>`).join('')}</details>` : ''}
+      const learningBody = `
+        ${d.learning.kinds.length ? `<div class="ov-table-wrap"><table class="ov-table"><tr><th>Task kind</th><th>Runs</th><th>OK</th><th>Best agent</th><th>Failing tools</th></tr>${d.learning.kinds.map(k =>
+          `<tr><td><b>${esc(k.kind)}</b></td><td class="ov-nowrap">${k.runs}</td><td class="ov-nowrap">${pct(k.success_rate)}</td><td>${k.agents[0] ? `${esc(k.agents[0].name)} <small class="muted">(${pct(k.agents[0].success_rate)})</small>` : '—'}</td><td><small class="muted">${esc(k.tools.filter(t => t.runs >= 2 && t.success_rate < 0.5).map(t => `${t.name} ${pct(1 - t.success_rate)}`).join(', ') || '—')}</small></td></tr>`).join('')}</table></div>`
+          : none('No completed runs learned from yet.')}
+        ${d.learning.procedures.length ? `<details class="ov-log-fold"><summary>Reusable procedures (${d.learning.procedures.length})</summary>${d.learning.procedures.map(p => `<div class="ov-item"><div class="ov-item-head"><b>${esc(p.kind)}</b><span class="ov-pill">${p.successes} ok / ${p.failures} fail · ${p.uses}×</span></div><div class="small">${p.steps.map(s => esc(s.tool + (s.action ? `(${s.action})` : ''))).join(' → ')}</div><div class="small muted">e.g. ${esc(p.example)}</div></div>`).join('')}</details>` : ''}
+        ${(d.learning.playbooks || []).length ? `<details class="ov-log-fold"><summary>Self-authored guides (${d.learning.playbooks.length})</summary>${d.learning.playbooks.map(p => `<div class="ov-item"><div class="ov-item-head"><b>${p.tool ? 'Tool: ' : ''}${esc(p.name)}</b>${p.guide.text ? `<span class="ov-pill ${p.on_trial ? 'warn' : 'ok'}">${p.on_trial ? 'on trial' : 'in use'} · v${esc(p.guide.version)}</span>` : ''}</div><div class="ov-item-meta">${p.guide.grades.length ? `Grades: ${esc(p.guide.grades.join(', '))}` : ''}${p.before.length ? ` (before: ${esc(p.before.join(', '))})` : ''}${p.taken_back ? ` · ${p.taken_back} rolled back` : ''}</div>${p.guide.text ? `<div class="small">${esc(p.guide.text).replace(/\n/g, '<br>')}</div>` : ''}${p.notes.map(n => `<div class="small muted">• ${esc(n.text)} (helped ${n.helped}, harmed ${n.hurt})</div>`).join('')}</div>`).join('')}</details>` : ''}`;
 
-        <h3>👁 Perception of your world</h3><table class="ov-table"><tr><th>Source</th><th>On</th><th>Status</th><th>How to set up</th></tr>${SENS.map(n => { const x = sensors.find(y => y.name === n) || {};
-          const on = x.enabled !== undefined ? x.enabled : (n === 'calendar' || n === 'email');
-          return `<tr><td><b>${n}</b></td><td><input type="checkbox" data-intel-sensor="${n}" ${on ? 'checked' : ''}></td><td><small>${esc(x.detail || 'not configured')}</small></td><td><small>${esc(HOW[n])}</small></td></tr>`; }).join('')}</table>
-        ${d.calendar.length ? `<details><summary>Upcoming calendar (${d.calendar.length})</summary>${d.calendar.map(e => `<div><small>${when(e.start)} — ${esc(e.summary)}${e.location ? ' @ ' + esc(e.location) : ''}</small></div>`).join('')}</details>` : ''}`;
+      const enabledSens = SENS.filter(n => { const x = sensors.find(y => y.name === n); return x ? x.enabled : (n === 'calendar' || n === 'email'); }).length;
+      const perceptionDrawer = `
+        <details class="ov-section-card" style="margin-top:12px"${d.calendar.length ? ' open' : ''}>
+          <summary class="ov-section-head">
+            <h4><span class="ov-section-caret">▸</span> Perception Sources <span class="ov-pill">${enabledSens}/${SENS.length} on</span></h4>
+            <span class="ov-section-sub">Calendar, email, messages &amp; screen context${d.calendar.length ? ` · ${d.calendar.length} upcoming event(s)` : ''}</span>
+          </summary>
+          <div class="ov-section-body">
+            <div class="ov-table-wrap"><table class="ov-table"><tr><th>Source</th><th>On</th><th>Status</th><th>Setup</th></tr>
+              ${SENS.map(n => {
+                const x = sensors.find(y => y.name === n) || {};
+                const on = x.enabled !== undefined ? x.enabled : (n === 'calendar' || n === 'email');
+                return `<tr><td><b>${n}</b></td><td><input type="checkbox" data-intel-sensor="${n}" ${on ? 'checked' : ''}></td><td class="ov-nowrap"><small class="muted">${esc(x.detail || 'not configured')}</small></td><td><small class="muted">${esc(HOW[n])}</small></td></tr>`;
+              }).join('')}
+            </table></div>
+            ${d.calendar.length ? `<details class="ov-log-fold"><summary>Upcoming calendar (${d.calendar.length})</summary>${d.calendar.map(e => `<div class="small"><span class="ov-nowrap muted">${when(e.start)}</span> — ${esc(e.summary)}${e.location ? ` @ ${esc(e.location)}` : ''}</div>`).join('')}</details>` : ''}
+          </div>
+        </details>`;
+
+      el.innerHTML = `
+        <div class="ov-intel-head">
+          <div>
+            <h3>Intelligence</h3>
+            <p>Owner-scoped reasoning: freshness checks, conflicts, forecasts, simulations, and multi-day plans. Authoritative WEM / CDM / PLE memory and Assurance live in EvoMind.</p>
+          </div>
+          <div class="ov-intel-btns">
+            <button class="button primary small" id="ovIntelRun">Think now</button>
+            <button class="button small" id="ovIntelForecast">Forecast now</button>
+          </div>
+        </div>
+        ${bridgeHtml}
+        <div class="ov-kpi-strip">
+          <div class="ov-kpi-tile${d.review.length ? ' has-alert' : ''}"><small>Needs review</small><b>${d.review.length}</b><span>${d.faded.length ? `${d.faded.length} faded` : 'All fresh'}</span></div>
+          <div class="ov-kpi-tile${d.contradictions.length ? ' has-alert' : ''}"><small>Contradictions</small><b>${d.contradictions.length}</b><span>${d.contradictions.length ? 'Needs decision' : 'No open conflicts'}</span></div>
+          <div class="ov-kpi-tile"><small>Causes inferred</small><b>${d.causes.length}</b><span>${d.world_links.length} news links</span></div>
+          <div class="ov-kpi-tile"><small>Open forecasts</small><b>${openPreds}</b><span>${d.predictions.length} total tracked</span></div>
+          <div class="ov-kpi-tile"><small>Active plans</small><b>${activePlans}</b><span>${d.plans.length} total plans</span></div>
+        </div>
+        <div class="ov-intel-grid">
+          <div class="ov-intel-col">
+            ${card('Needs Review', d.review.length, reviewBody, 'Freshness checks')}
+            ${card('Contradictions', d.contradictions.length, contradictionsBody, 'Conflict resolution')}
+            ${card('What-If Simulator', null, whatIfBody, 'Dry-run analysis')}
+            ${card('Plans Over Days', activePlans, plansBody, 'Guardian-checked steps')}
+          </div>
+          <div class="ov-intel-col">
+            ${card('Forecasts & Calibration', d.predictions.length, forecastsBody, 'Tracked predictions')}
+            ${card('Causes Inferred', d.causes.length, causesBody, '2nd-opinion checked')}
+            ${card('News Linked to You', d.world_links.length, linksBody, 'World relevance')}
+            ${card('Task Learning & Guides', d.learning.kinds.length, learningBody, 'Empirical run stats')}
+          </div>
+        </div>
+        ${perceptionDrawer}`;
 
       const busy = (b, t) => { b.disabled = true; b.textContent = t; };
-      el.querySelector('#ovIntelRun').onclick = async e => { busy(e.target, 'Thinking… (a few minutes)'); try { await ownerApi(`${OV}/intel/run`, { method: 'POST' }); } catch (x) { alert(x.message); } redraw(el); };
+      el.querySelector('#ovIntelRun').onclick = async e => { busy(e.target, 'Thinking…'); try { await ownerApi(`${OV}/intel/run`, { method: 'POST' }); } catch (x) { alert(x.message); } redraw(el); };
       el.querySelector('#ovIntelForecast').onclick = async e => { busy(e.target, 'Forecasting…'); try { await ownerApi(`${OV}/intel/forecast`, { method: 'POST' }); } catch (x) { alert(x.message); } redraw(el); };
       el.querySelector('#ovPlanCheck').onclick = async e => { busy(e.target, 'Checking…'); try { await ownerApi(`${OV}/plans/check`, { method: 'POST' }); } catch (x) { alert(x.message); } redraw(el); };
       el.querySelector('#ovPlanGo').onclick = async e => {
@@ -524,8 +679,8 @@
           <h3>🧭 Environmental levels</h3><div class="ov-levels">${c.levels.map(l => `<div class="ov-level ${l.facts || l.world ? 'on' : ''}"><b>${esc(l.code)}</b> ${esc(l.name)}<small>${l.facts}${l.world ? ` +🌍${l.world}` : ''}</small></div>`).join('')}</div>
           <h3>🔗 Cross-area connections</h3>${c.connections.length ? `<table class="ov-table"><tr><th>Area</th><th>Area</th><th>Facts</th><th>Relations</th><th>Example</th></tr>${c.connections.map(x =>
             `<tr><td>${esc(x.a)}</td><td>${esc(x.b)}</td><td>${x.facts}</td><td>${x.relations}</td><td>${esc(x.example)}</td></tr>`).join('')}</table>` : '<p class="muted">No connections found yet.</p>'}
-          <h3>🧠 Intelligence</h3><table class="ov-table"><tr><th></th><th>Kind</th><th>What it means</th><th>Evidence</th></tr>${c.intelligence.map(i =>
-            `<tr><td>${st[i.strength] || ''}</td><td><b>${esc(i.name)}</b> <small>${esc(i.strength)}</small></td><td>${esc(i.about)}</td><td>${esc(i.evidence)}</td></tr>`).join('')}</table>
+          <h3>Cognitive dimensions</h3><div class="ov-table-wrap"><table class="ov-table"><tr><th>Status</th><th>Dimension</th><th>What it means</th><th>Evidence</th></tr>${c.intelligence.map(i =>
+            `<tr><td class="ov-nowrap"><span class="ov-pill ${i.strength === 'active' ? 'ok' : i.strength === 'emerging' ? 'warn' : 'muted'}">${esc(i.strength)}</span></td><td><b>${esc(i.name)}</b></td><td>${esc(i.about)}</td><td>${esc(i.evidence)}</td></tr>`).join('')}</table></div>
           <h3>🗺 World · Personal context · Intelligence</h3><table class="ov-table">
             <tr><td><b>World model</b> (what exists)</td><td>${c.models.world_model.world_facts || 0} world facts · ${c.models.world_model.impacts || 0} impacts on you · ${c.models.world_model.entities} entities${Object.keys(c.models.world_model.kinds).length ? ' · ' + Object.entries(c.models.world_model.kinds).map(([k, v]) => `${esc(k)} ${v}`).join(', ') : ''} · ${c.models.world_model.facts_beyond_personal} facts beyond your personal circle</td></tr>
             <tr><td><b>Personal context</b> (you and your world)</td><td>${c.models.personal_context.facts} facts · ${c.models.personal_context.held} held</td></tr>
@@ -576,12 +731,12 @@
       };
       const list = (rows, empty) => {
         const d = dedupe(rows);
-        return d.length ? `<table class="ov-table"><tr><th>What</th><th>Who</th><th>Detail</th><th>For</th></tr>${d.map(r =>
-          `<tr><td>${esc(r.kind)}${r.count > 1 ? ` <span class="ov-pill">×${r.count}</span>` : ''}</td><td>${esc(r.who)}</td><td>${esc(r.what)}${r.until ? ` <b>until ${esc(r.until)}</b>` : ''}</td><td>${esc(r.age)}</td></tr>`).join('')}</table>` : `<p class="muted">${empty}</p>`;
+        return d.length ? `<div class="ov-table-wrap"><table class="ov-table"><tr><th>What</th><th>Who</th><th>Detail</th><th class="ov-nowrap">For</th></tr>${d.map(r =>
+          `<tr><td class="ov-nowrap">${esc(r.kind)}${r.count > 1 ? ` <span class="ov-pill">×${r.count}</span>` : ''}</td><td>${esc(r.who)}</td><td>${esc(r.what)}${r.until ? ` <b>until ${esc(r.until)}</b>` : ''}</td><td class="ov-nowrap">${esc(r.age)}</td></tr>`).join('')}</table></div>` : `<p class="ov-empty-inline">${empty}</p>`;
       };
-      el.innerHTML = `<p class="muted">Deduplicated from connected messages, promises, approvals, drafts, reminders, and delegated jobs.</p>
-        <h3>⏳ Waiting on you (${dedupe(c.waiting_on_me).length})</h3>${list(c.waiting_on_me, 'Nothing is waiting on you.')}
-        <h3>📤 Waiting on others (${dedupe(c.waiting_on_others).length})</h3>${list(c.waiting_on_others, 'You are not waiting on anyone.')}`;
+      el.innerHTML = `<p class="muted small">Deduplicated from connected messages, promises, approvals, drafts, reminders, and delegated jobs.</p>
+        <h3>Waiting on you <span class="ov-pill">${dedupe(c.waiting_on_me).length}</span></h3>${list(c.waiting_on_me, 'Nothing is waiting on you.')}
+        <h3>Waiting on others <span class="ov-pill">${dedupe(c.waiting_on_others).length}</span></h3>${list(c.waiting_on_others, 'You are not waiting on anyone.')}`;
     },
 
     async playbooks(el) {
@@ -589,15 +744,17 @@
       const entries = pb && typeof pb === 'object' ? Object.entries(pb) : [];
       const cards = entries.map(([name, cfg]) => {
         const actions = Array.isArray(cfg?.allowed_actions) ? cfg.allowed_actions : (Array.isArray(cfg?.actions) ? cfg.actions : []);
-        const desc = typeof cfg === 'object' ? (cfg.description || cfg.when || cfg.trigger || '') : String(cfg);
+        const title = typeof cfg === 'object' && cfg?.title ? cfg.title : '';
+        const desc = typeof cfg === 'object' ? (cfg.guidance || cfg.description || cfg.when || cfg.trigger || '') : String(cfg);
         return `<div class="ov-card">
-          <div class="ov-card-head"><b>${esc(name.replace(/_/g, ' '))}</b>${actions.length ? actions.map(a => `<span class="ov-pill">${esc(a)}</span>`).join('') : ''}</div>
+          <div class="ov-card-head"><b>${esc(name.replace(/_/g, ' '))}</b>${title ? `<span class="ov-pill info">${esc(title)}</span>` : ''}</div>
           ${desc ? `<div class="small muted">${esc(typeof desc === 'string' ? desc : JSON.stringify(desc))}</div>` : ''}
+          ${actions.length ? `<div class="ov-item-row">${actions.map(a => `<span class="ov-pill">${esc(a)}</span>`).join('')}</div>` : ''}
         </div>`;
-      }).join('') || '<p class="muted">No playbooks defined.</p>';
+      }).join('') || '<p class="ov-empty-inline">No playbooks defined.</p>';
       el.innerHTML = `${owner() ? '' : needOwner('edit playbooks')}
-        <p class="muted">Allowed actions per playbook — Guardian always enforces policy.</p>
-        ${cards}
+        <p class="muted small">Allowed actions per response playbook — Guardian always enforces policy.</p>
+        <div class="ov-pb-grid">${cards}</div>
         <details class="ov-log-fold"><summary>Raw JSON configuration</summary>
           <textarea id="ovPlaybooks" class="ov-con" rows="20" ${owner() ? '' : 'readonly'}>${esc(JSON.stringify(pb, null, 2))}</textarea>
           ${owner() ? '<div class="ov-actions"><button class="button primary small" id="ovSavePlaybooks">Save playbooks</button></div>' : ''}
@@ -606,14 +763,17 @@
 
     async audit(el, limit = 50) {
       const [rows, v] = await Promise.all([api(`${OV}/audit?limit=${limit}`), api(`${OV}/audit/verify`)]);
+      const cleanTarget = t => String(t || '').replace(/:\s*$/, '');
+      const maxSeq = rows.length ? Math.max(...rows.map(r => Number(r.seq || 0))) : 0;
+      const gapNote = maxSeq > Number(v.rows_checked || 0) ? ` (latest #${maxSeq}; ${maxSeq - v.rows_checked} pruned/skipped sequence ID(s))` : '';
       const draw = q => {
         const ql = (q || '').trim().toLowerCase();
-        const shown = ql ? rows.filter(r => `${r.actor} ${r.action} ${r.target}`.toLowerCase().includes(ql)) : rows;
-        el.querySelector('#ovAuditBody').innerHTML = shown.map(r => `<tr><td>${r.seq}</td><td style="white-space:nowrap">${fmtDate(r.ts)}</td><td>${esc(r.actor)}</td><td>${esc(r.action)}</td><td class="mono small">${esc(r.target)}</td><td class="mono small">${esc(String(r.hash || '').slice(0, 14))}</td></tr>`).join('');
+        const shown = ql ? rows.filter(r => `${r.actor} ${r.action} ${cleanTarget(r.target)}`.toLowerCase().includes(ql)) : rows;
+        el.querySelector('#ovAuditBody').innerHTML = shown.map(r => `<tr><td class="ov-nowrap">${r.seq}</td><td class="ov-nowrap">${fmtDate(r.ts)}</td><td>${esc(r.actor)}</td><td>${esc(r.action)}</td><td class="mono small">${esc(cleanTarget(r.target)) || '—'}</td><td class="mono small ov-nowrap">${esc(String(r.hash || '').slice(0, 14))}</td></tr>`).join('');
       };
-      el.innerHTML = `<div class="${v.ok ? 'ov-ok' : 'ov-warn'}">Hash chain ${v.ok ? 'intact' : 'BROKEN at #' + v.broken_at_seq} · ${v.rows_checked} rows checked</div>
+      el.innerHTML = `<div class="${v.ok ? 'ov-ok' : 'ov-warn'}">Hash chain ${v.ok ? 'intact' : 'BROKEN at #' + v.broken_at_seq} · ${Number(v.rows_checked || 0).toLocaleString()} rows checked${gapNote}</div>
         <div class="ov-row"><input id="ovAuditSearch" type="search" placeholder="Filter actor, action, target…"><span class="small muted">Showing ${rows.length}</span>${limit < 200 ? '<button type="button" class="small-button" id="ovAuditMore">Load 200</button>' : ''}</div>
-        <table class="ov-table"><tr><th>#</th><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Hash</th></tr><tbody id="ovAuditBody"></tbody></table>`;
+        <div class="ov-table-wrap"><table class="ov-table"><tr><th class="ov-nowrap">#</th><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Hash</th></tr><tbody id="ovAuditBody"></tbody></table></div>`;
       draw('');
       el.querySelector('#ovAuditSearch')?.addEventListener('input', e => draw(e.target.value));
       el.querySelector('#ovAuditMore')?.addEventListener('click', () => TABS.audit(el, 200));
