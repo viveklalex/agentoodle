@@ -99,6 +99,13 @@
 
 ## Chronological Change Log
 
+### `2026-12-30` — Fix False `"<App> is not connected"` Banner & Batch App-Tool Discovery (`60 → 4` Calls)
+- **Root cause (`clickup_001`):** `integrations/platform/apps.py:_judged()` fired up to `60` separate `judge.ask()` calls (`Semaphore(4)`) per sync, slamming NVIDIA's `44 RPM` limit and raising `"no model could be asked how this app is read"`; `integrations/drops.py:away()` then showed a misleading `"ClickUp is not connected"` banner for that internal LLM timeout.
+- **Modified:**
+  - `src/agentoodle/integrations/drops.py` — ignores internal LLM discovery errors (`"no model could be asked..."`) when reporting disconnected apps (real auth/reachability failures still alert immediately).
+  - `src/agentoodle/integrations/platform/apps.py` — batches `_judged()` entry classification in chunks of `15` tools (`Semaphore(2)`, `60` tools → `4` calls, with per-tool fallback if a chunk omits a key).
+- **Added:** `tests/test_drops_and_apps_batch.py` (`2` regression tests).
+
 ### `2026-12-30` — Privacy-Safe Habit-to-Workflow Detector & Daily Screen-Time Nudges
 - **Added:** `src/agentoodle/evomind/habits.py` — detects recurring routines from two strictly privacy-safe sources:
   1. Repeated finished non-quiet user `Task` prompts across `>= min_days` (default `3`) distinct local days → computes dominant hour, cron (`0 H * * *`), and 1-click daily briefing proposal.

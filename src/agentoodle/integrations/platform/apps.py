@@ -295,13 +295,46 @@ async def _judged(conn: IntegrationConnection, client: Any) -> tuple[list[str], 
     """(tools that list the content, tools that list the places it lies in); first those that can be called without knowing anything."""
     from agentoodle.llm.judge import which
 
-    tools, turn = app_tools(conn, reading=True)[:60], asyncio.Semaphore(4)
+    tools = app_tools(conn, reading=True)[:60]
+    if not tools:
+        return ([], [])
+    batch_size = 15
+    turn = asyncio.Semaphore(2)
+    batch_prompt = (
+        f"Each numbered TOOL of the app {conn.name} only reads. For each tool key, return:\n"
+        '"entry": in one to four words, what ONE entry of its answer is (e.g. a task, a folder, a mail).\n'
+        '"many": true when it returns a list of them, false when it opens one whose id must be known.\n'
+        'Return a JSON object mapping every exact key ("0", "1", ...) to {"entry": ..., "many": ...}.'
+    )
 
-    async def entry(tool: str) -> dict[str, Any]:
+    async def classify_chunk(chunk: list[str]) -> list[tuple[str, dict[str, Any]]]:
+        lines = "\n".join(f"{i}: {t.split('__')[-1]}: {_short(t)}" for i, t in enumerate(chunk))
+        props = {
+            str(i): {
+                "type": "object",
+                "required": ["entry", "many"],
+                "properties": {"entry": {"type": "string"}, "many": {"type": "boolean"}},
+            }
+            for i in range(len(chunk))
+        }
+        schema = {"type": "object", "required": list(props.keys()), "properties": props}
         async with turn:
-            return await _asked(_ENTRY, f"APP: {conn.name}\nTOOL: {tool.split('__')[-1]}: {_short(tool)}", {"type": "object", "required": ["entry", "many"], "properties": {
-                "entry": {"type": "string"}, "many": {"type": "boolean"}}}, client=client, max_tokens=60)
-    said = [(t, e) for t, e in zip(tools, await asyncio.gather(*(entry(t) for t in tools))) if e.get("many") is True and str(e.get("entry") or "").strip()]
+            raw = await _asked(batch_prompt, f"APP: {conn.name}\n{lines}", schema, client=client, max_tokens=55 * len(chunk) + 60)
+        out: list[tuple[str, dict[str, Any]]] = []
+        for i, t in enumerate(chunk):
+            item = raw.get(str(i))
+            if not isinstance(item, dict):
+                item = await _asked(_ENTRY, f"APP: {conn.name}\nTOOL: {t.split('__')[-1]}: {_short(t)}", {
+                    "type": "object", "required": ["entry", "many"],
+                    "properties": {"entry": {"type": "string"}, "many": {"type": "boolean"}},
+                }, client=client, max_tokens=60)
+            out.append((t, item))
+        return out
+
+    chunks = [tools[i : i + batch_size] for i in range(0, len(tools), batch_size)]
+    grouped = await asyncio.gather(*(classify_chunk(c) for c in chunks))
+    entries = [pair for g in grouped for pair in g]
+    said = [(t, e) for t, e in entries if e.get("many") is True and str(e.get("entry") or "").strip()]
     kinds = await which(*_THINGS, [str(e["entry"])[:60] for _, e in said], client=client) if said else []
     if None in kinds:
         raise RuntimeError("no model could be asked how this app is read")

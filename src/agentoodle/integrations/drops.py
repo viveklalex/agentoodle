@@ -41,6 +41,9 @@ def _utc(at: datetime) -> datetime:
     return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
+_INTERNAL_DISCOVERY_ERRORS = ("no model could be asked how this app is read", "no model could be asked")
+
+
 def away(db: Session) -> dict[str, dict[str, Any]]:
     """What is connected, wanted, and not reached at the moment: name -> title, why, the servers behind it, whether only the person can mend it."""
     out: dict[str, dict[str, Any]] = {}
@@ -49,6 +52,9 @@ def away(db: Session) -> dict[str, dict[str, Any]]:
         spoken_for.add(conn.namespace)
         if conn.status == "error":
             why = conn.last_error or "It does not answer."
+            # Internal LLM discovery timeouts mean our classifier was busy, NOT that the user's app disconnected.
+            if any(marker in why.lower() for marker in _INTERNAL_DISCOVERY_ERRORS):
+                continue
             out[conn.namespace] = {"title": conn.name, "why": why, "servers": [conn.namespace], "person": AGAIN in why, "open": f"#/integrations/{conn.namespace}"}
     titles = {p.name: p.title or p.name for p in db.scalars(select(PluginInstall).where(PluginInstall.enabled.is_(True)))}
     for name, config in mcp_bridge.servers.items():
