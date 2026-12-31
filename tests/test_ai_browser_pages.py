@@ -85,7 +85,7 @@ def test_pages_that_are_not_easy(tmp_path: Path):
             assert (await ops.get_dom_snapshot(find="coffee", **me))["shown"] == 1
             # what a click did
             late = await ops.click("#late", **me)
-            assert late["verified"] and "LATE" in (await ops.get_visible_text(**me))["text"]
+            assert late.get("verified") and "LATE" in (await ops.get_visible_text(**me))["text"], late
             dead = await ops.click("#dead", **me)
             assert dead["ok"] and dead["verified"] is False and "Nothing on the page changed" in dead["note"]
             assert (await ops.click(ref(look, "In the shadow"), **me))["verified"] and "SHADOW" in (await ops.get_visible_text(**me))["text"]

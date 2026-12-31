@@ -140,6 +140,7 @@ class Hypothesis(Base):
     status: Mapped[str] = mapped_column(String(16), default="open")              # open | supported | refuted | dropped
     group_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)      # its day came: it was held against what was learned since
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 

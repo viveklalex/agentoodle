@@ -72,12 +72,13 @@ SPEC = {"type": "function", "function": {
                    "- jobs: the record of all jobs of the last `hours` (24 when not given): what was done and when, newest first, and what went wrong, how often and why; with `name` the number of a job, that job. What was done last or on a day stands here; search finds by meaning, not by time.\n"
                    "- connected: how `query` and `to` have to do with each other (two people, projects, files, jobs …), step by step, with the proof of every link.\n"
                    "- changed: what became different: what it was, what it is now, when, and what hangs on it; `query` names the thing, without it whatever changed last.\n"
+                   "- ahead: everything that lies before the person, in one list: what they mean to do, goals, plans, reminders, what they promised and what waits for them, each with its day.\n"
                    "- noticed: what the watching part of the platform wrote down: its decisions and why, what waits for approval, trust, forecasts, the newest entries of the connected apps; `query` says what you want to know.\n"
                    "- add: put `text` at the end of document `name` (made when it is not there).\n"
                    "- write: `text` is the whole new content of document `name`: to put right, shorten or bring order into it. Open it first, so that nothing is lost.\n"
                    "- forget: remove document `name`.\n"
                    "Worth keeping: what the person likes, decided or corrected; facts that stay true; a way of working that did or did not succeed. Not worth it: what is only true today.",
-    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "open", "jobs", "connected", "changed", "noticed", "add", "write", "forget"]}, "query": {"type": "string"}, "to": {"type": "string", "description": "for connected: the other thing"},
+    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "open", "jobs", "connected", "changed", "ahead", "noticed", "add", "write", "forget"]}, "query": {"type": "string"}, "to": {"type": "string", "description": "for connected: the other thing"},
                                                     "agent": {"type": "string", "description": "Optional coding-agent slug filter for past conversations (e.g. antigravity, claude_code, cursor, codex, gemini, opencode, copilot)."},
                                                     "recent": {"type": "boolean", "description": "Set true with search to return newest coding-agent conversations first via timeline."},
                                                     "name": {"type": "string"}, "text": {"type": "string"}, "hours": {"type": "integer"}}, "required": ["action"]}}}
@@ -117,10 +118,12 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
         return await older("world_recall", {"query": str(args["query"]), "to": str(args["to"])})
     if action == "changed":
         return await older("world_recall", {"query": str(args.get("query") or args.get("name") or ""), "changes": True})
+    if action == "ahead":
+        return {"ok": True, "ahead": await asyncio.to_thread(_ahead)}
     if action == "noticed":
         return await older("watch_records", {"query": str(args.get("query") or args.get("text") or args.get("name") or "")})
     if action not in {"open", *WRITES}:
-        return {"ok": False, "error": "action is one of: search, open, jobs, connected, changed, noticed, add, write, forget."}
+        return {"ok": False, "error": "action is one of: search, open, jobs, connected, changed, ahead, noticed, add, write, forget."}
     name = str(args.get("name") or "").strip()
     if action == "open" and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f-]{27}", name):
         found = await older("work_memory_search", {"id": name})
@@ -132,6 +135,14 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
         return await asyncio.to_thread(_document, action, rel_name, str(args.get("text") or "").strip(), may_write, foreign)
     except Exception as exc:  # noqa: BLE001 - said to the agent, which can go on without it
         return {"ok": False, "error": f"The memory could not be {'read' if action == 'open' else 'changed'}: {type(exc).__name__}: {exc}"}
+
+
+def _ahead() -> list[dict[str, Any]]:
+    from agentoodle import ahead
+    from agentoodle.db import PlatformSession
+
+    with PlatformSession() as db:
+        return [{k: v for k, v in e.items() if v and k != "open"} for e in ahead.everything(db)]
 
 
 def _document(action: str, name: str, text: str, may_write: bool, foreign: bool) -> dict[str, Any]:

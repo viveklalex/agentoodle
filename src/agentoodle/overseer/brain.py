@@ -516,6 +516,7 @@ async def attend() -> None:
     """One round for the owner: job updates, new entries in their apps, what they showed by words and decisions, and once a day the old copies of events."""
     import time
 
+    from agentoodle import ahead
     from agentoodle.agents import owner_model
     from agentoodle.api.routes.overseer import prune_overseer_copies
     from agentoodle.jobs.updates import tell
@@ -534,7 +535,7 @@ async def attend() -> None:
         prune_overseer_copies(db)
 
     for name, work in (("job updates", updates), ("looking at what is new in the apps", watch.look), ("learning what matters in the apps", watch.learn),
-                       ("learning from the owner", owner_model.learn), ("clearing old copies of events", retention)):
+                       ("learning from the owner", owner_model.learn), ("what they mean to do", ahead.learn), ("clearing old copies of events", retention)):
         try:
             with PlatformSession() as db:
                 await work(db)

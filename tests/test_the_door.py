@@ -84,3 +84,20 @@ def test_every_change_of_state_is_written_down():
         db.commit()
         said = [(e.before, e.after, e.why) for e in db.scalars(select(EvoLifecycle).where(EvoLifecycle.assertion_id == note.assertion_id).order_by(EvoLifecycle.at))]
         assert said == [("", "validated", ""), ("validated", "disputed", "somebody said coffee")]
+
+
+def test_long_memories_are_sorted_in_short_lots_and_none_is_cut():
+    asked = []
+
+    async def model(role, messages, shape):
+        asked.append(messages[1]["content"])
+        n = messages[1]["content"].count("ENTRY ")
+        return {"content": json.dumps({"entries": [{"n": i, "memory": ["work.knowledge"]} for i in range(n)], "new": []})}
+
+    with PlatformSession() as db:
+        a = _agent(db, "Writer")
+        for i in range(3):
+            work.record_work(db, a, None, f"Long {i}", f"{i}" * (catalogue.TOGETHER + 10 if i == 2 else 9000), kind="note")
+        db.commit()
+        assert asyncio.run(catalogue.sort(db, model))["read"] == 1 and "2" * (catalogue.TOGETHER + 10) in asked[0]          # the long one alone, and whole
+        assert asyncio.run(catalogue.sort(db, model))["read"] == 2 and catalogue.waiting(db) == 0

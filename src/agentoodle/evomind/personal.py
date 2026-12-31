@@ -167,6 +167,10 @@ def entries(who: str = "owner") -> list[dict[str, Any]]:
                 add(f"learned:{note['id']}", note["text"], ["personal.preferences"], "told" if note.get("told") else "inferred", "owner" if note.get("told") else "", note.get("last"),
                     {"active": "active", "conflict": "disputed"}.get(note_status(note), "pending confirmation"), 0.95 if note.get("confirmed") else 0.8 if note.get("told") else 0.5,
                     source="learned from working together", quote=note.get("quote"), seen=note.get("seen"))
+        if row := kept.get("owner_intentions"):
+            for i in opened(row.body).get("items") or []:
+                add(f"intention:{i['id']}", i["what"], ["personal.goals"], "told", "owner", i["at"], {"open": "active"}.get(i["state"], "over"), 0.9, "highly_sensitive" if i.get("private") else "personal", source="said in passing",
+                    quote=i.get("sentence"), due=i.get("due"), upon=i.get("upon"))
         for name, row in kept.items():
             if name.startswith(DOCUMENT):
                 add(name, str(opened(row.body).get("text") or ""), ["personal.knowledge"], "told", "owner", row.changed_at, source="memory document", title=name.removeprefix(DOCUMENT), version=row.version)

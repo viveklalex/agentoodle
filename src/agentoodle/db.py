@@ -283,6 +283,7 @@ def _ensure_compat_columns() -> None:
         "agent_permissions": {"parent_grant_id": "UUID", "task_id": "UUID", "revoked_at": "TIMESTAMP WITH TIME ZONE",
                               "revoked_by": "VARCHAR(120)"},
         "known_steps": {"answers": "JSON"},
+        "cog_hypotheses": {"checked_at": "TIMESTAMP WITH TIME ZONE"},
         "fs_grants": {"mode": "VARCHAR(8) NOT NULL DEFAULT 'allow'", "agent_id": "UUID"},
     }
     with admin_engine.begin() as connection:

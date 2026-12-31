@@ -99,6 +99,12 @@ def intents(db: Session) -> list[dict[str, Any]]:
         out += [{"kind": "commitment", "ref": "", "text": f"{m['kind']}: {m.get('who') or ''}: {m['what']}"} for m in [*open_["waiting_on_me"], *(m for m in open_["waiting_on_others"] if not m["kind"].startswith(("job", "agent")))]]
     except Exception:  # noqa: BLE001
         logger.exception("open commitments could not be read")
+    try:
+        from agentoodle.ahead import OPEN, intentions
+
+        out += [{"kind": "goal", "ref": f"intention:{i['id']}", "text": f"They mean to: {i['what']}"} for i in intentions(db) if i["state"] == OPEN and not i.get("private")]
+    except Exception:  # noqa: BLE001
+        logger.exception("what they mean to do could not be read")
     out += [{"kind": "asked", "ref": "", "text": t} for t in _asked_lately(db)]
     out += [{"kind": "plan", "ref": str(p.id), "text": f"{p.name}: {p.prompt}"} for p in _plans(db) if not own(p)]
     paths = [str((d or {}).get("path") or "").replace("\\", "/").lower() for d in db.scalars(select(Episode.data).where(Episode.kind.in_(("file.changed", "file.created", "git.commit")), Episode.ts > _now() - timedelta(days=7)))]

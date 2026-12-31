@@ -1995,3 +1995,21 @@ Plan: `docs/evomind-unified-memory-plan.md`. Retrieval on 85 real questions stay
 - Facts of the vault that stand in front of every agent have `at_hand` there; the unencrypted copies are gone.
 Tests: `test_the_door.py`, `test_personal.py`; tests use a vault of their own (`conftest.py`).
 Open: the person settling contradictions, the writers saying origin and who told it, tokens per job before and after.
+
+### 15.38 The memory plan, phases 4 to 8: failures, the graph, one package, the life of a memory, what lies ahead (31 Dec 2026)
+Retrieval on the 85 real questions: the right one stands first for 39 (31 before), among eight for 74 (73); median 80 ms.
+
+- **What went wrong** (`evomind/failures.py`): kind "failure" with attempted, error, cause, worked, conditions, tool. Written by the model that reads a finished run (`overseer/playbook.py`, `failed`), told before such work and at the failing tool
+  call (`core/loop.py` `_learned`, `_wrong_before`). No table of error patterns any more. A job leaves its whole episode (`work.complete_episode`).
+- **The graph as a memory** (`cognition/graph.py`): `connect` (how two things hang together, with the proof of every link), `changes`, `merge/split/different` (all can be taken back), `settle` (the model decides doubtful pairs). In the memory tool: `connected`,
+  `changed`. API: `/api/v1/cognition/graph/...`.
+- **One package** (`evomind/package.py`): `gather` in the plan's sections, `for_job` for an agent that begins (nearest memories, meaning at least 0.7, event `experience.offered`). It replaced `evomind/context.py`, `cognition/context.py` and two classes.
+  Meaning and words are merged by rank (`recall.merged`). Measured and left out because results got worse: the walk along the graph in the search (22 first instead of 32) and weighing by age (28 to 32 instead of 34).
+- **The life of a memory** (`evomind/lifecycle.py`): exact copies are put together, near ones compared by the model (same, newer replaces, contradict, different), contradictions the evidence cannot settle become questions to the owner, texts that give
+  orders and may come from outside are held back, one memory an hour is held against its original job, what did harm in two jobs is not given any more. Every step can be traced and taken back: `/api/v1/memory/nodes/{id}/trace`, `/restore`,
+  `/memory/health`, `/memory/questions`. `evomind/house.py` runs it every five minutes when nobody waits, each part in its own `try`.
+- **What lies ahead** (`ahead.py`): intentions are read out of what the person writes (what, for whom, their sentence, due when or upon what, done when) and kept in the vault as `owner_intentions`; only words they really wrote count. `everything()` is the one
+  list over intentions, goals, plans, reminders, promises and what waits for them; `next_for_you()` what is worth a look now. Their pages keep working. Read by the thought (`THEY_MEAN_TO`), the gate (as a goal; private ones not) and the memory tool
+  (`ahead`). Nothing is done with one by itself. API `/api/v1/together/next`, `/ahead`, `POST /ahead/{id}` (do, later, done, never).
+- **Every guess has its day** (`cognition/reasoning.py`): after five days a guess is held once against what was learned since (`settle_due`, column `checked_at`), after seven it is let go. Outcomes feed `rate` and `own_record`.
+Tests: `test_failures.py`, `test_graph_memory.py`, `test_package.py`, `test_lifecycle.py`, `test_ahead.py`.

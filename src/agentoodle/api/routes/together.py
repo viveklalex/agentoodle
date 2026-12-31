@@ -87,6 +87,36 @@ def delete(entry_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[str, Any]
     return together.page(db)
 
 
+@router.get("/next")
+def next_for_you(db: Session = Depends(get_db)) -> dict[str, Any]:
+    from agentoodle import ahead
+
+    return ahead.next_for_you(db)
+
+
+@router.get("/ahead")
+def lies_ahead(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Everything that has not happened yet, in one form, whoever keeps it."""
+    from agentoodle import ahead
+
+    return ahead.everything(db)
+
+
+class Word(BaseModel):
+    answer: str                                    # do | later | done | never
+    until: str = ""
+
+
+@router.post("/ahead/{ident}")
+def answer_ahead(ident: str, body: Word, db: Session = Depends(get_db)) -> dict[str, Any]:
+    from agentoodle import ahead
+
+    out = ahead.answer(db, ident, body.answer, body.until)
+    if not out["ok"]:
+        raise HTTPException(status_code=404, detail=out["error"])
+    return out
+
+
 @router.post("/thoughts/{thought_id}/feedback")
 def feedback(thought_id: uuid.UUID, body: Feedback, db: Session = Depends(get_db)) -> dict[str, Any]:
     if db.get(together.Thought, thought_id) is None:

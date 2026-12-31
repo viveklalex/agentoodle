@@ -8,11 +8,12 @@ from agentoodle.evomind import catalogue, lifecycle
 from agentoodle.evomind.contracts import utcnow
 
 logger = logging.getLogger("agentoodle.memory")
+LOTS = 5
 
 
 async def _round() -> dict[str, dict]:
     from agentoodle import activities
-    from agentoodle.cognition import graph
+    from agentoodle.cognition import graph, reasoning
     from agentoodle.cognition.consolidation import STRUCTURAL
     from agentoodle.db import PlatformSession
 
@@ -21,10 +22,22 @@ async def _round() -> dict[str, dict]:
         async def copies() -> dict[str, int]:
             return {"put together": lifecycle.copies(db)}
 
+        async def sorted_() -> dict[str, int]:                       # several short lots: thousands lie unsorted, and one lot takes seconds
+            all_ = {"by_kind": 0, "read": 0, "proposed": 0}
+            for _ in range(LOTS):
+                if not activities.nobody_waits(db):
+                    break
+                got = await catalogue.sort(db, activities.ask)
+                all_ = {k: v + got[k] for k, v in all_.items()}
+                if not got["read"]:
+                    break
+            return all_
+
         async def checked() -> dict[str, str]:                       # one an hour is held against its original: that reads a whole job
             return await lifecycle.sample(db, activities.ask) if utcnow().minute < 5 else {}
 
-        for name, work in (("sorted", lambda: catalogue.sort(db, activities.ask)), ("copies", copies), ("compared", lambda: lifecycle.compare(db, activities.ask)), ("checked", checked),
+        for name, work in (("sorted", sorted_), ("copies", copies), ("compared", lambda: lifecycle.compare(db, activities.ask)), ("checked", checked),
+                           ("guesses", lambda: reasoning.settle_due(db, activities.ask)),
                            ("things", lambda: graph.settle(db, activities.ask, {"file", *STRUCTURAL}))):
             if not activities.nobody_waits(db):
                 break

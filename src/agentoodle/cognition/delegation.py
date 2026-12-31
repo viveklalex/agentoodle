@@ -312,7 +312,7 @@ async def test_an_idea(db: Session, chat) -> governance.Discovery | None:
     """The system thinks of explanations all day; one of them at a time is put to the test, and what is found out is kept. 1,265 had been written down and none looked into (2026-12-26)."""
     if db.scalar(select(governance.Discovery.id).where(governance.Discovery.key.like("explains:%"), governance.Discovery.status.in_(("new", "asked", governance.STANDS))).limit(1)):
         return None
-    reasoning.let_go(db, utcnow() - timedelta(days=7))
+    reasoning.let_go(db, utcnow() - reasoning.OVER_AFTER)
     looked = {*db.scalars(select(Investigation.trigger_key).where(Investigation.specialty == TESTER)), *db.scalars(select(governance.Discovery.key).where(governance.Discovery.key.like("explains:%")))}
     there = [g for g in reasoning.untested(db, utcnow() - timedelta(days=1)) if f"explains:{g[0]}" not in looked]
     if not there:
