@@ -12,6 +12,8 @@ take them away. What an agent may do with what it reads is decided in evomind/ac
 """
 from __future__ import annotations
 
+import hashlib
+import inspect
 import logging
 import os
 import re
@@ -212,11 +214,23 @@ end $$""")
     connection.exec_driver_sql("update evomind_assertions a set job_ref = t.id from tasks t where a.job_ref is null and t.id::text = a.task_id")
 
 
+def _laid(connection: Any, table: str) -> str:
+    """What the database itself says of the rules on a table: whoever changes one by hand changes this."""
+    said = connection.execute(text("select c.relrowsecurity, c.relforcerowsecurity, (select json_agg(json_build_array(policyname, cmd, permissive, roles::text, qual, with_check) order by policyname) from pg_policies "
+                                   "where schemaname = 'public' and tablename = :t)::text, (select json_agg(tgname order by tgname) from pg_trigger where tgrelid = c.oid and not tgisinternal and tgenabled <> 'D')::text "
+                                   "from pg_class c where c.oid = to_regclass(:t)"), {"t": table}).first()
+    return hashlib.sha256(repr(tuple(said or ())).encode()).hexdigest()[:16]
+
+
 def lock(connection: Any) -> None:
     """Lays the rules on the tables, as the administrator. Done anew at each start, so that they are always those of this program."""
     there = set(connection.execute(text("select tablename from pg_tables where schemaname = 'public'")).scalars())
     for table, rules in RULES.items():
         if table not in there:
+            continue
+        # Laying them again needs the table for oneself. At each start that was asked for, and a start failed because a long question was still open on the log (2026-12-31).
+        want = hashlib.sha256((repr(sorted(rules.items())) + (inspect.getsource(_tie) if table == "evomind_assertions" and {"agents", "tasks"} <= there else "")).encode()).hexdigest()[:16]
+        if connection.scalar(text("select obj_description(to_regclass(:t), 'pg_class')"), {"t": table}) == f"rules {want} {_laid(connection, table)}":
             continue
         connection.execute(text(f"alter table {table} enable row level security"))
         connection.execute(text(f"alter table {table} force row level security"))
@@ -227,3 +241,4 @@ def lock(connection: Any) -> None:
         for what, rule in rules.items():
             how = f"with check ({rule})" if what == "insert" else f"using ({rule})" + (f" with check ({rule})" if what == "update" else "")
             connection.exec_driver_sql(f"create policy {table}_{what} on {table} for {what} {how}")
+        connection.exec_driver_sql(f"comment on table {table} is 'rules {want} {_laid(connection, table)}'")

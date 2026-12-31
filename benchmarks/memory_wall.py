@@ -35,6 +35,26 @@ try:
 
     init_db()
     init_db()                                    # a second start changes nothing
+    for t in __import__("threading").enumerate():
+        if t.name == "indexes":
+            t.join()                                                                                 # it waits for every open question, also for those below
+    with create_engine(os.environ["DATABASE_ADMIN_URL"]).connect() as c, engine.connect() as busy:
+        busy.execute(text("select set_config('app.asks', 'all', true)"))
+        busy.execute(text("select count(*) from cog_episodes")).scalar()                            # a question that is still open
+        c.execute(text("set lock_timeout = '2s'"))
+        try:
+            door.lock(c)
+            tried["a start does not wait for an open question when the rules are there already"] = True
+        except Exception as exc:
+            tried["a start does not wait for an open question when the rules are there already"] = False
+            print(type(exc).__name__, str(exc)[:300], file=sys.stderr)
+        c.rollback()
+        busy.rollback()
+        c.execute(text("drop policy cog_episodes_select on cog_episodes"))
+        c.execute(text("create policy cog_episodes_select on cog_episodes for select using (true)"))
+        door.lock(c)
+        tried["a rule somebody changed by hand is laid anew"] = c.scalar(text("select qual from pg_policies where policyname = 'cog_episodes_select'")) != "true"
+        c.commit()
     PRIVATE = "the secret of the first agent"
     with PlatformSession() as db:
         one, two, main = (Agent(name=n, role="r", system_prompt="i", is_system=n == "Main") for n in ("One", "Two", "Main"))

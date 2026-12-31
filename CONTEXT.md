@@ -2058,3 +2058,14 @@ An Overseer finding `duplicate_work` merges two equal jobs that run side by side
 **A second look** (`connect._checked`): the first readings live said the same connection four times, joined things that only happened at the same time, and kept "tasks were fetched". So what the quick reading proposes is held against its
 original texts, what is known and what was said before, by a second call that is only made when there is something to check. Those first 17 entries and 5 offers were taken out and that stretch is read again.
 Tests: `test_perception.py`, `test_memory_pages.py`. Not verified: a real voice message (the language model is not fetched yet), a real calendar, the history of a real browser (the switch is off until the person turns it on).
+
+## 15.42 Tables are held against what was read; a start does not fail on an open question; jobs nobody works on end (31 December 2026, evening)
+
+**What an agent types from memory is not a source.** `core/sources.py`: a job had read 18 orders, saved whole, and then typed all 18 into its program: 15 of the 18 lists of goods were invented and one order number stood in 16 rows. A table (xlsx, csv, tsv)
+that a program leaves is now held against everything that came back in the job. Only values the agent TYPED into the program are looked at; loaded and reckoned ones are not. Told with the row: a typed value that stands in no source, and a value that belongs to
+another entry than the rest of its row. It comes with the result of the program (`held_against_what_you_read`) and once more when the agent wants to answer without having put it right (`Loop.loose`). No site or table is named; the agent decides what is its own words.
+**Lists** (`ai_browser/operations.py collect_items`): any selector a click takes; when it fits nothing, the answer names what repeats on the page with the selector for it; an entry further down a list that loads as one scrolls is scrolled to again after the one before it was opened.
+Programs open `_browser_data/...` directly. The browser runs in the host program, so this part needs one restart of it.
+**Start** (`door.lock`): the rules in the database were laid again at each start, which needs each table for oneself; with a long question open on the log the start failed twice (20 s). They carry a mark now and are laid again only when the program or somebody by hand changed them.
+**Running, held by nobody** (`worker.claim_one`): a job marked running without a holder in which nothing happened for 30 minutes ends as failed. Two such had been left by a measurement that was cut off, and looked like work the platform had begun by itself.
+Tests: `test_sources.py`, `test_worker_restart.py`, `test_ai_browser_pages.py`, `benchmarks/memory_wall.py` (34 of 34 on a real PostgreSQL).

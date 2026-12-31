@@ -121,3 +121,14 @@ def test_a_job_waits_for_a_model_that_cannot_be_reached_and_loses_no_try(monkeyp
     assert set(ran) == {1}
     with SessionLocal() as db:
         assert len(list(db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "task.waiting")))) == 1
+
+
+def test_a_job_that_nobody_works_on_any_more_does_not_stand_as_running():
+    long_ago = datetime.now(timezone.utc) - timedelta(hours=2)
+    gone, alive = _task(status="running", created_at=long_ago), _task(status="running", created_at=long_ago)
+    with SessionLocal() as db:
+        db.add(ExecutionEvent(task_id=gone, event_type="tool.completed", message="", created_at=long_ago))
+        db.add(ExecutionEvent(task_id=alive, event_type="tool.completed", message=""))
+        db.commit()
+    TaskWorker().claim_one()
+    assert _get(gone).status == "failed" and "Nobody works on it" in _get(gone).error and _get(alive).status == "running"

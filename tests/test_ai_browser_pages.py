@@ -35,11 +35,17 @@ addEventListener('hashchange', show); if (location.hash) show();
 </script>"""
 LIST = "<!doctype html><title>Orders</title>" + "".join(f'<div class=row><a href="/order/{i}">Order {i}</a></div>' for i in range(1, 41)) + '<a class=row href="/gone">Order lost</a>'
 
+# An app's list: no links, no buttons, ten entries at a time as one scrolls, and from the top again when one comes back.
+LAZY = """<!doctype html><title>Lazy</title><div id=list></div><script>
+let n = 0; const more = () => { for (let k = 0; k < 10 && n < 30; k++) { n++; const i = n, d = document.createElement('div'); d.className = 'entry big'; d.style.height = '120px'; d.innerHTML = `<b>Arrived</b> ₹${i * 10} • ${i} Dec`; d.onclick = () => { location.href = '/order/' + i; }; list.append(d); } };
+more(); addEventListener('scroll', () => { if (innerHeight + scrollY > document.body.scrollHeight - 80) setTimeout(more, 60); });
+</script>"""
+
 
 class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?")[0]
-        body = {"/": SHOP, "/list": LIST, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page"}.get(path)
+        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page"}.get(path)
         if m := re.fullmatch(r"/order/(\d+)", path):
             body = f"<title>Order {m[1]}</title><h1>Order {m[1]}</h1><p>Total ₹{int(m[1]) * 10}</p>"
         self.send_response(200 if body else 404)
@@ -132,6 +138,14 @@ def test_pages_that_are_not_easy(tmp_path: Path):
             assert "404" in got["not_read"][0]["error"] and (await ops.get_url(**me))["url"].endswith("/list")
             refs = re.findall(r"^(e\d+) link", (await ops.get_dom_snapshot(**me))["elements"], re.M)[3:6]
             assert [i["summary_text"] for i in (await ops.collect_items(refs=refs, **me))["items"]] == ["Order 4", "Order 5", "Order 6"]
+            # a selector that fits nothing is answered with what repeats on the page; a click's selector is good; entries further down are found again after each one
+            await ops.navigate(home + "/lazy", **me)
+            for wrong in ("button", "div:::nonsense"):
+                none = await ops.collect_items(item_selector=wrong, **me)
+                assert not none["ok"] and "div.entry.big" in none["error"], none
+            assert (await ops.scroll_to_load(item_selector=".entry", **me))["ok"]
+            far = await ops.collect_items(item_selector="div.entry:has-text('Dec')", start=24, **me)
+            assert (far["matched"], far["succeeded"], far["failed"]) == (30, 7, 0) and [f"Total ₹{i * 10}" in x["detail_text"] for i, x in enumerate(far["items"], 24)] == [True] * 7, far
             # why a page misbehaves, and how it looks on a phone
             await mgr.tabs.at_hand("me").page.evaluate("() => { console.log('all well'); setTimeout(() => { throw new Error('broken here'); }); }")
             await ops.reload(**me)

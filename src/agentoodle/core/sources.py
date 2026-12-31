@@ -1,0 +1,190 @@
+"""Does a table an agent made say what its sources say?
+
+An agent had read eighteen orders, each saved whole in a file, and then wrote all eighteen into its program from memory: the totals were right, fifteen of the eighteen lists of goods were invented, and
+one order number stood in sixteen rows. It "checked" the file by opening its own file (2026-12-31).
+
+So a table (xlsx, csv, tsv) that a program of an agent leaves is held against what came back in this job: the pages, files and answers of tools, and what the person wrote. No site and no kind of table is
+named here. Only what the agent TYPED into its program is looked at: a value that was loaded from a file, reckoned or fetched by the program is not in its text, and nothing is said about it.
+  - a typed value that no source has;
+  - a typed row whose values stand in the sources, but not together in one of them.
+What is found is told to the agent with the row and the value. The agent decides: its own words (a heading, a category) are no fault."""
+from __future__ import annotations
+
+import ast
+import csv
+import json
+import re
+from datetime import date
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+
+from agentoodle.db import SessionLocal
+from agentoodle.models import ExecutionEvent
+from agentoodle.orchestration import shelf
+
+TABLES = {".xlsx", ".xlsm", ".csv", ".tsv"}
+PROGRAMS = {"mcp__python__run_python", "mcp__node__run_javascript", "code"}
+_WORD = re.compile(r"\d[\d,]*(?:\.\d+)?|[^\W\d_]+")
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+NOTE = ("These values you typed into the program yourself; they were not loaded from what you read. Typed from memory, values get mixed up or invented. If they are to be facts from a source, let the program "
+        "open the saved data (data_path, or the file itself) and take them from there, then make the table anew. What is your own words (a heading, a category, a text you wrote) may stay.")
+BEFORE = ("Before this goes out: a table you made does not say what your sources say:\n{what}\n\nLoad the values from the saved data instead of typing them, make the table anew, and hold every row against its source. "
+          "If what is named here is your own words or joined on purpose, it may stay. Then write your whole answer anew, without a word about this note.")
+
+
+def words(value: Any) -> set[str]:
+    """What a value consists of, however it is written: 1,030.00 is 1030."""
+    out = set()
+    for w in _WORD.findall(str(value).casefold()):
+        if w[0].isdigit():
+            w = w.replace(",", "")
+            w = (w.rstrip("0").rstrip(".") if "." in w else w).lstrip("0") or "0"
+        out.add(w)
+    return out
+
+
+def _date(value: Any) -> tuple[int, int] | None:
+    """(day, month) of a value that is a date and nothing else."""
+    if isinstance(value, date):                                # a datetime is one too
+        return value.day, value.month
+    text = str(value).strip().casefold()
+    if len(text) > 40:
+        return None
+    if m := re.match(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)", text):
+        day, month = int(m[3]), int(m[2])
+    elif m := re.match(r"(\d{1,2})[-/.](\d{1,2})[-/.]\d{2,4}(?!\d)", text):
+        day, month = (int(m[1]), int(m[2])) if int(m[2]) <= 12 else (int(m[2]), int(m[1]))
+    elif m := re.search(r"(?<!\d)(\d{1,2})(?:st|nd|rd|th)?[\s-]+(" + "|".join(_MONTHS) + r")[a-z]*\b", text):
+        day, month = int(m[1]), _MONTHS.index(m[2]) + 1
+    elif m := re.search(r"\b(" + "|".join(_MONTHS) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b", text):
+        day, month = int(m[2]), _MONTHS.index(m[1]) + 1
+    else:
+        return None
+    return (day, month) if 1 <= day <= 31 and 1 <= month <= 12 else None
+
+
+def _has(source: set[str], value: Any) -> bool:
+    if (day := _date(value)) is not None:                      # a day may be written in another way than in the source
+        return str(day[0]) in source and (str(day[1]) in source or any(w.startswith(_MONTHS[day[1] - 1]) for w in source)) or words(value) <= source
+    return words(value) <= source
+
+
+def _parts(value: Any) -> list[str]:
+    """A cell with several things in it is looked at thing by thing."""
+    if not isinstance(value, str) or _date(value) is not None:
+        return [value]
+    return [p.strip() for p in re.split(r"[\n;•|]+|,\s+", value) if words(p)] or [value]
+
+
+def rows(path: Path) -> list[tuple[str, int, list[Any]]]:
+    """(sheet, number, cells) of each row that holds something."""
+    if path.suffix.lower() in {".csv", ".tsv"}:
+        with path.open(encoding="utf-8-sig", errors="replace", newline="") as f:
+            return [("", n, r) for n, r in enumerate(csv.reader(f, delimiter="\t" if path.suffix.lower() == ".tsv" else ","), 1) if any(c.strip() for c in r)]
+    from openpyxl import load_workbook
+
+    book = load_workbook(path, read_only=True)
+    try:
+        return [(ws.title, n, list(r)) for ws in book.worksheets for n, r in enumerate(ws.iter_rows(values_only=True), 1) if any(c is not None for c in r)]
+    finally:
+        book.close()
+
+
+def typed(program: str) -> set[str]:
+    """The words that stand as values in a program. Names, comments and the program itself do not count."""
+    try:
+        tree = ast.parse(program)
+    except (SyntaxError, ValueError):
+        return set().union(*(words(t) for q in re.findall(r"\"([^\"\n]*)\"|'([^'\n]*)'|`([^`]*)`|(?<![\w.])(\d[\d_.]*)", program) for t in q if t), set())
+    return set().union(*(words(n.value) for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, (str, int, float)) and not isinstance(n.value, bool)), set())
+
+
+def _records(text: str, workspace: Path) -> list[str]:
+    """What came back in one call, as the pieces it consists of: the entries of a collected list are one each, so that what belongs to one is not mixed with the next."""
+    try:
+        said = json.loads(text)
+    except ValueError:
+        return [text]
+    found: list[str] = []
+
+    def look(v: Any) -> None:
+        if isinstance(v, str) and v[:1] in "{[":
+            try:
+                v = json.loads(v)
+            except ValueError:
+                return
+        if isinstance(v, dict):
+            if isinstance(p := v.get("data_path"), str) and p:
+                file = (workspace / p).resolve()
+                if file.is_relative_to(workspace.resolve()) and file.is_file():
+                    whole = json.loads(file.read_text(encoding="utf-8", errors="replace")) if file.suffix == ".json" else file.read_text(encoding="utf-8", errors="replace")
+                    items = whole.get("items") if isinstance(whole, dict) else None
+                    found.extend(json.dumps(i, ensure_ascii=False) for i in (items if isinstance(items, list) and items else [whole]))
+            for x in v.values():
+                look(x)
+        elif isinstance(v, list):
+            for x in v:
+                look(x)
+
+    look(said)
+    return [*found, json.dumps(said, ensure_ascii=False)] if not found else found
+
+
+def came_back(job: str, asked: list[str], workspace: Path, programs: list[str]) -> list[set[str]]:
+    """The words of everything this job was given. What a program printed counts without what the agent had typed into that program; `programs` are those of this agent as they were (the record of the steps
+    keeps only the beginning of a long one)."""
+    out = [words(t) for t in asked if t]
+    with SessionLocal() as db:
+        told = [e or {} for e in db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.task_id == UUID(job), ExecutionEvent.event_type == "tool.completed").order_by(ExecutionEvent.created_at))]
+    for d in told:
+        text = (shelf.whole(job, d["result_ref"]) if d.get("result_ref") else None) or str(d.get("result_preview") or "")
+        if d.get("tool") in PROGRAMS:
+            args = d.get("arguments") or {}
+            begun = str(args.get("code") or args.get("javascript") or args.get("program") or "")
+            whole = next((p for p in programs if begun and p.startswith(begun[:3000])), begun)      # one that names files of the person was run with other paths in it, but it says the same
+            out.append(words(text) - typed(whole))
+            continue
+        try:
+            out += [words(r.replace("\\n", " ")) for r in _records(text, workspace)]
+        except (OSError, ValueError):
+            out.append(words(text))
+    return [s for s in out if s]
+
+
+def held(files: dict[str, Path], program: str, sources: list[set[str]]) -> dict[str, dict[str, Any]]:
+    """file -> what in it was typed and does not stand so in the sources. A table that has nothing to do with them (no typed value of it stands there) is the agent's own work."""
+    own, all_, found = typed(program), set().union(*sources, set()), {}
+    if not own or not sources:
+        return {}
+    for name, path in files.items():
+        if path.suffix.lower() not in TABLES or path.name.startswith("~$") or not path.is_file():
+            continue
+        nowhere, apart, about, heads, before = [], [], False, {}, None
+        for sheet, n, cells in rows(path):
+            if sheet != before:                                # the first row of a sheet names its columns
+                before, heads = sheet, {i: str(c) for i, c in enumerate(cells) if c not in (None, "")}
+                continue
+            mine = [(i, p) for i, c in enumerate(cells) if c not in (None, "") and not isinstance(c, bool) and not str(c).startswith("=") for p in _parts(c) if words(p) and words(p) <= own]
+            there = [(i, p) for i, p in mine if any(_has(s, p) for s in sources)]
+            about = about or any(len(words(p)) > 1 or len(str(p)) > 3 for _, p in there)
+            at = f"{sheet + ', ' if sheet else ''}row {n}"
+            nowhere += [{"where": at, "column": heads.get(i, str(i + 1)), "value": str(p)} for i, p in mine if (i, p) not in there and not words(p) <= all_ or (i, p) not in there and len(words(p)) > 1]
+            if len(there) > 1:
+                best = max(sources, key=lambda s: sum(_has(s, p) for _, p in there))
+                if other := [(i, p) for i, p in there if not _has(best, p)]:
+                    apart.append({"where": at, "does_not_stand_with_the_rest_of_the_row": {heads.get(i, str(i + 1)): str(p) for i, p in other}})
+        if about and (nowhere or apart):
+            found[name] = {**({"in_no_source": nowhere} if nowhere else {}), **({"from_another_source_than_the_rest": apart} if apart else {}), "note": NOTE}
+    return found
+
+
+def told(found: dict[str, dict[str, Any]]) -> str:
+    """The same in words, for the last look before the answer."""
+    lines = []
+    for name, f in found.items():
+        lines += [f"{name}, {x['where']}, {x['column']}: “{x['value']}” stands in nothing you read" for x in f.get("in_no_source") or []]
+        lines += [f"{name}, {x['where']}: {k} “{v}” belongs to another entry than the rest of the row" for x in f.get("from_another_source_than_the_rest") or [] for k, v in x["does_not_stand_with_the_rest_of_the_row"].items()]
+    return "\n".join(f"- {line}" for line in lines)

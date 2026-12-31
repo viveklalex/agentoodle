@@ -836,9 +836,9 @@ class AIBrowserOperations:
         return await self._audit_run("get_visible_text", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
 
     # ------------------------------------------------------------------ A list and what is behind each of its entries
-    _ITEMS = r"""([css, refs]) => {
+    _ITEMS = r"""(them, refs) => {
       const clean = s => (s || '').trim(), out = [];
-      const all = refs ? refs.map(r => document.querySelector(`[data-ab-ref="${r}"]`)) : Array.from(document.querySelectorAll(css));
+      const all = refs ? refs.map(r => document.querySelector(`[data-ab-ref="${r}"]`)) : them;
       const same = new Map();
       for (const el of all) {
         if (!el) { out.push(null); continue; }
@@ -852,13 +852,52 @@ class AIBrowserOperations:
       }
       return out;
     }"""
-    _AGAIN = r"""([css, tag, text, nth]) => {
-      const mine = Array.from(document.querySelectorAll(css || tag)).filter(e => e.tagName.toLowerCase() === tag && (e.innerText || e.getAttribute('aria-label') || '').trim() === text);
+    _AGAIN = r"""(them, [tag, text, nth]) => {
+      const mine = them.filter(e => e.tagName.toLowerCase() === tag && (e.innerText || e.getAttribute('aria-label') || '').trim() === text);
       const el = mine[nth] || null;
       document.querySelectorAll('[data-ab-item]').forEach(e => e.removeAttribute('data-ab-item'));
       if (el) el.setAttribute('data-ab-item', '1');
       return !!el;
     }"""
+
+    # What on this page repeats, for a call whose selector fitted nothing: an app of today has no buttons and links where one expects them, and an agent gave up on the whole list (2026-12-31).
+    _LISTS = r"""() => {
+      const seen = new Map();
+      for (const el of document.querySelectorAll('body *')) {
+        if (/^(script|style|option|path|br)$/i.test(el.tagName) || !el.parentElement) continue;
+        const cls = Array.from(el.classList), css = el.tagName.toLowerCase() + cls.map(c => '.' + CSS.escape(c)).join('');
+        if (!cls.length && !/^(li|tr|article)$/i.test(el.tagName) || seen.has(css)) continue;
+        const all = Array.from(document.querySelectorAll(css)).filter(e => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && (e.innerText || '').trim(); });
+        seen.set(css, null);
+        const texts = all.map(e => e.innerText.trim().replace(/\s+/g, ' '));
+        if (all.length < 3 || new Set(texts).size < 3) continue;
+        const long = texts.reduce((n, t) => n + t.length, 0) / texts.length;
+        seen.set(css, {item_selector: css, entries: all.length, first: texts[0].slice(0, 160), weight: Math.min(long, 300) * Math.min(all.length, 50)});
+      }
+      return Array.from(seen.values()).filter(Boolean).sort((a, b) => b.weight - a.weight).slice(0, 12).map(({weight, ...x}) => x);
+    }"""
+
+    async def _list_of(self, page: Any, css: str) -> Any:
+        """The entries a selector means, in the frame that has them: any selector a click takes is good here too (button:has-text('Dec'), text=..., an XPath)."""
+        for frame in await pages.frames(page):
+            if await self._in(frame, css).count():
+                return self._in(frame, css)
+        return self._in(page.main_frame, css)
+
+    async def _entries(self, page: Any, script: str, css: str, arg: Any) -> Any:
+        """The script over all entries; once more when the page was just changing to another one."""
+        for last in (False, True):
+            try:
+                return await (await self._list_of(page, css or "body")).evaluate_all(script, arg)
+            except Exception as exc:  # noqa: BLE001
+                if last or not any(w in str(exc).lower() for w in ("context was destroyed", "navigat", "cannot find context")):
+                    raise
+                await pages.quiet(page)
+
+    async def _no_entries(self, page: Any, why: str) -> str:
+        there = await pages.ask(page, self._LISTS)
+        return why + (" These repeat on the page; call again with the item_selector that stands for one entry: " + json.dumps(there, ensure_ascii=False) if there else
+                      " Nothing repeats on the page yet: it may still be loading (wait_for), or the list is further down (scroll_to_load).")
 
     async def collect_items(self, refs: list[str] | None = None, item_selector: str = "", mode: str = "detail", max_items: int = 0, start: int = 1, max_seconds: float = 120.0,
                             wait_ms: int = 300, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -876,12 +915,18 @@ class AIBrowserOperations:
             tab = await self._tab(tab_id, agent_id, mutate=use == "detail")
             async with tab.lock:
                 page, list_url, t0 = tab.page, str(tab.page.url or ""), time.perf_counter()
-                items = await pages.ask(page, self._ITEMS, [css, asked or None])
+                try:
+                    items = await self._entries(page, self._ITEMS, css, asked or None)
+                except Exception as exc:  # noqa: BLE001 - not a selector at all
+                    if "selector" not in str(exc).lower() and "token" not in str(exc).lower():
+                        raise
+                    return untrusted_payload({"ok": False, "tab_id": tab.tab_id, "matched": 0, "error": await self._no_entries(page, f"{css!r} is no selector the browser understands.")})
                 first = max(1, int(start or 1))
                 chosen = list(enumerate(items, start=1))[first - 1:]
                 chosen = chosen[:int(max_items)] if max_items and int(max_items) > 0 else chosen
                 if not chosen:
-                    return {"ok": False, "tab_id": tab.tab_id, "matched": len(items), "error": f"The list has {len(items)} entries; none from number {first} on." if items else "No visible items matched refs/item_selector"}
+                    return untrusted_payload({"ok": False, "tab_id": tab.tab_id, "matched": len(items), "error": f"The list has {len(items)} entries; none from number {first} on." if items else
+                                              await self._no_entries(page, "No visible items matched item_selector.")})
                 records: dict[int, dict[str, Any]] = {}
                 by_link: list[tuple[int, dict[str, Any]]] = []
                 by_click: list[tuple[int, dict[str, Any]]] = []
@@ -962,16 +1007,22 @@ class AIBrowserOperations:
                 if not _same(str(page.url or ""), list_url):
                     await pages.goto(page, list_url, wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
                     await pages.quiet(page)
-                if not await pages.ask(page, self._AGAIN, [css, it["tag"], it["text"], it["nth"]]):
+                again, more = [it["tag"], it["text"], it["nth"]], True
+                there = await self._entries(page, self._AGAIN, css or it["tag"], again)
+                if not there:
                     await pages.quiet(page)
-                    if not await pages.ask(page, self._AGAIN, [css, it["tag"], it["text"], it["nth"]]):
-                        rec["error"] = "it is not in the list any more after the entry before it was opened"
-                        continue
+                    there = await self._entries(page, self._AGAIN, css or it["tag"], again)
+                while not there and more and in_time():        # a list that loads as one scrolls begins from the top again when one comes back to it: down to where the entry was
+                    more = bool((await lazy_scroll_to_load(page, max_scrolls=2, pause_seconds=0.4, max_seconds=10)).get("has_more_possible"))
+                    there = await self._entries(page, self._AGAIN, css or it["tag"], again)
+                if not there:
+                    rec["error"] = "not reached in the time given" if more else "it is not in the list any more after the entry before it was opened"
+                    continue
                 if (not it["plain"] or len(it["text"]) <= 80) and (reason := requires_confirmation(it["text"])):
                     rec.update(skipped_sensitive=True, error=reason)
                     continue
                 before = (await pages.text(page)).strip()
-                loc = page.locator('[data-ab-item="1"]').first
+                loc = (await self._list_of(page, '[data-ab-item="1"]')).first
                 await loc.scroll_into_view_if_needed(timeout=4000)
                 boxes = len(await detect_modals(page))
                 did = await self._doing(tab, agent_id, lambda: loc.click(timeout=min(self.manager.config.action_timeout_ms, 5000)), most=2.0 + settle)

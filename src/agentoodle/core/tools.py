@@ -387,9 +387,9 @@ def _as_theirs(said: Any, places: dict[str, str]) -> Any:
     return said
 
 
-async def run_code(args: dict[str, Any], call, workspace: Path) -> dict[str, Any]:
+async def run_code(args: dict[str, Any], call, workspace: Path, held=None) -> dict[str, Any]:
     """Run a program. The person's files it names are copied beside it, stand there under the path the program uses, and go back when it changed them. Each of these
-    steps is an ordinary call through the gate: `call(tool, arguments)`."""
+    steps is an ordinary call through the gate: `call(tool, arguments)`. `held(files, program)` says what of the tables it left does not agree with their sources (core/sources.py)."""
     program, paths = str(args.get("program") or ""), [str(p).strip() for p in args.get("files") or [] if str(p).strip()]
     script = str(args.get("language") or "").startswith("java")
     place = f"{WORK}/{uuid4().hex[:10]}"
@@ -404,7 +404,7 @@ async def run_code(args: dict[str, Any], call, workspace: Path) -> dict[str, Any
     from agentoodle.agents.fundamentals import their_folder
 
     theirs, ours = their_folder().replace("\\", "/").rstrip("/"), (workspace.resolve() / "outputs").as_posix()      # one folder with two names: the agent only ever sees the person's
-    inside = lambda p: (p.replace("\\", "/").lower().rstrip("/") + "/").startswith((theirs.lower() + "/", "outputs/"))  # noqa: E731
+    inside = lambda p: (p.replace("\\", "/").lower().rstrip("/") + "/").startswith((theirs.lower() + "/", "outputs/", "_browser_data/"))  # noqa: E731
     try:
         for path in paths:
             if inside(path):
@@ -461,6 +461,10 @@ async def run_code(args: dict[str, Any], call, workspace: Path) -> dict[str, Any
         if empty := await asyncio.to_thread(_formulas_without_result, looked_at):
             result["formulas_without_saved_result"] = {"files": empty, "note": "These cells hold a formula, but the workbook was never calculated and saved, so a program that reads only values gets them as "
                                                        "empty. They are not missing: read the formulas, and work them out where you need the numbers."}
+        if held and result.get("ok") is not False:
+            left = {p: workspace / here[p] if p in here else Path(_moved(str(p).replace("\\", "/"), theirs, ours)) for p in [*(result.get("saved_on_your_computer") or []), *back] if isinstance(p, str)}
+            if left and (found := await held(left, str(args.get("program") or ""))):
+                result["held_against_what_you_read"] = found
         if script is False and result.get("missing_module"):
             result["how_to_fix"] = "Do it with another package that is there, or add this one with the tool skills, action capability_install (the person is asked)."
         return result

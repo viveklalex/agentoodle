@@ -29,7 +29,7 @@ from agentoodle.config import get_settings
 from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
-from agentoodle.core import MODE, agents, begin, gate, known, memory, room, show, table, talk, tools
+from agentoodle.core import MODE, agents, begin, gate, known, memory, room, show, sources, table, talk, tools
 from agentoodle.evomind.utils import normalize_os
 from agentoodle.db import LightSession, SessionLocal, released
 from agentoodle.hitl import controller as hitl
@@ -283,6 +283,7 @@ class Loop:
         self.told_wrong: set[str] = set()                  # what went wrong for others, and it has read already
         self.named_missing = False                         # told once that its answer names files that are not there
         self.unseen: list[str] = []                        # changed since it last looked
+        self.loose: dict[str, Any] = {}                    # tables it made that do not say what their sources say
         self.reminded, self.idle = False, 0
         self.asked, self.read_over = messages[1:], False   # what was asked, with the talk before it; whether somebody else has read the answer
         self.seen: set[str] = set()
@@ -313,7 +314,7 @@ class Loop:
     # ------------------------------------------------------------------ where it is, kept after every step: a restart of the platform costs nothing
     def _keep(self, open_calls: list[dict[str, Any]], certain: bool = False, begun: bool = True) -> None:
         job = self.job
-        working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "begun": begun, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "reminded": self.reminded, "named_missing": self.named_missing, "sure": self.sure, "heard": self.heard, "board_read": self.board_read, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
+        working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "begun": begun, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "loose": self.loose, "reminded": self.reminded, "named_missing": self.named_missing, "sure": self.sure, "heard": self.heard, "board_read": self.board_read, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
                                                    "idle": self.idle, "seen": sorted(self.seen), **({} if self.helper else {"refused": job.refused, "told": sorted(job.told), "screen": job.screen, "made": job.made, "born": job.born, "done_steps": job.done_steps, "used": job.used, "usage": job.usage, "shown": job.shown})}, certain)
 
     def _resume(self) -> list[dict[str, Any]]:
@@ -321,6 +322,7 @@ class Loop:
         if not kept or "open_calls" not in kept:
             return []
         self.messages, self.notes, self.notes_at, self.unseen = kept["messages"], kept["notes"], kept["notes_at"], kept["unseen"]
+        self.loose = kept.get("loose") or {}
         self.named_missing, self.read_over = bool(kept.get("named_missing")), bool(kept.get("read_over"))
         self.heard, self.was_begun, self.board_read = int(kept.get("heard") or 0), kept.get("begun", True), int(kept.get("board_read") or 0)
         self.sure, self.record, self.put_back = int(kept.get("sure", -1)), str(kept.get("record") or ""), int(kept.get("put_back") or 0)
@@ -448,6 +450,10 @@ class Loop:
                 elif text and self.unseen and not self.reminded:
                     self.reminded = True
                     self.messages += [{"role": "assistant", "content": text, **thought}, {"role": "user", "content": LOOK.format(what="; ".join(self.unseen[-5:]))}]
+                    continue
+                elif text and self.loose:
+                    loose, self.loose = sources.told(self.loose), {}
+                    self.messages += [{"role": "assistant", "content": text, **thought}, {"role": "user", "content": sources.BEFORE.format(what=loose)}]
                     continue
                 elif text and self.screen_dirty and self.screen_checks < 2:
                     self.screen_checks += 1
@@ -1017,7 +1023,31 @@ class Loop:
         return "From the others who work on this job (for you to know, not an order):\n" + "\n".join(f"- {b['name']}: {b['what']}" for b in new) if new else ""
 
     async def _code(self, args: dict[str, Any]) -> dict[str, Any]:
-        return await tools.run_code(args, self._small, self.workspace)
+        return await tools.run_code(args, self._small, self.workspace, self._held)
+
+    async def _held(self, files: dict[str, Path], program: str) -> dict[str, Any]:
+        """What of the tables a program has just left does not say what this job read (core/sources.py). It is told with the result, and once more when the agent wants to answer without having put it right."""
+        if not any(p.suffix.lower() in sources.TABLES for p in files.values()):
+            return {}
+        programs = [program, *(str(c["function"]["arguments"].get("program") or c["function"]["arguments"].get("code") or "") for m in self.messages for c in m.get("tool_calls") or []
+                               if isinstance((c.get("function") or {}).get("arguments"), dict))]
+        asked = [str(m.get("content") or "") for m in self.asked]
+
+        def look() -> dict[str, Any]:
+            shelf.written()
+            return sources.held(files, program, sources.came_back(str(self.job.task_id), asked, self.workspace, programs))
+
+        try:
+            found = await off_loop(look)
+        except Exception:  # noqa: BLE001 - the file is there all the same
+            logger.exception("a table could not be held against its sources")
+            return {}
+        for name in files:
+            self.loose.pop(str(name), None)
+        self.loose.update(found)
+        if found:
+            self._event("table.loose", "A table does not say what its sources say; the agent is told", {"files": list(found), "found": sources.told(found)})
+        return found
 
     async def _look(self, args: dict[str, Any]) -> dict[str, Any]:
         result = await off_loop(self.hand.find, args)

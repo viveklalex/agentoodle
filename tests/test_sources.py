@@ -1,0 +1,65 @@
+"""A table an agent made is held against what it read: what was typed from memory and stands nowhere, and what belongs to another entry (core/sources.py)."""
+import asyncio
+import json
+from pathlib import Path
+
+from openpyxl import Workbook
+
+from agentoodle.core import sources, tools
+
+READ = [{"index": 1, "summary_text": "₹1,482 • 27 Dec", "detail_text": "Order id\nORD111\nGrape Juice - 1 ltr\n₹99\nplaced on Sun, 27 Dec'26"},
+        {"index": 2, "summary_text": "₹145 • 21 Dec", "detail_text": "Order id\nORD222\nAshwagandha Capsules 60\n₹145\nplaced on Mon, 21 Dec'26"}]
+
+
+def _book(path: Path, rows) -> Path:
+    book = Workbook()
+    for r in rows:
+        book.active.append(r)
+    book.save(path)
+    return path
+
+
+def _sources(tmp_path):
+    (tmp_path / "_browser_data").mkdir()
+    (tmp_path / "_browser_data" / "c.json").write_text(json.dumps({"items": READ}), encoding="utf-8")
+    text = json.dumps({"ok": True, "content": [json.dumps({"ok": True, "data_path": "_browser_data/c.json", "note": "Only the first two are told here"})]})
+    return [sources.words(r.replace("\\n", " ")) for r in sources._records(text, tmp_path)]
+
+
+def test_what_was_typed_from_memory_is_found_with_its_row(tmp_path):
+    rows = [["Date", "Order", "Items", "Total"], ["2026-12-27", "ORD111", "Grape Juice - 1 ltr", 1482], ["21 Dec 2026", "ORD111", "Ashwagandha Capsules 60\nNice Almonds 200 g", 145]]
+    program = f"rows = {rows!r}"
+    found = sources.held({"o.xlsx": _book(tmp_path / "o.xlsx", rows)}, program, _sources(tmp_path))["o.xlsx"]
+    assert [x["value"] for x in found["in_no_source"]] == ["Nice Almonds 200 g"]
+    assert [x["does_not_stand_with_the_rest_of_the_row"] for x in found["from_another_source_than_the_rest"]] == [{"Order": "ORD111"}]
+    assert "row 3" in sources.told({"o.xlsx": found})
+
+
+def test_nothing_is_said_about_a_right_table_a_loaded_one_and_ones_own_words(tmp_path):
+    read = _sources(tmp_path)
+    right = [["Date", "Order", "Total"], ["27.12.2026", "ORD111", "₹1,482.00"], ["Dec 21, 2026", "ORD222", 145], ["All", None, 1627]]
+    assert sources.held({"r.xlsx": _book(tmp_path / "r.xlsx", right)}, f"rows = {right[:3]!r}; total = sum(r[2] for r in rows)", read) == {}
+    wrong = [["Order", "Items"], ["ORD111", "Something else entirely"]]                    # not typed: the program had it from somewhere, and that is not for this to judge
+    assert sources.held({"w.xlsx": _book(tmp_path / "w.xlsx", wrong)}, "import json; rows = json.load(open(p))", read) == {}
+    mine = [["Day", "Do"], ["Monday", "Run three kilometres"], ["Tuesday", "Rest and stretch"]]
+    (tmp_path / "plan.csv").write_text("\n".join(",".join(r) for r in mine), encoding="utf-8")
+    assert sources.held({"plan.csv": tmp_path / "plan.csv"}, f"rows = {mine!r}", read) == {}
+
+
+def test_a_program_is_told_with_its_result_and_opens_what_the_browser_kept(tmp_path):
+    asked = []
+
+    async def call(tool, args, as_written=None):
+        assert tool == tools.PYTHON, "what the browser kept lies beside the program already"
+        (tmp_path / "outputs").mkdir(exist_ok=True)
+        (tmp_path / "outputs" / "o.csv").write_text("a\nb", encoding="utf-8")
+        return {"ok": True, "saved_on_your_computer": [tools_folder() + "/o.csv"]}
+
+    async def held(files, program):
+        asked.append((files, program))
+        return {"o.csv": {"note": "look"}}
+
+    from agentoodle.agents.fundamentals import their_folder as tools_folder
+
+    said = asyncio.run(tools.run_code({"program": "x = 1", "files": ["_browser_data/c.json"]}, call, tmp_path, held))
+    assert said["held_against_what_you_read"] == {"o.csv": {"note": "look"}} and list(asked[0][0].values())[0].read_text(encoding="utf-8") == "a\nb"

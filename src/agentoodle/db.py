@@ -178,6 +178,7 @@ def init_db() -> None:
                     connection.commit()
                     _vault_login()
             finally:
+                connection.rollback()                      # after an error nothing else would be answered, and the error itself was covered up by that
                 connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _SCHEMA_LOCK_KEY})
                 connection.commit()
         # Not under that lock: an index waits for every open transaction, also for those of the programs that wait for the lock.

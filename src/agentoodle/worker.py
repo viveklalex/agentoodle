@@ -45,6 +45,7 @@ def places() -> int:
     return max(2, capacity.parallel())
 
 
+UNHEARD = timedelta(minutes=30)          # longer than any step is silent
 OFFLINE = "The language model cannot be reached just now. The job waits and goes on by itself as soon as it answers."
 
 
@@ -120,6 +121,11 @@ class TaskWorker:
                                      .limit(50).with_for_update(skip_locked=True)):
                 orphan.status, orphan.finished_at, orphan.locked_by, orphan.locked_at = "cancelled", now, None, None
                 orphan.error = orphan.error or "Cancelled (the cancel was completed after a worker restart)."
+            # Marked as running, held by nobody, and nothing has happened in it for a long time: whoever ran it outside the queue is gone. Nothing would ever have ended it (2026-12-31).
+            heard = select(func.max(ExecutionEvent.created_at)).where(ExecutionEvent.task_id == Task.id).correlate(Task).scalar_subquery()
+            for left in db.scalars(select(Task).where(Task.status == "running", Task.locked_at.is_(None), Task.id.not_in(self.holding), Task.created_at < now - UNHEARD,
+                                                      func.coalesce(heard, Task.created_at) < now - UNHEARD).limit(50).with_for_update(skip_locked=True)):
+                left.status, left.finished_at, left.error = "failed", now, "Nobody works on it any more: the program that ran it ended without saying so."
             stale_tasks = list(db.scalars(
                 select(Task)
                 # Its own jobs are not abandoned: the computer had slept, the lease looked old, and the worker began a job a second time beside the first (2026-12-24).
