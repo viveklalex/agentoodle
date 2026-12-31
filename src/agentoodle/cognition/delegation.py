@@ -416,7 +416,7 @@ def terminate(db: Session, inv_id: uuid.UUID, reason: str = "stopped by the owne
         if inv.task_id:
             t = db.get(Task, uuid.UUID(inv.task_id))
             if t is not None and t.status in {"queued", "running", "retrying"}:
-                t.status = "cancel_requested" if t.status == "running" else "cancelled"
+                t.status, t.error = "cancel_requested" if t.status == "running" else "cancelled", reason
         if inv.schedule_id:
             s = db.get(AgentSchedule, uuid.UUID(inv.schedule_id))
             if s is not None:

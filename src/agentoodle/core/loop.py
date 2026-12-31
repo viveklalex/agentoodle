@@ -121,9 +121,10 @@ class Failed(RuntimeError):
 
 
 def stop_reason(error: str | None) -> str:
-    """Who stopped a job, honestly: the Overseer's own reason (a merge, a pause) is never shown as the person's."""
-    why = str(error or "").strip()
-    return f"stopped by Agentoodle ({why})" if why and ("overseer" in why.lower() or why.startswith("merged into")) else "stopped by user"
+    """Who stopped a job, honestly. Whoever stops it writes why into its error, and the person needs no reason: known words were looked for here, and what the supervisor had stopped stood there
+    as the person's doing (2026-12-31)."""
+    why = str(error or "").strip().removeprefix("stopped: ")
+    return "stopped by user" if why in {"", "stopped by you", "stopped by the owner", "stopped by user"} else f"stopped by Agentoodle ({why})"
 
 
 @dataclass
@@ -569,6 +570,8 @@ class Loop:
                 said = True
             stopped(self.job.task_id)
             await asyncio.sleep(1)
+        if said:
+            self._event("agent.goes_on", f"{self.name} goes on", {})
 
     async def _begin(self, shown: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """The first thought, and beside it one small question: is this a request that is known in other words (core/known.py)?

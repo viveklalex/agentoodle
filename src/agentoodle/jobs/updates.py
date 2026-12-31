@@ -50,6 +50,7 @@ def text(task: Task, s: dict[str, Any], minutes: float) -> str:
 
 def tell(db: Session, now: datetime | None = None) -> int:
     """Called by the Overseer. Returns how many updates were said."""
+    from agentoodle.activities import aside
     from agentoodle.overseer.models import OverseerMessage
     from agentoodle.services.execution_events import add_execution_event
 
@@ -58,7 +59,10 @@ def tell(db: Session, now: datetime | None = None) -> int:
         s = state(db, task)
         if s["started"] is None:
             continue
-        minutes = (now - s["started"]).total_seconds() / 60
+        waited, waits = aside(db, task.id)
+        if waits:                                                         # it does nothing now, on purpose: that is no news
+            continue
+        minutes = ((now - s["started"]).total_seconds() - waited) / 60
         last = db.scalar(select(ExecutionEvent.created_at).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == "job.update",
                                                                  ExecutionEvent.created_at >= s["started"]).order_by(ExecutionEvent.created_at.desc()).limit(1))
         due = FIRST_MINUTES

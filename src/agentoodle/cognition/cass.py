@@ -47,6 +47,9 @@ ROBOT_FLAG = {"search": ["--robot-format", "json"], "health": ["--json"], "statu
               "capabilities": ["--json"], "timeline": ["--json"]}
 
 
+COUNTING = 600.0                              # counting goes through all there is: 31 s with 338,000 messages, and it grows; it runs in the background
+
+
 class CassUnavailable(RuntimeError):
     pass
 

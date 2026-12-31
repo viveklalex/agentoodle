@@ -63,6 +63,13 @@ def _homes(tmp: Path, ws: str) -> None:
     b = tmp / ".gemini/antigravity/brain/ab1"
     b.mkdir(parents=True)
     (b / "implementation_plan.md").write_text(f"# Move auth to tokens\nTouch file:///{ws}/auth.py", encoding="utf-8")
+    for place, brain, words in (("antigravity-cli", "cli1", "sort the flamingo mail"), ("antigravity-ide", "ide1", "repair the hedgehog importer")):
+        _jl(tmp / f".gemini/{place}/brain/{brain}/.system_generated/logs/transcript_full.jsonl", [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": "2026-12-01T10:00:00Z", "content": f"<USER_REQUEST>\n{words}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>clock</ADDITIONAL_METADATA>"},
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "created_at": "2026-12-01T10:00:01Z", "content": "not from the person"},
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "created_at": "2026-12-01T10:00:02Z", "tool_calls": [{"name": "replace_file_content", "args": {"TargetFile": f"{ws}/{brain}.py", "Cwd": ws}}]},
+            {"type": "GENERIC", "source": "MODEL", "created_at": "2026-12-01T10:00:03Z", "exit_code": 1, "content": "it did not go"},
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "created_at": "2026-12-01T10:00:04Z", "content": "Done now."}])
     cl = tmp / "AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/1700000000000"
     cl.mkdir(parents=True)
     (cl / "api_conversation_history.json").write_text(json.dumps([
@@ -108,6 +115,18 @@ def home(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------------------------------------------ histories
+def test_what_was_said_in_every_antigravity_program_is_read(home):
+    c = histories.CONNECTORS["antigravity"]
+    logs = {p.parents[2].name: p for p in c.sources() if p.suffix == ".jsonl"}
+    assert set(logs) == {"cli1", "ide1"}
+    [conv], state = c.read(logs["ide1"], {})
+    assert (conv.id, conv.title, conv.workspace) == ("ide1", "repair the hedgehog importer", home[1])
+    assert [(t.role, t.text) for t in conv.turns] == [("user", "repair the hedgehog importer"), ("assistant", "Done now.")]
+    call = conv.turns[1].tools[0]
+    assert call.error and call.output == "it did not go" and histories._paths_in(call, conv.workspace) == [os.path.normpath(f"{home[1]}/ide1.py")]
+    assert c.read(logs["ide1"], state)[0] == []                         # nothing is read twice
+
+
 def test_every_connector_ingests_and_history_is_searchable_across_agents(home):
     h, ws = home
     found = {d["agent"]: d["sources"] for d in histories.discover()}

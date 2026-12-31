@@ -427,7 +427,7 @@ async function refreshAiBoardCatalog(force = false) {
 function renderSchedules(schedules) {
   $('scheduleListCount').textContent = `${schedules.length} schedules`;
   $('scheduleList').innerHTML = schedules.length ? schedules.map(item => `
-    <div class="schedule-row"><div class="schedule-row-main"><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.cron_expression)} · ${escapeHtml(item.timezone)} · ${item.enabled ? 'enabled' : 'stopped'} · next ${formatDate(item.next_run_at)}</small></div>
+    <div class="schedule-row"><div class="schedule-row-main"><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.cron_expression)} · ${escapeHtml(item.timezone)} · ${item.enabled ? `enabled · next ${formatDate(item.next_run_at)}` : 'stopped'}</small></div>
       <div class="schedule-row-actions">${item.enabled ? `<button class="small-button danger" data-schedule-stop="${escapeHtml(item.id)}">Stop</button>` : `<button class="small-button success" data-schedule-resume="${escapeHtml(item.id)}">Resume</button>`}<button class="small-button danger" data-schedule-delete="${escapeHtml(item.id)}">Delete</button></div></div>`).join('') : '<p class="empty-note">No schedules configured.</p>';
   $('scheduleList').querySelectorAll('[data-schedule-stop]').forEach(button => button.addEventListener('click', () => scheduleAction(button.dataset.scheduleStop, 'disable')));
   $('scheduleList').querySelectorAll('[data-schedule-resume]').forEach(button => button.addEventListener('click', () => scheduleAction(button.dataset.scheduleResume, 'enable')));

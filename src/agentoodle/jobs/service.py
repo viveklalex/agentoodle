@@ -260,6 +260,7 @@ def end(db: Session, t: Task, by: str = "you") -> bool:
         t.status = "cancel_requested"
     else:
         t.status, t.finished_at = "cancelled", _now()
+    t.error = "stopped by you" if by == "you" else f"stopped by {by}"
     add_execution_event(db, "task.stop_requested", "It is to stop", task_id=t.id, details={"by": by}, level="warning")
     return True
 

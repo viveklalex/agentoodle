@@ -119,6 +119,7 @@ class BrowserManager:
         if tab.listeners_attached:
             return
         page = tab.page
+        pages.watch(page)
 
         def _on_request(req: Any) -> None:
             try:

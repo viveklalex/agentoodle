@@ -46,6 +46,22 @@ def test_nothing_is_said_about_a_right_table_a_loaded_one_and_ones_own_words(tmp
     assert sources.held({"plan.csv": tmp_path / "plan.csv"}, f"rows = {mine!r}", read) == {}
 
 
+def test_a_sheet_with_ones_own_headings_is_no_fault_beside_one_that_is_held(tmp_path):
+    """Five notes about the names of a summary had come with each table, and the answer to the person spoke of them (2026-12-31)."""
+    from openpyxl import Workbook
+
+    orders, summary = [["Order", "Items"], ["ORD111", "Nice Almonds 200 g"]], [["Metric", "Value"], ["Total December Orders", 1], ["Unique Products", 1]]
+    book = Workbook()
+    for r in orders:
+        book.active.append(r)
+    sheet = book.create_sheet("Summary")
+    for r in summary:
+        sheet.append(r)
+    book.save(tmp_path / "s.xlsx")
+    found = sources.held({"s.xlsx": tmp_path / "s.xlsx"}, f"a = {orders!r}; b = {summary!r}", _sources(tmp_path))["s.xlsx"]
+    assert [x["value"] for x in found["in_no_source"]] == ["Nice Almonds 200 g"] and "from_another_source_than_the_rest" not in found
+
+
 def test_a_program_is_told_with_its_result_and_opens_what_the_browser_kept(tmp_path):
     asked = []
 

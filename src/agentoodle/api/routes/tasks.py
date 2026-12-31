@@ -117,7 +117,7 @@ def stop_task(task_id: UUID, db: Session = Depends(get_db)):
     if task.status == "running":
         # Cooperative stop: the active model/tool call is allowed to return, then
         # the agent stops before issuing another agent/tool operation.
-        task.status = "cancel_requested"
+        task.status, task.error = "cancel_requested", None                      # what an earlier try failed for is not why it stops
         record_audit(db, "task.stop_requested", "task", str(task.id))
         add_execution_event(db, "task.stop_requested", "Stop requested; waiting for the active step to finish", task_id=task.id, level="warning")
         withdraw_questions(db, task.id, "the job was stopped before this was decided.")

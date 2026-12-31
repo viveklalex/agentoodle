@@ -64,7 +64,7 @@ def engage(db: Session, by: str, reason: str = "") -> dict:
     row.engaged, row.engaged_at, row.engaged_by, row.reason, row.cleared_at = True, now, by, reason, None
     db.add(row)
     # Running jobs stop at their next step; queued ones are held.
-    db.execute(update(Task).where(Task.status == "running").values(status="cancel_requested"))
+    db.execute(update(Task).where(Task.status == "running").values(status="cancel_requested", error=f"the kill switch was engaged by {by}"))
     held = db.execute(update(Task).where(Task.status == "queued").values(status="blocked", error="held by kill switch")).rowcount
     audit(db, by, "kill_switch.engaged", "system", {"reason": reason, "held_queued": held}, commit=False)
     emit(db, source="guardian", kind="kill_switch.engaged", stream="action", actor="Guardian", severity=5,

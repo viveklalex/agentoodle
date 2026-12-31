@@ -389,7 +389,7 @@ def build_app(token: str) -> Starlette:
                 return JSONResponse(await anyio.to_thread.run_sync(cass.health))
             if op == "cass_info":
                 caps = await anyio.to_thread.run_sync(lambda: cass._run("capabilities", [], timeout=20))
-                stats = await anyio.to_thread.run_sync(lambda: cass._run("stats", [], timeout=30))
+                stats = await anyio.to_thread.run_sync(lambda: cass._run("stats", [], timeout=cass.COUNTING))
                 return JSONResponse({"capabilities": {"connectors": (caps or {}).get("connectors")}, "stats": stats})
             if op == "cass_index":
                 from agentoodle.cognition.sources import start_index_thread

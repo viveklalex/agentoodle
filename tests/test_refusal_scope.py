@@ -46,4 +46,5 @@ def test_a_job_stopped_by_the_overseer_is_never_shown_as_the_person_stopping_it(
 
     assert stop_reason("merged into 3eb0e41c by overseer").startswith("stopped by Agentoodle")
     assert stop_reason("paused by overseer").startswith("stopped by Agentoodle")
-    assert stop_reason(None) == "stopped by user"
+    assert stop_reason("stopped: it went on after what it was given was used up") == "stopped by Agentoodle (it went on after what it was given was used up)"
+    assert stop_reason(None) == stop_reason("stopped by you") == "stopped by user"

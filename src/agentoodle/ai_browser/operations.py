@@ -37,6 +37,7 @@ from agentoodle.ai_browser.sessions import FREE, PERSON, ManagedTab
 from agentoodle.ai_browser.verifier import capture_page_state, classify_failure
 
 SHOWN = 300                                                # elements told in one look; the file beside it has all of them
+ARRIVES = 10.0                                             # seconds an entry of a list may take until its server has answered; one that is there is read at once
 INLINE = 40_000                                            # characters of collected items told at once; more are in the file
 _BOX: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("ai_browser_tab", default=None)
 
@@ -952,7 +953,8 @@ class AIBrowserOperations:
                                        "data_path": self._write_data_file("collected", {**more, "items": done}),
                                        "data_schema": "dict: {list_url, mode, matched, count, succeeded, failed, items: [{index, ref?, ok, summary_text, href?, detail_mode?, detail_url?, detail_text?, error?}]}; nothing is cut there"}
                 if left:
-                    out["go_on_with"] = {"start": min(left), "note": f"{len(left)} entries were not reached in time: call again with start={min(left)}."}
+                    out["go_on_with"] = {"start": min(left), "note": f"{len(left)} entries were not reached in time, those named here; what of them you need is still missing: call again with start={min(left)}"
+                                                                    " (max_items for how many).", "entries": [{"index": at, "summary_text": records[at].get("summary_text", "")} for at in left]}
                 if first + len(done) - 1 < len(items):
                     out["not_asked_for"] = len(items) - (first + len(done) - 1)
                 if bad := [{"index": r["index"], "error": r["error"]} for r in done if not r["ok"] and r["index"] not in left]:
@@ -979,7 +981,7 @@ class AIBrowserOperations:
                         return
                     try:
                         resp = await pages.goto(beside.page, it["href"], wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
-                        await pages.quiet(beside.page)
+                        await pages.quiet(beside.page, answers=ARRIVES)
                         await asyncio.sleep(settle)
                         said, url = (await pages.text(beside.page)).strip(), str(beside.page.url or "")
                         status = getattr(resp, "status", None) if resp is not None else None
@@ -1035,6 +1037,7 @@ class AIBrowserOperations:
                     self.manager.tabs.remove(other.tab_id)
                     self.manager.tabs._set_active(tab.tab_id, agent_id)
                     continue
+                await pages.quiet(page, answers=ARRIVES)
                 now = (await pages.text(page)).strip()
                 if not did["verified"] or now == before and not did["changes"].get("url_changed"):
                     rec["error"] = "clicking it changed nothing on the page"

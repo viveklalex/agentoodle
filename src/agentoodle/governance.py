@@ -397,7 +397,7 @@ def _lost(db: Session, d: Discovery) -> str:
 
 def supervise(db: Session) -> dict[str, int]:
     """One round of the supervisor. No model is asked."""
-    from agentoodle.activities import Activity, _used, own, tell
+    from agentoodle.activities import Activity, _used, aside, own, tell
     from agentoodle.cognition import delegation
     from agentoodle.cognition.models import Investigation
     from agentoodle.models import AgentSchedule, ExecutionEvent, Task
@@ -421,7 +421,7 @@ def supervise(db: Session) -> dict[str, int]:
         limits = (d.contract or {}) if d is not None else {}
         if t.status != "running" or not limits.get("max_agents") or t.started_at is None:
             continue
-        minutes, tokens = (_now() - aware(t.started_at)).total_seconds() / 60, _used(db, t)
+        minutes, tokens = ((_now() - aware(t.started_at)).total_seconds() - aside(db, t.id)[0]) / 60, _used(db, t)
         over = minutes >= limits["max_duration_minutes"], tokens >= limits["max_token_budget"]
         if not any(over):
             continue

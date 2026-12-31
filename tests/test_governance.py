@@ -212,6 +212,23 @@ def test_who_has_used_up_what_it_got_is_told_to_answer_and_is_stopped_when_it_go
     assert db.scalar(select(func.count()).select_from(Task).where(Task.status == "cancel_requested")) == 1
 
 
+def test_the_time_it_stood_aside_for_the_person_is_not_its_own(db):
+    """Two jobs waited twenty minutes for the person's own job and were then told that their twenty minutes were used up, before their first step (2026-12-31)."""
+    from agentoodle import activities
+    from agentoodle.jobs import updates
+
+    aside, back = _running(db, 20), _running(db, 20)
+    db.query(ExecutionEvent).update({"created_at": now() - timedelta(minutes=20)})
+    for t, kind, ago in ((aside, "task.started", 20), (aside, "agent.waiting", 19), (back, "task.started", 20), (back, "agent.waiting", 19), (back, "agent.goes_on", 4)):
+        db.add(ExecutionEvent(task_id=t.id, event_type=kind, message="x", details={}, created_at=now() - timedelta(minutes=ago)))
+    db.commit()
+    waited, waits = activities.aside(db, aside.id)
+    assert waits and 18.9 < waited / 60 < 19.1
+    waited, waits = activities.aside(db, back.id)
+    assert not waits and 14.9 < waited / 60 < 15.1
+    assert governance.supervise(db) == {} and updates.tell(db) == 0
+
+
 def test_only_so_many_agents_join_and_the_persons_own_work_has_no_number(db):
     t, mine = _running(db), Task(prompt="Mine", agent_ids=[], status="running", trigger_json={"type": "chat"})
     db.add(mine)

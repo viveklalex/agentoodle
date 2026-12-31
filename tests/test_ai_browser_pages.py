@@ -6,6 +6,7 @@ import http.server
 import json
 import re
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -41,15 +42,28 @@ let n = 0; const more = () => { for (let k = 0; k < 10 && n < 30; k++) { n++; co
 more(); addEventListener('scroll', () => { if (innerHeight + scrollY > document.body.scrollHeight - 80) setTimeout(more, 60); });
 </script>"""
 
+# An app that keeps the entry it showed last until the server has answered: the page moves, changes and stands still, with the words of another entry on it.
+KEEPS = """<!doctype html><title>Keeps</title><div id=app></div><script>
+let last = 'Order 99 Total ₹990';
+const show = () => { const at = location.hash.slice(3);
+  if (!at) { app.innerHTML = ''; for (let i = 1; i < 6; i++) { const d = document.createElement('div'); d.className = 'order'; d.textContent = `${i} Dec ₹${i * 10}`; d.onclick = () => { location.hash = '#/o' + i; }; app.append(d); } return; }
+  app.textContent = 'Details: ' + last;
+  fetch('/api/' + at).then(r => r.text()).then(t => { last = t; app.textContent = 'Details: ' + t; }); };
+addEventListener('hashchange', show); show();
+</script>"""
+
 
 class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?")[0]
-        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page",
+        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/keeps": KEEPS, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page",
                 "/pictures": "<h1>Pictures</h1><img alt='Our logo' src='/logo.svg'><img alt='Fold out' style='cursor:pointer' src='/logo.svg?2'><a href='/two'><img alt='Way on' src='/logo.svg?3'></a>",
                 "/logo.svg": "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'><rect width='80' height='40'/></svg>"}.get(path)
         if m := re.fullmatch(r"/order/(\d+)", path):
             body = f"<title>Order {m[1]}</title><h1>Order {m[1]}</h1><p>Total ₹{int(m[1]) * 10}</p>"
+        if m := re.fullmatch(r"/api/(\d+)", path):
+            time.sleep(3 if m[1] == "4" else 0.7)
+            body = f"Order {m[1]} Total ₹{int(m[1]) * 10}"
         self.send_response(200 if body else 404)
         self.send_header("Content-Type", "image/svg+xml" if path.endswith(".svg") else "text/html; charset=utf-8")
         self.end_headers()
@@ -148,6 +162,14 @@ def test_pages_that_are_not_easy(tmp_path: Path):
             assert (await ops.scroll_to_load(item_selector=".entry", **me))["ok"]
             far = await ops.collect_items(item_selector="div.entry:has-text('Dec')", start=24, **me)
             assert (far["matched"], far["succeeded"], far["failed"]) == (30, 7, 0) and [f"Total ₹{i * 10}" in x["detail_text"] for i, x in enumerate(far["items"], 24)] == [True] * 7, far
+            # each entry has its own words, also in an app that shows the one before until its server has answered (eighteen orders were read one place off, 2026-12-31)
+            await ops.navigate(home + "/keeps", **me)
+            own = await ops.collect_items(item_selector=".order", **me)
+            assert [x["detail_text"] for x in own["items"]] == [f"Details: Order {i} Total ₹{i * 10}" for i in range(1, 6)], own
+            # what the time was too short for is named with its words, so that whoever wanted it sees that it is missing
+            await ops.navigate(home + "/keeps", **me)
+            short = await ops.collect_items(item_selector=".order", max_seconds=2, **me)
+            assert short["stop_reason"] == "max_seconds" and short["go_on_with"]["entries"][-1] == {"index": 5, "summary_text": "5 Dec ₹50"}, short
             # a picture is there too: nobody could be shown a logo the look at the page said nothing about (2026-12-31)
             await ops.navigate(home + "/pictures", **me)
             await ops.wait_for(text="Pictures", **me)

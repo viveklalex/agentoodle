@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from typing import Any
+from urllib.parse import urlsplit
+from weakref import WeakKeyDictionary
 
 from agentoodle.ai_browser.verifier import capture_page_state
 
@@ -243,16 +246,68 @@ async def goto(page: Any, url: str, *, wait_until: str = "domcontentloaded", tim
     return await page.goto(url, wait_until=wait_until, timeout=timeout)
 
 
-async def quiet(page: Any, most: float = 2.5, was: Any = None) -> None:
+class _Asks:
+    """What a page is asking its own server for right now, and which of its addresses never answer soon (they are held open for news)."""
+    HELD = 8.0
+
+    def __init__(self) -> None:
+        self.open: dict[Any, float] = {}
+        self.held: set[str] = set()
+
+    @staticmethod
+    def _to(url: str) -> str:
+        return url.split("?")[0].split("#")[0]
+
+    def begun(self, request: Any) -> None:
+        if request.resource_type in {"fetch", "xhr"}:
+            self.open[request] = time.monotonic()
+
+    def over(self, request: Any) -> None:
+        since = self.open.pop(request, None)
+        if since is not None and time.monotonic() - since > self.HELD:
+            self.held.add(self._to(request.url))
+
+    def waits(self, site: str) -> bool:
+        now = time.monotonic()
+        for request, since in list(self.open.items()):
+            if now - since > self.HELD:
+                self.held.add(self._to(request.url))
+                del self.open[request]
+        return any(_site(r.url) == site and self._to(r.url) not in self.held for r in self.open)
+
+
+_ASKS: WeakKeyDictionary[Any, _Asks] = WeakKeyDictionary()
+
+
+def _site(url: str) -> str:
+    return ".".join((urlsplit(url).hostname or "").split(".")[-2:])
+
+
+def watch(page: Any) -> None:
+    """Know from now on what this page is waiting for."""
+    if page not in _ASKS:
+        asks = _ASKS[page] = _Asks()
+        page.on("request", asks.begun)
+        page.on("requestfinished", asks.over)
+        page.on("requestfailed", asks.over)
+
+
+async def quiet(page: Any, most: float = 2.5, was: Any = None, answers: float = 2.5) -> None:
     """Wait until a page that builds itself has something on it and stands still, at most this many seconds. Read too early, a page says "Loading".
-    `was`: how it was before (capture_page_state); an app that only changed its address shows the old page a moment longer."""
+    `was`: how it was before (capture_page_state); an app that only changed its address shows the old page a moment longer.
+    A page that still waits for its server does not stand still, whatever it shows: an app showed the order before until the new one had come (2026-12-31).
+    `answers`: how long the server is waited for at most."""
     loop, before = asyncio.get_running_loop(), None
     if was is not None:
         until = loop.time() + 1.5
         while loop.time() < until and (now := await capture_page_state(page)) is not None and now.text_hash == was.text_hash:
             await asyncio.sleep(0.08)
-    until = loop.time() + most
+    until, arrive, asks = loop.time() + most, loop.time() + answers, _ASKS.get(page)
     while loop.time() < until:
+        if asks is not None and loop.time() < arrive and asks.waits(_site(str(page.url or ""))):
+            before, until = None, max(until, loop.time() + min(most, 1.0))       # what has just come still has to be put on the page
+            await asyncio.sleep(0.05)
+            continue
         try:
             now = await page.evaluate("() => [document.readyState !== 'loading', document.body ? document.body.innerText.length : 0, document.getElementsByTagName('*').length]")
         except Exception:  # noqa: BLE001 - it is changing right now

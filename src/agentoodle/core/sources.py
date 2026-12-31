@@ -162,21 +162,24 @@ def held(files: dict[str, Path], program: str, sources: list[set[str]]) -> dict[
     for name, path in files.items():
         if path.suffix.lower() not in TABLES or path.name.startswith("~$") or not path.is_file():
             continue
-        nowhere, apart, about, heads, before = [], [], False, {}, None
+        nowhere, apart, heads, before = [], [], {}, None
+        about: set[str] = set()                                # the sheets that say something of what was read; another one (a summary with its own headings) is the agent's own work
         for sheet, n, cells in rows(path):
             if sheet != before:                                # the first row of a sheet names its columns
                 before, heads = sheet, {i: str(c) for i, c in enumerate(cells) if c not in (None, "")}
                 continue
             mine = [(i, p) for i, c in enumerate(cells) if c not in (None, "") and not isinstance(c, bool) and not str(c).startswith("=") for p in _parts(c) if words(p) and words(p) <= own]
             there = [(i, p) for i, p in mine if any(_has(s, p) for s in sources)]
-            about = about or any(len(words(p)) > 1 or len(str(p)) > 3 for _, p in there)
+            if any(len(words(p)) > 1 or len(str(p)) > 3 for _, p in there):
+                about.add(sheet)
             at = f"{sheet + ', ' if sheet else ''}row {n}"
-            nowhere += [{"where": at, "column": heads.get(i, str(i + 1)), "value": str(p)} for i, p in mine if (i, p) not in there and not words(p) <= all_ or (i, p) not in there and len(words(p)) > 1]
+            nowhere += [{"sheet": sheet, "where": at, "column": heads.get(i, str(i + 1)), "value": str(p)} for i, p in mine if (i, p) not in there and not words(p) <= all_ or (i, p) not in there and len(words(p)) > 1]
             if len(there) > 1:
                 best = max(sources, key=lambda s: sum(_has(s, p) for _, p in there))
                 if other := [(i, p) for i, p in there if not _has(best, p)]:
-                    apart.append({"where": at, "does_not_stand_with_the_rest_of_the_row": {heads.get(i, str(i + 1)): str(p) for i, p in other}})
-        if about and (nowhere or apart):
+                    apart.append({"sheet": sheet, "where": at, "does_not_stand_with_the_rest_of_the_row": {heads.get(i, str(i + 1)): str(p) for i, p in other}})
+        nowhere, apart = ([{k: v for k, v in x.items() if k != "sheet"} for x in some if x["sheet"] in about] for some in (nowhere, apart))
+        if nowhere or apart:
             found[name] = {**({"in_no_source": nowhere} if nowhere else {}), **({"from_another_source_than_the_rest": apart} if apart else {}), "note": NOTE}
     return found
 

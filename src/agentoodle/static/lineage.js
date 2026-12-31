@@ -39,7 +39,7 @@
   }
   function scheduleText(schedule) {
     if (!schedule) return '';
-    const next = schedule.next_run_at ? ` · next ${formatDate(schedule.next_run_at)}` : '';
+    const next = schedule.next_run_at && schedule.enabled !== false ? ` · next ${formatDate(schedule.next_run_at)}` : '';
     return `${schedule.description || schedule.cron}${schedule.timezone ? ` (${schedule.timezone})` : ''}${schedule.enabled === false ? ' · paused' : ''}${next}`;
   }
 

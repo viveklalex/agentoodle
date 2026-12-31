@@ -227,6 +227,20 @@ def _of(task: Any) -> tuple[int, float]:
     return int((usage or {}).get("total_tokens") or 0), max(0.0, (aware(ended) - aware(began)).total_seconds())
 
 
+def aside(db: Session, task_id: Any) -> tuple[float, bool]:
+    """How many seconds a job stood aside for the person, and whether it does now. That time is not its own: two jobs were told that their twenty minutes were used up before their first step (2026-12-31)."""
+    from agentoodle.models import ExecutionEvent
+
+    waited, since = 0.0, None
+    for kind, at in db.execute(select(ExecutionEvent.event_type, ExecutionEvent.created_at).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type.in_(
+            ("agent.waiting", "agent.goes_on", "llm.response", "task.failed", "task.claimed"))).order_by(ExecutionEvent.created_at, ExecutionEvent.id)):
+        if kind == "agent.waiting":
+            since = since or aware(at)
+        elif since is not None:
+            waited, since = waited + (aware(at) - since).total_seconds(), None
+    return (waited + (_now() - since).total_seconds() if since is not None else waited), since is not None
+
+
 def _used(db: Session, task: Any) -> int:
     """What a job has used so far, while it runs: its answers are written down one by one."""
     from agentoodle.models import ExecutionEvent
@@ -604,7 +618,9 @@ def _card(db: Session, a: Activity, live: bool = False) -> dict[str, Any]:
         from agentoodle.live import doing
 
         last = db.scalar(select(ExecutionEvent).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type.in_(("tool.started", "desktop.step"))).order_by(ExecutionEvent.created_at.desc()).limit(1))
-        out.update(tokens=_used(db, t), seconds=round(_of(t)[1]), queued=t.status == "queued", now=doing(last.event_type, last.message, last.details or {}) if last else "Thinking")
+        waited, waits = aside(db, t.id)
+        out.update(tokens=_used(db, t), seconds=round(max(0.0, _of(t)[1] - waited)), queued=t.status == "queued",
+                   now="Standing aside: you are waiting for something else" if waits else doing(last.event_type, last.message, last.details or {}) if last else "Thinking")
     return out
 
 

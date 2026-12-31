@@ -349,16 +349,43 @@ class GeminiCli(Connector):
         return [conv], {"mtime": path.stat().st_mtime}
 
 
-class Antigravity(Connector):
-    """Google Antigravity keeps each agent conversation's working documents (plans, task lists, walkthroughs) as
-    markdown in its brain folder; plans are the decisions. (Its raw step log is a binary format: CASS reads it.)"""
+class Antigravity(JsonlConnector):
+    """Google Antigravity, its CLI and its IDE each have a folder of their own. A conversation keeps its working documents (plans, task lists,
+    walkthroughs) as markdown in its brain folder, where plans are the decisions, and what was said and done as a log of lines beside them."""
     name, label = "antigravity", "Google Antigravity"
     DOCS = {"implementation_plan.md": "plan", "task.md": "task list", "walkthrough.md": "walkthrough"}
 
+    HOMES = ("antigravity", "antigravity-cli", "antigravity-ide")
+
     def sources(self) -> list[Path]:
-        return [Path(p) for p in glob.glob(str(home() / ".gemini" / "antigravity" / "brain" / "*")) if os.path.isdir(p)]
+        brains = [Path(p) for h in self.HOMES for p in glob.glob(str(home() / ".gemini" / h / "brain" / "*")) if os.path.isdir(p)]
+        logs = (next((f for n in ("transcript_full.jsonl", "transcript.jsonl") if (f := b / ".system_generated" / "logs" / n).is_file()), None) for b in brains)
+        return [b for b in brains if any((b / n).is_file() for n in self.DOCS)] + [f for f in logs if f]
+
+    def handle(self, obj: dict[str, Any], b: Builder, conv: Conversation) -> bool:
+        ts, kind, text = _ts(obj.get("created_at")), obj.get("type"), _text(obj.get("content"))
+        if kind == "USER_INPUT":
+            asked = re.search(r"<USER_REQUEST>(.*?)</USER_REQUEST>", text, re.S)
+            text = (asked.group(1) if asked else text).strip()
+            before = len(b.turns)
+            b.user(text, ts)
+            conv.title = conv.title or (text.splitlines()[0][:120] if text else "")
+            return len(b.turns) > before
+        if obj.get("source") != "MODEL":                         # what the program says to its own model, and what the person did by hand
+            return False
+        if kind == "PLANNER_RESPONSE":
+            b.assistant(text, ts)
+            for call in obj.get("tool_calls") or []:
+                args = call.get("args") or {}
+                conv.workspace = conv.workspace or (args.get("Cwd") if isinstance(args, dict) else None)
+                b.tool(call.get("name"), args, ts)
+        else:
+            b.result(None, text[:4000], bool(obj.get("exit_code") or obj.get("error")))
+        return False
 
     def read(self, path: Path, state: dict[str, Any]) -> tuple[list[Conversation], dict[str, Any]]:
+        if path.suffix == ".jsonl":
+            return super().read(path, {"conv_id": path.parents[2].name, **state})
         conv = Conversation(self.name, path.name)
         b = Builder()
         for fname, kind in self.DOCS.items():
@@ -682,7 +709,7 @@ def _file_ref(raw: Any, workspace: str | None) -> str | None:
 def _paths_in(call: ToolCall, workspace: str | None) -> list[str]:
     out = []
     for k, v in (call.args or {}).items():
-        if k.lower() in {"file_path", "path", "filepath", "file", "target_file", "notebook_path", "filename", "relative_workspace_path", "absolutepath"}:
+        if k.lower() in {"file_path", "path", "filepath", "file", "target_file", "notebook_path", "filename", "relative_workspace_path", "absolutepath", "targetfile"}:
             ref = _file_ref(v, workspace)
             if ref:
                 out.append(ref)

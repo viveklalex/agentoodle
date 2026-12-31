@@ -2079,3 +2079,16 @@ Tests: `test_sources.py`, `test_worker_restart.py`, `test_ai_browser_pages.py`, 
 **The disk was full at 20:39**: tests failed with "disk is full" and the control program of Docker Desktop stopped answering; the containers went on. The page file (32 GB) shrinks only with a restart of the computer.
 Tests: `test_window.py`, `test_one_loop.py`, `test_web_pictures.py`, `test_ai_browser_pages.py`; two tests that depended on how busy the computer was no longer do.
 **The diary in the memory** (`evomind/pages.py`): the drawer Diary said 0 while `together_diary` had 7 entries; it is now read there, and its text is shown on the memory page only to the owner who signed in. Test: `test_memory_pages.py`.
+
+## 15.44 A list was read one place off; whose time it is; past chats that nobody read (31 December 2026, late evening)
+
+**The page before** (`ai_browser/page.py quiet`, `watch`). Blinkit shows the order it showed last until its server has answered. `collect_items` saw a page that had changed and stood still, and read each order from the place before it: 18 orders of December on the site,
+13 in the table, each with the address of another one. A page that still asks its own server (fetch, XHR) does not stand still now, whatever it shows: up to 2.5 s for any step, up to 10 s for an entry of a list (`ARRIVES`). Addresses a page holds open for news (over 8 s) are left out of it.
+What the time was too short for is named with its words (`go_on_with.entries`): an agent had taken 16 of 18 for all.
+**Tables held against what was read** (`core/sources.py held`): a sheet in which nothing stands that was read (a summary with its own headings) is the agent's own work. Five notes about the heading "Total December Orders" had come while the real fault went unseen, and the answer spoke of them.
+**Standing aside is not working** (`activities.aside`, event `agent.goes_on`). Work of the platform stands aside while the person waits. That time counted: a job was told that its 20 minutes were used up before its first step, and "still working, 0 steps" came as news. The supervisor, the updates and the page Autonomous leave it out; the page says that it stands aside.
+**Who stopped it** (`loop.stop_reason`): whoever stops a job writes why into its error; only the person needs no reason. What the supervisor had stopped stood there as "stopped by user".
+**Past chats** (`cognition/histories.py Antigravity`): only the plans in the first of three folders were read. All three (`antigravity`, `antigravity-cli`, `antigravity-ide`) are read now with what was said and done (`transcript_full.jsonl`). CASS itself does not know the folder of the IDE.
+**CASS** counts for 30 s and more on this computer; the limit was 30 s, and the page showed the figures of the day before (`cass.COUNTING`).
+**Schedules** that are stopped do not name a next time any more.
+Tests: `test_ai_browser_pages.py` (an app that keeps the entry before), `test_governance.py`, `test_sources.py`, `test_universal_memory.py`. The host program has to be restarted for the browser, the past chats and CASS.

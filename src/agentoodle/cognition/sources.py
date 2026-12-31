@@ -109,9 +109,9 @@ def _look_at_cass(db: Session) -> dict[str, Any]:
         rem = None if cass.available() else histories.remote()
         if cass.available():
             caps = cass._run("capabilities", [], timeout=20) or {}
-            stats = cass._run("stats", [], timeout=30) or {}
+            stats = cass._run("stats", [], timeout=cass.COUNTING) or {}
         elif rem is not None:
-            d = rem._post("cass_info", {}, timeout=60)
+            d = rem._post("cass_info", {}, timeout=cass.COUNTING + 60)
             caps, stats = d.get("capabilities") or {}, d.get("stats") or {}
         else:
             caps, stats = {}, {}
