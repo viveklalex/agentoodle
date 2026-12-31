@@ -48,7 +48,7 @@ let last = 'Order 99 Total ₹990';
 const show = () => { const at = location.hash.slice(3);
   if (!at) { app.innerHTML = ''; for (let i = 1; i < 6; i++) { const d = document.createElement('div'); d.className = 'order'; d.textContent = `${i} Dec ₹${i * 10}`; d.onclick = () => { location.hash = '#/o' + i; }; app.append(d); } return; }
   app.textContent = 'Details: ' + last;
-  fetch('/api/' + at).then(r => r.text()).then(t => { last = t; app.textContent = 'Details: ' + t; }); };
+  fetch('/api/' + at).then(r => r.text()).then(t => { last = t; app.textContent = 'Details:'; setTimeout(() => { app.textContent = 'Details: ' + t; }, 200); }); };
 addEventListener('hashchange', show); show();
 </script>"""
 

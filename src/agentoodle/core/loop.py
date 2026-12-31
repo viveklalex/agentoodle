@@ -86,8 +86,9 @@ READ = ("Before this goes out: somebody who did not do the work has read it besi
         "in the files you made as well as in the answer, and leave the rest as it is. Then write your whole answer anew, as the one answer they get and not as a correction of an earlier one, without a word about this note.")
 READ_AFTER = ("The person already has this answer. Somebody who did not do the work has read it beside the record of your steps and says:\n{what}\n\nThey may be wrong. Check it against what you have. "
               "You have NO tools in this step — do NOT promise to click, scroll, run code, or create a file later, and do NOT mention this reviewer or note. "
-              "If your answer stands, reply with nothing but STANDS. If something in it would lead the person wrong, write the line ANSWER: and under it your whole answer anew, honest about what is done and what is still missing. "
-              "Only what stands under that line is shown to the person.")
+              "If your answer stands, reply with nothing but STANDS. If something in it would lead the person wrong, write the line ANSWER: and under it the same answer once more, from its first word to its last, "
+              "with only what was wrong changed. It takes the place of the one they have, and they do not know that anybody read it: no working out, nothing about a mistake found. Honest about what is done and what is still missing; "
+              "and of a file say only what the record shows to be in it: a wrong number in the answer does not mean that the file is wrong too.")
 AS_SET = ("Before this goes out: the person set up how the answer of this agent has to be, and yours is not so yet:\n{what}\n\nWrite your whole answer anew so that it is, without a word about this note.")
 WAITS = ("Not run yet. A call like this waits until the person has said yes, and they may be away for hours. If the same can be had without touching their computer, do it that way: a program of yours (code) "
          "runs tests, programs and shell commands beside their computer, and gets the files and folders you name by path. If it has to be this call, or they asked for exactly this, make it again: then they are asked.")

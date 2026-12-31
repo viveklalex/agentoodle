@@ -183,6 +183,18 @@ async def text(page: Any) -> str:
 _KINDS = {"a": "link", "div": "clickable", "span": "clickable", "li": "clickable", "article": "clickable", "td": "clickable", "tr": "clickable", "svg": "clickable", "img": "clickable picture"}
 
 
+async def settled(page: Any, answers: float, pause: float = 0.3, most: float = 4.0) -> str:
+    """The words of a page once it is all there: the same in two looks, `pause` apart. An order was read when its goods stood there and its number and date were still being put below them (2026-12-31)."""
+    await quiet(page, answers=answers)
+    said, until = (await text(page)).strip(), asyncio.get_running_loop().time() + most
+    while asyncio.get_running_loop().time() < until:
+        await asyncio.sleep(max(0.05, pause))
+        if (now := (await text(page)).strip()) == said:
+            break
+        said = now
+    return said
+
+
 def _short(value: str, most: int) -> str:
     return value if len(value) <= most else f"{value[:most]}… (+{len(value) - most} characters)"
 

@@ -981,9 +981,7 @@ class AIBrowserOperations:
                         return
                     try:
                         resp = await pages.goto(beside.page, it["href"], wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
-                        await pages.quiet(beside.page, answers=ARRIVES)
-                        await asyncio.sleep(settle)
-                        said, url = (await pages.text(beside.page)).strip(), str(beside.page.url or "")
+                        said, url = await pages.settled(beside.page, ARRIVES, settle), str(beside.page.url or "")
                         status = getattr(resp, "status", None) if resp is not None else None
                         self.manager.record_url(agent_id, it["href"], read=True)
                         self.manager.record_url(agent_id, url, read=True)
@@ -1029,16 +1027,14 @@ class AIBrowserOperations:
                 await loc.scroll_into_view_if_needed(timeout=4000)
                 boxes = len(await detect_modals(page))
                 did = await self._doing(tab, agent_id, lambda: loc.click(timeout=min(self.manager.config.action_timeout_ms, 5000)), most=2.0 + settle)
-                await asyncio.sleep(settle)
                 if did.get("new_tab", {}).get("tab_id"):
                     other = self.manager.tabs.get(did["new_tab"]["tab_id"])
-                    rec.update(ok=True, detail_mode="new_tab", detail_url=str(other.page.url or ""), detail_text=(await pages.text(other.page)).strip())
+                    rec.update(ok=True, detail_mode="new_tab", detail_url=str(other.page.url or ""), detail_text=await pages.settled(other.page, ARRIVES, settle))
                     await other.page.close()
                     self.manager.tabs.remove(other.tab_id)
                     self.manager.tabs._set_active(tab.tab_id, agent_id)
                     continue
-                await pages.quiet(page, answers=ARRIVES)
-                now = (await pages.text(page)).strip()
+                now = await pages.settled(page, ARRIVES, settle)
                 if not did["verified"] or now == before and not did["changes"].get("url_changed"):
                     rec["error"] = "clicking it changed nothing on the page"
                     continue
