@@ -60,13 +60,18 @@ _READ = r"""(start) => {
   };
   const look = (el, root) => {
     if (el.ownerSVGElement) return;
+    const picture = el.tagName === 'IMG' && el.naturalWidth > 1;
+    let only_seen = false;                                         // a picture nothing can be done with: counted and found, not listed among what can be used
     const mine = own(el), head = heading(el), upload = el.tagName === 'INPUT' && el.type === 'file';
     const r = el.getBoundingClientRect();
     if (!upload) {
       if (r.width < 1 || r.height < 1) return;
       const st = getComputedStyle(el);
       if (st.visibility !== 'visible') return;
-      if (!mine && !head) {
+      if (!mine && !head && picture) {
+        const up = parentOf(el);
+        only_seen = st.cursor !== 'pointer' || !!up && cursor(up) === 'pointer';
+      } else if (!mine && !head) {
         if (st.cursor !== 'pointer' && !(el.tabIndex >= 0 && el.hasAttribute('tabindex'))) return;
         if (tall(el) || el === document.body) return;
         const up = parentOf(el);                                  // the pointer is handed down: only where it begins is the thing to click
@@ -89,6 +94,7 @@ _READ = r"""(start) => {
     if (text) n.text = text;
     else if (!head) { const c = clean(el.getAttribute('data-testid') || (typeof el.className === 'string' ? el.className : '')); if (c) n.looks_like = c; }
     if (el.tagName === 'A' && el.getAttribute('href')) n.href = el.getAttribute('href');
+    if (picture) { n.src = el.currentSrc || el.src; n.size = `${el.naturalWidth}x${el.naturalHeight}`; if (only_seen) n.picture = true; }
     if (upload && r.width < 1) n.hidden = true;
     state(el, n);
     nodes.push(n);
@@ -171,7 +177,7 @@ async def text(page: Any) -> str:
     return "\n\n".join(parts)
 
 
-_KINDS = {"a": "link", "div": "clickable", "span": "clickable", "li": "clickable", "article": "clickable", "td": "clickable", "tr": "clickable", "svg": "clickable", "img": "clickable"}
+_KINDS = {"a": "link", "div": "clickable", "span": "clickable", "li": "clickable", "article": "clickable", "td": "clickable", "tr": "clickable", "svg": "clickable", "img": "clickable picture"}
 
 
 def _short(value: str, most: int) -> str:
@@ -180,7 +186,7 @@ def _short(value: str, most: int) -> str:
 
 def line(node: dict[str, Any]) -> str:
     """One element in one line: e12 button "Add to cart" (disabled)."""
-    kind = node.get("role") or _KINDS.get(node["tag"], node["tag"])
+    kind = "picture" if node.get("picture") else node.get("role") or _KINDS.get(node["tag"], node["tag"])
     if node["tag"] == "input":
         kind = f"input {node.get('type') or 'text'}" + (f" {node['role']}" if node.get("role") else "")
     words = [node["ref"], kind]
@@ -197,6 +203,8 @@ def line(node: dict[str, Any]) -> str:
         words.append("[" + " | ".join(shown) + (f" | … {len(node['options']) - len(shown)} more" if len(node["options"]) > len(shown) else "") + "]")
     if node.get("href"):
         words.append(f"→ {_short(node['href'], SHOWN_LINK)}")
+    if node.get("src"):                                    # whole, so that it can be shown or fetched; only a picture written out as text is told by its beginning
+        words.append(f"{node.get('size')} src {_short(node['src'], 60) if node['src'].startswith('data:') else node['src']}")
     marks = [k for k in ("filled", "disabled", "readonly", "required", "invalid", "hidden", "current", "selected", "pressed") if node.get(k)]
     marks += [("checked" if node["checked"] else "not checked")] if "checked" in node else []
     marks += [("open" if node["expanded"] else "closed")] if "expanded" in node else []

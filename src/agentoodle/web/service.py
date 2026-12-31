@@ -706,6 +706,9 @@ async def _fetch(client: httpx.AsyncClient, url: str, max_chars: int | None, rea
             return {"ok": False, "error": f"This is a PDF that could not be read ({type(exc).__name__}: {str(exc)[:200]})", "url": str(r.url)}
         return {"ok": True, "url": str(r.url), "via": "pdf", "whole": True, "pages": pages, **_part(text, max_chars, start, find),
                 **({} if text.strip() else {"note": "The pages of this PDF hold no text, only pictures."})}
+    if r.headers.get("content-type", "").lower().startswith("image/"):      # said to show no picture, the address of a logo was opened five times in other ways (2026-12-31)
+        return {"ok": True, "url": str(r.url), "via": "picture", "whole": True, "text": "", "pictures": [{"url": str(r.url), "shows": "this address is itself a picture"}],
+                "note": f"This address is a picture ({r.headers['content-type'].split(';')[0]}, {len(r.content)} bytes). To show it to the person, put ![what it is]({r.url}) into the answer."}
     if "json" in r.headers.get("content-type", ""):
         return {"ok": True, "url": str(r.url), "whole": True, "json": r.text if max_chars is None else r.text[:max_chars], **({"truncated": True, "page_chars": len(r.text)} if max_chars and len(r.text) > max_chars else {})}
     page = _page(str(r.url).split("#")[0] + ("#" + url.split("#", 1)[1] if "#" in url else ""), r.text, max_chars, start, find)

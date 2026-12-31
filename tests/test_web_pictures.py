@@ -52,6 +52,13 @@ def test_pictures_that_only_the_browser_shows_are_taken_from_it(site, monkeypatc
     assert "no picture" in fetch("/f.txt", pictures=True)["note"] and fetch("/none", pictures=True)["error"] == "HTTP 404"
 
 
+def test_an_address_that_is_a_picture_is_said_to_be_one(site):
+    site["/logo.svg"] = (200, "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'><title>Logo</title></svg>")
+    for more in ({}, {"pictures": True}):
+        got = fetch("/logo.svg", **more)
+        assert got["pictures"][0]["url"] == "https://example.org/logo.svg" and "![what it is](https://example.org/logo.svg)" in got["note"] and not site["opened"]
+
+
 def test_an_address_that_does_not_exist_is_said_at_once(site):
     got = fetch("/logo.png")
     assert not got["ok"] and got["error"] == "HTTP 404" and "nothing at this address" in got["note"] and not site["opened"]

@@ -4,6 +4,10 @@ What a provider says and what it serves differ: a model was set to 65,536 tokens
 another evening. So each model is asked for a word hidden in a text of 10,000 tokens, then twice as much, until it does not answer or answers wrongly. The
 largest text it understood is its window from then on. A real call that is refused or gets no answer makes the window smaller at once, and it is measured
 again after a while.
+
+A provider that refuses because it is busy says nothing about the length. It had: in a minute full of refusals the main model was measured with 8,131 tokens instead of 479,729, and for six hours
+every agent worked without most of its tools and with its reading cut to pieces (2026-12-31). So a refusal ends the measuring without a result, a text that got no answer counts only when a small one gets
+one right after it, and a window far smaller than the one known has to be found twice, an hour apart.
 """
 from __future__ import annotations
 
@@ -38,6 +42,10 @@ def _text(chars: int) -> tuple[str, str]:
     return "\n".join(lines), word
 
 
+class Busy(Exception):
+    """The provider answers nobody just now: nothing is learned about the length."""
+
+
 async def _reads(client: httpx.AsyncClient, target: registry.Target, chars: int) -> int:
     """The tokens it read, when it found the word; else 0."""
     text, word = _text(chars)
@@ -51,6 +59,8 @@ async def _reads(client: httpx.AsyncClient, target: registry.Target, chars: int)
         if not strict(target):
             body["chat_template_kwargs"] = {"enable_thinking": False}
         r = await client.post(target.url("chat/completions"), headers=target.headers(), json=body)
+        if r.status_code == 429 or r.status_code >= 500:
+            raise Busy(f"HTTP {r.status_code}")
         r.raise_for_status()
         said = r.json()
         found = word in str(said["choices"][0]["message"].get("content") or "").upper()
@@ -69,12 +79,17 @@ async def measure(target: registry.Target, client: httpx.AsyncClient | None = No
             # A single failure can be the provider's bad minute; twice in a row is the model's limit.
             read = await _reads(own, target, int(size * per_token)) or await _reads(own, target, int(size * per_token))
             if not read:
+                if best and not await _reads(own, target, int(FIRST * per_token)):
+                    raise Busy("a small text gets no answer either")
                 break
             per_token, best = size * per_token / read, max(best, read)
             size = best * 2
         if best:                                            # between the last that went well and the first that did not
             best = max(best, await _reads(own, target, int(best * 1.5 * per_token)))
         return best
+    except Busy as exc:
+        logger.info("%s is not measured now: %s", target.model, exc)
+        return 0
     finally:
         if client is None:
             await own.aclose()
@@ -91,6 +106,7 @@ def _write(target: registry.Target, tokens: int, at: datetime) -> None:
 
 
 _tried: dict[tuple[str, str], float] = {}
+_doubted: dict[tuple[str, str], int] = {}          # a window far smaller than the one known, found once
 
 
 def due() -> registry.Target | None:
@@ -110,6 +126,17 @@ def due() -> registry.Target | None:
     return None
 
 
+def _believed(target: registry.Target, tokens: int) -> bool:
+    """Whether this may be written down: a window far smaller than the known one only when it was found before."""
+    key = (target.provider, target.model)
+    if tokens < target.ctx // 2 and key not in _doubted:
+        _doubted[key] = tokens
+        logger.warning("%s read only %s tokens, known were %s: believed when it is found once more", target.model, tokens, target.ctx)
+        return False
+    _doubted.pop(key, None)
+    return True
+
+
 async def keep_known() -> None:
     """Called now and then by the worker."""
     t = due()
@@ -117,7 +144,7 @@ async def keep_known() -> None:
         return
     _tried[(t.provider, t.model)] = time.time()
     tokens = await measure(t)
-    if tokens:
+    if tokens and _believed(t, tokens):
         _write(t, tokens, datetime.now(timezone.utc))
         logger.info("%s reads %s tokens at once (was set to %s)", t.model, tokens, t.ctx)
 
@@ -136,7 +163,7 @@ def step_back(target: registry.Target, messages: list[dict[str, Any]]) -> int:
 def stepped(target: registry.Target, helped: bool) -> None:
     """The try with less went well: that is its window until it is measured again, a day from now. It failed too: length was not the cause."""
     less = registry.narrowed.pop((target.provider, target.model), 0)
-    if helped and less:
+    if helped and less and _believed(target, less):
         try:
             _write(target, less, datetime.now(timezone.utc) - AGAIN + timedelta(days=1))
         except Exception as exc:  # noqa: BLE001 - the answer is there; the size is learned the next time

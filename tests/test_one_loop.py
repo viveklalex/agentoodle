@@ -550,6 +550,23 @@ def test_work_for_later_starts_in_this_loop(world):
     assert json.loads(last(model)[1])["ok"] is False
 
 
+def test_who_uses_a_tab_is_said_by_the_platform_and_not_by_the_model(world):
+    """A model that wrote "default" there itself was refused its own tab in the next call (2026-12-31)."""
+    go(ask(), Model([("mcp__ai_browser__browser_navigate", {"url": "https://a.b", "agent_id": "default"})], [("mcp__ai_browser__browser_snapshot", {})], "done"))
+    used = [a.get("agent_id") for n, a in world[0] if n.startswith("mcp__ai_browser__")]
+    assert len(used) == 2 and used[0] == used[1] != "default"
+
+
+def test_a_picture_that_lies_somewhere_on_the_computer_is_shown_in_the_chat(world, monkeypatch):
+    monkeypatch.setenv("AGENTOODLE_OUTPUT_DIR", "C:/Users/me/Documents/Agentoodle")
+    job = ask()
+    said = go(job, Model("The logo: ![Logo](file:///C:/Users/me/App%20Data/shots/tab 1.png) and ![Mine](C:\\Users\\me\\Documents\\Agentoodle\\a\\b.png) and ![Web](https://a.b/c.png) and C:/x/y.png"))
+    text = json.dumps(said, default=str) if not isinstance(said, str) else said
+    place = f"outputs/pictures/{str(job)[:8]}-tab-1.png"
+    assert f"![Logo]({place}) and ![Mine](outputs/a/b.png) and ![Web](https://a.b/c.png) and C:/x/y.png" in text, text
+    assert [(a["path"], a["destination"]) for n, a in world[0] if a.get("action") == "copy"] == [("C:/Users/me/App Data/shots/tab 1.png", place)]
+
+
 def test_a_picture_is_read_by_a_model_that_sees(world):
     world[1]["mcp__ai_browser__browser_snapshot"] = {"ok": True, "content": [], "images": [{"data": "QUJD"}], "path": "/x.png"}
     model = Model([("browser", {"action": "browser_snapshot"})], "A cat.")

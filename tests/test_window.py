@@ -68,6 +68,46 @@ def test_a_model_that_is_refused_does_not_keep_the_others_waiting(monkeypatch):
     assert seen == ["closed", "open"] and kept == [("open", 90_000)]
 
 
+def test_a_provider_that_refuses_says_nothing_about_the_length(monkeypatch):
+    """In a minute full of refusals the main model was given a window of 8,131 tokens, and the agents lost their tools."""
+    def refuses_after(n: int, status: int):
+        asked, real = [], _model(500_000, [])
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            asked.append(1)
+            if len(asked) > n:
+                if not status:
+                    raise httpx.ReadTimeout("no sign")
+                return httpx.Response(status, json={"title": "Too Many Requests"})
+            return await real._transport.handle_async_request(request)
+        return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+    for status in (429, 503, 0):
+        assert asyncio.run(window.measure(TARGET, refuses_after(1, status))) == 0
+    # and a window far smaller than the known one is believed only when it is found again
+    kept = []
+    monkeypatch.setattr(window, "due", lambda: TARGET)
+    monkeypatch.setattr(window, "_doubted", {})
+    monkeypatch.setattr(window, "_tried", {})
+    monkeypatch.setattr(window, "_write", lambda t, tokens, at: kept.append(tokens))
+
+    async def small(t):
+        return 8_131
+    monkeypatch.setattr(window, "measure", small)
+    asyncio.run(window.keep_known())
+    assert kept == []
+    asyncio.run(window.keep_known())
+    assert kept == [8_131]
+    # the same for a call of 24,000 tokens that got no answer in a bad minute and got one the next time
+    kept.clear()
+    big = registry.Target(provider="p", adapter="openai", base_url="http://m", model="m", ctx=479_729, kinds=["chat"])
+    for _ in range(2):
+        assert not kept
+        registry.narrowed[("p", "m")] = 18_000
+        window.stepped(big, True)
+    assert kept == [18_000]
+
+
 def test_a_long_talk_reaches_a_providers_model_whole(monkeypatch):
     """It was cut twice: the second time to what the local server takes, 57,000 characters, whatever the model could read."""
     from agentoodle.llm import llamacpp
@@ -126,6 +166,8 @@ def test_a_model_that_refuses_is_asked_again_at_an_even_pace_and_in_turns(monkey
         slept.append(seconds)
 
     async def send(self, request, **kw):
+        if threading.get_ident() != mine:
+            return httpx.Response(503, json={}, request=request)
         code = answers.pop(0)
         return httpx.Response(code, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}} if code == 200 else {"status": 429}, request=request)
     monkeypatch.setattr(ollama.registry, "target_for", lambda _m: TARGET)

@@ -298,7 +298,7 @@ def build_server(manager: BrowserManager | None = None):
 
     @mcp.tool()
     async def browser_get_dom_snapshot(find: str = "", max_nodes: int = 300, save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """What can be used on the page, one line each: a ``ref`` (e.g. ``e12``) that stays with its element, what it is, its words, value and state (checked, disabled, open), also inside frames. ``find="invoice"`` tells only the elements with these words. All of them, uncut, stand in ``data_path``."""
+        """What can be used on the page, one line each: a ``ref`` (e.g. ``e12``) that stays with its element, what it is, its words, value and state (checked, disabled, open), also inside frames. ``find="invoice"`` tells only the elements with these words, ``find="picture"`` the pictures with their address. All of them, uncut, stand in ``data_path``."""
         return await ops.get_dom_snapshot(max_nodes=max_nodes, find=find, save_to_file=save_to_file, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()

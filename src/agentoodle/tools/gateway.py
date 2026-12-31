@@ -996,7 +996,7 @@ class ToolGateway:
         if action == "fetch" or url and action == "find":
             def counted(page: dict[str, Any]) -> dict[str, Any]:
                 """How many pictures there are and the way to them: a page can show hundreds, and most questions are about its words."""
-                return {**page, "pictures": f"{len(page['pictures'])} on this page; pictures=true gives them with their addresses"} if page.get("pictures") else page
+                return {**page, "pictures": f"{len(page['pictures'])} on this page; pictures=true gives them with their addresses"} if page.get("pictures") and page.get("via") != "picture" else page
 
             if args.get("pictures") is True:
                 page = await web.web_fetch(url, None)
@@ -1005,7 +1005,7 @@ class ToolGateway:
                 if not page.get("ok"):
                     return {k: v for k, v in page.items() if k != "whole"}
                 return {"ok": True, "url": page.get("url") or url, "title": page.get("title"), "pictures": page.get("pictures") or [],
-                        **({} if page.get("pictures") else {"note": "This page shows no picture that has an address of its own."})}
+                        **({"note": page["note"]} if page.get("via") == "picture" else {} if page.get("pictures") else {"note": "This page shows no picture that has an address of its own."})}
             if args.get("look") is True:
                 seen = counted(await rs.look(url))
                 if str(seen.get("text") or "").strip():

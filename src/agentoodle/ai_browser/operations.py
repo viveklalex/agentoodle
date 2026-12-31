@@ -793,16 +793,17 @@ class AIBrowserOperations:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             nodes = await pages.elements(tab)
             words = find.lower().split()
-            wanted = [n for n in nodes if all(w in pages.line(n).lower() or w in str(n.get("text") or "").lower() for w in words)] if words else nodes
+            seen = [n for n in nodes if n.get("picture")]
+            wanted = [n for n in nodes if all(w in pages.line(n).lower() or w in str(n.get("text") or "").lower() for w in words)] if words else [n for n in nodes if not n.get("picture")]
             shown = wanted[:max(1, int(max_nodes or SHOWN))]
             title, scroll, modals = await tab.page.title(), await get_scroll_info(tab.page), await detect_modals(tab.page)
-            out: dict[str, Any] = {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "title": title, "elements": pages.lines(shown), "shown": len(shown), "total_found": len(nodes),
-                                   **({"matching": len(wanted)} if words else {}), "truncated": len(shown) < len(wanted), "scroll_info": scroll, **({"modals": modals} if modals else {})}
+            out: dict[str, Any] = {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "title": title, "elements": pages.lines(shown), "shown": len(shown), "total_found": len(nodes) - len(seen),
+                                   **({"matching": len(wanted)} if words else {}), **({"pictures": f'{len(seen)} more pictures are on the page; find="picture" (or a word of one, like "logo") lists them with their address'} if seen and not words else {}), "truncated": len(shown) < len(wanted), "scroll_info": scroll, **({"modals": modals} if modals else {})}
             if len(shown) < len(wanted):
                 out["note"] = f"{len(wanted) - len(shown)} more are not shown: ask with find (words that stand on the element) or a larger max_nodes, or read data_path. Every ref works."
             if save_to_file:
                 out["data_path"] = self._write_data_file("dom", {"url": out["url"], "title": title, "nodes": nodes, "scroll_info": scroll})
-                out["data_schema"] = "dict: {url, title, nodes: [{ref, tag, role?, id?, name?, type?, text?, value?, options?, checked?, href?, frame?}], scroll_info}; nothing is cut there"
+                out["data_schema"] = "dict: {url, title, nodes: [{ref, tag, role?, id?, name?, type?, text?, value?, options?, checked?, href?, src?, picture?, frame?}], scroll_info}; nothing is cut there"
             return untrusted_payload(out)
 
         return await self._audit_run("get_dom_snapshot", _go, agent_id=agent_id, tab_id=tab_id, method="dom")

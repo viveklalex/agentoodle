@@ -45,11 +45,13 @@ more(); addEventListener('scroll', () => { if (innerHeight + scrollY > document.
 class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?")[0]
-        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page"}.get(path)
+        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page",
+                "/pictures": "<h1>Pictures</h1><img alt='Our logo' src='/logo.svg'><img alt='Fold out' style='cursor:pointer' src='/logo.svg?2'><a href='/two'><img alt='Way on' src='/logo.svg?3'></a>",
+                "/logo.svg": "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'><rect width='80' height='40'/></svg>"}.get(path)
         if m := re.fullmatch(r"/order/(\d+)", path):
             body = f"<title>Order {m[1]}</title><h1>Order {m[1]}</h1><p>Total ₹{int(m[1]) * 10}</p>"
         self.send_response(200 if body else 404)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", "image/svg+xml" if path.endswith(".svg") else "text/html; charset=utf-8")
         self.end_headers()
         self.wfile.write((body or "not here").encode())
 
@@ -146,8 +148,14 @@ def test_pages_that_are_not_easy(tmp_path: Path):
             assert (await ops.scroll_to_load(item_selector=".entry", **me))["ok"]
             far = await ops.collect_items(item_selector="div.entry:has-text('Dec')", start=24, **me)
             assert (far["matched"], far["succeeded"], far["failed"]) == (30, 7, 0) and [f"Total ₹{i * 10}" in x["detail_text"] for i, x in enumerate(far["items"], 24)] == [True] * 7, far
+            # a picture is there too: nobody could be shown a logo the look at the page said nothing about (2026-12-31)
+            await ops.navigate(home + "/pictures", **me)
+            await ops.wait_for(text="Pictures", **me)
+            seen = await ops.get_dom_snapshot(**me)
+            assert "Our logo" not in seen["elements"] and seen["pictures"].startswith("2 more pictures") and f'clickable picture "Fold out" 80x40 src {home}/logo.svg?2' in seen["elements"], seen
+            assert f'picture "Our logo" 80x40 src {home}/logo.svg' in (await ops.get_dom_snapshot(find="logo picture", **me))["elements"]
             # why a page misbehaves, and how it looks on a phone
-            await mgr.tabs.at_hand("me").page.evaluate("() => { console.log('all well'); setTimeout(() => { throw new Error('broken here'); }); }")
+            await mgr.tabs.at_hand("me").page.evaluate("() => { console.log('all well'); setTimeout(() => { throw new Error('broken here'); }); return new Promise(done => setTimeout(done, 50)); }")
             await ops.reload(**me)
             said = (await ops.get_console(**me))["messages"]
             assert any(m["text"] == "all well" for m in said) and any(m["type"] == "page error" and "broken here" in m["text"] for m in said)
