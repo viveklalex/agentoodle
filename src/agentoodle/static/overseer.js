@@ -161,7 +161,7 @@
     safety: [['approvals', 'Approvals'], ['permissions', 'Permissions'], ['constitution', 'Constitution'], ['playbooks', 'Playbooks']],
     activity: [['decisions', 'Decisions'], ['fleet', 'Fleet & trust'], ['commitments', 'Commitments']],
     host: [['computer', 'Computer'], ['ai_browser', 'AI Browser'], ['world', 'World radar']],
-    vault: [['profile', 'Privacy Vault'], ['memory', 'Memory Domains'], ['understanding', 'Understanding'], ['intelligence', 'Intelligence'], ['audit', 'Audit']],
+    vault: [['profile', 'Who read what'], ['memory', 'Memory Domains'], ['understanding', 'Understanding'], ['intelligence', 'Intelligence'], ['audit', 'Audit']],
   };
   const GROUP_OF = Object.fromEntries(Object.entries(GROUPS).flatMap(([g, items]) => items.map(([k]) => [k, g])));
   let tab = 'overview';
@@ -536,29 +536,37 @@
     },
 
     async profile(el) {
-      if (!owner()) { el.innerHTML = needOwner('see what is believed about you'); return; }
-      const [prof, review, consents, untrue] = await Promise.all([ownerApi(`${OV}/vault/profile`), ownerApi(`${OV}/vault/review`), ownerApi(`${OV}/vault/consents`), ownerApi(`${OV}/vault/rejected`)]);
+      const reads = await api('/api/v1/memory/reads');
+      const row = r => `<tr><td class="ov-nowrap">${fmtDate(r.at)}</td><td>${esc(r.who)}</td><td>${r.how === 'looked it up' ? `Looked in ${esc(r.what)}${r.asked ? ` for “${esc(r.asked)}”` : ''}${r.found ? '' : ' (failed)'}` : `${esc(r.what)}${r.memories.length ? ` (${r.memories.length})` : ''}`}</td>
+        <td>${r.job ? `<a href="#/jobs?open=run:${r.job.id}">${esc(r.job.request.slice(0, 90))}${r.job.request.length > 90 ? '…' : ''}</a>` : '—'}</td></tr>`;
+      const head = '<tr><th>When</th><th>Who</th><th>What</th><th>For which job</th></tr>';
+      const work = `<h3>Who read what</h3><p class="muted small">Every time an agent looked something up in the memory, and what was given to it along with a job. What is remembered itself is under <a href="#/memory">Knowledge → Memory</a>; what is about you is on your <a href="#/profile">Profile</a>.</p>
+        <div class="ov-reads"><table class="ov-table" id="ovReads">${head}${reads.reads.map(row).join('') || '<tr><td colspan="4">Nothing was read yet.</td></tr>'}</table></div>${reads.next ? '<button class="button small ghost" id="ovMoreReads">Show older ones</button>' : ''}`;
+      const wire = () => {
+        let next = reads.next;
+        el.querySelector('#ovMoreReads')?.addEventListener('click', async ev => {
+          ev.target.disabled = true;
+          const more = await api(`/api/v1/memory/reads?before=${encodeURIComponent(next)}`);
+          el.querySelector('#ovReads').insertAdjacentHTML('beforeend', more.reads.map(row).join(''));
+          next = more.next; ev.target.disabled = false; ev.target.hidden = !next;
+        });
+      };
+      if (!owner()) { el.innerHTML = `${work}<div class="ov-need-owner">Sign in as the owner above to see who opened what is private, and to set what may be remembered.</div>`; wire(); return; }
+      const [log, consents, untrue] = await Promise.all([ownerApi(`${OV}/vault/access-log`), ownerApi(`${OV}/vault/consents`), ownerApi(`${OV}/vault/rejected`)]);
       const perms = ['observe', 'remember', 'analyse', 'infer', 'share', 'act'];
-      el.innerHTML = `
-        <h3>Is this still true?</h3>
-        ${review.map(m => `<div class="ov-item"><span class="ov-pill">${esc(m.category)}</span> <span class="ov-pill">${esc(m.memory_type)} ${m.confidence}</span> ${esc(m.statement)}
-          <button class="button small primary" data-confirm="${m.id}" data-true="1">Yes</button><button class="button small" data-confirm="${m.id}" data-true="0">No</button></div>`).join('') || '<p class="muted">Nothing to confirm.</p>'}
-        ${untrue.length ? `<details><summary>You said No to ${untrue.length} (kept, not used)</summary>${untrue.map(m => `<div class="ov-item"><span class="ov-pill">${esc(m.category)}</span> ${esc(m.statement)}
-          <button class="button small" data-confirm="${m.id}" data-true="1">It is true</button></div>`).join('')}</details>` : ''}
-        <h3>What Agentoodle believes about you</h3>
-        <div class="ov-row"><select id="ovMemCat">${Object.keys(prof).map(c => `<option>${c}</option>`).join('')}</select><input id="ovMemText" placeholder="Tell it something (explicit fact)"><input id="ovMemDays" type="number" min="1" placeholder="temporary? days" style="width:130px"><button class="button small primary" id="ovMemAdd">Remember</button></div>
-        ${Object.entries(prof).filter(([, v]) => v.length).map(([cat, items]) => `<h4>${esc(cat)}</h4>${items.map(m => `
-          <div class="ov-item mem-${esc(m.status)}"><span class="ov-pill">${esc(m.memory_type)}</span> <span class="ov-pill">${m.confidence}</span> ${esc(m.statement)}
-            <small class="muted">${esc(m.source)} · first ${fmtDate(m.first_observed)} · confirmed ${fmtDate(m.last_confirmed) || 'never'} · ${esc(m.status)}</small>
-            ${whyBtn('memory', m.id)} <button class="button small ghost" data-correct="${m.id}">Correct</button><button class="button small ghost danger" data-forget="${m.id}">Delete</button></div>`).join('')}`).join('') || '<p class="muted">Nothing stored yet.</p>'}
-        <h3>Consent (per category)</h3>
+      el.innerHTML = `${work}
+        <h3>Who opened what is private</h3>
+        <div class="ov-reads"><table class="ov-table"><tr><th>When</th><th>Who</th><th>What</th><th>About</th><th>Entries</th></tr>${log.map(r => `<tr><td class="ov-nowrap">${fmtDate(r.ts)}</td><td>${esc(r.who)}</td><td>${esc(String(r.action).replaceAll('_', ' '))}${r.detail ? ` <small class="muted">${esc(r.detail)}</small>` : ''}</td><td>${esc(r.category || '—')}</td><td>${(r.memory_ids || []).length}</td></tr>`).join('') || '<tr><td colspan="5">Nobody yet.</td></tr>'}</table></div>
+        <h3>What may be remembered about you</h3>
         <table class="ov-table"><tr><th>Category</th>${perms.map(p => `<th>${p}</th>`).join('')}</tr>
           ${Object.entries(consents).map(([cat, c]) => `<tr><td>${cat}</td>${perms.map(p => `<td><input type="checkbox" data-consent="${cat}" data-perm="${p}" ${c[p] ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}</table>
-        <div class="ov-row"><button class="button" id="ovAccessLog">Who accessed my data</button><button class="button" id="ovSlices">What was shared with agents</button>
+        ${untrue.length ? `<details><summary>You said No to ${untrue.length} (kept, not used)</summary>${untrue.map(m => `<div class="ov-item"><span class="ov-pill">${esc(m.category)}</span> ${esc(m.statement)}
+          <button class="button small" data-confirm="${m.id}" data-true="1">It is true</button></div>`).join('')}</details>` : ''}
+        <div class="ov-row"><button class="button" id="ovSlices">What was shared with agents</button>
           <button class="button" id="ovExport">Export everything</button><button class="button" id="ovRecovery">Show recovery key</button><button class="button danger" id="ovDeleteAll">Delete everything about me</button></div>
         <div id="ovProfileExtra"></div>`;
+      wire();
     },
-
 
     async intelligence(el) {
       if (!owner()) { el.innerHTML = needOwner('see how it thinks, forecasts, and plans'); return; }
@@ -928,11 +936,8 @@
     }
     if (t.dataset.sensor) return act(() => ownerApi(`${OV}/sensors/${t.dataset.sensor}`, { method: 'PUT', body: JSON.stringify({ enabled: t.dataset.on === '1' }) }));
     if (t.dataset.confirm && t.dataset.true) return act(() => ownerApi(`${OV}/vault/memories/${t.dataset.confirm}/confirm`, { method: 'POST', body: JSON.stringify({ still_true: t.dataset.true === '1' }) }));
-    if (t.dataset.correct) { const s = await AgentoodleUI.prompt('Corrected statement:', '', { title: 'Correct memory', confirmLabel: 'Save' }); if (s) return act(() => ownerApi(`${OV}/vault/memories/${t.dataset.correct}`, { method: 'PUT', body: JSON.stringify({ statement: s }) })); }
-    if (t.dataset.forget) { if (await AgentoodleUI.confirm('Delete this memory?', { title: 'Delete memory', confirmLabel: 'Delete', danger: true })) return act(() => ownerApi(`${OV}/vault/memories/${t.dataset.forget}`, { method: 'DELETE' })); }
-    if (t.id === 'ovMemAdd') return filled('ovMemText') && act(() => ownerApi(`${OV}/vault/memories`, { method: 'POST', body: JSON.stringify({ category: $('ovMemCat').value, statement: $('ovMemText').value, temporary_days: +$('ovMemDays').value || null }) }));
-    if (t.id === 'ovAccessLog' || t.id === 'ovSlices' || t.id === 'ovExport' || t.id === 'ovRecovery') {
-      const path = { ovAccessLog: 'access-log', ovSlices: 'slices', ovExport: 'export', ovRecovery: 'recovery-key' }[t.id];
+    if (t.id === 'ovSlices' || t.id === 'ovExport' || t.id === 'ovRecovery') {
+      const path = { ovSlices: 'slices', ovExport: 'export', ovRecovery: 'recovery-key' }[t.id];
       try { const d = await ownerApi(`${OV}/vault/${path}`); const box = $('ovProfileExtra'); if (box) box.innerHTML = `<pre class="ov-pre">${esc(JSON.stringify(d, null, 2))}</pre>`;
         if (t.id === 'ovExport') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' })); a.download = 'owner-intelligence-export.json'; a.click(); } } catch (e) { alert(e.message); }
     }

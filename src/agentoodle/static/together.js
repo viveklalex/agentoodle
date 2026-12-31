@@ -52,6 +52,7 @@
     return m < 2 ? 'Just now' : m < 90 ? n(m, 'minute') : m < 2880 ? n(Math.round(m / 60), 'hour') : n(Math.round(m / 1440), 'day');
   }
 
+  const TABS = ['messages', 'next', 'briefings', 'diary'];
   let activeTab = 'messages';
   let thread = null;
   let unreadOnly = false;
@@ -67,11 +68,11 @@
 
   function tabFromHash() {
     const m = location.hash.match(/[?&]tab=([\w-]+)/);
-    return m && ['messages', 'briefings', 'diary'].includes(m[1]) ? m[1] : null;
+    return m && TABS.includes(m[1]) ? m[1] : null;
   }
 
   function setTab(name, updateHash = false) {
-    activeTab = ['messages', 'briefings', 'diary'].includes(name) ? name : 'messages';
+    activeTab = TABS.includes(name) ? name : 'messages';
     document.querySelectorAll('#tgTabs button[data-tg-tab]').forEach(b => {
       b.classList.toggle('active', b.dataset.tgTab === activeTab);
     });
@@ -80,6 +81,7 @@
     const dPane = byId('tgDiaryPane');
     if (mPane) mPane.hidden = activeTab !== 'messages';
     if (bPane) bPane.hidden = activeTab !== 'briefings';
+    if (byId('tgNextPane')) byId('tgNextPane').hidden = activeTab !== 'next';
     if (dPane) dPane.hidden = activeTab !== 'diary';
     if (updateHash && location.hash.startsWith('#/together')) {
       history.replaceState(null, '', `#/together?tab=${activeTab}`);
@@ -202,6 +204,49 @@
       el.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`;
     }
   }
+
+  // ------------------------------------------------------------------ Next for you: what they mean to do, what waits for them, and a few ideas
+  const KIND = { intention: 'You mean to', goal: 'Goal', plan: 'Plan', reminder: 'Reminder', promise: 'You promised', waits_for_you: 'Waits for you', event: 'In your calendar', question: 'Only you can say', suggestion: 'An idea' };
+  const nextCard = e => {
+    const mine = /^(intention|suggestion|promise|waits_for_you)$/.test(e.kind) && !e.open;
+    const due = e.due ? (Number.isNaN(Date.parse(e.due)) ? esc(e.due) : `${e.kind === 'event' ? 'on' : e.late ? 'late: it was due' : 'by'} ${esc(e.kind === 'event' ? new Date(e.due).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : new Date(e.due).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }))}`) : '';
+    return `<article class="mm-card${e.late ? ' late' : ''}" data-next="${esc(e.id)}"><header><span class="mm-tag">${esc(KIND[e.kind] || e.kind)}</span><strong>${esc(safeNamed(e.what))}</strong></header>
+      ${e.text ? `<p class="mm-text">${esc(safeNamed(e.text))}</p>` : ''}${e.sentence && e.kind === 'intention' ? `<blockquote>“${esc(safeNamed(e.sentence))}”</blockquote>` : ''}
+      <footer><small class="muted">${[due, e.for_whom ? `for ${esc(safeNamed(e.for_whom))}` : '', e.upon ? `when ${esc(safeNamed(e.upon))}` : ''].filter(Boolean).join(' · ')}</small><span class="mm-acts">
+        ${mine ? `<button type="button" class="small-button success" data-next-say="do">Do it</button>${e.kind !== 'suggestion' ? '<button type="button" class="small-button" data-next-say="done">Done</button>' : ''}<button type="button" class="small-button" data-next-say="later">Not now</button><button type="button" class="small-button" data-next-say="never">Never</button>`
+          : e.kind === 'question' ? '<a class="small-button" href="#/memory?tab=health">Decide</a>' : e.open ? `<a class="small-button" href="${esc(/^(https?:|#)/.test(e.open) ? e.open : '#/together')}"${/^https?:/.test(e.open) ? ' target="_blank" rel="noopener noreferrer"' : ''}>Open</a>` : ''}</span></footer></article>`;
+  };
+  async function renderNext() {
+    const el = byId('tgNextPane');
+    try {
+      const n = await api(`${TG}/next`), badge = byId('tgTabNextCount'), late = n.items.filter(e => e.late).length;
+      if (badge) { badge.hidden = !late; badge.textContent = String(late); }
+      el.innerHTML = `<div class="tg-toolbar"><span class="small muted">What you said you mean to do, what waits for you, and at most a couple of ideas. “Never” also teaches what not to bring up.</span></div>
+        <div class="mm-list">${n.items.map(nextCard).join('') || '<p class="empty-note">Nothing is waiting for you.</p>'}</div>
+        ${n.more || n.elsewhere ? `<button type="button" class="button ghost small" id="tgAhead">Show everything that lies ahead (${n.more + n.elsewhere} more)</button>` : ''}`;
+      byId('tgAhead')?.addEventListener('click', async ev => {
+        ev.target.disabled = true;
+        try { el.querySelector('.mm-list').innerHTML = (await api(`${TG}/ahead`)).map(nextCard).join(''); ev.target.remove(); } catch (e) { ev.target.disabled = false; alert(e.message); }
+      });
+    } catch (e) { el.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; }
+  }
+  byId('tgNextPane')?.addEventListener('click', async ev => {
+    const b = ev.target.closest('[data-next-say]');
+    if (!b) return;
+    const card = b.closest('[data-next]');
+    card.querySelectorAll('button').forEach(x => { x.disabled = true; });
+    try {
+      const r = await api(`${TG}/ahead/${encodeURIComponent(card.dataset.next)}`, json('POST', { answer: b.dataset.nextSay }));
+      if (r.ask) {                                       // in the chat, in their words: they see it before it goes
+        location.hash = '#/home';
+        byId('newChatBtn')?.click();
+        setTimeout(() => { const box = byId('chatInput'); if (box) { box.value = r.ask; box.dispatchEvent(new Event('input', { bubbles: true })); box.focus(); } }, 250);
+        return;
+      }
+      renderNext();
+    } catch (e) { card.querySelectorAll('button').forEach(x => { x.disabled = false; }); alert(e.message); }
+  });
+  window.addEventListener('agentoodle:next', () => { if (activeTab === 'next') renderNext(); });
 
   // ------------------------------------------------------------------ Tab 2: Briefings (+ inline schedule settings)
   const mark = st => ({ done: '✅ prepared', 'awaiting your approval': '⏳ waiting in Access', failed: '⚠️ failed', dismissed: '✖ dismissed' }[st] || '');
@@ -354,6 +399,7 @@
   // ------------------------------------------------------------------ Unified dispatcher
   function refreshActive() {
     if (activeTab === 'messages') renderMessages();
+    else if (activeTab === 'next') renderNext();
     else if (activeTab === 'briefings') renderBriefings();
     else refreshDiary();
   }
@@ -365,6 +411,7 @@
       document.querySelectorAll('#tgTabs button[data-tg-tab]').forEach(b => b.classList.toggle('active', b.dataset.tgTab === activeTab));
       if (byId('tgMessagesPane')) byId('tgMessagesPane').hidden = activeTab !== 'messages';
       if (byId('tgBriefingsPane')) byId('tgBriefingsPane').hidden = activeTab !== 'briefings';
+      if (byId('tgNextPane')) byId('tgNextPane').hidden = activeTab !== 'next';
       if (byId('tgDiaryPane')) byId('tgDiaryPane').hidden = activeTab !== 'diary';
     }
     updateBadge();

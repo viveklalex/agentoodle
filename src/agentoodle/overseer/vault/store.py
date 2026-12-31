@@ -300,7 +300,8 @@ def _sessionmaker():
     if url.startswith("sqlite"):
         kw["connect_args"] = {"check_same_thread": False}
     eng = create_engine(url, **kw)
-    from agentoodle.evomind import personal  # noqa: F401  (its tables)
+    from agentoodle.evomind import personal  # noqa: F401  (its tables; whoever opens the vault first makes all of them)
+    from agentoodle.perception import gather  # noqa: F401
 
     VaultBase.metadata.create_all(eng)
     _migrate(eng)

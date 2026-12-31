@@ -269,6 +269,7 @@ def picture(db: Session) -> dict[str, Any]:
     from agentoodle.governance import Discovery
     from agentoodle.models import Task
     from agentoodle.overseer.commitments import collect
+    from agentoodle.perception.gather import weather_now
 
     zone, sign = _zone(), last_sign(db)
     local = lambda t: f"{aware(t).astimezone(zone):%A %d %B %Y %H:%M}"  # noqa: E731
@@ -288,6 +289,7 @@ def picture(db: Session) -> dict[str, Any]:
         "USUAL_DAYS": [f"{d['day']:%a %d %b}: there {_spans(d['there']) or 'not at all'}; computer on {_spans(d['ran'])}" for d in days],
         "AHEAD": _ahead(db, zone),
         "THEY_MEAN_TO": for_the_thought(db),
+        **({"WEATHER_WHERE_THEY_ARE": sky} if (sky := weather_now()) else {}),
         "OPEN": {"waits for them": [m for m in matters["waiting_on_me"]], "they wait for": [m for m in matters["waiting_on_others"] if not m["kind"].startswith("job")]},
         "THEY_ASKED_LATELY": _asked_lately(db),
         "THEIR_DIARY": [{"day": str(e.day), "text": e.text} for e in db.scalars(select(DiaryEntry).where(DiaryEntry.by == "you", DiaryEntry.day > date.today() - timedelta(days=30)).order_by(DiaryEntry.at))],

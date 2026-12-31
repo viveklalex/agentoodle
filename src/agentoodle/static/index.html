@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=141">
+  <link rel="stylesheet" href="/static/style.css?v=142">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/static/overseer.css?v=131">
   <link rel="stylesheet" href="/static/theme.css?v=128">
@@ -179,6 +179,12 @@
             </header>
             <div id="learnedBody"><p class="empty-note">Loading…</p></div>
           </article>
+          <article class="card" id="personalCard">
+            <header class="card-head">
+              <div><h3>Everything remembered about you</h3><p>In one place, whoever told it: with where it comes from. Put it right, or delete it for good.</p></div>
+            </header>
+            <div id="personalBody"><p class="empty-note">Loading…</p></div>
+          </article>
           <article class="card" id="profilePreviewCard">
             <header class="card-head">
               <div><h3>What agents actually see</h3><p>The exact profile block injected into system prompts — inspect it anytime to catch drift or stale facts.</p></div>
@@ -191,18 +197,20 @@
             <div id="placeBody" class="int-access"><p class="empty-note">Loading…</p></div>
           </article>
           <div class="prof-vault-link muted small">
-            Encrypted beliefs, data export, per-category consents, and full deletion live in <a href="#/overseer">Observability → Privacy Vault</a> (owner sign-in required).
+            Who read what, what may be remembered at all, the export and the deletion of everything are in <a href="#/overseer?tab=profile">Observability → Vault &amp; Audit</a> (owner sign-in required).
           </div>
         </section>
 
-        <section class="page" data-page="together" id="togetherSection" data-title="Together" data-subtitle="Messages, daily briefings, shared diary, and presence in one place." hidden>
+        <section class="page" data-page="together" id="togetherSection" data-title="Together" data-subtitle="Messages, what is next for you, daily briefings, shared diary, and presence in one place." hidden>
           <nav class="ov-tabs tg-tabs" id="tgTabs" aria-label="Together sections">
             <button type="button" data-tg-tab="messages" class="active">Messages <span class="tg-tab-count" id="tgTabMsgCount" hidden>0</span></button>
+            <button type="button" data-tg-tab="next">Next for you <span class="tg-tab-count" id="tgTabNextCount" hidden>0</span></button>
             <button type="button" data-tg-tab="briefings">Briefings</button>
             <button type="button" data-tg-tab="diary">Diary &amp; Presence</button>
           </nav>
 
           <div id="tgMessagesPane" class="card tg-pane"></div>
+          <div id="tgNextPane" class="card tg-pane" hidden></div>
           <div id="tgBriefingsPane" class="card tg-pane" hidden></div>
 
           <div id="tgDiaryPane" class="tg-pane" hidden>
@@ -351,30 +359,43 @@
         </section>
 
         <!-- ------------------------------ MEMORY ------------------------------ -->
-        <section class="page page-memory" data-page="memory" id="memorySection" data-title="Memory" data-subtitle="What every agent remembers, who owns it, which job it came from and how it connects." hidden>
-
-          <div id="memoryStats" class="mem-stats"></div>
-          <article id="memAssurance" class="card" style="padding:12px 16px;margin-bottom:12px"></article>
+        <section class="page page-memory" data-page="memory" id="memorySection" data-title="Memory" data-subtitle="What is remembered, where it came from, and what can be done with it. What is about you is on your Profile." hidden>
+          <nav class="ov-tabs mm-tabs" id="mmTabs" role="tablist" aria-label="Parts of the memory">
+            <button type="button" role="tab" data-mm-tab="work" class="active">Work</button>
+            <button type="button" role="tab" data-mm-tab="world">World</button>
+            <button type="button" role="tab" data-mm-tab="agents">Agents</button>
+            <button type="button" role="tab" data-mm-tab="context">Context</button>
+            <button type="button" role="tab" data-mm-tab="graph">Graph</button>
+            <button type="button" role="tab" data-mm-tab="health">Health</button>
+          </nav>
+          <div data-mm-pane="work" id="mmWork"></div>
+          <div data-mm-pane="world" id="mmWorld" hidden></div>
+          <div data-mm-pane="agents" id="mmAgents" class="mm-stack" hidden></div>
+          <div data-mm-pane="context" id="mmContext" class="mm-stack" hidden></div>
+          <div data-mm-pane="health" class="mm-stack" hidden><div id="mmHealth" class="mm-stack"></div><article id="memAssurance" class="card"></article></div>
+          <div data-mm-pane="graph" class="mm-stack" hidden><div id="mmGraph" class="mm-stack"></div>
+          <h3 class="mm-head">The map: which memory hangs on which</h3>
           <article class="card mem-explain">
             <div class="mem-legend">
-              <div><b class="mt mt-ltm">WEM</b><span>EvoMind World Evolution — bi-temporal owner &amp; world assertions.</span></div>
-              <div><b class="mt mt-work">CDM</b><span>EvoMind Decision Mesh — versioned causal patches &amp; outcomes.</span></div>
-              <div><b class="mt mt-wm">WORK</b><span>EvoMind Work Graph — job findings, decisions, and results linked by edges.</span></div>
-              <div><b class="mt mt-stm">APP</b><span>EvoMind App Memory — entities and facts extracted from connected integrations.</span></div>
+              <div><b class="mt mt-ltm">FACT</b><span>What is so about you and the world, with since when and until when.</span></div>
+              <div><b class="mt mt-work">FIX</b><span>What helped in a situation, and how often it did.</span></div>
+              <div><b class="mt mt-wm">WORK</b><span>Findings, decisions and results of jobs.</span></div>
+              <div><b class="mt mt-stm">APP</b><span>What the connected apps hold.</span></div>
             </div>
           </article>
           <div class="mem-toolbar card">
             <input id="memSearch" type="search" placeholder="Search memory text…" aria-label="Search memory">
             <select id="memAgent" aria-label="Filter by agent"><option value="">All agents</option></select>
             <select id="memJob" aria-label="Filter by job"><option value="">All jobs</option></select>
-            <select id="memType" aria-label="Filter by type"><option value="">All types</option><option value="wem">WEM (owner/world)</option><option value="cdm">CDM (decision patches)</option><option value="work">Work graph</option><option value="app">App integrations</option></select>
-            <select id="memScope" aria-label="Filter by visibility"><option value="">All EvoMind scopes</option><option value="evomind">Owner docs &amp; patches</option><option value="owner_private">Owner private</option><option value="project">Project / shared work</option><option value="agent_private">Agent private</option><option value="collective">Collective</option><option value="app">Connected apps</option></select>
-            <div class="seg" role="tablist"><button type="button" data-mem-view="graph" class="active">Graph</button><button type="button" data-mem-view="list">List</button></div>
+            <select id="memType" aria-label="Filter by type"><option value="">All types</option><option value="wem">Facts</option><option value="cdm">Fixes</option><option value="work">Work</option><option value="app">Connected apps</option></select>
+            <select id="memScope" aria-label="Filter by visibility"><option value="">Seen by anyone</option><option value="owner_private">Only by you</option><option value="project">By all agents</option><option value="agent_private">By one agent</option><option value="collective">Shared lessons</option><option value="app">Connected apps</option></select>
+            <div class="seg" role="tablist"><button type="button" data-mem-view="graph" class="active">Map</button><button type="button" data-mem-view="list">List</button></div>
             <button id="memClear" class="button ghost small" type="button">Clear filters</button>
           </div>
           <div class="mem-body">
             <article class="card mem-main"><div id="memGraph" class="mem-graph"></div><div id="memList" class="mem-list" hidden></div></article>
             <aside class="card mem-inspector" id="memInspector"><p class="ins-eyebrow">Memory inspector</p><h3>Select a memory</h3><p class="muted">Click a node in the graph or a row in the list to see its full content, owner agent, job, and connections.</p></aside>
+          </div>
           </div>
         </section>
 
@@ -523,9 +544,10 @@
   <script src="/static/viz.js?v=128"></script>
   <script src="/static/knowledge.js?v=129"></script>
   <script src="/static/board_sources.js?v=128"></script>
-  <script src="/static/lineage.js?v=130"></script>
+  <script src="/static/lineage.js?v=131"></script>
   <script src="/static/lineage_dash.js?v=130"></script>
-  <script src="/static/memory.js?v=135"></script>
+  <script src="/static/memory.js?v=136"></script>
+  <script src="/static/memory-pages.js?v=1"></script>
   <script src="/static/plugins.js?v=129"></script>
   <script src="/static/capabilities.js?v=129"></script>
   <script src="/static/models.js?v=129"></script>
@@ -534,15 +556,15 @@
   <script src="/static/dashboard.js?v=130"></script>
   <script src="/static/jobs.js?v=128"></script>
   <script src="/static/approvals.js?v=129"></script>
-  <script src="/static/settings.js?v=130"></script>
+  <script src="/static/settings.js?v=131"></script>
   <script src="/static/executions.js?v=129"></script>
   <script src="/static/integrations.js?v=129"></script>
   <script src="/static/deliveries.js?v=128"></script>
   <script src="/static/workflows.js?v=129"></script>
   <script src="/static/notifications.js?v=128"></script>
-  <script src="/static/overseer.js?v=137"></script>
+  <script src="/static/overseer.js?v=138"></script>
   <script src="/static/activity.js?v=130"></script>
-  <script src="/static/together.js?v=131"></script>
+  <script src="/static/together.js?v=132"></script>
   <script src="/static/versions.js?v=129"></script>
   <script src="/static/palette.js?v=2"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>

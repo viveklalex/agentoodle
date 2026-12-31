@@ -225,6 +225,7 @@ services:
     volumes:
       - ./data:/app/data:ro
       - ./OWNER_CONSTITUTION.md:/app/OWNER_CONSTITUTION.md:ro
+      - python-sandbox:/app/.python-sandbox:ro      # Whisper, for voice messages of the owner
     tmpfs:
       - /app/data/overseer/secrets
     depends_on:

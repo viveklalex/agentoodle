@@ -29,6 +29,7 @@ from agentoodle.evomind.storage import (
 )
 from agentoodle.evomind.work import create_assertion_node, link_edge, remove, traverse_graph
 from agentoodle.models import Agent, Task
+from agentoodle.overseer.owner_auth import signed_in
 from agentoodle.schemas import MemoryEdgeCreate, MemoryNodeCreate
 from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
@@ -66,16 +67,20 @@ def _evomind_summary(db: Session, cell_id: str = "default") -> dict:
     }
 
 
-def _node_dict(a: EvoAssertion, ent_name: str, agents: dict[str, Agent], tasks: dict[str, Task]) -> dict:
+def _node_dict(a: EvoAssertion, ent_name: str, agents: dict[str, Agent], tasks: dict[str, Task], signed_in: bool = False) -> dict:
     meta = a.metadata_json or {}
     val = a.value_json if isinstance(a.value_json, dict) else {"text": str(a.value_json or "")}
     text = str(val.get("summary") or val.get("fact") or val.get("output") or val.get("result") or val.get("prompt") or val.get("text") or "")
     owner = agents.get(str(a.agent_id)) if a.agent_id else None
     task = tasks.get(str(a.task_id)) if a.task_id else None
+    locked = a.privacy in STRICT_CLASSES and not signed_in
+    if locked:
+        val, text = {}, ""
     tier = a.memory_tier or ("app" if a.namespace not in {"", "general"} else ("work" if a.scope == "project" else "wem"))
     return {
         "id": a.assertion_id,
-        "label": meta.get("label") or f"{ent_name} · {a.predicate}",
+        "locked": locked,
+        "label": "Private: sign in as the owner to read it" if locked else meta.get("label") or f"{ent_name} · {a.predicate}",
         "kind": a.kind or "assertion",
         "memory_type": tier,
         "memory_type_label": _TYPE_LABELS.get(tier, tier),
@@ -119,7 +124,7 @@ def add_agent_memory(agent_id: UUID, payload: MemoryNodeCreate, db: Session = De
 
 
 @router.get("/agents/{agent_id}/memory")
-def list_agent_memory(agent_id: UUID, query: str = "", limit: int = 30, db: Session = Depends(get_db)):
+def list_agent_memory(agent_id: UUID, query: str = "", limit: int = 30, owner: bool = Depends(signed_in), db: Session = Depends(get_db)):
     agent = db.get(Agent, agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -131,7 +136,7 @@ def list_agent_memory(agent_id: UUID, query: str = "", limit: int = 30, db: Sess
     if not agent.is_system:
         stmt = stmt.where(or_(EvoAssertion.agent_id == str(agent_id), EvoAssertion.scope.in_(["project", "collective"])))
     rows = _matching(db, stmt, query, min(max(limit, 1), 100))
-    return [_node_dict(a, n, {str(agent.id): agent}, {}) for a, n in rows]
+    return [_node_dict(a, n, {str(agent.id): agent}, {}, owner) for a, n in rows]
 
 
 @router.post("/agents/{agent_id}/memory/edges", status_code=201)
@@ -165,14 +170,14 @@ def add_shared_memory(payload: MemoryNodeCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/memory/shared")
-def list_shared_memory(query: str = "", limit: int = 30, db: Session = Depends(get_db)):
+def list_shared_memory(query: str = "", limit: int = 30, owner: bool = Depends(signed_in), db: Session = Depends(get_db)):
     stmt = (
         select(EvoAssertion, EvoEntity.canonical_name)
         .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
         .where(EvoAssertion.scope == "project", EvoAssertion.status == "validated")
     )
     rows = _matching(db, stmt, query, min(limit, 100))
-    return [_node_dict(a, n, {}, {}) for a, n in rows]
+    return [_node_dict(a, n, {}, {}, owner) for a, n in rows]
 
 
 @router.get("/memory/stats")
@@ -195,7 +200,7 @@ def memory_stats(db: Session = Depends(get_db)):
 @router.get("/memory/nodes")
 def list_all_memory_nodes(
     query: str = "", scope: str | None = None, memory_type: str | None = None,
-    agent_id: UUID | None = None, limit: int = 100, db: Session = Depends(get_db),
+    agent_id: UUID | None = None, limit: int = 100, owner: bool = Depends(signed_in), db: Session = Depends(get_db),
 ):
     stmt = (
         select(EvoAssertion, EvoEntity.canonical_name)
@@ -209,7 +214,7 @@ def list_all_memory_nodes(
     if agent_id:
         stmt = stmt.where(EvoAssertion.agent_id == str(agent_id))
     rows = _matching(db, stmt, query, min(max(limit, 1), 300))
-    return [_node_dict(a, n, {}, {}) for a, n in rows]
+    return [_node_dict(a, n, {}, {}, owner) for a, n in rows]
 
 
 @router.post("/memory/nodes/{node_id}/expire")
@@ -224,14 +229,91 @@ def expire_memory_node(node_id: str, db: Session = Depends(get_db)):
     return {"ok": True, "id": row.assertion_id, "status": "revoked"}
 
 
+@router.get("/memory/shelves")
+def memory_shelves(domain: str = "work", db: Session = Depends(get_db)):
+    """The drawers of one part of the memory, with how many lie in each."""
+    from agentoodle.evomind import catalogue, pages
+
+    if domain not in catalogue.DOMAINS:
+        raise HTTPException(status_code=404, detail="There is no such part of the memory")
+    return pages.shelves(db, domain)
+
+
+@router.get("/memory/entries")
+def memory_entries(drawer: str = "", domain: str = "", agent: str = "", ten: str = "", query: str = "", before: datetime | None = None, owner: bool = Depends(signed_in), db: Session = Depends(get_db)):
+    from agentoodle.evomind import pages
+
+    return pages.entries(db, drawer=drawer, domain=domain, agent_id=agent, of_the_ten=ten, query=query, before=before, signed_in=owner)
+
+
+@router.get("/memory/context")
+def memory_context(owner: bool = Depends(signed_in), db: Session = Depends(get_db)):
+    """All sources there are with their sign of life, and what was understood and connected out of what they brought."""
+    from agentoodle.evomind import personal
+    from agentoodle.overseer.sensors.personal import CALENDARS
+    from agentoodle.perception import connect, register
+
+    links = len(personal.read(CALENDARS, db).get("links") or [])
+    out = {"signed_in": owner, "groups": register.GROUPS, "sources": register.listing(db), "calendar_links": links, "reading": register.is_on(db, "connect"), **connect.overview(db), "connected": connect.shown(db, owner)}
+    db.commit()
+    return out
+
+
+@router.get("/memory/agents")
+def memory_of_agents(agent: str = "", db: Session = Depends(get_db)):
+    """The ten memories of every agent: how many of each, and when the last one came."""
+    from agentoodle.evomind import pages
+
+    return pages.agents(db, agent)
+
+
+@router.get("/memory/reads")
+def memory_reads(before: datetime | None = None, db: Session = Depends(get_db)):
+    """Who read what."""
+    from agentoodle.evomind import pages
+
+    return pages.reads(db, before)
+
+
+@router.get("/memory/connected")
+def memory_connected(one: str, other: str = "", owner: bool = Depends(signed_in), db: Session = Depends(get_db)):
+    """How two things are connected, with the proof of every link; with one thing only: what changed about it."""
+    from agentoodle.cognition import graph
+
+    return graph.connect(db, one, other, for_the_person=owner) if other.strip() else {"changes": graph.changes(db, one)}
+
+
+@router.get("/memory/changes")
+def memory_changes(db: Session = Depends(get_db)):
+    """What changed of late, and which nodes were put together as one real thing."""
+    from agentoodle.cognition import graph
+
+    return {"changes": graph.changes(db), "merges": graph.merges(db)}
+
+
+@router.post("/memory/merges/{entity_id}/undo")
+def undo_merge(entity_id: UUID, db: Session = Depends(get_db)):
+    from agentoodle.cognition import graph
+    from agentoodle.cognition.models import Entity
+
+    gone = db.get(Entity, entity_id)
+    if gone is None or not graph.split(db, gone):
+        raise HTTPException(status_code=404, detail="These two are not put together")
+    record_audit(db, "memory.merge.undone", "entity", str(entity_id), {"name": gone.name})
+    db.commit()
+    return {"ok": True}
+
+
 @router.get("/memory/nodes/{node_id}/trace")
-def trace_memory(node_id: str, db: Session = Depends(get_db)):
+def trace_memory(node_id: str, owner: bool = Depends(signed_in), db: Session = Depends(get_db)):
     """Where it came from and all that happened to it since."""
     from agentoodle.evomind import lifecycle
 
     row = db.get(EvoAssertion, node_id)
     if not row:
         raise HTTPException(status_code=404, detail="Memory not found")
+    if row.privacy in STRICT_CLASSES and not owner:
+        raise HTTPException(status_code=401, detail="Private: owner sign-in required")
     return lifecycle.trace(db, row)
 
 
@@ -310,7 +392,7 @@ def delete_memory_edge(edge_id: str, db: Session = Depends(get_db)):
 def memory_explorer(
     query: str = "", scope: str | None = None, memory_type: str | None = None,
     agent_id: UUID | None = None, task_id: UUID | None = None, limit: int = 150,
-    db: Session = Depends(get_db),
+    owner: bool = Depends(signed_in), db: Session = Depends(get_db),
 ):
     """EvoMind-only memory explorer: WEM assertions, CDM decision patches, work graph, and edges."""
     ensure_schema(db.get_bind())
@@ -366,7 +448,8 @@ def memory_explorer(
             agents = {str(x.id): x for x in db.scalars(select(Agent).where(Agent.id.in_(set(a_uuids))))}
         if t_uuids:
             tasks = {str(x.id): x for x in db.scalars(select(Task).where(Task.id.in_(set(t_uuids))))}
-        out_nodes.extend(_node_dict(a, n, agents, tasks) for a, n in rows)
+        for a, n in rows:
+            out_nodes.append(_node_dict(a, n, agents, tasks, owner))
 
     if not agent_id and not task_id and memory_type in {None, "", "cdm"} and scope in {None, "", "evomind", "agent_private", "collective"}:
         pstmt = select(EvoDecisionPatch).where(EvoDecisionPatch.cell_id == "default", EvoDecisionPatch.status.in_(["candidate", "shadow", "validated", "quarantined"]))

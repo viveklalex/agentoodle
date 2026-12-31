@@ -40,6 +40,7 @@ from agentoodle.whereabouts import zone
 
 logger = logging.getLogger("agentoodle.overseer.personal")
 UA = {"User-Agent": "Agentoodle-Overseer/1.0 (local assistant)"}
+CALENDARS = "calendar_links"                # who has such a link can read the calendar: it lies in the vault
 
 
 def _status(db: Session, name: str, healthy: bool, detail: str) -> None:
@@ -137,7 +138,9 @@ def _expand(ev: dict[str, Any], start: datetime, end: datetime) -> list[datetime
 
 def calendar_sources(db: Session) -> list[str]:
     env = [x.strip() for x in os.environ.get("OVERSEER_CALENDAR_ICS", "").split(",") if x.strip()]
-    return env + [str(x) for x in (config(db, "calendar").get("sources") or []) if str(x).strip()]
+    from agentoodle.evomind import personal
+
+    return env + [str(x) for x in (config(db, "calendar").get("sources") or []) + (personal.read(CALENDARS, db).get("links") or []) if str(x).strip()]
 
 
 def read_calendar(db: Session, days: int | None = None) -> list[dict[str, Any]]:
@@ -296,6 +299,7 @@ async def poll(main_db: Session, vdb: Session) -> dict[str, Any]:
     """Read every enabled source and teach the owner's memory what is new. Returns counts per source."""
     from agentoodle.overseer.vault.memory_engine import ingest
     from agentoodle.overseer.vault.store import state_get, state_put
+    from agentoodle.perception.gather import calendar as take_in
     tz = zone()
     seen: dict[str, str] = state_get(vdb, "perceived", {}) or {}
     out: dict[str, Any] = {}
@@ -304,7 +308,8 @@ async def poll(main_db: Session, vdb: Session) -> dict[str, Any]:
     if calendar_sources(main_db) and enabled(main_db, "calendar", True):
         try:
             evs = read_calendar(main_db)
-            state_put(vdb, "calendar_events", evs[:200])
+            state_put(vdb, "calendar_events", evs)
+            take_in(vdb, evs, lambda e: _fmt_when(e, tz))
             new = [e for e in evs if hashlib.sha1(f"{e['uid']}|{e['start']}|{e['summary']}".encode()).hexdigest()[:16] not in seen][:15]
             if new:
                 text = "From the owner's calendar (upcoming events; each fact is temporary and ends when the event ends):\n" + "\n".join(

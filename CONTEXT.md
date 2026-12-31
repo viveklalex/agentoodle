@@ -2032,3 +2032,27 @@ Tests: `test_collective.py`.
 new in the connected apps stayed unread from 17:19 on. Now `by_platform` also takes functions that wait (`async`), and `extract` is one of them. The tests could not see it, because the database they run on refuses nothing and the
 sessions of tests look at everything: with `AGENTOODLE_MEMORY_STRICT=1` a write to a guarded table without a name fails too, and the test calls `extract` as the worker does. All 1,479 tests passed with it; no other place was found.
 Housekeeping of the memory (house.py) waits while a job of the person runs. A measurement that starts jobs of its own holds it up as well: 3,810 unsorted entries did not move for an hour because of mine.
+
+### 15.41 The pages of the memory, and context from every source (plan phases 10 and 11, 31 Dec 2026)
+
+**Pages** (`evomind/pages.py`, `static/memory-pages.js`): Knowledge → Memory has the tabs Work, World, Agents (the ten memories of each), Context, Graph ("How are these connected?") and Health; the Profile holds everything
+remembered about the person (locked without the owner's sign-in), Observability says who read what, Together has "Next for you". What waits for the person, and what they promised, can now be answered there too (Do it, Done, Not now,
+Never; kept under `ahead_answered` in the vault). An approval is only decided under Access.
+
+**Context** (package `perception/`, plan section 11):
+- `register.py`: one list of all sources in six groups. The switch is the row in `overseer_sensor_status` (also `connect`, the reading itself); connected apps are listed as they are. `alive()` is the sign of life, `watch()` says once
+  that a source which is on has been silent for a day (event `source.silent`). To add a source: one `Source(...)`, something that calls `gather.keep` or writes an event, and its kind in `connect.EVENTS`.
+- `gather.py`: sources without a store of their own. What they bring lies sealed in the vault table `perceived` (90 days after it was understood). Browser: the tool `browsed` of the program on the computer (the program has to be
+  restarted once), titles and sites only, the address without its query sealed. Weather: open-meteo.com, position rounded to 0.1 degrees. Calendar links lie in the vault (`calendar_links`) and are shown and logged nowhere.
+- `voice.py`: voice messages of the owner to their Telegram bot, by Whisper in the platform's own Python. Switching Voice on fetches the language model (145 MB) once.
+- `connect.py`: every 30 minutes when nobody waits, at most three readings of 24,000 characters each, new and known together. One model call says what is worth keeping, what it belongs to, what belongs together across at least two
+  sources, and what it wants to see whole the next time. Kept memories have kind `context` and the class of the strictest source; the rest is offered through `proactive.offer` (kind `context.together`). No agent is started.
+- `mcp_server.py`: agents outside read what is common only (their sessions had no name since 15.38 and found nothing), and have the tool `tell`.
+
+A first dry run on the real data gave the model 1.7 million characters of known memories for 47,000 characters of news, and it answered poorly: so the known ones count towards the size, and a long one is given by its title, which is said.
+
+**Every source in the list is read by `connect.py`** (`EVENTS`, `PRIVATE`, the diary, the connected apps, `perceived`); `test_every_source_that_leaves_something_is_read` fails for one that is only listed. Long sessions of coding agents are told
+by what was asked and brought whole when they matter. Screen and used programs are read out of `overseer_events`, since private events never go into the common log. Voice arrives as a message of the person; weather stands beside what is read.
+The table `perceived` is made by whoever opens the vault first (`vault/store.py` loads the models of all vault tables): without that a program that never loaded `gather.py` had none.
+An Overseer finding `duplicate_work` merges two equal jobs that run side by side: a comparison of agents has to run its jobs one after the other.
+Tests: `test_perception.py`, `test_memory_pages.py`. Not verified: a real voice message (the language model is not fetched yet), a real calendar, the history of a real browser (the switch is off until the person turns it on).

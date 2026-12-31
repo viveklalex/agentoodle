@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -571,7 +572,21 @@ def sensors(db: Session = Depends(get_db)):
     rows = {r.name: r for r in db.scalars(select(SensorStatus))}
     return [{"name": n, "enabled": rows[n].enabled if n in rows else n in {"osquery", "system", "gdelt", "rss", "github"},
              "healthy": rows[n].healthy if n in rows else None, "last_seen": _iso(rows[n].last_seen) if n in rows else None,
-             "detail": rows[n].detail if n in rows else "", "config": rows[n].config if n in rows else {}} for n in names]
+             "detail": rows[n].detail if n in rows else "", "config": {k: v for k, v in (rows[n].config or {}).items() if k != "silence_told" and (n, k) != ("calendar", "sources")} if n in rows else {}} for n in names]
+
+
+def _voice_ready() -> None:
+    """Switched on, voice needs its language model: it is fetched once, and the line of the source says how it went."""
+    from agentoodle.db import PlatformSession
+    from agentoodle.perception import register, voice
+
+    def done(error: str) -> None:
+        with PlatformSession() as db:
+            register.alive(db, "voice", not error, error or "ready: send your Telegram bot a voice message")
+            db.commit()
+
+    if voice.missing():
+        voice.fetch(done)
 
 
 class SensorBody(BaseModel):
@@ -583,9 +598,21 @@ class SensorBody(BaseModel):
 def set_sensor(name: str, body: SensorBody, owner=Depends(require_owner), db: Session = Depends(get_db)):
     row = db.get(SensorStatus, name) or SensorStatus(name=name)
     row.enabled = body.enabled
+    if name == "calendar" and body.config and "sources" in body.config:            # who has such a link can read the calendar: to the vault with it
+        from agentoodle.evomind import personal
+        from agentoodle.overseer.sensors.personal import CALENDARS
+
+        links = [str(x).strip() for x in body.config["sources"] or [] if str(x).strip()]
+        if any(not re.match(r"(?i)^(https|webcal)://", x) for x in links):
+            raise HTTPException(status_code=422, detail="A calendar link begins with https:// or webcal://")
+        personal.held(db, CALENDARS, "confidential").value = {"links": links}
+        body.config = {k: v for k, v in body.config.items() if k != "sources"}
+        row.config = {k: v for k, v in (row.config or {}).items() if k != "sources"}
     if body.config is not None:
         row.config = {**(row.config or {}), **body.config}
     db.add(row)
+    if name == "voice" and body.enabled:
+        _voice_ready()
     audit_mod.audit(db, f"owner:{owner.id[:8]}", "sensor.updated", name, {"enabled": body.enabled, "config": body.config}, commit=False)
     db.commit()
     return {"ok": True}

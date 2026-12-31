@@ -4,12 +4,14 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from agentoodle import together, whereabouts
 from agentoodle.agents import owner_model
 from agentoodle.agents.fundamentals import PROFILE_FIELDS, load_profile, save_profile
 from agentoodle.db import get_db
+from agentoodle.overseer.owner_auth import signed_in
 from agentoodle.security import require_api_key
 
 router = APIRouter(prefix="/api/v1/profile", tags=["profile"], dependencies=[Depends(require_api_key)])
@@ -117,6 +119,38 @@ def strike(note_id: str, db: Session = Depends(get_db)):
     if not owner_model.strike(db, note_id):
         raise HTTPException(404, "This note is already gone")
     return _learned_payload(db)
+
+
+@router.get("/memory")
+def personal_memory(owner: bool = Depends(signed_in)):
+    """All that is remembered about the person, with where each came from. The private part only for the owner who signed in."""
+    from agentoodle.evomind import personal
+    from agentoodle.overseer.vault.store import VaultLocked
+
+    try:
+        return {"entries": personal.entries("owner", private=owner), "signed_in": owner, "locked": 0 if owner else personal.locked()}
+    except VaultLocked as exc:
+        raise HTTPException(423, str(exc)) from exc
+
+
+class Word(BaseModel):
+    what: str
+    text: str = ""
+
+
+@router.post("/memory/{ident:path}")
+def change_personal_memory(ident: str, body: Word, owner: bool = Depends(signed_in), db: Session = Depends(get_db)):
+    """Confirm, edit or delete one of them."""
+    from agentoodle.evomind import personal
+
+    if not owner and ident.partition(":")[0] in ("vault", "document"):
+        raise HTTPException(401, "Owner sign-in required")
+    try:
+        if not personal.change(db, ident, body.what, body.text):
+            raise HTTPException(404, "This entry is already gone")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
 
 
 @router.put("")

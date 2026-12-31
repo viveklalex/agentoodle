@@ -1,5 +1,6 @@
 """How much a model reads is found by trying (llm/window.py)."""
 import asyncio
+import threading
 import json
 import re
 
@@ -117,9 +118,11 @@ def test_a_model_that_refuses_is_asked_again_at_an_even_pace_and_in_turns(monkey
     from agentoodle.llm import llamacpp
     from agentoodle.llm.priority import llm_priority
 
-    slept, answers, told = [], [429] * 7 + [200], []
+    slept, answers, told, mine, rest = [], [429] * 7 + [200], [], threading.get_ident(), asyncio.sleep
 
     async def nap(seconds):
+        if threading.get_ident() != mine:                    # what an earlier test left running rests as well: that is not counted here
+            return await rest(seconds)
         slept.append(seconds)
 
     async def send(self, request, **kw):

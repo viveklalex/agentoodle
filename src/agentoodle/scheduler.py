@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -152,6 +152,9 @@ def run() -> None:
     from agentoodle.evomind.house import round_ as keep_the_memory
 
     scheduler.add_job(keep_the_memory, trigger=IntervalTrigger(minutes=5), id="keep-the-memory", replace_existing=True, max_instances=1, coalesce=True)
+    from agentoodle.perception.connect import round_ as take_in
+
+    scheduler.add_job(take_in, trigger=IntervalTrigger(minutes=30), id="take-in", replace_existing=True, max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc) + timedelta(minutes=3))
     scheduler.add_job(stopped_by_supervisor, trigger=IntervalTrigger(seconds=30), id="supervise-background", replace_existing=True, max_instances=1, coalesce=True)
     logger.info("Scheduler started; PostgreSQL is the persistent schedule store")
     try:

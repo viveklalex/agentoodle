@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.cognition.models import Suggestion
 from agentoodle.evomind import personal
 from agentoodle.timeutil import aware, now
 
@@ -20,6 +21,9 @@ logger = logging.getLogger("agentoodle.ahead")
 KEY = "owner_intentions"
 TRIES = 3
 LATER = timedelta(days=3)          # "not now", when no day was given
+FRESH, IDEAS = timedelta(days=3), 2   # own ideas on the list of what is next: how old at most, and how many at once
+EVENTS = timedelta(days=2)         # so near an appointment stands on the list of what is next
+ANSWERED = "ahead_answered"        # the person's word on what others wait for: kept by its number, since it lies in a mail or a message and not here
 OPEN, DONE, GIVEN_UP, NEVER = "open", "done", "abandoned", "never"
 
 _READ = """MESSAGES were written by a person (the owner) to their assistant. The person's present time is NOW. Find what they still mean to do or want to see happen, and said in passing or as a plan: "I must call the bank next week",
@@ -145,6 +149,7 @@ def everything(db: Session) -> list[dict[str, Any]]:
     from agentoodle.models import AgentSchedule
     from agentoodle.overseer.commitments import collect
     from agentoodle.overseer.models import OverseerPlan
+    from agentoodle.perception.gather import planned
 
     out = [_entry("intention", i["id"], i["what"], due=_when(i), upon=i.get("upon") or "", for_whom=i.get("for_whom") or "", sentence=i.get("sentence") or "", done_when=i.get("done_when") or "", since=i["at"], not_before=i.get("not_before"))
            for i in intentions(db) if i["state"] == OPEN]
@@ -156,9 +161,18 @@ def everything(db: Session) -> list[dict[str, Any]]:
         plan = s.plan_json or {}
         if plan.get("action") == "notify":
             out.append(_entry("reminder", str(s.id), plan.get("message") or s.name, due=s.next_run_at, since=s.created_at, open_="#/jobs"))
-    waits = collect(db)
-    out += [_entry("promise" if m["kind"] == "you promised" else "waits_for_you", str(uuid.uuid5(uuid.NAMESPACE_OID, f"{m['kind']}{m.get('who')}{m['since']}{m['what']}")), m["what"], due=m.get("until"), for_whom=m.get("who") or "", since=m["since"], why=m["kind"])
-            for m in waits["waiting_on_me"] if m["kind"] != "overdue reminder"]
+    for e in planned():
+        if aware(datetime.fromisoformat(e["end"])) > now():
+            out.append(_entry("event", uuid.uuid5(uuid.NAMESPACE_OID, f"{e['uid']}{e['start']}").hex, e["summary"] + (f", at {e['location']}" if e.get("location") else ""), due=e["start"], ends=e["end"]))
+    waits, word = collect(db), personal.read(ANSWERED, db)
+    for m in waits["waiting_on_me"]:
+        ident = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{m['kind']}{m.get('who')}{m['since']}{m['what']}"))
+        said = word.get(ident) or {}
+        if m["kind"] == "overdue reminder" or said.get("state") in (DONE, NEVER):
+            continue
+        # What needs an approval is decided where it is asked, with all it would do: here it only leads there.
+        out.append(_entry("promise" if m["kind"] == "you promised" else "waits_for_you", ident, m["what"], due=m.get("until"), for_whom=m.get("who") or "", since=m["since"], why=m["kind"], not_before=said.get("not_before"),
+                          **({"open_": "#/approvals"} if m["kind"] == "approval" else {})))
     far = "9999"
     return sorted(out, key=lambda e: (e["due"] or far, e["since"] or far))
 
@@ -188,19 +202,73 @@ def next_for_you(db: Session, most: int = 7) -> dict[str, Any]:
             due = aware(datetime.fromisoformat(e["due"])) if e["due"] else None
         except ValueError:
             due = None                                          # a mail said "soon"
+        if e["kind"] == "event":
+            if due is not None and due <= now() + EVENTS:
+                said.append({**e, "late": False})
+            else:
+                rest += 1
+            continue
         if (due is not None and due <= soon and e["kind"] != "reminder") or e["kind"] in ("intention", "promise", "waits_for_you"):
             said.append({**e, "late": bool(due and due < late)})
         else:
             rest += 1
     said.sort(key=lambda e: (not e["late"], e["due"] is None, e["due"] or "", e["kind"] != "question"))
-    return {"items": said[:most], "more": max(0, len(said) - most), "elsewhere": rest}
+    # What the platform came up with itself only fills the places that are left, the best of the last days first.
+    ideas = db.scalars(select(Suggestion).where(Suggestion.status == "open", Suggestion.delivery != "silent", Suggestion.created_at > now() - FRESH).order_by(Suggestion.score.desc()).limit(IDEAS))
+    left = max(0, most - len(said))
+    return {"items": [*said[:most], *([{**_entry("suggestion", str(s.id), s.title, since=s.created_at), "text": s.body, "late": False} for s in ideas][:left])], "more": max(0, len(said) - most), "elsewhere": rest}
+
+
+def change(db: Session, ident: str, what: str, text: str = "") -> bool:
+    """The person puts an intention right (edit), says that it holds (confirm), or takes it out for good (delete)."""
+    row = personal.held(db, KEY)
+    items = [dict(x) for x in (row.value or {}).get("items") or []]
+    item = next((x for x in items if x["id"] == ident), None)
+    if item is None:
+        return False
+    if what == "delete":
+        items.remove(item)
+    elif what == "edit":
+        item["history"] = [*(item.get("history") or []), {"at": now().isoformat(), "from": item["state"], "to": item["state"], "why": f"the person put it right; it said: {item['what']}"}]
+        item["what"] = text
+    row.value = {**(row.value or {}), "items": items}
+    db.commit()
+    if what == "delete":
+        personal.only_the_last(KEY)                            # deleted by the person: not in an older version either
+    return True
 
 
 def answer(db: Session, ident: str, what: str, until: str = "") -> dict[str, Any]:
-    """The person's word on an intention: do (an agent takes it on), later, done, never."""
+    """The person's word on an intention or a suggestion: do (an agent takes it on), later, done, never. What they say to a suggestion teaches what is worth suggesting."""
     kind, _, i = ident.partition(":")
+    if kind == "suggestion" and what in ("do", "later", "done", "never"):
+        from agentoodle.cognition import proactive
+
+        try:
+            s = db.get(Suggestion, uuid.UUID(i))
+        except ValueError:
+            s = None
+        if s is None or s.status != "open":
+            return {"ok": False, "error": "This is no longer on the list."}
+        if what == "later":
+            s.delivery = "silent"                               # said no more; it says nothing about whether such things are wanted
+        else:
+            proactive.feedback(db, s.id, accepted=what != "never")
+        db.commit()
+        return {"ok": True, "state": s.status, **({"ask": f"{s.title}\n\n{s.body}".strip()} if what == "do" else {})}
+    if kind in ("promise", "waits_for_you") and what in ("do", "later", "done", "never"):
+        item = next((e for e in everything(db) if e["id"] == ident), None)
+        if item is None or item.get("open"):
+            return {"ok": False, "error": "This is decided under Access." if item else "This is no longer on the list."}
+        if what != "do":                                        # "do": it stays until it is done; the answer or the kept promise takes it off by itself
+            row = personal.held(db, ANSWERED)
+            until = (aware(datetime.fromisoformat(until)) if _day(until) else now() + LATER).isoformat()
+            row.value = {**(row.value or {}), i: {"at": now().isoformat(), **({"not_before": until} if what == "later" else {"state": {"done": DONE, "never": NEVER}[what]})}}
+            db.commit()
+        whom = f" (for {item['for_whom']})" if item.get("for_whom") else ""
+        return {"ok": True, "state": what, **({"ask": f"{'I promised this' if kind == 'promise' else 'This waits for me'}{whom}: {item['what']}\n\nPrepare it so that I only have to look it over."} if what == "do" else {})}
     if kind != "intention" or what not in ("do", "later", "done", "never"):
-        return {"ok": False, "error": "Only what you mean to do can be answered here."}
+        return {"ok": False, "error": "This one is answered on its own page."}
     row = personal.held(db, KEY)
     items = [dict(x) for x in (row.value or {}).get("items") or []]
     item = next((x for x in items if x["id"] == i), None)

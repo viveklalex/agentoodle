@@ -8,9 +8,9 @@
   const byId = id => document.getElementById(id);
   const esc = value => escapeHtml(value);
   const TYPE = {
-    wem: { short: 'WEM', name: 'EvoMind WEM', cls: 'mt-ltm' },
-    cdm: { short: 'CDM', name: 'EvoMind CDM', cls: 'mt-work' },
-    work: { short: 'WORK', name: 'Work graph', cls: 'mt-wm' },
+    wem: { short: 'FACT', name: 'Fact', cls: 'mt-ltm' },
+    cdm: { short: 'FIX', name: 'Fix', cls: 'mt-work' },
+    work: { short: 'WORK', name: 'Work', cls: 'mt-wm' },
     app: { short: 'APP', name: 'App memory', cls: 'mt-stm' },
   };
   const REL = { consolidates: 'consolidated into', part_of: 'part of job', builds_on: 'builds on', derived_from: 'derived from', related_to: 'related to' };
@@ -65,20 +65,7 @@
 
   function render() {
     const d = state.data;
-    const counts = d.counts || {};
     const evo = d.evomind || {};
-    const owners = new Set(d.nodes.map(n => n.agent?.id || (n.namespace ? `ns:${n.namespace}` : 'shared')));
-    const stat = (label, value, cls = '') => `<div class="mem-stat ${cls}"><b>${value}</b><span>${label}</span></div>`;
-    byId('memoryStats').innerHTML = [
-      stat('EvoMind active', evo.assertions_active ?? 0, 'mt-ltm'),
-      stat('Entities', evo.entities ?? 0, 'mt-ltm'),
-      stat('Edges', evo.edges ?? 0, 'mt-wm'),
-      stat('CDM patches', evo.patches ?? 0, 'mt-work'),
-      stat('Contradictions', evo.contradictions_open ?? 0, evo.contradictions_open ? 'mt-stm' : 'mt-wm'),
-      stat('If-Then rules', evo.rules_active ?? 0, 'mt-work'),
-      stat('Vector index', evo.pgvector_enabled ? 'pgvector' : 'json', evo.pgvector_enabled ? 'mt-work' : ''),
-      stat('Assurance', evo.assurance?.verdict || 'ready', evo.assurance?.verdict === 'attention' ? 'mt-stm' : 'mt-work'),
-    ].join('');
     renderAssurancePanel(evo);
     document.querySelectorAll('[data-mem-view]').forEach(b => b.classList.toggle('active', b.dataset.memView === state.view));
     byId('memGraph').hidden = state.view !== 'graph';
@@ -209,11 +196,11 @@
     const m = latest?.metrics || {};
     const metricItems = Object.entries(m).map(([k, v]) => `<div class="mem-metric" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;background:rgba(127,127,127,0.06)"><span>${esc(k.replace(/_/g, ' '))}</span><b style="font-variant-numeric:tabular-nums">${esc(typeof v === 'number' ? v.toFixed(3).replace(/\.?0+$/, '') : String(v))}</b></div>`).join('');
     box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-      <div><strong>EvoMind Intelligence Assurance</strong> · <span class="muted">pgvector: <b>${evo?.pgvector_enabled ? 'native (pg16)' : 'fallback'}</b> · verdict: <b>${esc(latest?.verdict || 'not run yet')}</b> · outcomes: <b>${evo?.outcomes ?? 0}</b> · validated patches: <b>${evo?.patches_validated ?? 0}/${evo?.patches ?? 0}</b> · rules: <b>${evo?.rules_active ?? 0}/${evo?.rules_total ?? 0}</b> · open contradictions: <b>${evo?.contradictions_open ?? 0}</b></span></div>
+      <div><strong>The memory checks itself</strong> · <span class="muted">last check: <b>${esc(latest?.verdict || 'not run yet')}</b> · results looked at: <b>${evo?.outcomes ?? 0}</b> · fixes that held: <b>${evo?.patches_validated ?? 0}/${evo?.patches ?? 0}</b> · rules: <b>${evo?.rules_active ?? 0}/${evo?.rules_total ?? 0}</b> · open contradictions: <b>${evo?.contradictions_open ?? 0}</b></span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button id="memScanHabits" type="button" class="button small">Scan habits</button>
-        <button id="memRunFlywheel" type="button" class="button small">Run Flywheel Cycle</button>
-        <button id="memRunAssurance" type="button" class="button small">Run Assurance Check</button>
+        <button id="memScanHabits" type="button" class="button small">Look for habits</button>
+        <button id="memRunFlywheel" type="button" class="button small">Turn experience into rules</button>
+        <button id="memRunAssurance" type="button" class="button small">Check now</button>
       </div>
     </div>${metricItems ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;margin-top:10px;font-size:12px">${metricItems}</div>` : ''}<div id="memHabits" style="margin-top:12px"></div>`;
     const loadHabits = async () => {
@@ -260,7 +247,7 @@
       } catch (e) {
         alert(`Flywheel cycle failed: ${e.message}`);
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = 'Run Flywheel Cycle'; }
+        if (btn) { btn.disabled = false; btn.textContent = 'Turn experience into rules'; }
       }
     });
     byId('memRunAssurance')?.addEventListener('click', async () => {
@@ -272,7 +259,7 @@
       } catch (e) {
         alert(`Assurance check failed: ${e.message}`);
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = 'Run Assurance Check'; }
+        if (btn) { btn.disabled = false; btn.textContent = 'Check now'; }
       }
     });
   }
@@ -288,10 +275,9 @@
   byId('memClear').addEventListener('click', () => { state.filters = {}; state.selected = null; refresh(true); });
   document.querySelectorAll('[data-mem-view]').forEach(b => b.addEventListener('click', () => { state.view = b.dataset.memView; render(); }));
 
-  window.AgentoodleMemory = {
+  window.AgentoodleMemoryMap = {
     refresh,
     filter(filters) { state.filters = { ...filters }; state.selected = null; state.last = 0; refresh(true).catch(console.warn); },
   };
-  setInterval(() => { if (!document.hidden && !byId('memorySection').hidden) refresh(false).catch(console.warn); }, 10000);
-  if (!byId('memorySection').hidden) refresh(true).catch(console.warn);
+  setInterval(() => { if (!document.hidden && !byId('memorySection').hidden && !byId('memGraph').closest('[data-mm-pane]').hidden) refresh(false).catch(console.warn); }, 10000);
 })();

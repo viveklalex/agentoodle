@@ -195,6 +195,10 @@ def look() -> dict[str, Any]:
     if "latitude" not in known:
         return {"ok": False, "error": known.get("error")}
     out = {"ok": True, **{k: known.get(k) for k in ("latitude", "longitude", "accuracy_m", "at")}, "country": country(zone())}
+    from agentoodle.perception.gather import weather_now
+
+    if sky := weather_now():
+        out["weather_in_this_area"] = sky
     return {**out, "note": f"This is where they last were, at the time given. Now it could not be found out: {known['error']}"} if known.get("error") else out
 
 

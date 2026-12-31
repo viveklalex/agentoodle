@@ -82,6 +82,11 @@ def session_from_token(db: Session, token: str | None) -> OwnerSession | None:
     return row if exp > datetime.now(timezone.utc) else None
 
 
+def signed_in(x_owner_session: str | None = Header(default=None), db: Session = Depends(get_db)) -> bool:
+    """For a page that shows more to the owner than to whoever has it open."""
+    return session_from_token(db, x_owner_session) is not None
+
+
 def require_owner(x_owner_session: str | None = Header(default=None), db: Session = Depends(get_db)) -> OwnerSession:
     row = session_from_token(db, x_owner_session)
     if row is None:

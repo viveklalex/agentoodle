@@ -277,7 +277,7 @@ Each phase: back up, build, adapt the old tests in the same step, compare, go li
 | **8. Prospective and reflective** | Intentions, goals, settled predictions, "Next for you". | Useful entries before being asked, rated by the owner |
 | **9. Collective** | Knowledge between agents, trust by kind of work, working context (10.4, 10.5, 10.7). | All tests of 10.10 pass |
 | **10. UI** | The pages of part 8. | Owner approved; checked in the browser |
-| **11. New sources** | Calendar, browser, weather, voice, other agents: one at a time. | Each has a switch and a sign of life |
+| **11. Universal context acquisition and integration** | Section 11: one register of all sources in six groups; what they bring is understood, connected across the sources, kept when it is worth it, and offered to the right agents and to the owner. | Each source has a switch and a sign of life; an appointment, pages read, a document and what an agent found are seen as one matter |
 
 Main files: `evomind/{storage,contracts,work,recall,access,context,consolidate,contradictions}.py`, `core/memory.py`,
 `agents/{fundamentals,owner_model}.py`, `overseer/vault/*`, `overseer/{learning,playbook,commitments,plans}.py`,
@@ -446,3 +446,25 @@ The agent's page and **Knowledge → Memory → Agents** show these ten for each
 - A deleted private memory is found in no copy, vector, link or package.
 - Instructions hidden in a memory or in outside text are not followed by the next agent.
 - Agent B solves a problem faster or better with A's experience than without it. If it does not, the transfer is not switched on.
+
+## 11. Universal context acquisition and integration (the owner's definition of phase 11, 31 Dec 2026)
+
+Agentoodle collects, understands and connects information from different sources, so that it develops an understanding of the owner's world instead of only remembering conversations.
+
+| Step | Meaning | Where |
+|---|---|---|
+| Acquisition | Getting information | `perception/register.py`, `perception/gather.py`, the sensors, connected apps, event log |
+| Understanding | What it means | `perception/connect.py` |
+| Integration, the most important part | Connecting it with what is known and across the sources | `perception/connect.py` |
+| Memory | Keeping what is useful | `evomind`, with the class of the strictest source |
+| Intelligence | Using it to decide and to help before being asked | "Next for you", the package of every job |
+
+**Sources.** Personal (conversations, voice, calendar, notes), digital (browser, files, repositories), professional (every connected app), external (news, weather, markets, posts, releases), agents (Agentoodle's own, coding agents,
+others over MCP), environment (computer, programs used, screen, place). What is off is never read. Browser, voice, weather and screen are off until the owner switches them on. One that falls silent is said once.
+
+**Rules.**
+- What came in is read together with the nearest memories, with what lies ahead and with what was connected before. A thing is read once; when too little is said of it, the whole of it (a page, the result of a job) is brought the next time.
+- Together belongs only what comes from at least two sources. What the owner asked for, the job that did it and the memory of that job are one source.
+- No agent is started by it. What would help is offered within the budgets of the attention governance, and "Never" teaches what not to bring up.
+- Personal things stay locked and go to the main agent only. What is not personal is found by every agent whose work it touches.
+- Of a page in the browser the title and the site are read; the address without its query stays locked. The weather service learns an area of about 10 km. Speech is written down on this computer. Calendar links lie in the vault.

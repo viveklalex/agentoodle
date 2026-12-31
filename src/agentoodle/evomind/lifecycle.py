@@ -292,7 +292,7 @@ def trace(db: Session, row: EvoAssertion) -> dict[str, Any]:
             "also_found_in": meta.get("also") or [], "earlier": meta.get("earlier") or [], "checked": meta.get("checked"), "replaced_by": row.superseded_by,
             "contradicts": [{"id": c.contradiction_id, "with": c.assertion_b_id if c.assertion_a_id == row.assertion_id else c.assertion_a_id, "about": c.summary, "settled": c.resolution if c.status != "unresolved" else None}
                             for c in db.scalars(select(EvoContradiction).where(or_(EvoContradiction.assertion_a_id == row.assertion_id, EvoContradiction.assertion_b_id == row.assertion_id)))],
-            "states": [{"from": m.before, "to": m.after, "by": m.by, "why": m.why, "at": m.at.isoformat()} for m in db.scalars(select(EvoLifecycle).where(EvoLifecycle.assertion_id == row.assertion_id).order_by(EvoLifecycle.at))]}
+            "states": [{"from": STATES.get(m.before, m.before), "to": STATES.get(m.after, m.after), "by": who.name if (who := one(Agent, m.by)) else m.by, "why": m.why, "at": m.at.isoformat()} for m in db.scalars(select(EvoLifecycle).where(EvoLifecycle.assertion_id == row.assertion_id).order_by(EvoLifecycle.at))]}
 
 
 # ------------------------------------------------------------------------------------------------ how it does

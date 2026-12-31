@@ -443,8 +443,8 @@
     panel.querySelector('[data-ins-toggle]')?.addEventListener('click', () => { state.insCollapsed = !state.insCollapsed; renderInspector(); });
     panel.querySelector('[data-ins-unpin]')?.addEventListener('click', () => { state.pinned = null; render(); });
     panel.querySelectorAll('[data-ins-trace]').forEach(b => b.addEventListener('click', () => openAgent(b.dataset.insTrace)));
-    panel.querySelectorAll('[data-ins-agent-memory]').forEach(b => b.addEventListener('click', () => { window.AgentoodleMemory?.filter({ agent_id: b.dataset.insAgentMemory }); navigate('memory'); }));
-    panel.querySelectorAll('[data-ins-memory]').forEach(b => b.addEventListener('click', () => { window.AgentoodleMemory?.filter({ task_id: b.dataset.insMemory, scope: 'shared' }); navigate('memory'); }));
+    panel.querySelectorAll('[data-ins-agent-memory]').forEach(b => b.addEventListener('click', () => { window.AgentoodleMemory?.filter({ agent_id: b.dataset.insAgentMemory }); }));
+    panel.querySelectorAll('[data-ins-memory]').forEach(b => b.addEventListener('click', () => { window.AgentoodleMemory?.filter({ task_id: b.dataset.insMemory }); }));
   }
 
   // ------------------------------- header / metrics / console -------------
@@ -649,6 +649,7 @@
         ${o.job ? `<div class="trace-block"><p class="trace-label">Created for job</p><p>${esc(o.job.prompt)}</p><button class="small-button" data-open-job="${esc(o.job.id)}">Open job lineage</button> ${chip(o.job.status)}</div>` : ''}
         ${a.description ? `<div class="trace-block"><p class="trace-label">Responsibility</p><p>${esc(a.description)}</p></div>` : ''}
         <div class="trace-block"><p class="trace-label">MCP servers</p><p>${d.mcp_servers.length ? d.mcp_servers.map(name => `<code>${esc(name)}</code>`).join(' ') : '<span class="muted">Built-in tools only</span>'}</p></div>
+        <div class="trace-block" data-agent-ten><p class="muted small">Its memories…</p></div>
         <div class="trace-block"><p class="trace-label">Memory</p><p>${Object.keys(d.memory).length ? Object.entries(d.memory).map(([key, value]) => `<code>${esc(key.toUpperCase())} ${value}</code>`).join(' ') : '<span class="muted">No memory yet</span>'}</p><button class="small-button" data-open-memory="${esc(a.id)}">Open agent memory</button></div>
         ${d.children.length ? `<div class="trace-block"><p class="trace-label">Sub-agents</p>${d.children.map(child => `<p><a href="#" data-open-agent="${esc(child.id)}">${esc(child.name)}</a> <small>${esc(child.role)} · ${esc(child.status)}</small></p>`).join('')}</div>` : ''}
         <details class="trace-block"><summary class="trace-label">System prompt</summary><pre class="md-code"><code>${esc(a.system_prompt)}</code></pre></details>`;
@@ -681,9 +682,11 @@
       <button class="small-button" data-agent-refresh>Refresh</button></div>`;
     byId('drawerBody').innerHTML = html + actions;
     const body = byId('drawerBody');
+    const ten = body.querySelector('[data-agent-ten]');
+    if (ten) window.AgentoodleMemory?.ofAgent(ten, a.id);
     body.querySelectorAll('[data-open-agent]').forEach(link => link.addEventListener('click', event => { event.preventDefault(); openAgent(link.dataset.openAgent); }));
     body.querySelectorAll('[data-open-job]').forEach(button => button.addEventListener('click', () => { closeAgent(); selectJob(button.dataset.openJob); navigate('lineage'); }));
-    body.querySelectorAll('[data-open-memory]').forEach(button => button.addEventListener('click', () => { closeAgent(); window.AgentoodleMemory?.filter({ agent_id: button.dataset.openMemory }); navigate('memory'); }));
+    body.querySelectorAll('[data-open-memory]').forEach(button => button.addEventListener('click', () => { closeAgent(); window.AgentoodleMemory?.filter({ agent_id: button.dataset.openMemory }); }));
     body.querySelectorAll('[data-revoke]').forEach(button => button.addEventListener('click', async () => {
       if (!await AgentoodleUI.confirm('Revoke this permission now? The agent loses access immediately.', { title: 'Revoke permission', confirmLabel: 'Revoke', danger: true })) return;
       try { await api(`/api/v1/approvals/grants/${button.dataset.revoke}`, { method: 'DELETE' }); await loadAgent(); } catch (error) { alert(error.message); }

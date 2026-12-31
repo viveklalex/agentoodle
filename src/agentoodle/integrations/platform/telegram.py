@@ -56,6 +56,22 @@ class TelegramClient:
             raise TelegramError(description, response.status_code)
         return data.get("result"), latency
 
+    async def file(self, file_id: str) -> bytes:
+        """What somebody sent, as it is."""
+        got, _ = await self.call("getFile", {"file_id": file_id})
+        try:
+            async with httpx.AsyncClient(timeout=120) as client:
+                r = await client.get(_file_of(self, got["file_path"]))
+        except httpx.HTTPError as exc:                          # its address holds the token: it is never said
+            raise TelegramError(f"Cannot fetch the file from Telegram: {type(exc).__name__}") from None
+        if r.status_code != 200:
+            raise TelegramError(f"Telegram did not give the file (HTTP {r.status_code})", r.status_code)
+        return r.content
+
+
+def _file_of(client: "TelegramClient", path: str) -> str:
+    return f"{client.base}/file/bot{client._token}/{path}"
+
 
 def message_of(update: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
     for key in ("message", "edited_message", "channel_post", "edited_channel_post"):

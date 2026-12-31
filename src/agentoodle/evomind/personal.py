@@ -15,7 +15,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from agentoodle.evomind.seal import opened, sealed
 from agentoodle.overseer.vault.store import VaultBase, vault_session
-from agentoodle.timeutil import now
+from agentoodle.timeutil import aware, now
 
 logger = logging.getLogger("agentoodle.memory")
 PROFILE, LEARNED, POSITION, TASTE, DOCUMENT = "user_profile", "owner_learned", "owner_position", "app_watch_taste", "document:"
@@ -142,8 +142,9 @@ def erase(name: str) -> None:
         vault.commit()
 
 
-def entries(who: str = "owner") -> list[dict[str, Any]]:
-    """Everything personal in the one form: the profile, what was learned, the facts of the vault and the documents. For the person's own page and for whoever may read it."""
+def entries(who: str = "owner", private: bool = True) -> list[dict[str, Any]]:
+    """Everything personal in the one form: the profile, what was learned, the facts of the vault and the documents. For the person's own page and for whoever may read it.
+    Without `private` the vault's facts, the documents and what is highly sensitive are not even opened."""
     from agentoodle.agents.owner_model import note_status
     from agentoodle.overseer.vault import service
     from agentoodle.overseer.vault.store import OwnerMemory, decrypt
@@ -151,7 +152,7 @@ def entries(who: str = "owner") -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
 
     def add(ident: str, text: str, memory: list[str], origin: str, told_by: str, at: Any, status: str = "active", confidence: float = 1.0, privacy: str = "personal", **more: Any) -> None:
-        out.append({"id": ident, "text": text, "domain": "personal", "memory": memory, "origin": origin, "told_by": told_by, "at": at if isinstance(at, str) else at.isoformat() if at else None,
+        out.append({"id": ident, "text": text, "domain": "personal", "memory": memory, "origin": origin, "told_by": told_by, "at": at if isinstance(at, str) else aware(at).isoformat() if at else None,
                     "status": status, "confidence": confidence, "privacy": privacy, **more})
 
     with vault_session() as vault:
@@ -169,16 +170,80 @@ def entries(who: str = "owner") -> list[dict[str, Any]]:
                     source="learned from working together", quote=note.get("quote"), seen=note.get("seen"))
         if row := kept.get("owner_intentions"):
             for i in opened(row.body).get("items") or []:
+                if i.get("private") and not private:
+                    continue
                 add(f"intention:{i['id']}", i["what"], ["personal.goals"], "told", "owner", i["at"], {"open": "active"}.get(i["state"], "over"), 0.9, "highly_sensitive" if i.get("private") else "personal", source="said in passing",
                     quote=i.get("sentence"), due=i.get("due"), upon=i.get("upon"))
         for name, row in kept.items():
-            if name.startswith(DOCUMENT):
+            if name.startswith(DOCUMENT) and private:
                 add(name, str(opened(row.body).get("text") or ""), ["personal.knowledge"], "told", "owner", row.changed_at, source="memory document", title=name.removeprefix(DOCUMENT), version=row.version)
-        rows = list(vault.scalars(select(OwnerMemory).where(OwnerMemory.status.not_in(("revoked", "superseded"))).order_by(OwnerMemory.first_observed.desc())))
+        rows = list(vault.scalars(select(OwnerMemory).where(OwnerMemory.status.not_in(("revoked", "superseded"))).order_by(OwnerMemory.first_observed.desc()))) if private else []
         for m in rows:
             add(f"vault:{m.id}", str(decrypt(vault, m.statement_enc)), m.memory or ["personal.knowledge"], {"explicit": "told", "observation": "experienced", "inference": "inferred"}.get(m.memory_type, "known"),
                 "owner" if m.source in {"owner", "conversation"} else m.source, m.last_confirmed or m.first_observed, {"needs_confirmation": "pending confirmation", "held": "quarantined"}.get(m.status, m.status), round(m.confidence, 2),
                 "highly_sensitive" if service.SENSITIVE.search(str(decrypt(vault, m.statement_enc))) else "personal", source="vault", at_hand=m.at_hand)
-        service._log(vault, who, "read_all_personal", None, [str(m.id) for m in rows][:50])
-        vault.commit()
+        if private:
+            service._log(vault, who, "read_all_personal", None, [str(m.id) for m in rows][:50])
+            vault.commit()
     return out
+
+
+def locked() -> int:
+    """How many private entries there are, without opening one."""
+    from sqlalchemy import func
+
+    from agentoodle.overseer.vault.store import OwnerMemory
+
+    with vault_session() as vault:
+        return int(vault.scalar(select(func.count()).select_from(OwnerMemory).where(OwnerMemory.status.not_in(("revoked", "superseded")))) or 0) \
+            + int(vault.scalar(select(func.count()).select_from(PersonalRecord).where(PersonalRecord.name.like(f"{DOCUMENT}%"), PersonalRecord.gone_at.is_(None))) or 0)
+
+
+def change(db: Session, ident: str, what: str, text: str = "") -> bool:
+    """The person's word on one entry, whatever store it lies in: confirm, edit (with `text`) or delete. False: it is no longer there. ValueError: this cannot be done with it."""
+    import uuid
+
+    from agentoodle import ahead
+    from agentoodle.agents import owner_model
+    from agentoodle.agents.fundamentals import load_profile, save_profile
+    from agentoodle.overseer.vault import service
+
+    kind, _, key = ident.partition(":")
+    text = text.strip()
+    if what not in ("confirm", "edit", "delete") or what == "edit" and not text:
+        raise ValueError("Say confirm, edit with the new text, or delete.")
+    if kind == "profile":
+        field, _, n = key.rpartition(":")
+        profile = load_profile(db)
+        if not (had := profile.get(field)):
+            return False
+        if isinstance(had, list):
+            if not n.isdigit() or int(n) >= len(had):
+                return False
+            new: Any = [x for x in [*had[:int(n)], text if what == "edit" else "", *had[int(n) + 1:]] if x]
+        else:
+            new = text if what == "edit" else ""
+        if what != "confirm":                                  # what the person wrote there needs no confirming
+            save_profile(db, {"facts_replace" if field == "facts" else field: new})
+            db.commit()
+        return True
+    if kind == "learned":
+        return bool(owner_model.confirm(db, key) if what == "confirm" else owner_model.edit(db, key, text) if what == "edit" else owner_model.strike(db, key))
+    if kind == "intention":
+        return ahead.change(db, key, what, text)
+    if kind == "document":
+        if what == "delete":
+            erase(ident)
+        elif what == "edit":
+            row = held(db, ident)
+            row.value = {**(row.value or {}), "text": text}
+            db.commit()
+        return True
+    if kind == "vault":
+        with vault_session() as vault:
+            try:
+                service.confirm(vault, uuid.UUID(key), True) if what == "confirm" else service.correct(vault, uuid.UUID(key), text) if what == "edit" else service.forget(vault, uuid.UUID(key))
+            except LookupError:
+                return False
+        return True
+    raise ValueError("There is no such entry.")

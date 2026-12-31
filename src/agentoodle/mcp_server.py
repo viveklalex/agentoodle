@@ -14,6 +14,7 @@ def build_server():
 
     from agentoodle.core import MODE
     from agentoodle.db import SessionLocal, init_db
+    from agentoodle.door import asking, platform
     from agentoodle.models import Agent, Task
 
     mcp = FastMCP("Agentoodle")
@@ -59,7 +60,7 @@ def build_server():
         """What Agentoodle remembers about a topic, project, file or person (facts with their sources)."""
         from agentoodle.cognition import memory
 
-        with SessionLocal() as db:
+        with SessionLocal() as db, asking(db, None):              # an agent from outside reads what is common, nothing private
             return memory.recall_text(db, query, limit=max(1, min(limit, 30)))
 
     @mcp.tool()
@@ -67,7 +68,7 @@ def build_server():
         """Search past coding-agent conversations (all agents, via CASS plus Agentoodle's own memory)."""
         from agentoodle.cognition import cass
 
-        with SessionLocal() as db:
+        with SessionLocal() as db, asking(db, None):
             out = cass.history_search(db, query, limit=max(1, min(limit, 50)), agent=agent, days=days)
             db.commit()
             return out
@@ -77,7 +78,7 @@ def build_server():
         """Agentoodle's L0/L1/L2 understanding of a project folder, directory or file."""
         from agentoodle.cognition import repo
 
-        with SessionLocal() as db:
+        with SessionLocal() as db, asking(db, None):
             return repo.summary(db, path)
 
     @mcp.tool()
@@ -85,7 +86,7 @@ def build_server():
         """The context Agentoodle would give an agent for this task: project, decisions, past fixes, findings."""
         from agentoodle.evomind import package
 
-        with SessionLocal() as db:
+        with SessionLocal() as db, asking(db, None):
             found = package.gather(db, task, history=True)
             db.commit()
             return package.as_text(found)
@@ -96,7 +97,7 @@ def build_server():
         from agentoodle.cognition import memory
         from agentoodle.cognition.models import Entity
 
-        with SessionLocal() as db:
+        with SessionLocal() as db, asking(db, None):
             ent = db.scalar(select(Entity).where(Entity.kind == kind, Entity.key == memory.norm_key(kind, key)))
             if ent is None:
                 return {"nodes": [], "edges": [], "error": "unknown entity"}
@@ -108,8 +109,9 @@ def build_server():
         Agentoodle's own memory, never to files."""
         from agentoodle.cognition import memory
 
-        with SessionLocal() as db:
-            text = memory.scrub(decision)[:4000]
+        with SessionLocal() as db, platform(db):
+            _open(db, client)
+            text = memory.scrub(decision)
             ents = [memory.entity(db, "project", project_path)] if project_path else []
             src = f"mcp:{client[:40]}"
             ep = memory.record(db, src, "decision.recorded", text[:300], {"text": text}, entities=ents,
@@ -119,6 +121,27 @@ def build_server():
                 memory.assert_fact(db, d, "RELATED_TO", p, source=src, episode=ep, functional=False)
             db.commit()
             return {"ok": True, "episode": str(ep.id)}
+
+    @mcp.tool()
+    def tell(text: str, client: str, project_path: str | None = None) -> dict:
+        """Tell Agentoodle what you found out, finished or left open, so that the person and their other agents need not find it again. Say it completely: what, where, and how you know.
+        client: your name (Claude Code, Codex, Cursor…). It is kept as your word, and weighed against what is known."""
+        from agentoodle.cognition import memory
+
+        with SessionLocal() as db, platform(db):
+            _open(db, client)
+            said, src = memory.scrub(text), f"mcp:{client[:36]}"
+            ep = memory.record(db, src, "agent.told", said, {"by": client[:120]}, entities=[memory.entity(db, "project", project_path)] if project_path else [], chash=memory.content_hash(src, said))
+            db.commit()
+            return {"ok": True, "episode": str(ep.id)}
+
+    def _open(db, client: str) -> None:
+        """Whether agents from outside may tell something, and that one did."""
+        from agentoodle.perception import register
+
+        if not register.is_on(db, "agents"):
+            raise ValueError("The person has switched off what other agents tell Agentoodle (Memory, Context).")
+        register.alive(db, "agents", True, f"{client[:80]} said something")
 
     init_db()
     return mcp

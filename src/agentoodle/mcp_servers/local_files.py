@@ -730,6 +730,13 @@ def build_server():
         return await asyncio.to_thread(here.now)
 
     @mcp.tool()
+    async def browsed(since: str) -> dict:
+        """For the platform itself: the pages the person looked at in their own browser since that time (perception/gather.py), only while they have switched that source on."""
+        from agentoodle.mcp_servers import browsed as pages
+
+        return await asyncio.to_thread(pages.since, since)
+
+    @mcp.tool()
     async def last_touch() -> dict:
         """For the platform itself: how many seconds ago somebody last touched keyboard or mouse (together.py)."""
         from agentoodle.mcp_servers import touch

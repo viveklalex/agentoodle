@@ -441,7 +441,9 @@
     loadLearned();
     loadPlace();
     loadPreview();
+    window.AgentoodlePersonal?.refresh();
   }
+  window.AgentoodleProfile = { refresh() { loadProfile(); loadLearned(); loadPreview(); } };
 
   loadProfile();
   refreshProfilePage();

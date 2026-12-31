@@ -264,6 +264,30 @@ def _status_text(db: Session) -> str:
             f"Investigations active: {inv}\nApprovals waiting for you: {appr}")
 
 
+async def _spoken(db: Session, client, chat_id: int, sound: dict[str, Any]) -> str:
+    """What the owner said in a voice message. "" when it could not be written down: then they are told why, never left without a word."""
+    from agentoodle.perception import register, voice
+
+    if not register.is_on(db, "voice"):
+        why = "Voice messages are switched off. You can switch them on in Agentoodle: Knowledge, Memory, Context."
+    else:
+        try:
+            text = await asyncio.to_thread(voice.written, await client.file(sound["file_id"]), "." + (str(sound.get("mime_type") or "audio/ogg").split("/")[-1].split(";")[0]))
+            register.alive(db, "voice", True, "the last voice message was written down")
+            db.commit()
+            if text:
+                await client.call("sendMessage", {"chat_id": chat_id, "text": f"I heard: “{text}”"})
+                return text
+            why = "I could not hear any words in it."
+        except Exception as exc:  # noqa: BLE001 - said to the owner, and on the line of the source
+            logger.warning("a voice message was not written down: %s", type(exc).__name__)
+            why = str(exc)[:300] or "It could not be written down."
+            register.alive(db, "voice", False, why)
+            db.commit()
+    await client.call("sendMessage", {"chat_id": chat_id, "text": f"I could not listen to this. {why}"})
+    return ""
+
+
 async def handle_update(db: Session, conn, update: dict[str, Any], client) -> bool:
     """True when the update belonged to the owner channel (handled here); False = an ordinary message to store."""
     from agentoodle.cognition import memory as mem
@@ -285,6 +309,11 @@ async def handle_update(db: Session, conn, update: dict[str, Any], client) -> bo
     msg = update.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
     text = str(msg.get("text") or "").strip()
+    sound = msg.get("voice") or msg.get("audio")
+    if chat_id and chat_id == owner and sound and not text:
+        text = await _spoken(db, client, chat_id, sound)
+        if not text:
+            return False                     # they were told why; the message is kept as before
     if not chat_id or not text:
         return False
     if not owner:
