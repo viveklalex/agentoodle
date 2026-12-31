@@ -238,6 +238,7 @@ def test_a_list_that_became_shorter_is_loaded_on_again(tmp_path: Path):
             await ops.navigate(f"http://127.0.0.1:{server.server_address[1]}/late", agent_id="me")
             late = await ops.scroll_to_load(**me)
             assert late["item_count"] == 25 and late["stop_reason"] == "reached_bottom" and not late["has_more_possible"], late
+            assert late["loaded_now"]["new_lines"] == 15 and late["loaded_now"]["first"][0] == "Entry 11" and late["loaded_now"]["last"][-1] == "Entry 25", late
             await ops.navigate(f"http://127.0.0.1:{server.server_address[1]}/lazy", agent_id="me")
             await ops.scroll_to_load(agent_id="me")
             whole = await ops.collect_items(max_items=1, **me)

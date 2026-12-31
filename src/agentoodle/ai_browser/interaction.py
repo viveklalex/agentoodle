@@ -165,6 +165,7 @@ async def get_scroll_info(page: Any, *, container_selector: str = "") -> dict[st
         return {"at_bottom": True}
 
 
+LOOK = 6                       # lines of what was loaded that are shown, the first and the last of them
 PATIENCE = 10.0                # seconds a page may still be asking for more at its end, before that is taken for something that never answers
 
 
@@ -300,8 +301,13 @@ async def scroll_to_load(
         if asked_for[(r.method, r.url)] > 0:
             asked_for[(r.method, r.url)] -= 1
 
+    async def _lines() -> list[str]:
+        said = await page.evaluate("() => document.body ? document.body.innerText || '' : ''")
+        return [s for line in str(said or "").splitlines() if (s := " ".join(line.split()))]
+
     t0 = time.perf_counter()
     initial = await _probe()
+    there = set(await _lines())
     height_before = int(initial.get("height") or 0)
     place = int(initial.get("place") or 0)
     prev_sig = (int(initial.get("height") or 0), int(initial.get("chars") or 0), int(initial.get("item_count") or 0))
@@ -365,7 +371,10 @@ async def scroll_to_load(
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     at_bottom = bool(cur.get("at_bottom"))
     height_after = int(cur.get("height") or height_before)
+    # How far it has come, in the words of the page: who wanted the orders of one month loaded all 629 of ten years, because nothing told that the month was long past (2027-01-01).
+    came = [line for line in await _lines() if line not in there]
     return {
+        **({"loaded_now": {"new_lines": len(came), "first": came[:LOOK], "last": came[-LOOK:], "note": "Look whether what you want is there already; then there is no need to load more."}} if came else {}),
         "scrolls": scrolls_done,
         "scrolls_done": scrolls_done,
         "elapsed_ms": elapsed_ms,
