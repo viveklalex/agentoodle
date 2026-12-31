@@ -1,4 +1,4 @@
-"""Do the notes agents write for themselves (overseer/playbook.py) make later jobs better? New everyday tasks, made up for every seed, each done twice at the same time by the
+"""Do the notes agents write for themselves (overseer/playbook.py) make later jobs better? New everyday tasks, made up for every seed, each done twice, one right after the other, by the
 same model and version: once with the notes, once without. The right answer is worked out here and never shown to the agent; nothing is remembered, and the jobs are removed again.
 
     docker exec -i agentoodle-worker python - --seeds 3 --at-once 3 < benchmarks/notes_help.py
@@ -199,8 +199,8 @@ async def main(a) -> None:
     async def pair(kind, seed):
         prompt, right = FACTS[seed % len(FACTS)] if kind == "research" else KINDS[kind](random.Random(f"{kind}{a.start + seed}"))
         async with line:
-            both = [one(kind, prompt, right, n) for n in ((True, False) if seed % 2 else (False, True))]
-            two = sorted(await asyncio.gather(*both), key=lambda x: not x["notes"])
+            # one after the other, each side first as often as the other: the Overseer merges two equal jobs that run side by side
+            two = sorted([await one(kind, prompt, right, n) for n in ((True, False) if seed % 2 else (False, True))], key=lambda x: not x["notes"])
         print(json.dumps({"kind": kind, "seed": a.start + seed, "expected": right, "with": two[0], "without": two[1]}, ensure_ascii=False), flush=True)
         return two
     try:
