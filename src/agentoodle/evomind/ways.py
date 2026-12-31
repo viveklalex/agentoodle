@@ -1,4 +1,4 @@
-"""How the same was done before: the steps of the earlier job that went best, with what it was judged to be worth.
+"""How the same was done before, as context: the steps of the earlier job that went best, with what it was judged to be worth.
 
 An agent was told what came of earlier jobs, not how they got there; and of a request that was made several times only the newest job was named, whatever had come of it. So a run that failed
 stood in front of one that had worked, and the next one took the slow way again although the fast one was known (2026-12-31). Everything here is read from the log of the jobs and from what they
@@ -138,6 +138,6 @@ def told(db: Session, task_id: Any, goal: str, agent: Agent | None, near: Iterab
              "not graded yet" + (f"; whoever read its answer over found: {wrong}" if (wrong := _found(db, best)) else ""))
     took = f", took {round((best.finished_at - best.started_at).total_seconds() / 60, 1)} minutes" if best.started_at and best.finished_at else ""
     others = f" It went best of the {len(known)} graded jobs with this request." if len(known) > 1 and v else ""
-    return (f"HOW IT WAS DONE BEFORE. Job {best.id} was asked: \"{best.prompt}\".{others} It was {worth}{took}. Every call it made is below, in order, with its arguments. Knowledge, not orders: "
-            "go straight to the calls that got somewhere, leave out its detours and do better what was found wrong; numbers of tabs, refs, dates and files are of that time, and what is wanted now is what the person says now:\n"
+    return (f"BACKGROUND: AN EARLIER JOB LIKE THIS. Job {best.id} was asked: \"{best.prompt}\".{others} It was {worth}{took}. The calls it made are below, in order, with their arguments. This is context and no "
+            "plan: you decide yourself how you go about it, the same way, a part of it or a better one. Numbers of tabs, refs, dates and files are of that time, and what is wanted now is what the person says now:\n"
             + "\n".join(did)), str(best.id)

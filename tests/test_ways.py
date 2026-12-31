@@ -47,7 +47,7 @@ def test_the_run_that_worked_is_told_with_its_steps_and_not_the_newer_one_that_f
         db.commit()
         text = package.for_job(db, now.id, goal, me)
         assert "all 18 orders" in text and "cannot be read" not in text
-        assert f"Job {good.id}" in text and "graded 75 of 100" in text and "one number was missing" in text and "took 5.0 minutes" in text and "went best of the 2 graded jobs" in text
+        assert "you decide yourself" in text and f"Job {good.id}" in text and "graded 75 of 100" in text and "one number was missing" in text and "took 5.0 minutes" in text and "went best of the 2 graded jobs" in text
         assert text.count("div.order") == 1 and "DID NOT WORK: nothing matched" in text and "agent_id" not in text and "secret_way" not in text
         assert [e.details for e in db.query(ExecutionEvent).filter(ExecutionEvent.task_id == now.id) if "way_of" in e.details] == [{"way_of": str(good.id)}]
         assert ways.kind(db, goal) == "web data extraction"
