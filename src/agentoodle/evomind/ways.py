@@ -44,6 +44,10 @@ def rank(verdict: dict[str, Any] | None) -> tuple[bool, int]:
     return bool((verdict or {}).get("right")), int((verdict or {}).get("grade") or 0)
 
 
+def did_well(verdict: dict[str, Any] | None) -> bool:
+    return bool(verdict) and (rank(verdict)[0] or rank(verdict)[1] >= HALF)
+
+
 def top(jobs: Iterable[str], known: dict[str, dict[str, Any]]) -> str:
     """Of these jobs the one that went best. The word of whoever held two answers to the same request against each other comes first: graded each by itself, 13 orders of 18 got 95 of 100
     and stood above all 18 (2026-12-31). Then the grade."""
@@ -74,7 +78,7 @@ def kind(db: Session, goal: str) -> str:
 
 def _best(tasks: list[Task], known: dict[str, dict[str, Any]]) -> Task | None:
     """The one that was judged best; when none has done well, the newest that nobody has judged yet."""
-    good = {str(t.id): t for t in tasks if (r := rank(known.get(str(t.id))))[0] or r[1] >= HALF}
+    good = {str(t.id): t for t in tasks if did_well(known.get(str(t.id)))}
     return good[top(good, known)] if good else next((t for t in tasks if str(t.id) not in known), None)
 
 

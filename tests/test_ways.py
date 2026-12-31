@@ -51,11 +51,14 @@ def test_the_run_that_worked_is_told_with_its_steps_and_not_the_newer_one_that_f
         assert text.count("div.order") == 1 and "DID NOT WORK: nothing matched" in text and "agent_id" not in text and "secret_way" not in text
         assert [e.details for e in db.query(ExecutionEvent).filter(ExecutionEvent.task_id == now.id) if "way_of" in e.details] == [{"way_of": str(good.id)}]
         assert ways.kind(db, goal) == "web data extraction"
-        fresh = _ran(db, me, goal, [("snapshot", {}, True)], minutes=9)                       # not judged yet: it stands beside the best one, not in its place
-        db.add(_row(f"Agentoodle: {goal}", {"summary": "the newest answer"}, kind="result", task=fresh))
+        fresh = _ran(db, me, goal, [("snapshot", {}, True)], minutes=9)                       # not judged yet: what it says is not told while there is one that did well
+        db.add(_row(f"Agentoodle: {goal}", {"summary": "the names are only pictures"}, kind="result", task=fresh))
         db.commit()
         text = package.for_job(db, now.id, goal, me)
-        assert "all 18 orders" in text and "the newest answer" in text and "cannot be read" not in text and f"Job {good.id}" in text
+        assert "all 18 orders" in text and "only pictures" not in text and "cannot be read" not in text and f"Job {good.id}" in text
+        add_execution_event(db, "experience.learned", "", task_id=good.id, details={"kind": "k", "grade": 20, "right": False})                     # it turned out badly: then both
+        db.commit()
+        assert "only pictures" in package.for_job(db, now.id, goal, me)
 
 
 def test_a_long_step_is_kept_whole_and_a_refused_one_is_not_told(monkeypatch):
