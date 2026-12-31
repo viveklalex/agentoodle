@@ -2055,4 +2055,6 @@ A first dry run on the real data gave the model 1.7 million characters of known 
 by what was asked and brought whole when they matter. Screen and used programs are read out of `overseer_events`, since private events never go into the common log. Voice arrives as a message of the person; weather stands beside what is read.
 The table `perceived` is made by whoever opens the vault first (`vault/store.py` loads the models of all vault tables): without that a program that never loaded `gather.py` had none.
 An Overseer finding `duplicate_work` merges two equal jobs that run side by side: a comparison of agents has to run its jobs one after the other.
+**A second look** (`connect._checked`): the first readings live said the same connection four times, joined things that only happened at the same time, and kept "tasks were fetched". So what the quick reading proposes is held against its
+original texts, what is known and what was said before, by a second call that is only made when there is something to check. Those first 17 entries and 5 offers were taken out and that stretch is read again.
 Tests: `test_perception.py`, `test_memory_pages.py`. Not verified: a real voice message (the language model is not fetched yet), a real calendar, the history of a real browser (the switch is off until the person turns it on).

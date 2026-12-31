@@ -59,9 +59,13 @@ def _on(db, *keys, on=True):
     db.commit()
 
 
-def _model(answer, seen):
+def _model(answer, seen, stands=lambda d: True, checks=[]):  # noqa: B006
     async def ask(role, messages, schema=None):
-        seen.append(json.loads(messages[1]["content"]))
+        m = json.loads(messages[1]["content"])
+        if "DRAFTS" in m:                                                           # the second look: here everything stands, unless the test says otherwise
+            checks.append(m)
+            return {"content": json.dumps({"stands": [{"draft": k, "title": d["title"], "text": d.get("text", ""), "means": d.get("means", ""), "helps": d.get("helps", ""), "worth": d.get("worth", 0)} for k, d in m["DRAFTS"].items() if stands(d)]})}
+        seen.append(m)
         return {"content": answer if isinstance(answer, str) else json.dumps(answer(seen[-1]) if callable(answer) else answer)}
     return ask
 
@@ -106,6 +110,20 @@ async def test_what_belongs_together_is_seen_across_the_sources_kept_and_offered
     assert "consensus questions" in offered.body
     assert (await connect.look(db, vault, _model(NOTHING, seen)))["new"] == 0       # each thing is read once
     assert len(seen) == 1
+
+
+async def test_a_draft_is_held_against_its_originals_before_it_is_kept_or_said(db, vault):
+    _interview(db, vault)
+    checks = []
+
+    def answer(m):
+        one = {"of": [_n(m, "Interview, senior"), _n(m, "interview-preparation")], "title": "Interview", "means": "They fit", "helps": "Read it", "worth": 0.9}
+        return {**NOTHING, "kept": [{"n": [_n(m, "ask about consensus")], "title": "Questions", "text": "They ask about consensus", "concepts": [], "memory": "work.knowledge", "sensitive": False, "belongs_to": []}], "together": [one, {**one, "title": "The same again"}]}
+
+    got = await connect.look(db, vault, _model(answer, [], stands=lambda d: d["title"] == "Interview", checks=checks))
+    assert (got["kept"], got["together"]) == (0, 1)
+    assert checks[0]["DRAFTS"]["D0"]["ORIGINAL"] == ["Interviews for senior engineers now ask about consensus and replication\nRead the ten newest questions"]
+    assert db.scalar(select(Suggestion)).title == "Interview"
 
 
 async def test_one_source_alone_is_nothing_that_belongs_together(db, vault):
