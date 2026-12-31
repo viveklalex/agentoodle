@@ -6,6 +6,7 @@ The catalogue below is the code floor. The signed constitution and owner policy 
 (or toggle A/B/C items OFF), but nothing outside a signed constitution amendment can loosen a class-D action."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -100,7 +101,7 @@ TOOL_ACTION_HINTS: list[tuple[tuple[str, ...], str]] = [
 
 
 def tool_to_action(tool_name: str) -> str | None:
-    n = tool_name.lower()
+    n = re.sub(r"dialog(ue)?", "", tool_name.lower())      # a dialog on a page is no telephone: "dial" stands in the word
     for keys, action in TOOL_ACTION_HINTS:
         if any(k in n for k in keys):
             return action
