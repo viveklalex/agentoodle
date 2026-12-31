@@ -9,7 +9,7 @@ import logging
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.door import by_platform
@@ -58,6 +58,19 @@ def line(row: EvoAssertion) -> str:
     return " | ".join(p for p in parts if p)
 
 
+def _since(db: Session, row: EvoAssertion) -> str:
+    """What the log says about its tool since it was written down: "this tool fails here" was still told after the tool had done just that (2026-12-31)."""
+    from agentoodle.models import ExecutionEvent
+
+    tool = str(row.content.get("tool") or "")
+    if not tool or row.recorded_at is None:
+        return ""
+    of = select(func.count(func.distinct(ExecutionEvent.task_id)), func.max(ExecutionEvent.created_at)).where(
+        ExecutionEvent.event_type == "tool.completed", ExecutionEvent.created_at > row.recorded_at, ExecutionEvent.details["tool"].as_string() == tool)
+    jobs, last = db.execute(of).one()
+    return f" | Since this was written ({row.recorded_at:%Y-%m-%d %H:%M}) the tool {tool} did its work in {jobs} job(s), the last time {last:%Y-%m-%d %H:%M}: it may hold no more" if jobs else ""
+
+
 def _offered(db: Session, task_id: Any, rows: list[EvoAssertion], when: str) -> None:
     from agentoodle.services.execution_events import add_execution_event
 
@@ -72,7 +85,7 @@ def before(db: Session, task_id: Any, goal: str) -> str:
     """For an agent that begins."""
     if not (rows := near(db, goal)):
         return ""
-    text = "WHAT WENT WRONG IN SUCH WORK BEFORE, and what worked. Your team's own experience; you look for yourself whether it fits here:\n" + "\n".join(line(r) for r in rows)
+    text = "WHAT WENT WRONG IN SUCH WORK BEFORE, and what worked. Your team's own experience; you look for yourself whether it fits here:\n" + "\n".join(line(r) + _since(db, r) for r in rows)
     _offered(db, task_id, rows, "at the start")
     return text
 
@@ -84,7 +97,7 @@ def at_error(db: Session, task_id: Any, tool: str, error: str, told: set[str]) -
     if not rows:
         return ""
     told.update(r.assertion_id for r in rows)
-    text = "\n\n[From the platform, not from the result: this went wrong before, and this is what is known of it]\n" + "\n".join(line(r) for r in rows)
+    text = "\n\n[From the platform, not from the result: this went wrong before, and this is what is known of it]\n" + "\n".join(line(r) + _since(db, r) for r in rows)
     _offered(db, task_id, rows, "at an error")
     return text
 
@@ -126,13 +139,24 @@ def was_refused(error: str, refused: list[str]) -> bool:
     return "blocked_by" in said or bool(said) and any(said[:60] in " ".join(r.lower().split()) for r in refused)
 
 
+def _say_anew(row: EvoAssertion, said: dict[str, str], job: str) -> None:
+    """More is known now; what was known before is kept with it."""
+    was = row.content
+    if any(v and v != was.get(k) for k, v in said.items()):
+        row.metadata_json = {**(row.metadata_json or {}), "earlier": [*((row.metadata_json or {}).get("earlier") or []), {"content": was, "until": utcnow().isoformat(), "job": job}]}
+        row.value_json = {**was, **{k: v for k, v in said.items() if v}}
+        row.version, row.recorded_at = int(row.version or 1) + 1, utcnow()
+
+
 @by_platform
-def learned(db: Session, task: Any, told: list[Any], rows: list[EvoAssertion], used: dict[str, str], agent: str = "", unless: dict[str, str] | None = None, refused: list[str] | None = None) -> list[EvoAssertion]:
+def learned(db: Session, task: Any, told: list[Any], rows: list[EvoAssertion], used: dict[str, str], agent: str = "", unless: dict[str, str] | None = None, refused: list[str] | None = None,
+            outdated: list[Any] | None = None) -> list[EvoAssertion]:
     """Writes down what the run showed: new ones, more about known ones, and whether those that were offered held."""
     from agentoodle.evomind.work import create_failure
 
     by_id, job = {ident(r): r for r in rows}, str(task.id)
     touched = [row for i, row in by_id.items() if weigh(row, used.get(i), job, agent, (unless or {}).get(i, ""))]
+    anew: set[str] = set()
     for f in told or []:
         if not isinstance(f, dict):
             continue
@@ -143,11 +167,13 @@ def learned(db: Session, task: Any, told: list[Any], rows: list[EvoAssertion], u
         if same is None:
             touched.append(create_failure(db, task, said))
             continue
-        was = same.content
-        if any(said[k] and said[k] != was.get(k) for k in PARTS):
-            same.metadata_json = {**(same.metadata_json or {}), "earlier": [*((same.metadata_json or {}).get("earlier") or []), {"content": was, "until": utcnow().isoformat(), "job": job}]}
-            same.value_json = {**was, **{k: v for k, v in said.items() if v}}
-            same.version, same.recorded_at = int(same.version or 1) + 1, utcnow()
+        _say_anew(same, said, job)
+        anew.add(same.assertion_id)
         touched.append(same)
+    for o in outdated or []:                                # what was said not to work did work in this run
+        row, now = (by_id.get(str(o.get("id") or "").strip("[] ")), " ".join(str(o.get("now") or "").split())) if isinstance(o, dict) else (None, "")
+        if row is not None and now and row.assertion_id not in anew:
+            _say_anew(row, {"worked": now}, job)
+            touched.append(row)
     db.flush()
     return touched

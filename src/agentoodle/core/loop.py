@@ -392,6 +392,10 @@ class Loop:
             with SessionLocal() as db:
                 if wrong := failures.before(db, self.job.task_id, goal):
                     parts.append(self.hand.called(wrong))
+                fitting, names = playbook.about_fitting_tools(db, goal, self.hand.holds)
+                if fitting:
+                    parts.append(self.hand.called(fitting))
+                    self.guided.update(names)               # not said again with their first result
         except Exception:  # noqa: BLE001 - the work goes on without it
             logger.exception("what went wrong before could not be given along")
         return ("\n\n" + "\n\n".join(parts)) if parts else ""

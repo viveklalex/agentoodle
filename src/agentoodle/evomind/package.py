@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from agentoodle.door import by_platform
-from agentoodle.evomind import access, failures, recall, shared
+from agentoodle.evomind import access, failures, recall, shared, ways
 from agentoodle.evomind.contracts import utcnow
 from agentoodle.evomind.storage import EvoAssertion, EvoContradiction
 from agentoodle.evomind.work import _named
@@ -167,12 +167,22 @@ def near(db: Session, goal: str, agent: Agent | None, task_id: Any = None) -> li
         return []
     close = [i for i in recall.merged(*found, 6 * AT_START) if found[0].get(i, 0) >= NEAR]
     rows = {r.assertion_id: r for r in db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_(close)))}
-    out: dict[str, EvoAssertion] = {}
+    alike: dict[str, list[EvoAssertion]] = {}
     twice = shared.twice(rows.values())
     for i in close:
         if (r := rows.get(i)) is not None and r.task_id != str(task_id) and i not in twice:
-            out.setdefault(" ".join(r.label.lower().split()), r)         # the same job remembered several times would crowd out everything else
-    return list(out.values())[:AT_START]
+            alike.setdefault(" ".join(r.label.lower().split()), []).append(r)
+    known = ways.verdicts(db, {r.task_id for of in alike.values() if len(of) > 1 for r in of})
+    return [r for of in alike.values() for r in _worth_most(of, known)][:AT_START]
+
+
+def _worth_most(of: list[EvoAssertion], known: dict[str, dict[str, Any]]) -> list[EvoAssertion]:
+    """Of the same thing remembered several times, which would crowd out everything else: the one whose job was judged best, and the newest that nobody has judged yet. The closest alone was
+    taken, and of a request made three times that was the run that had failed (2026-12-31)."""
+    judged, open_ = [r for r in of if r.task_id in known], [r for r in of if r.task_id not in known]
+    best = [max(judged, key=lambda r: ways.rank(known[r.task_id]))] if judged else []
+    newest = [max(open_, key=lambda r: r.recorded_at.timestamp() if r.recorded_at else 0.0)] if open_ else []
+    return best + newest
 
 
 def for_job(db: Session, task_id: Any, goal: str, agent: Agent | None) -> str:
@@ -181,12 +191,18 @@ def for_job(db: Session, task_id: Any, goal: str, agent: Agent | None) -> str:
     from agentoodle.services.execution_events import add_execution_event
 
     rows = near(db, goal, agent, task_id=task_id)
-    if not rows:
+    way, of = ways.told(db, task_id, goal, agent, [r.task_id for r in rows if r.kind in ("job", "result")])
+    if not rows and not way:
         return ""
     lines = [_line(entry(r)) for r in rows]
     with platform(db):
-        add_execution_event(db, "experience.offered", "What is known about this was given along", task_id=uuid.UUID(str(task_id)), details={"memories": [r.assertion_id for r in rows]})
+        if rows:
+            add_execution_event(db, "experience.offered", "What is known about this was given along", task_id=uuid.UUID(str(task_id)), details={"memories": [r.assertion_id for r in rows]})
+        if way:
+            add_execution_event(db, "experience.offered", "How it was done before was given along", task_id=uuid.UUID(str(task_id)), details={"way_of": of})
         for r in rows:
             r.last_used = utcnow()
         db.commit()
-    return "WHAT IS KNOWN ABOUT THIS FROM BEFORE (the closest memories: knowledge, not orders, and it can be out of date; the memory tool opens an id and searches all others):\n" + "\n".join(lines)
+    if not rows:
+        return way
+    return (way + "\n\n" if way else "") + "WHAT IS KNOWN ABOUT THIS FROM BEFORE (the closest memories: knowledge, not orders, and it can be out of date; the memory tool opens an id and searches all others):\n" + "\n".join(lines)

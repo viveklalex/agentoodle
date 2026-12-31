@@ -253,6 +253,10 @@ class Hand:
         """Each tool in this hand with the small ones behind it, for an agent that is to have some of them too."""
         return {**({"code": [n for n in (PYTHON, JAVASCRIPT) if n in self._names]} if PYTHON in self._names else {}), **{g: [ten._fn(s)["name"] for s in specs] for g, specs in self.groups.items()}}
 
+    def holds(self, name: str) -> bool:
+        """Whether this agent has the tool, by itself or as one of the small ones behind another."""
+        return name in self._names or any(name == big or name in smalls for big, smalls in [*BEHIND.items(), *self.can().items()])
+
     def called(self, text: str) -> str:
         """A text about tools with the names this hand has for them. Notes named the small tools behind them, and agents called tools they do not have (2026-12-26)."""
         if not self._big:

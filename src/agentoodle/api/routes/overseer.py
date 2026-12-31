@@ -1089,7 +1089,7 @@ def intel(owner=Depends(require_owner), db: Session = Depends(get_db)):
 
 @router.post("/intel/run", dependencies=api)
 async def intel_run(owner=Depends(require_owner), db: Session = Depends(get_db)):
-    """Run the whole thinking cycle now (perception, freshness, links, plans, learning, self-check, reasoning)."""
+    """Run the whole thinking cycle now (perception, freshness, links, plans, self-check, reasoning). Learning from finished jobs has its own line."""
     from agentoodle.overseer.cognition import run
     return await run(None, db, force=True)
 

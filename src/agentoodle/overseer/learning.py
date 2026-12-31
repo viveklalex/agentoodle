@@ -68,7 +68,7 @@ def _steps(db: Session, task_id: uuid.UUID) -> tuple[list[dict[str, Any]], list[
 async def _kinds(db: Session, tasks: list[Task]) -> dict[str, str]:
     from agentoodle.overseer.vault.memory_engine import _llm
     existing = sorted({k for (k,) in db.execute(select(OverseerProcedure.kind).distinct())} |
-                      {k for (k,) in db.execute(select(OverseerOutcomeStat.kind).distinct())})[:60]
+                      {k for (k,) in db.execute(select(OverseerOutcomeStat.kind).distinct())})
     r = await _llm(KIND, json.dumps({"EXISTING": existing, "TASKS": {str(t.id): (t.prompt or "") for t in tasks}},
                                     ensure_ascii=False), max_tokens=600) or {}
     got = r.get("kinds") if isinstance(r.get("kinds"), dict) else {}
@@ -136,6 +136,30 @@ def standing(p: OverseerProcedure) -> str:
     return "candidate"
 
 
+_TRIED: dict[str, int] = {}
+TRIES = 5                      # times a job is come back to when the model gave no answer about it; then the next one has its turn
+LATEST = timedelta(minutes=15)  # so long a finished job waits for a quiet moment
+
+
+def _again(t: Task) -> bool:
+    _TRIED[str(t.id)] = _TRIED.get(str(t.id), 0) + 1
+    return _TRIED[str(t.id)] < TRIES
+
+
+async def soon(db: Session) -> dict[str, Any]:
+    """The next finished job, by itself. It stood at the end of a round that reads the news of the world first and began anew with each restart: a run that had worked had taught nobody
+    anything an hour later (2026-12-31). What the person waits for goes first, but not for ever."""
+    from agentoodle.activities import nobody_waits
+    from agentoodle.overseer.models import OverseerCursor
+
+    cur = db.get(OverseerCursor, "learning")
+    of = select(Task.finished_at).where(Task.status.in_(["completed", "failed"]), Task.finished_at.is_not(None)).order_by(Task.finished_at).limit(1)
+    first = db.scalar(of.where(Task.finished_at > datetime.fromisoformat(cur.position)) if cur and cur.position else of)
+    if first is None or (_now() - _aware(first) < LATEST and not nobody_waits(db)):
+        return {"learned": 0}
+    return await learn(db, limit=1)
+
+
 async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
     """Learn from jobs that finished since the last pass. Returns counts."""
     from agentoodle.overseer.models import OverseerCursor
@@ -147,6 +171,8 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
         return {"learned": 0, **await _told_since(db)}
     telling = [t for t in tasks if not taught_nothing(t)]
     kinds = await _kinds(db, telling) if telling else {}
+    if telling and not kinds and _again(telling[0]):        # the model could not be asked: they were passed over for good, and nothing was learned from them
+        return {"learned": 0, "waiting": len(telling)}
     learned, procs, taught = 0, 0, []
 
     def done(t: Task) -> None:
@@ -166,7 +192,11 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
             done(t)
             continue
         try:                                                # good or bad: the whole run is read, and what it teaches is written down
-            taught.append(await playbook.learn(db, t, kind))
+            got = await playbook.learn(db, t, kind)
+            if not got and _again(t):
+                db.rollback()
+                return {"learned": learned, "waiting": 1}
+            taught.append(got)
         except Exception as exc:  # noqa: BLE001 - learning never breaks the platform
             logger.warning("nothing learned from %s: %s", t.id, type(exc).__name__)
             db.rollback()

@@ -4,7 +4,6 @@
   freshness     "is this still true?" + fading                         every heartbeat (cheap)
   world links   news & world facts ↔ owner facts                       every heartbeat (embeddings cached)
   plans         multi-day plan check-ins                               every heartbeat
-  learning      outcomes + procedures from finished jobs               every heartbeat (only new jobs)
   self-check    contradictions across memory / world / agent answers   every OVERSEER_SELFCHECK_HOURS (6)
   reasoning     causes, forecasts (daily), forecast resolution          every heartbeat (cheap unless due)
 
@@ -111,17 +110,6 @@ async def run(brain: Any, db: Session, force: bool = False) -> dict[str, Any]:
         out["plans"] = await plans_due(db)
     except Exception as exc:  # noqa: BLE001
         logger.warning("plans skipped: %s", exc)
-
-    # ---- learning from results
-    try:
-        from agentoodle.overseer.learning import learn
-        out["learning"] = await learn(db)
-        if out["learning"].get("learned"):
-            _say(db, "learning", f"Learned from {out['learning']['learned']} finished job(s)"
-                                 f" ({out['learning'].get('new_notes', 0)} new note(s), {len(out['learning'].get('guides') or [])} guide(s) changed,"
-                                 f" {out['learning'].get('new_procedures', 0)} new reusable procedure(s)).")
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("learning skipped: %s", exc)
 
     # ---- self-check: contradictions
     if force or _due("selfcheck", _env("OVERSEER_SELFCHECK_HOURS", 6) * 60):

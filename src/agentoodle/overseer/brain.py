@@ -386,7 +386,7 @@ class Brain:
                 emit(db, source="overseer", kind="memory.coverage", stream="thinking", actor="Agentoodle", message=msg)
         except Exception as exc:  # noqa: BLE001
             logger.warning("coverage study skipped: %s", exc)
-        # COGNITION: perception, freshness, world links, plans, learning, self-check, causes and forecasts.
+        # COGNITION: perception, freshness, world links, plans, self-check, causes and forecasts.
         try:
             from agentoodle.overseer.cognition import run as think
             await think(self, db)
@@ -499,6 +499,7 @@ class Brain:
         from agentoodle.together import run_forever as together
 
         self._together = asyncio.create_task(together())        # when the person was last there, what it should do for them now, and the diary
+        self._learning = asyncio.create_task(learn_forever())   # from each job soon after it is over, so that the next one like it knows
         while True:
             try:
                 await self.tick()
@@ -548,6 +549,24 @@ async def attend_forever() -> None:
         if not killswitch.is_engaged():
             await attend()
         await asyncio.sleep(60)
+
+
+async def learn_forever() -> None:
+    """What the finished jobs teach, one after the other, in its own line."""
+    from agentoodle.overseer import learning
+
+    while True:
+        got: dict[str, Any] = {}
+        try:
+            if not killswitch.is_engaged():
+                with PlatformSession() as db:
+                    got = await learning.soon(db)
+                    if got.get("learned") and (got.get("new_notes") or got.get("guides") or got.get("new_procedures")):
+                        emit(db, source="overseer", kind="learning", stream="thinking", actor="Agentoodle", severity=1, message=f"Learned from a finished job: {got.get('new_notes', 0)} new note(s), "
+                             f"{len(got.get('guides') or [])} guide(s) changed, {got.get('new_procedures', 0)} new way(s) of working.")
+        except Exception:  # noqa: BLE001 - learning never breaks the platform
+            logger.exception("learning failed")
+        await asyncio.sleep(1 if got.get("learned") else 60)
 
 
 async def think_forever() -> None:
