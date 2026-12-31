@@ -506,7 +506,7 @@ class AIBrowserOperations:
                 if not confirm_sensitive and (ask := self._to_confirm(tab, label)):
                     return ask
                 try:
-                    if lost := await self._emptied(tab, loc):
+                    if lost := await self._not_kept(tab, loc):
                         return {**lost, "selector": sel}
                 except Exception:  # noqa: BLE001 - what cannot be looked at does not hold up the click
                     pass
@@ -588,14 +588,13 @@ class AIBrowserOperations:
                 loc = await self._field(tab.page, selector)
                 await loc.fill(value, timeout=self.manager.config.action_timeout_ms)
                 try:
+                    if await loc.evaluate("el => /^(text|search|tel|url|email|password|number)$/.test(el.type)", timeout=1500):
+                        await loc.press("Shift", timeout=1500)     # many fields, calendars above all, only take notice of what is written when a key goes up
                     now, secret = await self._stands(loc)
                 except Exception:  # noqa: BLE001 - the page went on by itself
                     return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": None}
                 same = now.strip() == str(value).strip()
-                if now.strip():
-                    tab.filled[selector] = (await loc.element_handle(timeout=1500), "" if secret else str(value))
-                else:
-                    tab.filled.pop(selector, None)
+                await self._keep(tab, selector, loc, now, secret)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": same,
                         **({} if same else {"note": "The field holds something else than was filled in: the page changed it."} if secret else {"stands_there_now": now})}
 
@@ -605,24 +604,33 @@ class AIBrowserOperations:
     _SENDS = """el => { const b = el.closest('button, input'); if (!b || !b.form || !/^(submit|image)$/.test(b.type)) return false;
         b.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true, composed: true, view: window})); b.focus(); return true; }"""
 
-    async def _emptied(self, tab: ManagedTab, loc: Any) -> dict[str, Any] | None:
-        """Before a form is sent: the fields that were filled in and stand empty now. It is told once; the same click again sends the form as it is."""
+    @staticmethod
+    async def _keep(tab: ManagedTab, selector: str, loc: Any, now: str, secret: bool) -> None:
+        """Keep in mind what stands in a field after it was filled in, for the look before the form is sent."""
+        tab.filled.pop(selector, None)
+        if now.strip():
+            tab.filled[selector] = (await loc.element_handle(timeout=1500), now, secret)
+
+    async def _not_kept(self, tab: ManagedTab, loc: Any) -> dict[str, Any] | None:
+        """Before a form is sent: the fields that no longer hold what was filled in. Another way of writing the same is no change. It is told once; the same click again sends the form as it is."""
         if not tab.filled or not await loc.evaluate(self._SENDS, timeout=1500):
             return None
         await asyncio.sleep(0.05)
         held, tab.filled, lost = tab.filled, {}, []
-        for selector, (field, put) in held.items():
+        bare = lambda s: re.sub(r"[\W_]+", "", str(s)).lower()  # noqa: E731
+        for selector, (field, put, secret) in held.items():
             try:
                 now, there = await field.evaluate("el => [el.isContentEditable ? el.innerText : (el.value ?? ''), el.isConnected]")
             except Exception:  # noqa: BLE001 - it went with its page
                 continue
-            if there and not str(now).strip():
-                lost.append({"selector": selector, **({"put_in": put} if put else {})})
+            if there and (not str(now).strip() or bare(put) not in bare(now)):
+                lost.append({"selector": selector, **({} if secret else {"put_in": put, "stands_there_now": now})})
         if not lost:
             return None
-        return {"ok": False, "tab_id": tab.tab_id, "emptied": lost,
-                "error": "Not sent: " + ", ".join(f"{x['selector']}" + (f" (you put in {x['put_in']!r})" if x.get("put_in") else "") for x in lost)
-                + " stands empty now. The page threw away what was filled in, often because it wants it written another way or picked from what it offers. Fill it in anew, look that it stays, and click again; the same click again sends it as it is."}
+        told = ", ".join(f"{x['selector']} (put in: {x['put_in']!r}, stands there now: {x['stands_there_now']!r})" if "put_in" in x else f"{x['selector']} (a secret field)" for x in lost)
+        return {"ok": False, "tab_id": tab.tab_id, "not_kept": lost,
+                "error": f"The form was not sent, because the page changed what was filled in: {told}. It often wants it written another way, or picked from what it offers. "
+                         "Fill it in anew, look at what stands there, and click again; the same click again sends the form as it is now."}
 
     async def type_text(self, selector: str, text: str, delay_ms: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
@@ -635,6 +643,7 @@ class AIBrowserOperations:
                     now, secret = await self._stands(loc)
                 except Exception:  # noqa: BLE001
                     return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": None}
+                await self._keep(tab, selector, loc, now, secret)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": text.strip() in now, **({} if secret or text.strip() in now else {"stands_there_now": now})}
 
         return await self._audit_run("type", _go, agent_id=agent_id, tab_id=tab_id)
