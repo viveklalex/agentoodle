@@ -18,6 +18,7 @@ from agentoodle.models import Agent, ExecutionEvent, Task
 from agentoodle.overseer import owner_auth
 from agentoodle.schemas import MemoryNodeCreate
 from agentoodle.timeutil import now
+from agentoodle.together import DiaryEntry
 
 
 @pytest.fixture
@@ -177,3 +178,17 @@ def test_a_few_ideas_fill_the_places_that_are_left_and_the_answer_teaches(db):
 
 def test_the_catalogue_names_the_drawers_the_page_reads_elsewhere(db):
     assert set(pages._elsewhere()) <= {key for key, *_ in catalogue.FIRST}
+
+
+def test_the_diary_is_counted_in_its_drawer_and_read_only_by_the_owner(db):
+    db.execute(delete(DiaryEntry))
+    db.add_all([DiaryEntry(day=now().date(), by="you", text="We walked to the lake"), DiaryEntry(day=now().date(), by="me", text="A quiet day", at=now() - timedelta(minutes=1))])
+    db.commit()
+    assert next(d for d in pages.shelves(db, "personal")["drawers"] if d["key"] == "personal.diary")["count"] == 2
+    assert [e["text"] for e in pages.entries(db, drawer="personal.diary", signed_in=True)["entries"]] == ["We walked to the lake", "A quiet day"]
+    closed = pages.entries(db, drawer="personal.diary")["entries"]
+    assert len(closed) == 2 and all(e["locked"] and not e["text"] and not e["told_by"] for e in closed)
+    assert not pages.entries(db, drawer="personal.diary", query="lake")["entries"]
+    assert len(pages.entries(db, drawer="personal.diary", query="lake", signed_in=True)["entries"]) == 1
+    db.execute(delete(DiaryEntry))
+    db.commit()

@@ -21,6 +21,7 @@ from agentoodle.timeutil import aware
 
 UNSORTED = "unsorted"
 PAGE = 40
+LOCKED = {"locked": True, "title": "Private: sign in as the owner to read it", "text": "", "told_by": ""}
 TEN = [("episodic", "Episodes", "its runs: steps, decisions, errors, outcome"), ("temporal", "What was", "what held once and was replaced"), ("provenance", "Origins", "memories whose origin is known: who said it, which job"),
        ("entity", "Things", "tools and files its jobs worked with"), ("relationship", "Links", "how its memories are connected"), ("prospective", "Ahead", "jobs it has open and work it is to do at a time"),
        ("failure", "Failures", "what it tried, what went wrong, what worked"), ("collective", "Shared", "what it gave to others and what of others it used"),
@@ -36,10 +37,12 @@ def _elsewhere() -> dict[str, tuple[Any, Any, Any, Callable[[Any], dict[str, Any
     """Memories that are kept in a store of their own: {drawer: (table, which rows, its time, how one is shown)}."""
     from agentoodle.cognition.models import Entity, Episode, Hypothesis, Suggestion
     from agentoodle.cognition.models import Skill as Learned
+    from agentoodle.together import DiaryEntry
 
     thing = lambda e: {"title": e.name, "text": str((e.attrs or {}).get("summary") or (e.attrs or {}).get("path") or ""), "kind": e.kind, "origin": "experienced"}                             # noqa: E731
     named = lambda *kinds: and_(Entity.kind.in_(kinds), Entity.merged_into.is_(None))                                                                                                       # noqa: E731
     return {
+        "personal.diary": (DiaryEntry, DiaryEntry.about.is_(None), DiaryEntry.at, lambda e: {"title": f"{e.day:%d %B %Y}", "text": e.text, "kind": "diary", "privacy": "personal", **({"origin": "told", "told_by": "owner"} if e.by == "you" else {"origin": "experienced"})}),
         "world.news": (Episode, Episode.kind == "news.relevant", Episode.ts, lambda e: {"title": e.summary, "text": str((e.data or {}).get("topic") or ""), "kind": "news", "origin": "told", "told_by": e.source, "url": (e.data or {}).get("url")}),
         "world.hypotheses": (Hypothesis, Hypothesis.status == "open", Hypothesis.created_at, lambda h: {"title": h.statement, "text": f"Question: {h.question}" + (f"\nWhat would settle it: {h.test}" if h.test else ""), "kind": "hypothesis", "origin": "inferred",
                                                                                                         "confidence": round(h.confidence, 2)}),
@@ -70,7 +73,7 @@ def shown(row: EvoAssertion, signed_in: bool) -> dict[str, Any]:
     out = {"id": row.assertion_id, "kind": row.kind, "memory": row.memory or [], "at": _iso(row.created_at), "origin": row.origin, "told_by": row.told_by, "privacy": row.privacy, "confidence": round(row.confidence, 2),
            "agent_id": row.agent_id, "agent": (row.metadata_json or {}).get("agent_name"), "job": row.task_id, "shared": row.scope in access.SHARED}
     if row.privacy in STRICT_CLASSES and not signed_in:
-        return {**out, "locked": True, "title": "Private: sign in as the owner to read it", "text": "", "told_by": ""}
+        return {**out, **LOCKED}
     text, fields = said(row)
     return {**out, "title": row.label, "text": text, "fields": fields, "proof": shared.proof(row)}
 
@@ -124,6 +127,8 @@ def entries(db: Session, *, drawer: str = "", domain: str = "", agent_id: str = 
             of = of.where(at < before)
         for r in (db.scalars(of) if word else db.scalars(of.limit(most + 1))):
             one = {"id": None, "at": _iso(getattr(r, at.key)), "memory": [drawer], "privacy": "internal", **how(r)}
+            if one["privacy"] in STRICT_CLASSES and not signed_in:
+                one.update(LOCKED)
             if not word or word in f"{one['title']} {one['text']}".lower():
                 out.append(one)
     out.sort(key=lambda e: e["at"] or "", reverse=True)
