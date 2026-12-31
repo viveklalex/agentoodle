@@ -228,6 +228,7 @@ def record_work(
         kind=clean_kind,
         memory_tier="work",
         metadata_json={"source": source, "agent_id": aid, "agent_name": aname, "label": label},
+        told_by=aname,
     )
     db.add(row)
     db.flush()

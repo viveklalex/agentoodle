@@ -371,6 +371,14 @@ class Loop:
         except Exception:  # noqa: BLE001 - the work goes on without it
             logger.exception("what was learned could not be given along")
         try:
+            from agentoodle.evomind import package
+
+            with SessionLocal() as db:
+                if known_before := package.for_job(db, self.job.task_id, goal, db.get(Agent, self.job.agent_id)):
+                    parts.append(self.hand.called(known_before))
+        except Exception:  # noqa: BLE001 - the work goes on without it
+            logger.exception("what is known about this could not be given along")
+        try:
             from agentoodle.evomind import failures
 
             with SessionLocal() as db:

@@ -43,21 +43,6 @@ class TemporalProvenance(BaseModel):
     valid_to: datetime | None = None
 
 
-class IdentityContext(BaseModel):
-    """Layer 1: multi-principal ownership (Owner != Principal != User != Org)."""
-    agent_id: str
-    agent_name: str = ""
-    role: str = "assistant"
-    owner_id: str = "owner"
-    principal_id: str = "owner"
-    user_id: str = "owner"
-    org_id: str = "personal"
-    cell_id: str = "default"
-    lifecycle: AgentLifecycle = "active"
-    capabilities: list[str] = Field(default_factory=list)
-    allowed_scopes: list[Scope] = Field(default_factory=lambda: ["agent_private", "owner_private", "project", "collective", "public_world"])
-
-
 class GoalSpec(BaseModel):
     """Layer 2: persistent Goal (distinct from Task and Action)."""
     goal_id: str = Field(default_factory=new_id)
@@ -156,38 +141,6 @@ class EvoEvent(BaseModel):
     refs: dict[str, Any] = Field(default_factory=dict)
     payload: dict[str, Any] = Field(default_factory=dict)
     occurred_at: datetime = Field(default_factory=utcnow)
-
-
-class ContextBundle(BaseModel):
-    """Layer 4 output: compiled, conflict-resolved, token-budgeted agent context."""
-    identity: IdentityContext | None = None
-    org_preferences: list[str] = Field(default_factory=list)
-    world_assertions: list[dict[str, Any]] = Field(default_factory=list)
-    decision_patches: list[dict[str, Any]] = Field(default_factory=list)
-    active_rules: list[dict[str, Any]] = Field(default_factory=list)
-    experience_items: list[str] = Field(default_factory=list)
-    taint_warnings: list[str] = Field(default_factory=list)
-    char_budget: int = 2400
-    chars_used: int = 0
-    assembly_ms: float = 0.0
-
-    def to_prompt_block(self) -> str:
-        sections: list[str] = []
-        if self.world_assertions:
-            lines = [f"- [{a.get('taint', 'internal')}] {a.get('entity')} · {a.get('predicate')} = {a.get('value')} (conf {int(round(float(a.get('confidence', 0.7)) * 100))}%)" for a in self.world_assertions]
-            sections.append("[EvoMind WEM — active world state]\n" + "\n".join(lines))
-        if self.decision_patches:
-            lines = [f"- [{str(p.get('status', 'candidate')).upper()} · {int(round(float(p.get('reliability', 0.5)) * 100))}% · {p.get('blast_radius', 'reversible_write')}] {p.get('intervention')} (when: {p.get('situation')})" for p in self.decision_patches]
-            sections.append("[EvoMind CDM — applicable decision patches]\n" + "\n".join(lines))
-        if self.active_rules:
-            lines = [f"- [RULE {r.get('name')} v{r.get('version', 1)}] {r.get('action', {}).get('guidance') or r.get('action', {}).get('action')}" for r in self.active_rules]
-            sections.append("[EvoMind Rules — active conditional policies]\n" + "\n".join(lines))
-        if self.experience_items:
-            sections.append("[EvoMind Experience]\n" + "\n".join(f"- {x}" for x in self.experience_items))
-        if self.taint_warnings:
-            sections.append("[Taint Notice] " + "; ".join(self.taint_warnings))
-        text = "\n\n".join(sections)
-        return text[: self.char_budget] if self.char_budget and len(text) > self.char_budget else text
 
 
 # ---------------------------------------------------------------------------

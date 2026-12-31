@@ -123,6 +123,13 @@ def waiting(db: Session) -> int:
     return int(db.scalar(select(func.count()).select_from(EvoAssertion).where(EvoAssertion.domain.is_(None), EvoAssertion.status == "validated")) or 0)
 
 
+def _later(lot: list[EvoAssertion]) -> None:
+    """What the model gave no usable answer for goes behind the others. The same lot was asked again every five minutes, and nothing else had its turn (2026-12-31)."""
+    for row in lot:
+        if row.domain is None:
+            row.metadata_json = {**(row.metadata_json or {}), "sort_tried": int((row.metadata_json or {}).get("sort_tried") or 0) + 1}
+
+
 async def sort(db: Session, ask: Callable[..., Awaitable[dict[str, Any]]], at_once: int = AT_ONCE) -> dict[str, int]:
     """One reading of what lies unsorted: the newest first, those agents wrote for everybody before their private notes."""
     from agentoodle.db import released
@@ -135,7 +142,7 @@ async def sort(db: Session, ask: Callable[..., Awaitable[dict[str, Any]]], at_on
             done["by_kind"] += 1
         db.commit()
         lot = list(db.scalars(select(EvoAssertion).where(EvoAssertion.domain.is_(None), EvoAssertion.status == "validated")
-                              .order_by(case((EvoAssertion.scope == "agent_private", 1), else_=0), EvoAssertion.created_at.desc()).limit(at_once)))
+                              .order_by(func.coalesce(EvoAssertion.metadata_json["sort_tried"].as_integer(), 0), case((EvoAssertion.scope == "agent_private", 1), else_=0), EvoAssertion.created_at.desc()).limit(at_once)))
         if not lot:
             return done
         there = {r.key: r for r in rows(db)}
@@ -144,7 +151,10 @@ async def sort(db: Session, ask: Callable[..., Awaitable[dict[str, Any]]], at_on
         said = await released(ask("decision", [{"role": "system", "content": SORT}, {"role": "user", "content": f"MEMORIES\n{shown}\n\n{entries}"}], "json"), db)
         try:
             got = json.loads(said.get("content") or "{}")
+            got = got if isinstance(got, dict) else {}
         except ValueError:
+            _later(lot)
+            db.commit()
             return done
         for new in got.get("new") or []:
             key = str(new.get("key") or "").strip().lower()[:80] if isinstance(new, dict) else ""
@@ -157,10 +167,11 @@ async def sort(db: Session, ask: Callable[..., Awaitable[dict[str, Any]]], at_on
                 row = lot[int(e["n"])]
             except (KeyError, ValueError, TypeError, IndexError):
                 continue
-            keys = [k for k in (e.get("memory") if isinstance(e.get("memory"), list) else [e.get("memory")]) if k in there and there[k].status != "off"]
+            keys = [k for k in (e.get("memory") if isinstance(e.get("memory"), list) else [e.get("memory")]) if isinstance(k, str) and k in there and there[k].status != "off"]
             if keys:
                 label(row, memory=keys, type_=str(e.get("type") or ""), origin=str(e.get("origin") or ""), told_by=str(e.get("told_by") or ""), privacy=str(e.get("privacy") or ""))
                 done["read"] += 1
+        _later(lot)
         db.commit()
     return done
 

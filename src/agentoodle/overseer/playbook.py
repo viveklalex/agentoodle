@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.door import by_platform
-from agentoodle.evomind import failures
+from agentoodle.evomind import failures, package
 from agentoodle.evomind.listed import listed
 from agentoodle.evomind.recall import LABEL, PLAYBOOK, version_of
 from agentoodle.evomind.storage import EvoAssertion
@@ -268,12 +268,12 @@ def run_of(db: Session, t: Task, room: int | None = None) -> tuple[str, dict[str
 
     names: dict[Any, str] = {}
     lines: list[tuple[str, bool]] = []                # (text, may it give way)
-    offered: dict[str, Any] = {"kind": "", "version": 0, "notes": [], "failures": [], "errors": []}
+    offered: dict[str, Any] = {"kind": "", "version": 0, "notes": [], "failures": [], "memories": [], "errors": []}
     for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type != "tool.started").order_by(ExecutionEvent.created_at)):
         d = e.details or {}
         if e.event_type == "experience.offered":
             offered = {"kind": d.get("kind") or offered["kind"], "version": d.get("version") or offered["version"], "notes": sorted({*offered["notes"], *(d.get("notes") or [])}),
-                       "failures": sorted({*offered["failures"], *(d.get("failures") or [])}), "errors": offered["errors"]}
+                       "failures": sorted({*offered["failures"], *(d.get("failures") or [])}), "memories": sorted({*offered["memories"], *(d.get("memories") or [])}), "errors": offered["errors"]}
             continue
         if e.agent_id not in names:
             agent = db.get(Agent, e.agent_id) if e.agent_id else None
@@ -349,16 +349,20 @@ async def learn(db: Session, t: Task, kind: str, client: Any = None) -> dict[str
     known = [n for b in [book, *tools.values()] for n in b["notes"] if n["id"] in offered["notes"]]
     wrong = failures.known(db, t.prompt or "", offered["errors"], offered["failures"])
     had = [failures.line(r) for r in wrong if r.assertion_id in offered["failures"]]
+    remembered = package.given(db, offered["memories"])
+    had += [package.told(r) for r in remembered]
     got = await put(_LEARN, f"{seen}\n\nGRADE: {marks['grade']} of 100. {marks.get('why') or ''}\n\nNOTES:\n{chr(10).join(filter(None, [_lines(known), *had])) or '(none)'}\n\nKNOWN FAILURES:\n{chr(10).join(map(failures.line, wrong)) or '(none)'}\n\nOTHER NOTES THAT EXIST ALREADY:\n"
                     f"{_lines([n for b in [book, *tools.values()] for n in b['notes'] if n not in known]) or '(none)'}", _LEARN_SHAPE, max_tokens=9000) or {}
     trial = graded(book, int(offered["version"]), marks["grade"])
-    used = {str(u.get("id")).strip("[] "): str(u.get("did")) for u in got.get("used") or [] if isinstance(u, dict) and str(u.get("id")).strip("[] ") in {*offered["notes"], *(failures.ident(r) for r in wrong if r.assertion_id in offered["failures"])}}
+    used = {str(u.get("id")).strip("[] "): str(u.get("did")) for u in got.get("used") or [] if isinstance(u, dict) and str(u.get("id")).strip("[] ") in {*offered["notes"], *(failures.ident(r) for r in wrong if r.assertion_id in offered["failures"]), *map(package.ident, remembered)}}
     new = 0
     for n in got.get("seen") or []:
         tool = str(n.get("tool") or "") if isinstance(n, dict) else ""
         new += add(tools.setdefault(tool, _blank(tool=tool)) if tool in held else book, str(n.get("note") or "") if isinstance(n, dict) else "")
     for b in [book, *tools.values()]:
         count(b, used)
+    for r in remembered:
+        failures.weigh(r, used.get(package.ident(r)), str(t.id))
     went_wrong = failures.learned(db, t, got.get("failed") or [], wrong, used)
     fresh = False
     if new and not book["before"]:                          # something was learned, and no version is on trial

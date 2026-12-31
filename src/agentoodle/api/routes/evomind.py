@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
-from agentoodle.evomind import assurance, cdm, consolidate, context, contradictions, flywheel, habits, ple, rules, wem
+from agentoodle.evomind import assurance, cdm, consolidate, contradictions, flywheel, habits, package, ple, rules, wem
 from agentoodle.evomind.contracts import BlastRadius, Scope, TaintLevel, VerifierKind
 from agentoodle.evomind.storage import (
     EvoAssertion,
@@ -262,15 +262,8 @@ def run_flywheel_cycle(limit: int = 80, cell_id: str = "default", db: Session = 
 @router.post("/context")
 def assemble_ctx(payload: ContextQueryRequest, db: Session = Depends(get_db)):
     ensure_schema(db.get_bind())
-    bundle = context.assemble_context(
-        db,
-        query=payload.query,
-        scope_key=payload.scope_key,
-        os_family=payload.os_family,
-        cell_id=payload.cell_id,
-        char_budget=payload.char_budget,
-    )
-    return {"ok": True, "bundle": bundle.model_dump(), "prompt_block": bundle.to_prompt_block()}
+    found = package.gather(db, payload.query, everything=True)
+    return {"ok": True, "package": found, "prompt_block": package.as_text(found)}
 
 
 @router.post("/consolidate")

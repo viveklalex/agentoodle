@@ -4,7 +4,7 @@ from __future__ import annotations
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from agentoodle.evomind import context, flywheel, rules
+from agentoodle.evomind import flywheel, rules
 from agentoodle.evomind.storage import (
     EvoAssertion,
     EvoContradiction,
@@ -57,7 +57,7 @@ def test_an_outcome_is_written_down_once_and_no_rule_comes_out_of_a_pattern():
     assert db.scalars(select(EvoDecisionPatch)).all() == []    # "Verified workflow tools: web" is no lesson
 
 
-def test_the_persons_word_is_written_down_and_context_injects_rules():
+def test_the_persons_word_is_written_down_and_a_rule_that_holds_is_found():
     db = _db()
     r_bad = flywheel.capture_user_rating(
         db,
@@ -81,9 +81,8 @@ def test_the_persons_word_is_written_down_and_context_injects_rules():
         requires_validation=False,
     )
     assert rule.status == "active"
-    bundle = context.assemble_context(db, query="fetch api", os_family="windows", use_embeddings=False)
-    block = bundle.to_prompt_block()
-    assert "EvoMind Rules" in block and "exponential backoff" in block
+    hit, = rules.evaluate_rules(db, {"os_family": "windows"})["matched"]
+    assert "exponential backoff" in hit["action"]["guidance"]
 
     # Auto contradiction check detects conflicting active claim without overwriting
     ent = wem.record_entity(db, canonical_name="SvcA", entity_type="service")

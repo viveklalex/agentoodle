@@ -81,14 +81,14 @@ def build_server():
             return repo.summary(db, path)
 
     @mcp.tool()
-    def context_for(task: str, budget: int = 3000) -> str:
+    def context_for(task: str) -> str:
         """The context Agentoodle would give an agent for this task: project, decisions, past fixes, findings."""
-        from agentoodle.cognition import context
+        from agentoodle.evomind import package
 
         with SessionLocal() as db:
-            ctx = context.for_task(db, task, budget=max(500, min(budget, 12000)), use_cass=True)
+            found = package.gather(db, task, history=True)
             db.commit()
-            return context.as_text(ctx, budget)
+            return package.as_text(found)
 
     @mcp.tool()
     def graph_neighbours(kind: str, key: str, hops: int = 2) -> dict:

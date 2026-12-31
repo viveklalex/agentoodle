@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from agentoodle.evomind import capabilities, cdm, consolidate, context, ple, wem
+from agentoodle.evomind import capabilities, cdm, consolidate, ple, wem
 from agentoodle.evomind.contracts import EvoEvent
 from agentoodle.evomind.storage import (
     EvoAssertion,
@@ -162,11 +162,8 @@ def test_context_assembly_consolidation_and_idempotent_outbox(tmp_path):
     p_exp.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
     db.flush()
 
-    bundle = context.assemble_context(db, query="pipeline degraded", scope_key="tool:pipeline", use_embeddings=False)
-    block = bundle.to_prompt_block()
-    assert "EvoMind WEM" in block and "PipelineA" in block
-    assert "EvoMind CDM" in block and "check upstream schema" in block
-    assert bundle.taint_warnings  # external assertion flagged automatically
+    assert wem.current_assertions(db, query="pipeline degraded", embedding=[])[0]["taint"] == "external"
+    assert "check upstream schema" in str(cdm.find_applicable_patches(db, situation="pipeline degraded", scope_key="tool:pipeline", embedding=[]))
 
     store = LocalObjectStore(root=tmp_path / "cold")
     cons = consolidate.run_consolidation(db, object_store=store)

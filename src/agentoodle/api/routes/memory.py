@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -221,6 +222,65 @@ def expire_memory_node(node_id: str, db: Session = Depends(get_db)):
     record_audit(db, "evomind.assertion.revoked", "evomind_assertion", row.assertion_id, {"source_id": row.source_id})
     db.commit()
     return {"ok": True, "id": row.assertion_id, "status": "revoked"}
+
+
+@router.get("/memory/nodes/{node_id}/trace")
+def trace_memory(node_id: str, db: Session = Depends(get_db)):
+    """Where it came from and all that happened to it since."""
+    from agentoodle.evomind import lifecycle
+
+    row = db.get(EvoAssertion, node_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return lifecycle.trace(db, row)
+
+
+@router.post("/memory/nodes/{node_id}/restore")
+def restore_memory(node_id: str, db: Session = Depends(get_db)):
+    """Brought back, whatever took it out of use."""
+    from agentoodle.evomind import lifecycle
+
+    row = db.get(EvoAssertion, node_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    changed = lifecycle.restore(db, row)
+    record_audit(db, "memory.node.restored", "memory_node", node_id, {"changed": changed})
+    db.commit()
+    return {"ok": True, "id": node_id, "changed": changed}
+
+
+@router.get("/memory/health")
+def memory_health(db: Session = Depends(get_db)):
+    from agentoodle.evomind import lifecycle
+    from agentoodle.models import PlatformSetting
+
+    kept = db.get(PlatformSetting, lifecycle.HEALTH)
+    return {"now": lifecycle.numbers(db), "days": (kept.value or {}).get("days", {}) if kept else {}}
+
+
+@router.get("/memory/questions")
+def memory_questions(db: Session = Depends(get_db)):
+    """What contradicts and only the person can say."""
+    from agentoodle.evomind import lifecycle
+
+    return lifecycle.open_questions(db)
+
+
+class Verdict(BaseModel):
+    right: str | None = None                       # the id of the one that is right; none: both are, each in its own case
+
+
+@router.post("/memory/questions/{question_id}")
+def answer_memory_question(question_id: str, body: Verdict, db: Session = Depends(get_db)):
+    from agentoodle.evomind import lifecycle
+    from agentoodle.evomind.storage import EvoContradiction
+
+    c = db.get(EvoContradiction, question_id)
+    if c is None or body.right not in (None, c.assertion_a_id, c.assertion_b_id):
+        raise HTTPException(status_code=404, detail="No such question")
+    lifecycle.settle(db, c, body.right, "owner")
+    db.commit()
+    return {"ok": True}
 
 
 @router.delete("/memory/nodes/{node_id}")

@@ -368,12 +368,12 @@ def graph_split(entity_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[str
 
 
 @router.get("/context")
-def context_for(q: str, budget: int = 3500, cass: bool = True, db: Session = Depends(get_db)) -> dict[str, Any]:
-    from agentoodle.cognition import context
+def context_for(q: str, cass: bool = True, db: Session = Depends(get_db)) -> dict[str, Any]:
+    from agentoodle.evomind import package
 
-    ctx = context.for_task(db, q, budget=budget, use_cass=cass)
+    found = package.gather(db, q, everything=True, history=cass)
     db.commit()
-    return {**ctx, "text": context.as_text(ctx, budget)}
+    return {**found, "text": package.as_text(found)}
 
 
 # ---------------------------------------------------------------------------------------------- investigations (child agents)

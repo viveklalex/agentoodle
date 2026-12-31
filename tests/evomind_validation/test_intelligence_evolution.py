@@ -6,8 +6,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from agentoodle.evomind import assurance, cdm, context, contradictions, ple, rules, wem
-from agentoodle.evomind.contracts import IdentityContext
+from agentoodle.evomind import assurance, cdm, contradictions, ple, rules, wem
 from agentoodle.evomind.storage import (
     EvoAssertion,
     EvoContradiction,
@@ -263,9 +262,8 @@ def test_learning_failures_test_c_d_e_and_continuous_assurance():
     # Test E: Long-term identity & memory persistence across model swap + restarts + profile update
     wem.assert_fact(db, entity_name="owner_profile", predicate="role", value="Data Engineer", scope="owner_private", embedding=[])
     wem.assert_fact(db, entity_name="owner_profile", predicate="role", value="Staff Data Engineer", scope="owner_private", embedding=[])
-    ident = IdentityContext(agent_id="ag-staff", owner_id="anna", allowed_scopes=["owner_private", "project", "collective"])
-    ctx_after = context.assemble_context(db, query="owner_profile role", identity=ident, use_embeddings=False)
-    assert any("Staff Data Engineer" in str(a["value"]) for a in ctx_after.world_assertions)
+    after = wem.current_assertions(db, query="owner_profile role", allowed_scopes=["owner_private", "project", "collective"], embedding=[])
+    assert any("Staff Data Engineer" in str(a["value"]) for a in after)
 
     # Continuous Intelligence Assurance independent check runs clean & records all 12 metrics
     report = assurance.run_assurance_check(db, auto_suspend=True)

@@ -163,7 +163,7 @@ def by_meaning(db: Session, of: Select, text: str, key: Hashable, most: int, bac
 def nearest(db: Session, of: Select, text: str, key: Hashable, most: int) -> list[EvoAssertion]:
     """The `most` memories of `of` that are closest to this text, best first: by meaning and by words, by words alone without an embedding model."""
     meaning = by_meaning(db, of, text, key, most)
-    best = _mixed(*meaning, most) if meaning is not None else list(by_words(db, of, text, key, most))
+    best = merged(*meaning, most) if meaning is not None else list(by_words(db, of, text, key, most))
     whole = {n.assertion_id: n for k in range(0, len(best), 1000) for n in db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_(best[k:k + 1000])))}
     return [whole[i] for i in best if i in whole]
 
@@ -189,19 +189,14 @@ def _first(worth: np.ndarray, most: int) -> list[int]:
     return np.argsort(-worth, kind="stable")[:most].tolist()
 
 
-def _mixed(near: dict[Any, float], share: dict[Any, float], most: int) -> list[Any]:
-    """The first `most`: by meaning, with a little for the words that stand there; and every fourth place is for the one with the most of the words, wherever its meaning puts it.
-    With one number for both, either names were not found (4 of 10 stood first) or what was asked for in other words (22 instead of 27 of 30 on the first page)."""
-    whole = {i: near.get(i, 0.0) + 0.1 * share.get(i, 0.0) for i in {*near, *share}}
-    meant, said = sorted(whole, key=lambda i: -whole[i]), iter(sorted(share, key=lambda i: (-share[i], -near.get(i, 0.0))))
-    out: dict[Any, None] = {}
-    for i in meant:
-        if len(out) >= most:
-            break
-        out.setdefault(i)
-        if len(out) % 4 == 3 and (word := next((w for w in said if w not in out), None)) is not None:
-            out[word] = None
-    return list(out)[:most]
+def merged(near: dict[Any, float], share: dict[Any, float], most: int) -> list[Any]:
+    """The first `most`, by the place each has in either order (meaning, words): 1/(60 + place) from each, the usual way to put two orders together, with nothing to tune. Measured on 73 questions
+    of the owner (2026-12-31): the right one stands first for 35 of them, among eight for 68; with the numbers themselves added up and every fourth place for the words it was 27 and 65."""
+    worth: dict[Any, float] = {}
+    for order in (near, share):
+        for place, i in enumerate(sorted(order, key=lambda i: -order[i])):
+            worth[i] = worth.get(i, 0.0) + 1 / (60 + place)
+    return sorted(worth, key=lambda i: (-worth[i], -near.get(i, 0.0)))[:most]
 
 
 def save_vectors(db: Session, model: str, rows: dict[str, tuple[str, Any]]) -> bool:

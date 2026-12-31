@@ -4,12 +4,13 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from agentoodle.evomind import catalogue
+from agentoodle.evomind import catalogue, lifecycle
+from agentoodle.evomind.contracts import utcnow
 
 logger = logging.getLogger("agentoodle.memory")
 
 
-async def _round() -> dict[str, dict[str, int]]:
+async def _round() -> dict[str, dict]:
     from agentoodle import activities
     from agentoodle.cognition import graph
     from agentoodle.cognition.consolidation import STRUCTURAL
@@ -17,10 +18,22 @@ async def _round() -> dict[str, dict[str, int]]:
 
     done = {}
     with PlatformSession() as db:
-        if activities.nobody_waits(db):
-            done["sorted"] = await catalogue.sort(db, activities.ask)
-        if activities.nobody_waits(db):
-            done["things"] = await graph.settle(db, activities.ask, {"file", *STRUCTURAL})
+        async def copies() -> dict[str, int]:
+            return {"put together": lifecycle.copies(db)}
+
+        async def checked() -> dict[str, str]:                       # one an hour is held against its original: that reads a whole job
+            return await lifecycle.sample(db, activities.ask) if utcnow().minute < 5 else {}
+
+        for name, work in (("sorted", lambda: catalogue.sort(db, activities.ask)), ("copies", copies), ("compared", lambda: lifecycle.compare(db, activities.ask)), ("checked", checked),
+                           ("things", lambda: graph.settle(db, activities.ask, {"file", *STRUCTURAL}))):
+            if not activities.nobody_waits(db):
+                break
+            try:
+                done[name] = await work()
+            except Exception:  # noqa: BLE001 - what one part stumbles over does not keep the others from their turn
+                db.rollback()
+                logger.exception("keeping the memory in order: %s", name)
+        lifecycle.written_down(db)
     return done
 
 

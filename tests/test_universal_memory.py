@@ -13,7 +13,8 @@ from sqlalchemy import func, select
 
 from agentoodle import fsguard
 from agentoodle import governance
-from agentoodle.cognition import cass, context, delegation, histories, memory as mem, perception, repo
+from agentoodle.evomind import package
+from agentoodle.cognition import cass, delegation, histories, memory as mem, perception, repo
 from agentoodle.cognition.models import Cursor, Entity, Episode, Fact, Investigation
 from agentoodle.db import SessionLocal
 from agentoodle.overseer import models as _overseer_models  # noqa: F401
@@ -273,8 +274,8 @@ def test_repository_intelligence_builds_l0_l1_l2_deps_and_apis_and_follows_chang
         routes.unlink()
         perception.scan(db, str(r))
         assert not [x for x in mem.facts_about(db, f, both_directions=False) if x.predicate != "exists"]
-        ctx = context.for_task(db, f"add a new endpoint to {r}", project_path=str(r))
-        assert "Shop" in context.as_text(ctx)
+        found = package.gather(db, f"add a new endpoint to {r}", everything=True, project_path=str(r))
+        assert "Shop" in package.as_text(found) and found["project"]["path"] == mem.norm_key("project", str(r))
 
 
 def test_contradicting_sources_are_flagged(tmp_path):

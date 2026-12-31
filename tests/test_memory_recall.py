@@ -28,7 +28,8 @@ def test_recall_by_meaning(monkeypatch):
 
 def test_names_are_found_beside_what_is_only_near_in_meaning():
     near = {n: 1 - n / 100 for n in range(50)}
-    assert recall._mixed(near, {40: 1.0, 41: 0.3}, 8) == [0, 1, 2, 40, 3, 4, 5, 41] and recall._mixed(near, {}, 3) == [0, 1, 2] and recall._mixed({}, {7: 0.5}, 8) == [7]
+    assert recall.merged(near, {40: 1.0, 41: 0.3}, 4) == [40, 41, 0, 1] and recall.merged(near, {}, 3) == [0, 1, 2] and recall.merged({}, {7: 0.5}, 8) == [7]
+    assert recall.merged({1: .9, 2: .8}, {2: .5}, 2) == [2, 1]                     # found by both stands before found by one
 
 
 def test_recall_falls_back_to_words_without_embeddings(monkeypatch):

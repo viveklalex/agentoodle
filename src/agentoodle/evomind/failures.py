@@ -97,25 +97,30 @@ def known(db: Session, goal: str, errors: list[str], offered: list[str]) -> list
     return list(rows.values())
 
 
+def weigh(row: EvoAssertion, did: str | None, job: str) -> bool:
+    """What came of using a memory counts for or against it, whatever kind it is: once for each job. One that did harm more often than good is not given any more; what the person said stays."""
+    jobs = dict((row.metadata_json or {}).get("jobs") or {})
+    if did not in {"helped", "harmed"} or job in jobs:
+        return False
+    row.helped, row.hurt = int(row.helped or 0) + (did == "helped"), int(row.hurt or 0) + (did == "harmed")
+    row.metadata_json = {**(row.metadata_json or {}), "jobs": {**jobs, job: did}}
+    if row.told_by == "owner" or row.domain == "personal":
+        return True
+    row.confidence = round((row.helped + 1) / (row.helped + row.hurt + 2), 2) if row.kind == KIND else row.confidence
+    if row.kind == KIND and row.helped >= 3 and row.helped >= 3 * row.hurt and "work.rules" not in (row.memory or []):
+        row.memory = [*(row.memory or []), "work.rules"]              # it held in three different jobs
+    if row.hurt >= 2 and row.hurt > row.helped:
+        row.status, row.by, row.why = "disputed", "learning", f"it held in {row.helped} job(s), in {row.hurt} it did not"
+    return True
+
+
 @by_platform
 def learned(db: Session, task: Any, told: list[Any], rows: list[EvoAssertion], used: dict[str, str]) -> list[EvoAssertion]:
     """Writes down what the run showed: new ones, more about known ones, and whether those that were offered held."""
     from agentoodle.evomind.work import create_failure
 
-    by_id, job, touched = {ident(r): r for r in rows}, str(task.id), []
-    for i, row in by_id.items():
-        did = used.get(i)
-        jobs = dict((row.metadata_json or {}).get("jobs") or {})
-        if did not in {"helped", "harmed"} or job in jobs:             # one job counts once, however often it is read
-            continue
-        row.helped, row.hurt = int(row.helped or 0) + (did == "helped"), int(row.hurt or 0) + (did == "harmed")
-        row.metadata_json = {**(row.metadata_json or {}), "jobs": {**jobs, job: did}}
-        row.confidence = round((row.helped + 1) / (row.helped + row.hurt + 2), 2)
-        if row.helped >= 3 and row.helped >= 3 * row.hurt and "work.rules" not in (row.memory or []):
-            row.memory = [*(row.memory or []), "work.rules"]          # it held in three different jobs
-        if row.hurt >= 2 and row.hurt > row.helped:
-            row.status, row.by, row.why = "disputed", "learning", f"it held in {row.helped} job(s), in {row.hurt} it did not"
-        touched.append(row)
+    by_id, job = {ident(r): r for r in rows}, str(task.id)
+    touched = [row for i, row in by_id.items() if weigh(row, used.get(i), job)]
     for f in told or []:
         if not isinstance(f, dict):
             continue
