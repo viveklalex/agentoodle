@@ -5,10 +5,8 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from agentoodle import activities
+from agentoodle import activities, governance
 from agentoodle.activities import Activity
-from agentoodle.cognition import delegation
-from agentoodle.cognition.models import Investigation
 from agentoodle.db import SessionLocal
 from agentoodle.models import AgentSchedule, ExecutionEvent, Task
 from agentoodle.timeutil import now
@@ -24,22 +22,12 @@ def _model(**answers):
     """Answers each kind of question by what stands in it; keeps what it was asked."""
     async def chat(role, messages, schema=None):
         said = json.loads(messages[1]["content"])
-        kind = "weigh" if "WAITING" in said else "watch" if "SO_FAR" in said else "review" if "RUNS" in said else "back"
+        kind = "weigh" if "NOTICED" in said else "watch" if "SO_FAR" in said else "review" if "RUNS" in said else "back"
         chat.asked.append((kind, said))
         got = answers[kind]
         return {"content": json.dumps(got(said) if callable(got) else got)}
     chat.asked = []
     return chat
-
-
-def _item(n, decision, rank=1, **more):
-    return {"n": n, "title": f"Idea {n}", "why": "It helps.", "expects": "Something new.", "benefit": 5, "relevance": 5, "urgency": 1, "improvement": 3, "risk": 0, "decision": decision, "reason": "Because.", "rank": rank, **more}
-
-
-def _idea(db, objective, **more):
-    inv = delegation.spawn(db, "research", objective, trigger_key=objective, **more)
-    db.commit()
-    return inv
 
 
 def _plan(db, mine=True, cron="0 * * * *"):
@@ -55,57 +43,6 @@ def _run(db, plan=None, status="completed", tokens=1000, **more):
     db.add(t)
     db.commit()
     return t
-
-
-@pytest.mark.asyncio
-async def test_nothing_starts_before_it_was_weighed_and_only_what_is_worth_it_starts(db, monkeypatch):
-    sent = []
-    monkeypatch.setattr(delegation, "_propose", lambda inv: sent.append(inv.objective) or {"verdict": "ALLOW", "execution": {"status": "executed", "result": {}}})
-    a, b, c, d = (_idea(db, o) for o in ("Look at the same code again", "Find why jobs fail", "Compare prices", "Ask about the holiday"))
-    assert delegation.dispatch(db) == 0
-    chat = _model(weigh={"items": [_item(1, "leave"), _item(2, "start", rank=2), _item(3, "start", rank=1), _item(4, "ask", rank=4, question="Shall I look for flights?")]})
-    assert await activities.weigh(db, chat) == {"leave": 1, "start": 2, "ask": 1}
-    delegation.dispatch(db)
-    assert sent == ["Compare prices", "Find why jobs fail"] and a.status == "cancelled" and d.status == "waiting"
-    assert await activities.weigh(db, chat) == {} and len(chat.asked) == 1                # nothing is weighed twice
-    ask = db.scalar(select(Activity).where(Activity.status == "needs_you"))
-    assert activities.page(db)["needs_you"][0]["question"]["text"] == "Shall I look for flights?"
-    activities.answer(db, ask, 0)
-    assert activities.may_start(d) and ask.status == "waiting"
-
-
-@pytest.mark.asyncio
-async def test_what_the_person_said_for_good_is_read_by_the_one_that_weighs_and_no_word_or_limit_decides_over_it(db):
-    activities.update_settings(db, mode="quiet", daily_token_budget=100_000)
-    _run(db, _plan(db), tokens=5_000_000)
-    activities.follow(db)
-    _idea(db, "Send the weekly report to Anna")
-    first = _model(weigh={"items": [_item(1, "ask", question="Shall I send the weekly report to Anna?")]})
-    await activities.weigh(db, first)
-    activities.answer(db, db.scalar(select(Activity).where(Activity.status == "needs_you")), 1)                       # always
-    assert activities.get_settings(db)["always_allow"] == ["Idea 1: Shall I send the weekly report to Anna?"]
-    _idea(db, "Send the weekly report to Berta")
-    b = _idea(db, "Look at the holiday plan")
-    second = _model(weigh={"items": [_item(1, "ask", question="Shall I send the weekly report to Berta?"), _item(2, "start")]})
-    assert await activities.weigh(db, second) == {"ask": 1, "start": 1} and activities.may_start(b)
-    said = second.asked[0][1]
-    assert said["WISHES"]["they said always"] == ["Idea 1: Shall I send the weekly report to Anna?"] and "as little as possible" in said["WISHES"]["how much by itself"]
-    assert said["TODAY"]["tokens"] >= 5_000_000 and said["TODAY"]["tokens they reckon with for a day"] == 100_000
-    _idea(db, "Something else")
-    third = _model(weigh={"items": []})
-    await activities.weigh(db, third)
-    assert third.asked[0][1]["ASKED_ALREADY"][0]["question"] == "Shall I send the weekly report to Berta?"
-
-
-@pytest.mark.asyncio
-async def test_what_the_owner_ordered_is_not_weighed_and_what_was_put_off_comes_up_again(db):
-    mine, later = _idea(db, "Do this for me", created_by="owner"), _idea(db, "Maybe one day")
-    chat = _model(weigh={"items": [_item(1, "later")]})
-    await activities.weigh(db, chat)
-    assert activities.may_start(mine) and not activities.may_start(later) and len(chat.asked[0][1]["WAITING"]) == 1
-    later.scope = {**later.scope, "weighed": {**later.scope["weighed"], "at": (now() - timedelta(days=2)).isoformat()}}
-    db.commit()
-    assert await activities.weigh(db, chat) == {"later": 1}
 
 
 @pytest.mark.asyncio
@@ -206,7 +143,7 @@ async def test_who_gets_on_goes_on_and_is_looked_at_again_only_when_it_has_doubl
 
 @pytest.mark.asyncio
 async def test_the_persons_work_comes_first(db):
-    _idea(db, "Something")
+    governance.found(db, "thinking", "Something", soon=True)
     db.add(Task(prompt="Mine", agent_ids=[], status="running", trigger_json={"type": "chat"}))
     db.commit()
     chat = _model(weigh={"items": []})
@@ -236,29 +173,3 @@ async def test_what_is_over_is_shown_as_over_before_it_is_judged(db):
     assert a.status == "done" and a.tokens == 500 and a.worth is None
 
 
-@pytest.mark.asyncio
-async def test_a_new_idea_is_weighed_beside_those_that_wait_already_but_not_what_the_person_decided(db):
-    old = _idea(db, "Measure the web framework")
-    yes = _idea(db, "Look for flights")
-    chat = _model(weigh={"items": [_item(1, "later"), _item(2, "ask", question="Shall I?")]})
-    await activities.weigh(db, chat)
-    activities.answer(db, db.scalar(select(Activity).where(Activity.status == "needs_you")), 0)
-    new = _idea(db, "Run a benchmark of the web framework")
-    chat = _model(weigh={"items": [_item(1, "later"), _item(2, "leave")]})
-    assert await activities.weigh(db, chat) == {"later": 1, "leave": 1}
-    assert [w["what"] for w in chat.asked[0][1]["WAITING"]] == [old.objective, new.objective]
-    assert new.status == "cancelled" and activities.may_start(yes) and yes.status == "waiting"
-
-
-@pytest.mark.asyncio
-async def test_what_it_said_nothing_about_is_asked_about_again_until_everything_has_its_word(db):
-    """Of 53 ideas that waited the model had spoken of a few; the others lay there for two days, five of them about the same news (2026-12-31)."""
-    for o in ("Read the FastAPI news", "Look into the FastAPI news", "Compare prices"):
-        _idea(db, o)
-    asked = []
-
-    async def chat(role, messages, schema=None):
-        asked.append([dict(m) for m in messages])
-        return {"content": json.dumps({"items": [_item(3, "start")] if len(asked) == 1 else [_item(1, "later"), _item(2, "leave")]})}
-    assert await activities.weigh(db, chat) == {"start": 1, "later": 1, "leave": 1} and len(asked) == 2
-    assert asked[1][:2] == asked[0] and ": 1, 2." in asked[1][-1]["content"]                       # the same talk goes on, and only the missing ones are named

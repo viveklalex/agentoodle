@@ -27,6 +27,8 @@ class AutonomySettings(BaseModel):
     mode: str | None = None
     daily_token_budget: int | None = None
     clear_rules: bool = False
+    attention: dict[str, int] | None = None                  # how many pieces of work of each kind it may give itself in a day
+    contract: dict[str, int] | None = None                   # agents, minutes and tokens each of them gets at most
 
 
 def _one(db: Session, activity_id: uuid.UUID) -> activities.Activity:
@@ -49,7 +51,7 @@ def dismiss_all(db: Session = Depends(get_db)) -> dict[str, Any]:
 @router.post("/settings")
 def update_settings(body: AutonomySettings, db: Session = Depends(get_db)) -> dict[str, Any]:
     try:
-        return {"ok": True, "settings": activities.update_settings(db, mode=body.mode, daily_token_budget=body.daily_token_budget, clear_rules=body.clear_rules)}
+        return {"ok": True, "settings": activities.update_settings(db, mode=body.mode, daily_token_budget=body.daily_token_budget, clear_rules=body.clear_rules, attention=body.attention, contract=body.contract)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

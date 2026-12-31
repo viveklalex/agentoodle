@@ -314,16 +314,20 @@ def _create_task(db: Session, p: OverseerProposal) -> dict[str, Any]:
 
     since = _dt.now(_tz.utc) - _td(hours=24)
     prompt = (prm.get("prompt") or p.reason or "").strip()
+    if "investigation_id" not in extra:
+        from agentoodle import governance
+
+        if p.proposer in {None, "", "overseer"} and not str(p.correlation_id or "").startswith("plan:"):      # its own idea: noticed, and decided on with everything else (governance.py)
+            d = governance.found(db, str(extra.get("about") or "overseer"), prompt, detail=p.reason or "", start={"kind": "task", "agent_ids": agents if prm.get("agent_ids") else []})
+            return {"summary": f"Noted, to be decided whether it is worth work: {prompt}" if d else "Noted before.", **({"discovery": str(d.id)} if d else {"skipped": True})}
+        if not str(p.proposer or "").startswith("owner"):                                                      # a step of a plan the person made
+            extra = {**extra, "contract": str(governance.grant(db, "plan", prompt, p.reason or "").id)}
     if any((r.trigger_json or {}).get("type") == "overseer" and (r.prompt or "").strip().lower() == prompt.lower()
            for r in db.scalars(select(Task).where(Task.created_at > since))):
         return {"summary": "Skipped: the same job already ran in the last 24 hours.", "skipped": True}
     t = Task(prompt=prm.get("prompt") or p.reason, agent_ids=agents, status="queued", execution_mode=MODE,
              trigger_json={**extra, "type": "overseer", "by": p.proposer or "overseer", "proposal_id": str(p.id),
                            "correlation_id": p.correlation_id})
-    if "investigation_id" not in extra and (p.proposer or "overseer") == "overseer":        # its own idea: weighed with everything else that waits before anybody works on it
-        from agentoodle.activities import PUT_OFF
-
-        t.available_at, t.trigger_json = PUT_OFF, {**t.trigger_json, "reason": (p.reason or "")}
     db.add(t)
     db.flush()
     return {"summary": f"Created internal job {str(t.id)[:8]}: {(t.prompt or '')[:100]}", "task_id": str(t.id)}
@@ -335,6 +339,12 @@ def _create_monitor(db: Session, p: OverseerProposal) -> dict[str, Any]:
     from agentoodle.scheduler import _advance
 
     prm = p.params or {}
+    context = prm.get("context") if isinstance(prm.get("context"), dict) else {}
+    if "investigation_id" not in context and not str(p.proposer or "").startswith("owner"):
+        from agentoodle import governance
+
+        d = governance.found(db, "overseer", str(prm.get("prompt") or p.reason), detail=p.reason or "", start={"title": str(prm.get("name") or ""), "recurring": str(prm.get("cron") or "0 7 * * *")})
+        return {"summary": "Noted, to be decided whether it is worth work." if d else "Noted before."}
     orch = db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active"))
     if orch is None:
         raise ValueError("no active agent to run the workflow")

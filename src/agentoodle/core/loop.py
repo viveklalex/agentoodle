@@ -219,13 +219,21 @@ def _most(said: Any) -> int:
     return max((_most(v) for v in said.values()), default=0) if isinstance(said, dict) else 0
 
 
+def _helpers_left(task_id: UUID) -> int | None:
+    from agentoodle.governance import helpers_left
+
+    with SessionLocal() as db:
+        return helpers_left(db, task_id)
+
+
 def _said_to(task_id: UUID) -> list[dict[str, Any]]:
     with SessionLocal() as db:
         return [e.details or {} for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "job.told").order_by(ExecutionEvent.created_at, ExecutionEvent.id))]
 
 
-HEARD = {True: "The person says this while you work:\n{what}\n\nIt belongs to what they asked. Go on with it in mind; what is done already stays done unless this changes it.",
-         False: "Somebody who watches the background work has looked at your steps:\n{what}\n\nThey may be wrong. If it helps, go on in that way."}
+HEARD = {"person": "The person says this while you work:\n{what}\n\nIt belongs to what they asked. Go on with it in mind; what is done already stays done unless this changes it.",
+         "supervisor": "The background work is looked after, and this holds for you:\n{what}",
+         "": "Somebody who watches the background work has looked at your steps:\n{what}\n\nThey may be wrong. If it helps, go on in that way."}
 A_WHILE = 30.0                                              # seconds of fetching pages before the agent hears how far it is
 WHOLE_WORK = {"screen_work", "helpers", "ask_first"}                    # no step but the work of somebody else, with steps of its own: known by heart it would be done the long way for ever
 
@@ -498,7 +506,7 @@ class Loop:
                 except EthicsRefusal as exc:
                     self._event("job.not_heard", _refusal(exc.verdict), {"text": text}, level="warning")
                     continue
-            new.append(HEARD[one.get("by") == "person"].format(what=text))
+            new.append(HEARD.get(one.get("by"), HEARD[""]).format(what=text))
         if not new:
             return False
         self.messages += [*([answered] if answered else []), {"role": "user", "content": "\n\n".join(new)}]
@@ -1070,6 +1078,8 @@ class Loop:
         given, line = [t for t in args.get("tasks") or [] if isinstance(t, dict) and str(t.get("task") or "").strip()], self.job.line
         if not given:
             return {"ok": False, "error": "tasks is a list of {name, task}."}
+        if (left := await off_loop(_helpers_left, self.job.task_id)) is not None and len(given) > left:
+            return {"ok": False, "error": f"This work was allowed for few agents: {left or 'no'} more may join. Do it yourself" + (", or give the most separate part to them." if left else ".")}
 
         async def one(n: int, t: dict[str, Any]) -> dict[str, Any]:
             name, task = str(t.get("name") or f"Helper {n + 1}"), str(t["task"])

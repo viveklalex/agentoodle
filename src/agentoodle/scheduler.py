@@ -147,6 +147,9 @@ def run() -> None:
     )
     scheduler.add_job(_purge_memory, trigger=IntervalTrigger(minutes=30), id="purge-expired-memory",
                       replace_existing=True, max_instances=1, coalesce=True)
+    from agentoodle.governance import stopped_by_supervisor
+
+    scheduler.add_job(stopped_by_supervisor, trigger=IntervalTrigger(seconds=30), id="supervise-background", replace_existing=True, max_instances=1, coalesce=True)
     logger.info("Scheduler started; PostgreSQL is the persistent schedule store")
     try:
         scheduler.start()

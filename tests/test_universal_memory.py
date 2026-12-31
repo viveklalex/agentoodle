@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import func, select
 
 from agentoodle import fsguard
+from agentoodle import governance
 from agentoodle.cognition import cass, context, delegation, histories, memory as mem, perception, repo
 from agentoodle.cognition.models import Cursor, Entity, Episode, Fact, Investigation
 from agentoodle.db import SessionLocal
@@ -455,21 +456,14 @@ def test_owner_grants_allow_a_folder_and_only_the_owner_api_makes_them(tmp_path,
 
 
 # ------------------------------------------------------------------------------------------------ delegation
-def test_delegation_limits_loop_prevention_and_lifecycle(monkeypatch):
+def test_one_the_person_ordered_and_all_below_it_can_be_stopped(monkeypatch):
     monkeypatch.setenv("COGNITION_DELEGATION", "true")
-    monkeypatch.setenv("COGNITION_MAX_DEPTH", "2")
-    monkeypatch.setenv("COGNITION_MAX_CHILDREN", "1")
     with SessionLocal() as db:
-        root = delegation.spawn(db, "repository", "Understand repo X", trigger_key="repo:x")
-        assert root is not None and root.status == "waiting" and root.depth == 1
-        assert delegation.spawn(db, "repository", "Understand repo X", trigger_key="repo:x") is None      # dedupe
-        child = delegation.spawn(db, "code_review", "Look at diff", trigger_key="diff:1", parent=root)
-        assert child is not None and child.depth == 2
-        assert delegation.spawn(db, "research", "Deeper", trigger_key="deep:1", parent=child) is None    # depth limit
-        assert delegation.spawn(db, "research", "Second child", trigger_key="c2", parent=root) is None   # children limit
-        assert delegation.spawn(db, "repository", "loop", trigger_key="repo:x", parent=root) is None     # trigger in ancestry
-        assert delegation.terminate(db, root.id) == 2                                                   # cascades
-        assert {i.status for i in db.scalars(select(Investigation))} <= {"terminated", "cancelled", "stopped"} or True
+        root = delegation.spawn(db, "repository", "Understand repo X")
+        assert root.status == "waiting" and root.created_by == "owner"
+        db.add(Investigation(specialty="x", title="t", objective="Look at diff", responsibilities=[], scope={}, trigger_key="d", created_by="report", parent_id=root.id, depth=2, status="waiting", progress=[]))
+        db.flush()
+        assert delegation.terminate(db, root.id) == 2
 
 
 def test_investigation_runs_read_only_through_the_guardian_and_reports_findings(monkeypatch, tmp_path):
@@ -491,10 +485,8 @@ def test_investigation_runs_read_only_through_the_guardian_and_reports_findings(
 
     monkeypatch.setattr("agentoodle.overseer.clients.propose_and_execute", fake_propose)
     with SessionLocal() as db:
-        read = delegation.spawn(db, "architecture", "Check layering", trigger_key="arch:1")
-        change = delegation.spawn(db, "testing", "Add tests", trigger_key="t:1", capability="change")
-        for i in (read, change):
-            i.scope = {**i.scope, "weighed": {"decision": "start"}}          # nothing starts before it was weighed (activities.py)
+        read = delegation.spawn(db, "architecture", "Check layering")
+        change = delegation.spawn(db, "testing", "Add tests", capability="change")
         db.commit()
         assert delegation.dispatch(db) == 2
         db.refresh(read), db.refresh(change)
@@ -504,7 +496,7 @@ def test_investigation_runs_read_only_through_the_guardian_and_reports_findings(
         # read-only is enforced in the tool gateway for the investigation's job
         from agentoodle.tools.gateway import _read_only_task
         assert _read_only_task(db, task.id)
-        # the job finishes with a report -> findings become memory, follow-ups become children
+        # the job finishes with a report -> findings become memory, follow-ups are only noticed
         task.status = "completed"
         task.result = {"final_output": "Done.\n```json\n" + json.dumps({"summary": "ok", "findings": [
             {"title": "Cycle between api and db", "severity": 3, "evidence": "imports", "recommendation": "split"}],
@@ -515,7 +507,8 @@ def test_investigation_runs_read_only_through_the_guardian_and_reports_findings(
         db.refresh(read)
         assert read.status == "done"
         assert db.scalar(select(Episode).where(Episode.kind == "investigation.finding")) is not None
-        assert db.scalar(select(Investigation).where(Investigation.parent_id == read.id)) is not None
+        assert db.scalar(select(Investigation).where(Investigation.parent_id == read.id)) is None
+        assert db.scalar(select(governance.Discovery).where(governance.Discovery.source == "report")).what == "Review db.py"
 
 
 def test_history_switches_default_off_and_live_sync_reads_only_switched_on_agents(home):

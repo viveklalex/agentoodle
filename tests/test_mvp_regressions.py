@@ -121,15 +121,16 @@ def test_what_a_person_asked_for_is_taken_before_the_platforms_own_work(monkeypa
 
     from agentoodle.models import Task
     from agentoodle.worker import TaskWorker
-    from agentoodle import capacity
+    from agentoodle import capacity, governance
 
     monkeypatch.setattr(capacity, "parallel", lambda: 6)
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
         db.query(Task).filter(Task.status == "queued").update({"status": "cancelled"})
-        own = Task(prompt="own", status="queued", trigger_json={"type": "overseer"}, available_at=now, created_at=now - timedelta(minutes=20))
+        contract = str(governance.grant(db, "test", "own").id)
+        own = Task(prompt="own", status="queued", trigger_json={"type": "overseer", "contract": contract}, available_at=now, created_at=now - timedelta(minutes=20))
         asked = Task(prompt="asked", status="queued", trigger_json={"type": "chat"}, available_at=now, created_at=now - timedelta(minutes=5))
-        waited = Task(prompt="waited", status="queued", trigger_json={"type": "overseer"}, available_at=now, created_at=now - timedelta(hours=2))
+        waited = Task(prompt="waited", status="queued", trigger_json={"type": "overseer", "contract": contract}, available_at=now, created_at=now - timedelta(hours=2))
         db.add_all([own, asked, waited])
         db.commit()
         order = [waited.id, asked.id, own.id]
@@ -143,7 +144,7 @@ def test_the_platforms_own_work_never_takes_the_places_of_a_person(monkeypatch):
     from datetime import datetime, timedelta, timezone
 
     from agentoodle.models import Task
-    from agentoodle import capacity
+    from agentoodle import capacity, governance
     from agentoodle.worker import TaskWorker
 
     monkeypatch.setattr(capacity, "parallel", lambda: 6)
@@ -151,7 +152,8 @@ def test_the_platforms_own_work_never_takes_the_places_of_a_person(monkeypatch):
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
         db.query(Task).filter(Task.status.in_(["queued", "running"])).update({"status": "cancelled"})
-        kinds = [{"type": "overseer"}, {"type": "schedule", "investigation_id": "x"}, {"type": "schedule", "read_only": True}] * 2
+        contract = {"contract": str(governance.grant(db, "test", "own").id)}
+        kinds = [{"type": "overseer", **contract}, {"type": "schedule", "investigation_id": "x", **contract}, {"type": "schedule", "read_only": True, **contract}] * 2
         db.add_all([Task(prompt=f"own {i}", status="queued", trigger_json=k, available_at=now, created_at=now - timedelta(hours=3)) for i, k in enumerate(kinds)])
         db.commit()
     taken = [TaskWorker().claim_one() for _ in range(6)]

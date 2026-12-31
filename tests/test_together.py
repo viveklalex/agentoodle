@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
-from agentoodle import activities, together
+from agentoodle import activities, governance, together
 from agentoodle.db import SessionLocal
 from agentoodle.models import ChatMessage, ChatSession, ExecutionEvent, PlatformSetting, Task
 from agentoodle.overseer.models import OverseerMessage
@@ -18,7 +18,7 @@ from agentoodle.together import DiaryEntry, LifeHour, Thought
 def db(monkeypatch):
     def clean(s):
         s.rollback()
-        for t in (LifeHour, Thought, DiaryEntry, OverseerMessage, ChatMessage, ExecutionEvent, Task):
+        for t in (governance.Discovery, activities.Activity, LifeHour, Thought, DiaryEntry, OverseerMessage, ChatMessage, ExecutionEvent, Task):
             s.execute(delete(t))
         s.execute(delete(PlatformSetting).where(PlatformSetting.key == together.KEY))
         s.commit()
@@ -113,9 +113,18 @@ async def test_what_it_says_reaches_the_person_and_their_word_is_heard(db):
 
 
 @pytest.mark.asyncio
-async def test_an_agent_finds_out_first_and_it_decides_with_the_answer(db):
+async def test_an_agent_finds_out_first_and_it_decides_with_the_answer(db, monkeypatch):
     [t] = await together.think(db, model(**look([{"kind": "find_out", "text": "How long is the way?", "why": "The interview."}])))
+    assert t.task_id is None and db.scalar(select(Task)) is None                     # nobody goes before it was decided
+    wants = json.dumps({"items": [{"n": 1, "serves": 1, "changes": "They leave in time.", "known": False, "decision": "look", "reason": "They have an interview.", "title": "The way", "objective": "How long is the way?", "agents": 1, "minutes": 5}]})
+
+    async def gate(role, messages, schema=None):
+        return {"content": wants}
+    monkeypatch.setattr(governance, "intents", lambda db: [{"kind": "commitment", "ref": "", "text": "The interview tomorrow"}])
+    assert await governance.classify(db, gate) == {"looked into": 1}
+    db.refresh(t)
     job = db.get(Task, t.task_id)
+    assert not governance.refused(db, job)
     assert job.trigger_json["read_only"] and job.trigger_json["quiet"]             # it looks, changes nothing, and tells nobody but the thought
     ask = model(**look([{"kind": "say", "text": "Leave at 9:20.", "why": "25 minutes of way."}]))
     assert await together.think(db, ask) == []

@@ -144,6 +144,7 @@ def init_db() -> None:
     from agentoodle.jobs import watch as _watch  # noqa: F401  (what watching jobs saw last)
     from agentoodle.llm import usage as _usage  # noqa: F401  (how much the models were asked)
     from agentoodle import activities as _activities  # noqa: F401  (what the platform does by itself)
+    from agentoodle import governance as _governance  # noqa: F401  (what was noticed, and the contracts of its own work)
     from agentoodle import together as _together  # noqa: F401  (signs of life, thoughts, the diary)
     from agentoodle.integrations import drops as _drops  # noqa: F401  (connections that dropped)
     from agentoodle.plugins import check as _check  # noqa: F401  (what was found out about plugins)

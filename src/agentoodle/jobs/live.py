@@ -124,11 +124,11 @@ def _line(db: Session) -> list[dict[str, Any]]:
     """Specialists it created that have not started: the next ones go first."""
     from agentoodle.cognition.models import Investigation
 
-    rows = sorted(db.scalars(select(Investigation).where(Investigation.status == "waiting")), key=lambda i: (-(i.scope or {}).get("priority", 3), i.created_at))
+    rows = sorted(db.scalars(select(Investigation).where(Investigation.status == "waiting")), key=lambda i: (i.created_by != "owner", i.created_at))
     if not rows:
         return []
     return [{"id": "line:specialists", "kind": "line", "title": "Specialists waiting for their turn", "state": "queued", "last_run": None, "next_run": None, "run": None, "task_ids": [],
-             "state_text": f"{len(rows)} in line, up to {os.environ.get('COGNITION_INVESTIGATIONS_PER_DAY') or 8} start each day",
+             "state_text": f"{len(rows)} in line",
              "agents": [_agent(f"waiting:{i.id}", i.title, i.specialty.replace("_", " "), "queued", f"number {n} in line: {i.objective[:160]}", i.created_at) for n, i in enumerate(rows, 1)]}]
 
 

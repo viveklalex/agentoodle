@@ -102,7 +102,7 @@ def _again(db: Session, t: Task) -> None:
     from agentoodle.cognition.models import Investigation
 
     for i in db.scalars(select(Investigation).where(Investigation.task_id == str(t.id), Investigation.status.in_(["failed", "timeout"]))):
-        i.status, i.finished_at, i.deadline = "running", None, _now() + timedelta(minutes=90)      # its specialist is at work again
+        i.status, i.finished_at = "running", None      # its specialist is at work again
 
 
 async def look(db: Session, t: Task, chat) -> str:

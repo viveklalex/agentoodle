@@ -1961,3 +1961,20 @@ to close, as with its X. A window that was open before is never touched. Where t
 **The tool programs on Windows** (`mcp_servers/own_input.py`). The first Excel file after each start of the files tool was never answered: loading numpy looks at the standard input, where the tool waits for its next call. Now each tool program keeps that line for itself.
 
 Tests: `test_opened_apps.py`, `test_state_delta.py`, `test_answers.py`, `test_activities.py`, `test_own_input.py`, `test_programs.py`, `test_taint.py`, `test_supervisor.py`, `test_ai_browser_pages.py`, `test_memory_at_hand.py`, `test_loop_talk.py`, `test_skills_library.py`, `test_contract.py`, `test_file_preview.py`.
+
+### 15.36 Nothing works by itself any more unless it is needed: one gate for all background work (31 Dec 2026)
+The owner: agents spawned on their own, far too many, and nearly none was needed. Measured over 14 days: 167 judged background jobs, 132 of them worth 0 or 1 of 10 (47 million tokens); 143 of 360 investigations had been asked for by
+other investigations, the rest by six fixed triggers, an explorer every three hours and an idea put to the test every hour. The setting "quiet" had not stopped it.
+
+`governance.py` is now the only place where work the platform gives itself can begin:
+- **Noticed is not started.** The thinking, the news, reports, the Overseer's playbooks and Together only call `governance.found`. The six triggers (`delegation.detect`), the list of ready-made specialists and the follow-ups that started by themselves are gone.
+- **`classify`**: everything noticed is judged in one go (gathered for half an hour; what has a time, at once) against numbered intents: goals, commitments, what the person asked in the last days, their own plans, the projects they work in. Outcome: ignore,
+  save (memory), tell, or look into it. Code then checks: it serves an intent of the list, something changes by it, it is new, there is something exact to find out, and the day has room. Otherwise it is saved with the reason.
+- **Contract** (`Discovery.contract`): objective, reason, goal, expected outcome, when it is done, agents, minutes, tokens, who allowed it. What repeats, changes things or takes more agents is for the person to allow.
+- **`refused`** is asked by `worker.claim_one` before any job the platform gave itself: no contract that holds, no start, whatever put it into the line. A changed objective voids it. `core/loop.py` lets only the allowed number of helpers join.
+- **`supervise`** runs in the scheduler every 30 seconds, without a model: used up = told to answer now, stopped when it goes on; goal reached, or never allowed = ended; self-made plans without a contract are switched off, the idea is kept.
+- **Settings** (`activities.get_settings`): `attention` per day (goal 10, project 10, world 5, opportunistic 0) and `contract` (2 agents, 30 minutes, 600,000 tokens: half of the good jobs had used 580,000). Jobs → Autonomous → *Change*. With opportunistic 0 the
+  explorer and the testing of own ideas do not run at all.
+- The weekly self-improvement job is delivered switched off and was switched off once; who switches it on in Jobs has decided so.
+- Work of the person is not touched by any of this: chat, their schedules, a step of their plan, an investigation they order.
+`tests/test_governance.py` holds the owner's test: 100 unrelated discoveries start nobody, also when the model wants to look into every one of them.

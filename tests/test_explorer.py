@@ -6,9 +6,11 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
+from agentoodle import governance
 from agentoodle.cognition import delegation, explorer, memory as mem, proactive, vitals
 from agentoodle.cognition.models import Cursor, Episode, InterestStat, Investigation, Suggestion, utcnow
 from agentoodle.db import SessionLocal
+from agentoodle.governance import Discovery
 from agentoodle.models import Agent, AgentSchedule, ChatMessage, ChatSession, ExecutionEvent, Task
 from agentoodle.overseer import models as _ov  # noqa: F401
 from agentoodle.overseer.models import OverseerMessage, WatchTopic
@@ -51,7 +53,11 @@ async def test_a_round_sends_one_read_only_specialist_for_a_question_fit_to_ask_
             _q("What does Ramesh think about pgvector index types this year?"), _q(r"What is in C:\Users\me\secret\plan.md about pgvector?"),
             _q("How many of our own tests did pass since yesterday?"), _q("Is test_models.py slower than other test files here?"), _q("Which signal does not exist but is asked about anyway?", signal=99), _q("Which pgvector index type is fastest for one million rows?")))
         assert out["exploring"] == "Which pgvector index type is fastest for one million rows?"
-        inv = db.scalar(select(Investigation))
+        d = db.scalar(select(Discovery))
+        assert db.scalar(select(Investigation)) is None and d.what == out["exploring"]                    # it only proposes; whether anybody goes is decided in governance.py
+        d.reason = "r"
+        governance._write(d, objective=d.what, title="t", outcome="", done_when=[], agents=1, minutes=5, tokens=5, authorization="policy_approved", kind="opportunistic")
+        inv = delegation.create(db, d, d.start)
         assert inv.capability == "read" and inv.scope["area"] == "Vector databases" and "It makes your search faster." in delegation.prompt_for(inv)
         inv.status = "done"
         again = await explorer.step(db, _chat(_q("Which pgvector index type is the fastest for one million rows?", area="Search")))
@@ -78,8 +84,8 @@ async def test_what_the_owner_found_useful_leads_and_new_areas_still_get_turns()
                          _q(f"Which soil sensor {i} works without mains power?", area="Farming"))
             monkey = await explorer.step(db, chat)
             picked.append(monkey["area"])
-            for inv in db.scalars(select(Investigation)):
-                db.delete(inv)
+            for d in db.scalars(select(Discovery)):
+                db.delete(d)
             db.commit()
         assert picked.count("Databases") > picked.count("Farming") > picked.count("Celebrity news")
 
@@ -139,22 +145,17 @@ def test_an_area_found_useful_twice_is_offered_an_agent_and_a_yes_makes_it():
         assert explorer.offers(db) == []
 
 
-def test_failed_tries_do_not_use_up_the_day(monkeypatch):
-    monkeypatch.setattr(delegation, "_propose", lambda inv: {"verdict": "ALLOW", "proposal_id": "p", "execution": {"status": "executed", "result": {"task_id": None}}})
+def test_it_goes_out_only_when_the_person_gives_it_room():
+    from agentoodle import activities
+
     with SessionLocal() as db:
-        def add(status, n, **k):
-            for i in range(n):
-                db.add(Investigation(specialty="x", title="t", objective="o", responsibilities=[], scope={"weighed": {"decision": "start"}}, capability="read", trigger_key=f"{status}{i}", created_by="core", depth=1,
-                                     status=status, progress=[], **k))
-        add("failed", 9, proposal_id="p")
-        add("waiting", 1)
+        assert not explorer.due(db, {})
+        activities.update_settings(db, attention={"opportunistic": 1})
+        assert explorer.due(db, {})
+        d = governance.found(db, "explorer", "Which index is fastest?")
+        d.status, d.decided_at, d.contract = "authorized", utcnow(), {"category": "opportunistic", "authorization": "policy_approved"}
         db.commit()
-        assert delegation.dispatch(db) == 1
-        add("done", 8, proposal_id="p")
-        db.query(Investigation).filter(Investigation.status == "running").update({"status": "done"})
-        add("waiting", 1)
-        db.commit()
-        assert delegation.dispatch(db) == 0
+        assert not explorer.due(db, {})
 
 
 def _history(db, silent_beats):

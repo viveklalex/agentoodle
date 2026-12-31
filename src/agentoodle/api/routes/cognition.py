@@ -360,9 +360,9 @@ def spawn_investigation(body: Spawn, db: Session = Depends(get_db)) -> dict[str,
     from agentoodle.cognition import delegation
 
     inv = delegation.spawn(db, body.specialty, body.objective, trigger_key=f"owner:{uuid.uuid4()}", scope=body.scope,
-                           capability=body.capability, recurring=body.recurring, created_by="owner")
+                           capability=body.capability, recurring=body.recurring)
     if inv is None:
-        raise HTTPException(status_code=409, detail="refused: delegation is off or a limit was reached")
+        raise HTTPException(status_code=409, detail="refused: delegation is off, or nothing was said to look into")
     db.commit()
     return delegation.as_dict(inv)
 

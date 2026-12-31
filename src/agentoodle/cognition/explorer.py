@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.core import MODE
+from agentoodle import governance
 from agentoodle.cognition import delegation, memory as mem
 from agentoodle.cognition.models import Episode, InterestStat, Investigation, Suggestion, utcnow
 from agentoodle.timeutil import env_number as _env
@@ -176,9 +177,15 @@ def due(db: Session, state: dict[str, Any]) -> bool:
         return False
     if time.time() - float(state.get("explore") or 0) < _env("COGNITION_EXPLORE_HOURS", 3) * 3600:
         return False
-    since = utcnow() - timedelta(days=1)
-    mine = [i for i in _earlier(db) if delegation._aware(i.created_at) > since]
-    return len(mine) < _env("COGNITION_EXPLORE_PER_DAY", 4) and not any(i.status in {"waiting", "running", "awaiting_approval"} for i in mine)
+    return room(db) and not any(i.status in {"waiting", "running", "awaiting_approval"} for i in _earlier(db))
+
+
+def room(db: Session) -> bool:
+    """Whether the person wants work that serves nothing they have set or asked, and the day has room for more of it. As delivered they do not: it went out every three hours, and 18 of its rounds were stopped (2026-12-31)."""
+    from agentoodle.activities import get_settings
+    from agentoodle.governance import used
+
+    return used(db).get("opportunistic", 0) < get_settings(db)["attention"]["opportunistic"]
 
 
 async def _doing(now: list[str], chat) -> list[tuple[str, str]]:
@@ -249,15 +256,13 @@ async def step(db: Session, chat) -> dict[str, Any]:
     else:
         return {"note": note}
     question, area, q, signal = chosen
-    inv = delegation.spawn(
-        db, SPECIALTY, question, trigger_key="explore:" + mem.content_hash(kind_of(area), question)[:40], title=f"{area[:1].upper()}{area[1:]} Explorer", created_by="explorer",
-        scope={"area": area, "relation": q.get("relation"), "why": str(q.get("why") or "")[:400], "signal": signal[:300]}, priority=5,
-        responsibilities=["answer the question from current public web pages that you open and read, more than one where they could disagree",
+    if governance.found(
+        db, "explorer", question, detail=str(q.get("why") or ""), soon=True, key="explore:" + mem.content_hash(kind_of(area), question)[:40], start={
+            "specialty": SPECIALTY, "title": f"{area[:1].upper()}{area[1:]} Explorer", "scope": {"area": area, "relation": q.get("relation"), "why": str(q.get("why") or ""), "signal": signal}, "responsibilities": ["answer the question from current public web pages that you open and read, more than one where they could disagree",
                           "keep what is concrete: names, versions, numbers, dates, steps; drop what everybody knows",
                           "give the address of the page as evidence for every finding",
                           "severity is how much this would change what the person does: 1 nice to know, 3 worth a look this week, 5 act today",
-                          "no findings at all is a good answer when nothing is worth telling"])
-    if inv is None:
+                          "no findings at all is a good answer when nothing is worth telling"]}) is None:
         return {"note": "looked into this already"}
     return {"exploring": question, "area": area}
 

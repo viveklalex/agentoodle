@@ -154,7 +154,12 @@ class TaskWorker:
                 .limit(1)
                 .with_for_update(skip_locked=True)
             )
-            task = db.scalar(stmt)
+            from agentoodle.governance import refused
+
+            while (task := db.scalar(stmt)) is not None and (why := refused(db, task)):      # what the platform gave itself needs a contract that holds, whatever way it came here
+                task.status, task.finished_at, task.error = "cancelled", now, f"not started: {why}"
+                add_execution_event(db, "task.refused", f"Not started: {why}", task_id=task.id)
+                db.flush()
             if not task:
                 return None
             task.status = "running"

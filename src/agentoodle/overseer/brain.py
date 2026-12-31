@@ -254,6 +254,8 @@ class Brain:
              subject_type="decision", subject_id=str(d.id), correlation_id=corr,
              data={"options": d.considered, "confidence": d.confidence, "devils_advocate": critique})
         for a in actions:
+            if f.detector.startswith("world_") and a["action"] in {"web_research", "create_internal_task"}:
+                a["params"] = {**a["params"], "context": {"about": "world"}}
             if a["action"] == "notify_owner":
                 a["params"].setdefault("message", f"{f.summary}\n\n{plan.get('assessment') or ''}".strip())
             res = await asyncio.to_thread(clients.propose_and_execute, action=a["action"], target=a["target"], params=a["params"],

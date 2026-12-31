@@ -1,4 +1,4 @@
-"""The platform improves itself every day, as an ordinary job the owner can see, edit, pause or delete in Jobs.
+"""The platform improves itself, as an ordinary job the owner can see, edit, switch on or delete in Jobs. It is delivered switched off: nothing the owner did not start works by itself (2026-12-31).
 
 It reviews its own last day (failed and partial jobs, lessons, learned skills, Overseer findings), researches what is
 new for personal agent platforms (techniques, risks, what people ask for), and sends the
@@ -43,6 +43,10 @@ def ensure(db: Session) -> None:
     if kept is not None and kept.prompt == PROMPT and not (kept.trigger_json or {}).get("read_only"):
         kept.trigger_json = {**(kept.trigger_json or {}), "read_only": True}
         db.commit()
+    if kept is not None and db.get(PlatformSetting, "self_improve_job_off") is None:           # once: who switches it on again has decided so
+        db.add(PlatformSetting(key="self_improve_job_off", value={"was_on": kept.enabled}))
+        kept.enabled = False
+        db.commit()
     flag = db.get(PlatformSetting, "self_improve_job_created")
     if flag is not None or db.scalar(select(AgentSchedule).where(AgentSchedule.name == NAME)):
         return
@@ -52,6 +56,8 @@ def ensure(db: Session) -> None:
                  timezone_name=os.environ.get("TZ", "UTC"))
     job.trigger_json = {**(job.trigger_json or {}), "read_only": True}
     _advance(job)
+    job.enabled = False
+    db.add(PlatformSetting(key="self_improve_job_off", value={"was_on": False}))
     db.add(PlatformSetting(key="self_improve_job_created", value={"job_id": str(job.id)}))
     db.commit()
 

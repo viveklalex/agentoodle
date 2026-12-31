@@ -76,22 +76,6 @@ def test_the_self_improvement_text_follows_the_platform_unless_the_owner_changed
         assert db.get(AgentSchedule, job.id).prompt == self_improve.PROMPT
 
 
-def _inv(specialty, status="waiting", **k):
-    return Investigation(specialty=specialty, title=specialty, objective="o", responsibilities=[], capability="read", created_by="core", depth=1, status=status,
-                         progress=[], scope={"priority": 3, "weighed": {"decision": "start"}}, **k)
-
-
-def test_exploring_starts_although_the_day_is_used_up_for_the_others(monkeypatch):
-    sent = []
-    monkeypatch.setattr(delegation, "_propose", lambda inv: sent.append(inv.specialty) or {"verdict": "APPROVAL"})
-    monkeypatch.setenv("COGNITION_INVESTIGATIONS_PER_DAY", "2")
-    with SessionLocal() as db:
-        db.add_all([_inv("repository", "done", trigger_key=f"d{n}", proposal_id=f"p{n}") for n in range(2)])
-        db.add_all([_inv("repository", trigger_key="w1"), _inv("explorer", trigger_key="w2")])
-        db.commit()
-        assert delegation.dispatch(db) == 1 and sent == ["explorer"]
-
-
 def test_the_thinking_budget_follows_where_the_model_runs(monkeypatch):
     from agentoodle.llm import registry
 

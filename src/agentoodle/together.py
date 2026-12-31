@@ -265,6 +265,7 @@ def _results(db: Session) -> list[tuple[Thought, Any]]:
 def picture(db: Session) -> dict[str, Any]:
     from agentoodle.activities import _asked_lately
     from agentoodle.agents.owner_model import owner_text
+    from agentoodle.governance import Discovery
     from agentoodle.models import Task
     from agentoodle.overseer.commitments import collect
 
@@ -274,6 +275,9 @@ def picture(db: Session) -> dict[str, Any]:
     before = list(db.scalars(select(Thought).order_by(Thought.at.desc()).limit(25)))[::-1]
     finding = [t.text for t in before if t.task_id and not t.used and (j := db.get(Task, t.task_id)) is not None and j.finished_at is None]
     matters = collect(db)
+    asked = {str(t.id): t for t in before if t.did == "find_out" and t.task_id is None}
+    left = {d.key.split(":", 1)[1]: d for d in db.scalars(select(Discovery).where(Discovery.key.in_([f"thought:{i}" for i in asked])))} if asked else {}
+    waits = {i: "it is still being decided whether it is worth it" if d.status == "new" else d.reason for i, d in left.items()}
     return {
         "NOW": local(_now()),
         "PERSON": owner_text(db),
@@ -285,7 +289,8 @@ def picture(db: Session) -> dict[str, Any]:
         "OPEN": {"waits for them": [m for m in matters["waiting_on_me"]], "they wait for": [m for m in matters["waiting_on_others"] if not m["kind"].startswith("job")]},
         "THEY_ASKED_LATELY": _asked_lately(db),
         "THEIR_DIARY": [{"day": str(e.day), "text": e.text} for e in db.scalars(select(DiaryEntry).where(DiaryEntry.by == "you", DiaryEntry.day > date.today() - timedelta(days=30)).order_by(DiaryEntry.at))],
-        "BEFORE": [{k: v for k, v in {"at": local(t.at), "did": t.did, "text": t.text, "why": t.why, "wanted to look again": f"{local(t.next_at)}: {t.next_for}" if t.next_at and t.next_for else "",
+        "BEFORE": [{k: v for k, v in {"at": local(t.at), "did": t.did, "text": t.text, "why": t.why, "nobody was sent": waits.get(str(t.id), ""),
+                                      "wanted to look again": f"{local(t.next_at)}: {t.next_for}" if t.next_at and t.next_for else "",
                                       "the person": {1: "found it useful", -1: "did not want this"}.get(t.feedback, "")}.items() if v} for t in before] or "nothing yet: this is your first look",
         "BEING_FOUND_OUT": finding,
         "FOUND_OUT": [{"asked": t.text, "answer": str((j.result or {}).get("final_output") or j.error or "nothing came back")} for t, j in _results(db)],
@@ -353,12 +358,17 @@ def _tell(db: Session, t: Thought) -> None:
 
 
 def _send_out(db: Session, t: Thought) -> None:
-    from agentoodle.models import Task
+    """Something is to be found out: whether an agent goes for it is decided where everything else is (governance.py), and at once, because what it thinks of often has a time."""
+    from agentoodle import governance
 
-    job = Task(prompt=t.text, agent_ids=[], status="queued", trigger_json={"type": "overseer", "by": "together", "reason": t.why, "thought": str(t.id), "read_only": True, "quiet": True})
-    db.add(job)
-    db.flush()
-    t.task_id = job.id
+    if governance.found(db, "together", t.text, detail=t.why, key=f"thought:{t.id}", start={"kind": "task", "trigger": {"thought": str(t.id), "quiet": True}}, soon=True) is None:
+        t.used = True
+
+
+def sent(db: Session, thought: str, task_id: uuid.UUID) -> None:
+    """An agent goes for it."""
+    if (t := db.get(Thought, uuid.UUID(thought))) is not None:
+        t.task_id = task_id
 
 
 def due(db: Session, seen: dict[str, Any]) -> bool:

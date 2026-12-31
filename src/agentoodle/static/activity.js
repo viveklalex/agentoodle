@@ -47,7 +47,7 @@
       <footer><span class="ac-meta">${esc([when(a.at), cost(a)].filter(Boolean).join(' · '))}</span>${a.task_id ? `<button class="button ghost small" data-ac-open="${esc(a.task_id)}">See steps</button>` : ''}${options}${a.source === 'job' ? `
         <button class="ac-vote${a.feedback === 1 ? ' on' : ''}" data-ac-vote="${esc(a.id)}" data-useful="1" aria-pressed="${a.feedback === 1}">Useful</button><button class="ac-vote${a.feedback === -1 ? ' on' : ''}" data-ac-vote="${esc(a.id)}" data-useful="0" aria-pressed="${a.feedback === -1}">Not useful</button>` : ''}</footer></article>`;
   }
-  const short = a => `<article class="ac-item"><header><h4>${esc(a.title)}</h4><span class="ac-meta">${a.status === 'later' ? 'later' : a.status === 'waiting' ? 'next' : esc(when(a.at))}</span></header>${line('Why', a.why)}${line(a.status === 'left_out' ? 'Skipped' : 'Decided', a.decided)}
+  const short = a => `<article class="ac-item"><header><h4>${esc(a.title)}</h4><span class="ac-meta">${a.kept ? 'kept in memory · ' : ''}${a.status === 'later' ? 'later' : a.status === 'waiting' ? 'next' : esc(when(a.at))}</span></header>${line('Why', a.why)}${line(a.status === 'left_out' ? 'Skipped' : 'Decided', a.decided)}
       ${a.status === 'left_out' ? '' : `<footer><button class="button ghost small" data-ac-stop="${esc(a.id)}">Skip</button></footer>`}</article>`;
   const more = (key, all) => all.length > open[key] ? `<button class="button ghost small" data-ac-more="${key}">Show ${all.length - open[key]} more</button>` : '';
 
@@ -74,6 +74,8 @@
     const needsHtml = visibleNeeds.length
       ? `<div class="ac-triage">${visibleNeeds.map(question).join('')}</div>${dupHidden ? `<p class="ac-dup-note">${dupHidden} near-duplicate prompt${dupHidden === 1 ? '' : 's'} grouped above — Dismiss all clears them too.</p>` : ''}`
       : '';
+    const kinds = { goal: 'your goals and requests', project: 'your projects', world: 'news that touches them', opportunistic: 'other ideas' };
+    const room = Object.entries(d.attention?.budgets || {}).map(([k, b]) => `${kinds[k] || k} <b>${b.used}</b> of ${b.limit}`).join(' · ');
     const html = `
       <div class="ac-top">
         <div class="ac-top-row">
@@ -83,6 +85,7 @@
         <div class="ac-meter-wrap">
           <div class="ac-meter ${meterTone}"><i style="width:${Math.min(100, cfg.budget_pct || 0)}%"></i></div>
           <span class="ac-meter-lbl">Today: <b>${many(day.tokens)}</b> / ${many(cfg.daily_token_budget)} tokens (${cfg.budget_pct || 0}%) · Useful: <b class="ac-share ${share != null && share < 40 ? 'low' : ''}">${share == null ? '–' : `${share}%`}</b> · 7d: ${d.week.activities} runs · ${many(d.week.tokens)}</span>
+          ${room ? `<span class="ac-meter-lbl">Work it may give itself today: ${room} <button type="button" class="button ghost small" data-ac-limits="1">Change</button></span>` : ''}
         </div>
       </div>
       ${section('Needs you', 'Click a row for context. Always/Never saves a standing rule.', needsHtml, needsRight)}
@@ -91,7 +94,7 @@
       ${section('Repeating work', 'Low-value self-created jobs are automatically slowed down or removed.', d.plans.length ? plans(d.plans) : '')}
       ${section('Done', 'Your Useful vote steers future autonomous priority.', d.done.slice(0, open.done).map(done).join('') + more('done', d.done))}
       ${section('Lessons learned', '', d.lessons.length ? `<ul class="ac-lessons">${d.lessons.map(l => `<li>${esc(l.text)} <span class="muted">${esc(l.from)}</span></li>`).join('')}</ul>` : '')}
-      ${section('Skipped', 'Low-value or duplicate ideas skipped automatically or by you.', d.left_out.length ? d.left_out.slice(0, open.left_out).map(short).join('') + more('left_out', d.left_out) : '')}`;
+      ${section('Skipped', 'What was noticed and is not worth work. Some of it is kept in memory; nothing was started.', d.left_out.length ? d.left_out.slice(0, open.left_out).map(short).join('') + more('left_out', d.left_out) : '')}`;
     if (html === shown) return;
     shown = html;
     body().innerHTML = html;
@@ -124,6 +127,12 @@
     else if (s.acDismissAll) { if (await AgentoodleUI.confirm('Dismiss all pending autonomous questions?', { title: 'Dismiss all', confirmLabel: 'Dismiss', danger: true })) send(b, '/api/v1/activities/dismiss-all'); }
     else if (s.acMode) send(b, '/api/v1/activities/settings', { mode: s.acMode });
     else if (s.acClearRules) { if (await AgentoodleUI.confirm('Clear all saved Always/Never rules?', { title: 'Clear rules', confirmLabel: 'Clear', danger: true })) send(b, '/api/v1/activities/settings', { clear_rules: true }); }
+    else if (s.acLimits) {
+      const now = Object.entries(data.attention.budgets).map(([k, v]) => `${k} ${v.limit}`).join(', ');
+      const text = await AgentoodleUI.prompt('How many pieces of work may it give itself in a day? goal: what you set or asked. project: what you work on. world: news that touches these. opportunistic: anything else. 0 means none.', now, { title: 'Work it may give itself', confirmLabel: 'Save' });
+      const attention = Object.fromEntries([...(text || '').matchAll(/([a-z]+)\s*[:=]?\s*(\d+)/gi)].map(m => [m[1].toLowerCase(), Number(m[2])]));
+      if (Object.keys(attention).length) send(b, '/api/v1/activities/settings', { attention });
+    }
     else if (s.acMore) { open[s.acMore] += 20; shown = ''; render(); }
     else if (s.acOpen) window.AgentoodleExecutions?.open(s.acOpen);
   });
