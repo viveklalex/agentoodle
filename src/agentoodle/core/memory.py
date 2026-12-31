@@ -70,12 +70,14 @@ SPEC = {"type": "function", "function": {
                    "`query` may then be left out: its newest sessions come back in `old_chats`.\n"
                    "- open: the whole of `name` (a document, or the id of an earlier result that search gave you).\n"
                    "- jobs: the record of all jobs of the last `hours` (24 when not given): what was done and when, newest first, and what went wrong, how often and why; with `name` the number of a job, that job. What was done last or on a day stands here; search finds by meaning, not by time.\n"
+                   "- connected: how `query` and `to` have to do with each other (two people, projects, files, jobs …), step by step, with the proof of every link.\n"
+                   "- changed: what became different: what it was, what it is now, when, and what hangs on it; `query` names the thing, without it whatever changed last.\n"
                    "- noticed: what the watching part of the platform wrote down: its decisions and why, what waits for approval, trust, forecasts, the newest entries of the connected apps; `query` says what you want to know.\n"
                    "- add: put `text` at the end of document `name` (made when it is not there).\n"
                    "- write: `text` is the whole new content of document `name`: to put right, shorten or bring order into it. Open it first, so that nothing is lost.\n"
                    "- forget: remove document `name`.\n"
                    "Worth keeping: what the person likes, decided or corrected; facts that stay true; a way of working that did or did not succeed. Not worth it: what is only true today.",
-    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "open", "jobs", "noticed", "add", "write", "forget"]}, "query": {"type": "string"},
+    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["search", "open", "jobs", "connected", "changed", "noticed", "add", "write", "forget"]}, "query": {"type": "string"}, "to": {"type": "string", "description": "for connected: the other thing"},
                                                     "agent": {"type": "string", "description": "Optional coding-agent slug filter for past conversations (e.g. antigravity, claude_code, cursor, codex, gemini, opencode, copilot)."},
                                                     "recent": {"type": "boolean", "description": "Set true with search to return newest coding-agent conversations first via timeline."},
                                                     "name": {"type": "string"}, "text": {"type": "string"}, "hours": {"type": "integer"}}, "required": ["action"]}}}
@@ -109,10 +111,16 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
         return {"ok": True, **{k: ({"ok": False, "error": str(r)} if isinstance(r, BaseException) else r) for k, r in zip(("files", *(k for k, _ in asked)), said)}}
     if action == "jobs":
         return await older("job_status", {**({"job_id": args["name"]} if args.get("name") else {}), **({"hours": args["hours"]} if args.get("hours") else {})})
+    if action == "connected":
+        if not str(args.get("query") or "").strip() or not str(args.get("to") or "").strip():
+            return {"ok": False, "error": "connected needs query and to: the two things."}
+        return await older("world_recall", {"query": str(args["query"]), "to": str(args["to"])})
+    if action == "changed":
+        return await older("world_recall", {"query": str(args.get("query") or args.get("name") or ""), "changes": True})
     if action == "noticed":
         return await older("watch_records", {"query": str(args.get("query") or args.get("text") or args.get("name") or "")})
     if action not in {"open", *WRITES}:
-        return {"ok": False, "error": "action is one of: search, open, jobs, noticed, add, write, forget."}
+        return {"ok": False, "error": "action is one of: search, open, jobs, connected, changed, noticed, add, write, forget."}
     name = str(args.get("name") or "").strip()
     if action == "open" and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f-]{27}", name):
         found = await older("work_memory_search", {"id": name})

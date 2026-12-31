@@ -24,8 +24,9 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.cognition import graph
 from agentoodle.cognition import memory as mem
-from agentoodle.cognition.models import Entity, Episode, Fact, FileState, InterestStat, utcnow
+from agentoodle.cognition.models import Entity, Episode, FileState, InterestStat, utcnow
 
 EXTRACT = """Read these records of what happened and list the lasting facts they state about people, projects,
 tools, organisations, preferences, decisions and plans. Only facts the text states or plainly implies; nothing about
@@ -110,16 +111,6 @@ async def extract_facts(db: Session, chat, limit: int = 12) -> int:
     return stored
 
 
-def merge_entities(db: Session, keep: Entity, gone: Entity) -> None:
-    for f in db.scalars(select(Fact).where(Fact.subject_id == gone.id)):
-        f.subject_id = keep.id
-    for f in db.scalars(select(Fact).where(Fact.object_id == gone.id)):
-        f.object_id = keep.id
-    gone.merged_into = keep.id
-    keep.aliases = list(dict.fromkeys([*(keep.aliases or []), gone.name, *(gone.aliases or [])]))[-30:]
-    keep.activation = float(keep.activation or 0) + float(gone.activation or 0)
-
-
 def dedupe(db: Session, limit: int = 2000) -> int:
     merged = 0
     by_kind: dict[str, list[Entity]] = {}
@@ -133,7 +124,7 @@ def dedupe(db: Session, limit: int = 2000) -> int:
                 continue
             k = "".join(ch for ch in e.name.lower() if ch.isalnum())
             if k and k in names and names[k].id != e.id:
-                merge_entities(db, names[k], e)
+                graph.merge(db, names[k], e, "the same kind and the same name but for its punctuation")
                 merged += 1
                 continue
             names.setdefault(k, e)

@@ -11,12 +11,16 @@ logger = logging.getLogger("agentoodle.memory")
 
 async def _round() -> dict[str, dict[str, int]]:
     from agentoodle import activities
+    from agentoodle.cognition import graph
+    from agentoodle.cognition.consolidation import STRUCTURAL
     from agentoodle.db import PlatformSession
 
     done = {}
     with PlatformSession() as db:
         if activities.nobody_waits(db):
             done["sorted"] = await catalogue.sort(db, activities.ask)
+        if activities.nobody_waits(db):
+            done["things"] = await graph.settle(db, activities.ask, {"file", *STRUCTURAL})
     return done
 
 

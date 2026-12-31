@@ -330,6 +330,43 @@ def graph_traverse(start: str, hops: int = 2, predicates: str | None = None, lim
                         predicates=[p.strip() for p in predicates.split(",")] if predicates else None)
 
 
+@router.get("/graph/connect")
+def graph_connect(one: str, other: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """How are these two connected? For the person, so with what is personal."""
+    from agentoodle.cognition import graph
+
+    return graph.connect(db, one, other, for_the_person=True)
+
+
+@router.get("/graph/changes")
+def graph_changes(about: str = "", days: int = 30, limit: int = 60, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    from datetime import timedelta
+
+    from agentoodle.cognition import graph
+    from agentoodle.cognition.models import utcnow
+
+    return graph.changes(db, about, utcnow() - timedelta(days=days), limit)
+
+
+@router.get("/graph/merges")
+def graph_merges(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    from agentoodle.cognition import graph
+
+    return graph.merges(db)
+
+
+@router.post("/graph/merges/{entity_id}/undo")
+def graph_split(entity_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """These are two things after all. They are not put together again."""
+    from agentoodle.cognition import graph
+
+    gone = db.get(Entity, entity_id)
+    if gone is None or not graph.split(db, gone):
+        raise HTTPException(status_code=404, detail="nothing was merged here")
+    db.commit()
+    return {"ok": True}
+
+
 @router.get("/context")
 def context_for(q: str, budget: int = 3500, cass: bool = True, db: Session = Depends(get_db)) -> dict[str, Any]:
     from agentoodle.cognition import context

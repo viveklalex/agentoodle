@@ -278,8 +278,10 @@ class ToolGateway:
                 "name": "world_recall",
                 "description": "Recall what the platform knows about something from its world graph: projects, files, code "
                                "symbols, people, jobs and facts connected to it (current facts, with history kept). With id you open one of them: all of its facts, what happened "
-                               "with it and its neighbours, which you can open in turn.",
-                "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "id": {"type": "string", "description": "one of the things found, to open"}}}}},
+                               "with it and its neighbours, which you can open in turn. With query and to you learn how these two are connected, with the proof of every link. With changes=true: what something was and what it is now "
+                               "(query names it; without query, whatever changed last).",
+                "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "id": {"type": "string", "description": "one of the things found, to open"},
+                                                                "to": {"type": "string", "description": "the other thing, to learn how the two are connected"}, "changes": {"type": "boolean"}}}}},
             "history_search": {"type": "function", "function": {
                 "name": "history_search",
                 "description": "Search or list the person's past coding-agent conversations (Claude Code, Cursor, Codex, Gemini, "
@@ -1078,10 +1080,15 @@ class ToolGateway:
             return result
 
     async def _world_recall(self, args: dict[str, Any]) -> dict[str, Any]:
+        from agentoodle.cognition import graph
         from agentoodle.cognition import memory as cog_memory
 
         def run() -> dict[str, Any]:
             with PlatformSession() as db:                  # the event log and the graph belong to nobody alone; who may use this tool may ask them
+                if str(args.get("to") or "").strip() and str(args.get("query") or "").strip():
+                    return graph.connect(db, str(args["query"]), str(args["to"]))
+                if args.get("changes") is True:
+                    return {"ok": True, "changes": graph.changes(db, str(args.get("query") or ""))}
                 return cog_memory.open_thing(db, str(args["id"])) if args.get("id") else {"ok": True, "items": cog_memory.recall(db, str(args.get("query") or ""), limit=10)}
 
         return await asyncio.to_thread(run)
