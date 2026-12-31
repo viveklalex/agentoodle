@@ -54,7 +54,7 @@ def test_the_catalogue_is_the_persons_and_the_model_sorts():
 
     async def model(role, messages, shape):
         asked.append(messages[1]["content"])
-        return {"content": json.dumps({"entries": [{"n": 0, "memory": ["personal.preferences", "work.knowledge", "no.such"], "type": "semantic", "origin": "told", "told_by": "owner", "privacy": "personal"}],
+        return {"content": json.dumps({"entries": [{"n": 0, "memory": ["personal.preferences", {"key": "work.knowledge", "name": "Knowledge"}, "no.such"], "type": "semantic", "origin": "told", "told_by": "owner", "privacy": "personal"}],
                                        "new": [{"key": "work.vendors", "name": "Vendors", "holds": "who sells what"}, {"key": "elsewhere.x"}]})}
 
     with PlatformSession() as db:
@@ -64,7 +64,7 @@ def test_the_catalogue_is_the_persons_and_the_model_sorts():
         db.commit()
         assert catalogue.waiting(db) == 2
         done = asyncio.run(catalogue.sort(db, model))
-        assert done == {"by_kind": 1, "read": 1, "proposed": 1} and "Report done" not in asked[0]
+        assert done == {"by_kind": 1, "read": 1, "proposed": 1, "shared": 0} and "Report done" not in asked[0]
         assert (note.domain, note.memory, note.origin, note.told_by, note.privacy) == ("personal", ["personal.preferences", "work.knowledge"], "told", "owner", "personal")
         there = {r["key"]: r for r in catalogue.counted(db)}
         assert there["work.vendors"]["status"] == "proposed" and there["work.experience"]["count"] == 1 and there["personal.preferences"]["count"] == 1

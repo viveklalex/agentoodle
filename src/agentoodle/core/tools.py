@@ -48,7 +48,8 @@ def _told(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 NOTES = _spec("notes", "Your plan and what you found out so far, for yourself. Worth it when a task has several parts: write the parts down, and write the notes anew as you get on. "
-              "Each call replaces what stood there; it stays in front of you when the talk grows long.", {"text": {"type": "string"}}, ["text"])
+              "Each call replaces what stood there; it stays in front of you when the talk grows long. `for_the_others`, when several of you work on this job: what the others need to know now "
+              "(found, decided, made and where it lies, still open); they read it at their next step.", {"text": {"type": "string"}, "for_the_others": {"type": "string"}}, ["text"])
 CODE = _spec("code", "Run Python or JavaScript in the sandbox: calculate, parse data/tables/documents, or write scripts. {there}It opens the folder where things made for the person are kept by its full path; what is meant for them goes there. Print every value you need. "
              "A file of the person whose full path stands in the program is brought here and opened by that very path, and what the program changed or made there is put in its place (the earlier version is kept); "
              "folders and paths the program puts together are named in `files`. In a program you save, write paths relative to it.",

@@ -2,6 +2,7 @@
 it never unlocks class C or D."""
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -100,6 +101,48 @@ def decay_all(db: Session) -> int:
             n += 1
     db.commit()
     return n
+
+
+# ------------------------------------------------------------------------------------------------ by kind of work (the plan of the memory, 10.5)
+def records(db: Session, days: int = 180) -> dict[str, dict[str, dict[str, Any]]]:
+    """{agent: {kind of work: {runs, right, last, jobs, likely}}}, only from answers that somebody else held against what was asked, or the person themself; never from what an agent says of itself.
+    `likely`: between which two shares the true one lies nine times in ten: wide while there are few runs."""
+    from datetime import timedelta
+
+    from agentoodle.cognition.models import Judgement
+    from agentoodle.cognition.reasoning import ANSWER
+    from agentoodle.models import ExecutionEvent, Task
+
+    told = {j.ref.split(":", 1)[1]: j for j in db.scalars(select(Judgement).where(Judgement.ref.like("answer:%"), Judgement.outcome.is_not(None), Judgement.domain != ANSWER,
+                                                                                   Judgement.created_at > datetime.now(timezone.utc) - timedelta(days=days)))}
+    who: dict[str, set[str]] = {str(i): {str(a) for a in (ids or [])[:1]} for i, ids in db.execute(select(Task.id, Task.agent_ids).where(Task.id.in_([uuid.UUID(i) for i in told])))} if told else {}
+    of = ExecutionEvent.details["helper_agent_id"].as_string()
+    for task, helper in db.execute(select(ExecutionEvent.task_id, of).where(ExecutionEvent.event_type == "agent.completed", ExecutionEvent.task_id.in_([uuid.UUID(i) for i in told]))) if told else ():
+        if helper and str(task) in who:
+            who[str(task)].add(str(helper))                       # an agent the person keeps, that did its part of it
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for job, agents in who.items():
+        j = told[job]
+        for a in agents:
+            r = out.setdefault(a, {}).setdefault(j.domain.removeprefix(ANSWER), {"runs": 0, "right": 0, "last": "", "jobs": []})
+            r["runs"], r["right"], r["last"] = r["runs"] + 1, r["right"] + bool(j.outcome), max(r["last"], j.created_at.isoformat())
+            r["jobs"].append(job)
+    for kinds in out.values():
+        for r in kinds.values():
+            r["likely"] = _between(r["right"], r["runs"])
+    return out
+
+
+def _between(right: int, runs: int, z: float = 1.645) -> list[float]:
+    share, room = right / runs, z * z / runs
+    middle, half = (share + room / 2) / (1 + room), z * ((share * (1 - share) + room / 4) / runs) ** 0.5 / (1 + room)
+    return [round(max(0.0, middle - half), 2), round(min(1.0, middle + half), 2)]
+
+
+def words(kinds: dict[str, dict[str, Any]] | None, job: Any = None) -> str:
+    """In words, for whoever chooses an agent or weighs what it wrote. With `job`: only the kind of work that job was."""
+    said = [f"{k}: right in {r['right']} of {r['runs']}" for k, r in sorted((kinds or {}).items(), key=lambda x: -x[1]["runs"]) if job is None or str(job) in r["jobs"]]
+    return "checked by others so far, " + "; ".join(said) if said else ""
 
 
 def as_dict(row: AgentTrust) -> dict[str, Any]:

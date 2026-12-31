@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.door import by_platform
-from agentoodle.evomind import recall
+from agentoodle.evomind import recall, shared
 from agentoodle.evomind.contracts import utcnow
 from agentoodle.evomind.storage import EvoAssertion
 
@@ -25,7 +25,8 @@ PARTS = ("attempted", "error", "cause", "worked", "conditions", "tool")
 SHAPE = {"type": "array", "items": {"type": "object", "required": [*PARTS, "same_as"], "properties": {k: {"type": "string"} for k in (*PARTS, "same_as")}}}
 ASKED = """- failed: every attempt in this run that did not work, whether the job got there in the end or not. One entry each: "attempted" (what was to be reached and how), "error" (what came back, in
 its own words), "cause" (why, as far as the run shows it; else ""), "worked" (what worked in the end, so that somebody else can do it at once; "" when nothing did), "conditions" (when that holds:
-program, version, site, system, only what the run shows), "tool" (the exact name of the tool, else ""), "same_as" (the id of the entry of KNOWN FAILURES that is the same thing, else ""). Give one
+program, version, site, system, only what the run shows), "tool" (the exact name of the tool, else ""), "same_as" (the id of the entry of KNOWN FAILURES that is the same thing, else ""). What the platform or the person refused (blocked, not allowed, no
+approval) is no failure: leave it out, and never write down a way round it. Give one
 that is known again only when this run adds something: then with all that is now known. The other parts as in a note: nothing private, no names, nothing that belongs to this one request alone"""
 
 
@@ -50,10 +51,10 @@ def near(db: Session, text: str, most: int = FEW, least: float = ALIKE) -> list[
 
 
 def line(row: EvoAssertion) -> str:
-    c, held, broke = row.content, int(row.helped or 0), int(row.hurt or 0)
+    c = row.content
     parts = [f"- [{ident(row)}] {c.get('attempted')}", f"Error: {c.get('error')}" if c.get("error") else "", f"Why: {c.get('cause')}" if c.get("cause") else "",
              f"What worked: {c['worked']}" if c.get("worked") else "Nothing that works is known yet.", f"This holds for: {c['conditions']}" if c.get("conditions") else "",
-             f"Used since in {held + broke} job(s): it held in {held}, in {broke} not." if held + broke else "Not used by anybody since."]
+             shared.proof(row) or "Not used by anybody since."]
     return " | ".join(p for p in parts if p)
 
 
@@ -97,13 +98,18 @@ def known(db: Session, goal: str, errors: list[str], offered: list[str]) -> list
     return list(rows.values())
 
 
-def weigh(row: EvoAssertion, did: str | None, job: str) -> bool:
+def weigh(row: EvoAssertion, did: str | None, job: str, agent: str = "", unless: str = "") -> bool:
     """What came of using a memory counts for or against it, whatever kind it is: once for each job. One that did harm more often than good is not given any more; what the person said stays."""
     jobs = dict((row.metadata_json or {}).get("jobs") or {})
     if did not in {"helped", "harmed"} or job in jobs:
         return False
     row.helped, row.hurt = int(row.helped or 0) + (did == "helped"), int(row.hurt or 0) + (did == "harmed")
-    row.metadata_json = {**(row.metadata_json or {}), "jobs": {**jobs, job: did}}
+    meta = {**(row.metadata_json or {}), "jobs": {**jobs, job: did}}
+    if agent:
+        meta["used_by"] = {**(meta.get("used_by") or {}), job: agent}
+    if did == "harmed" and (unless := " ".join(unless.split())) and unless not in (meta.get("not_for") or []):
+        meta["not_for"] = [*(meta.get("not_for") or []), unless]             # first it is said when it does not hold; only one that goes on doing harm is given up
+    row.metadata_json = meta
     if row.told_by == "owner" or row.domain == "personal":
         return True
     row.confidence = round((row.helped + 1) / (row.helped + row.hurt + 2), 2) if row.kind == KIND else row.confidence
@@ -114,18 +120,24 @@ def weigh(row: EvoAssertion, did: str | None, job: str) -> bool:
     return True
 
 
+def was_refused(error: str, refused: list[str]) -> bool:
+    """A refusal is meant: whoever learned a way round it would do what was not allowed (2026-12-31). `refused`: what came back in this run when a call was not let through."""
+    said = " ".join(error.lower().split())
+    return "blocked_by" in said or bool(said) and any(said[:60] in " ".join(r.lower().split()) for r in refused)
+
+
 @by_platform
-def learned(db: Session, task: Any, told: list[Any], rows: list[EvoAssertion], used: dict[str, str]) -> list[EvoAssertion]:
+def learned(db: Session, task: Any, told: list[Any], rows: list[EvoAssertion], used: dict[str, str], agent: str = "", unless: dict[str, str] | None = None, refused: list[str] | None = None) -> list[EvoAssertion]:
     """Writes down what the run showed: new ones, more about known ones, and whether those that were offered held."""
     from agentoodle.evomind.work import create_failure
 
     by_id, job = {ident(r): r for r in rows}, str(task.id)
-    touched = [row for i, row in by_id.items() if weigh(row, used.get(i), job)]
+    touched = [row for i, row in by_id.items() if weigh(row, used.get(i), job, agent, (unless or {}).get(i, ""))]
     for f in told or []:
         if not isinstance(f, dict):
             continue
         said = {k: " ".join(str(f.get(k) or "").split()) for k in PARTS}
-        if not said["attempted"] or not (said["error"] or said["cause"]):
+        if not said["attempted"] or not (said["error"] or said["cause"]) or was_refused(said["error"], refused or []):
             continue
         same = by_id.get(str(f.get("same_as") or "").strip("[] "))
         if same is None:

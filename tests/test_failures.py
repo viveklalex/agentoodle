@@ -108,3 +108,13 @@ def test_a_job_leaves_its_whole_episode(monkeypatch):
         about = node.content["episode"]
         assert about["right"] and about["asked_by"] == "the person" and about["tokens"] == 900 and about["went_wrong"] == [_rows(db)[0].assertion_id]
         assert "error" not in about and str(t.id) in about["steps"]          # what is not known is not made up
+
+
+def test_nobody_learns_a_way_round_a_refusal(monkeypatch):
+    with SessionLocal() as db:
+        t = _job(db, fails=False)
+        add_execution_event(db, "tool.failed", "", task_id=t.id, details={"tool": "code", "ok": False, "blocked_by": "overseer", "error": "Blocked as suspicious: it reads passwords. Do not go on with it."})
+        db.commit()
+        _reads(monkeypatch, [{**MET, "error": "Blocked as suspicious: it reads passwords.", "worked": "copy the file first"}, {**MET, "error": '{"ok": false, "blocked_by": "owner"}'}, MET])
+        asyncio.run(playbook.learn(db, t, "read files"))
+        assert [r.content["error"] for r in _rows(db)] == [ERROR]

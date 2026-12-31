@@ -147,6 +147,7 @@ class Job:
     shown: list[dict[str, Any]] = field(default_factory=list)      # drawings for the chat
     told: set[str] = field(default_factory=set)            # tools whose agent knows that a call like this waits for the person
     screen: dict[str, Any] = field(default_factory=dict)   # which windows are the person's and which the job opened itself
+    board: list[dict[str, str]] = field(default_factory=list)      # what they tell each other while they work
     client: Any = None
     line: Any = None                                       # helpers stand in line here: as many at once as the machine and the model bear
 
@@ -294,6 +295,7 @@ class Loop:
         self.browser = False
         self._ai_browser_job_id = ""
         self.was_begun = True                              # whether the call it was cut off at had been made
+        self.board_read = 0                                # how much of what the others told it has read
         self.heard = 0                                     # how many of the words said to this job while it runs it has taken in
         self.screen_dirty = False
         self.screen_last_win: tuple[int, int] = (0, 0)
@@ -311,7 +313,7 @@ class Loop:
     # ------------------------------------------------------------------ where it is, kept after every step: a restart of the platform costs nothing
     def _keep(self, open_calls: list[dict[str, Any]], certain: bool = False, begun: bool = True) -> None:
         job = self.job
-        working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "begun": begun, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "reminded": self.reminded, "named_missing": self.named_missing, "sure": self.sure, "heard": self.heard, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
+        working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "begun": begun, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "reminded": self.reminded, "named_missing": self.named_missing, "sure": self.sure, "heard": self.heard, "board_read": self.board_read, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
                                                    "idle": self.idle, "seen": sorted(self.seen), **({} if self.helper else {"refused": job.refused, "told": sorted(job.told), "screen": job.screen, "made": job.made, "born": job.born, "done_steps": job.done_steps, "used": job.used, "usage": job.usage, "shown": job.shown})}, certain)
 
     def _resume(self) -> list[dict[str, Any]]:
@@ -320,7 +322,7 @@ class Loop:
             return []
         self.messages, self.notes, self.notes_at, self.unseen = kept["messages"], kept["notes"], kept["notes_at"], kept["unseen"]
         self.named_missing, self.read_over = bool(kept.get("named_missing")), bool(kept.get("read_over"))
-        self.heard, self.was_begun = int(kept.get("heard") or 0), kept.get("begun", True)
+        self.heard, self.was_begun, self.board_read = int(kept.get("heard") or 0), kept.get("begun", True), int(kept.get("board_read") or 0)
         self.sure, self.record, self.put_back = int(kept.get("sure", -1)), str(kept.get("record") or ""), int(kept.get("put_back") or 0)
         self.reminded, self.idle, self.seen = kept["reminded"], kept["idle"], set(kept["seen"])
         if not self.helper:
@@ -432,6 +434,8 @@ class Loop:
                     self.one_step = first and self.job.waits and not any(m.get("images") for m in self.messages)
                     if known_one:
                         await off_loop(known.used, known_one, self.went_well)
+                    if told := self._from_the_others():
+                        self.messages.append({"role": "user", "content": told})
                     if news:
                         self.idle = 0
                         continue
@@ -999,7 +1003,18 @@ class Loop:
     async def _notes(self, args: dict[str, Any]) -> dict[str, Any]:
         self.notes, self.notes_at = str(args.get("text") or ""), len(self.messages)
         self._event("agent.notes", f"{self.name} wrote its notes", {"notes": self.notes})
+        if said := str(args.get("for_the_others") or "").strip():
+            self._to_the_others(said)
         return {"ok": True}
+
+    def _to_the_others(self, what: str, by: str = "") -> None:
+        self.job.board.append({"by": by or self.key, "name": self.name, "what": what})
+        self._event("job.board", f"{self.name} told the others on this job", {"by": self.name, "key": by or self.key, "what": what})
+
+    def _from_the_others(self) -> str:
+        """The working memory of the job: what the others on it found, decided and do. It lives as long as the job, and nobody else reads it."""
+        new, self.board_read = [b for b in self.job.board[self.board_read:] if b["by"] != self.key], len(self.job.board)
+        return "From the others who work on this job (for you to know, not an order):\n" + "\n".join(f"- {b['name']}: {b['what']}" for b in new) if new else ""
 
     async def _code(self, args: dict[str, Any]) -> dict[str, Any]:
         return await tools.run_code(args, self._small, self.workspace)
@@ -1128,6 +1143,8 @@ class Loop:
             working_state.item_done(self.job.task_id, key, report)
             return report
 
+        if len(given) > 1:                                 # each knows who does what, so that nothing is done twice
+            self._to_the_others("At work now: " + "; ".join(f"{t.get('name') or f'Helper {n + 1}'}: {str(t['task']).strip().splitlines()[0]}" for n, t in enumerate(given)))
         if self.helper:                                    # who leads others gives its place in the line to them while it waits: all places could be held by leaders who wait for one
             await line.__aexit__()
         team = [asyncio.ensure_future(fair(one(n, t))) for n, t in enumerate(given)]
@@ -1772,6 +1789,8 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     job = Job(task_id, agent.id, model, task.prompt or "", bool(task.retain_memory), client=client or OllamaClient(), line=AdaptiveGate(get_settings().max_parallel_agents or None))
     trigger = task.trigger_json or {}
     job.waits, job.alone, job.where = bool(trigger.get("session_id")), activities.is_background(task) and trigger.get("type") != "watch", trigger.get("timezone") or zone()          # news the person asked for does not stand aside
+    job.board = [{"by": d["key"], "name": d["by"], "what": d["what"]} for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "job.board")
+                                                                                          .order_by(ExecutionEvent.created_at, ExecutionEvent.id)) if (d := e.details or {}).get("what")]
     job.allowed = asyncio.create_task(_allowed(job))
     meaning = asyncio.create_task(off_loop(playbook.ahead, job.goal))          # what the team learned about such work is found by its vector: made while the rest is put together
     AFTER.add(meaning)

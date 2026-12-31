@@ -41,8 +41,12 @@ def own_words(db: Session, agent: Agent) -> str:
 
 
 def there(db: Session) -> str:
+    from agentoodle.overseer import trust
+
     rows = kept(db)
-    return "Agents the person keeps; a helper can be one of them:\n" + "\n".join(f"- {a.name}: {a.description or a.role}" for a in rows) if rows else ""
+    record = trust.records(db) if rows else {}
+    lines = [f"- {a.name}: {a.description or a.role}" + (f" ({w})" if (w := trust.words(record.get(str(a.id)))) else "") for a in rows]
+    return "Agents the person keeps; a helper can be one of them:\n" + "\n".join(lines) if rows else ""
 
 
 def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str) -> dict[str, Any]:

@@ -23,12 +23,12 @@ async def _round() -> dict[str, dict]:
             return {"put together": lifecycle.copies(db)}
 
         async def sorted_() -> dict[str, int]:                       # several short lots: thousands lie unsorted, and one lot takes seconds
-            all_ = {"by_kind": 0, "read": 0, "proposed": 0}
+            all_ = {"by_kind": 0, "read": 0, "proposed": 0, "shared": 0}
             for _ in range(LOTS):
                 if not activities.nobody_waits(db):
                     break
                 got = await catalogue.sort(db, activities.ask)
-                all_ = {k: v + got[k] for k, v in all_.items()}
+                all_ = {k: v + got.get(k, 0) for k, v in all_.items()}
                 if not got["read"]:
                     break
             return all_

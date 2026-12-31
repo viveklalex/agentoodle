@@ -21,6 +21,7 @@ from agentoodle.evomind import access, recall
 from agentoodle.evomind.contracts import new_id, utcnow
 from agentoodle.evomind.seal import STRICT_CLASSES
 from agentoodle.evomind.storage import EvoAssertion, EvoContradiction, EvoEvidence, EvoLifecycle
+from agentoodle.overseer import trust
 
 logger = logging.getLogger("agentoodle.memory")
 Ask = Callable[..., Awaitable[dict[str, Any]]]
@@ -91,15 +92,17 @@ def _short(row: EvoAssertion) -> str:
     return row.assertion_id.replace("-", "")[:10]
 
 
-def _outside(db: Session, row: EvoAssertion) -> bool:
+def outside(db: Session, row: EvoAssertion) -> bool:
     """Whether it can come from a page, a mail or a file somebody else wrote."""
     from agentoodle.taint import tainted_by
 
     return row.taint == "external" or bool(row.task_id and tainted_by(db, row.task_id))
 
 
-def _show(row: EvoAssertion) -> str:
-    return f"[{_short(row)}] written {row.created_at:%Y-%m-%d} by {(row.metadata_json or {}).get('agent_name') or row.told_by or row.source_id}: {row.label}\n{json.dumps(row.content, ensure_ascii=False, default=str)}"
+def _show(row: EvoAssertion, record: dict[str, Any]) -> str:
+    """How often the writer was right in such work stands beside it: it weighs when two contradict each other."""
+    known = trust.words(record.get(str(row.agent_id or "")), row.task_id)
+    return f"[{_short(row)}] written {row.created_at:%Y-%m-%d} by {(row.metadata_json or {}).get('agent_name') or row.told_by or row.source_id}{f' ({known})' if known else ''}: {row.label}\n{json.dumps(row.content, ensure_ascii=False, default=str)}"
 
 
 def _new(most: int) -> Any:
@@ -122,7 +125,7 @@ async def compare(db: Session, ask: Ask, at_once: int = AT_ONCE) -> dict[str, in
                 return done                                  # without meaning nothing can be laid beside anything: later
             ids = [i for i, v in sorted(found[0].items(), key=lambda x: -x[1]) if v >= CLOSE and i != row.assertion_id][:BESIDE]
             near = [r for r in db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_(ids)))] if ids else []
-            if near or _outside(db, row):
+            if near or outside(db, row):
                 shown[_short(row)] = (row, near)
             else:
                 row.metadata_json = {**(row.metadata_json or {}), "compared": utcnow().isoformat()}
@@ -131,7 +134,8 @@ async def compare(db: Session, ask: Ask, at_once: int = AT_ONCE) -> dict[str, in
         db.commit()
         if not shown:
             return done
-        text = "\n\n".join(f"ENTRY {_show(row)}" + "".join(f"\nLIKE IT {_show(r)}" for r in near) for row, near in shown.values())
+        record = trust.records(db)
+        text = "\n\n".join(f"ENTRY {_show(row, record)}" + "".join(f"\nLIKE IT {_show(r, record)}" for r in near) for row, near in shown.values())
         said = await released(ask("decision", [{"role": "system", "content": COMPARE}, {"role": "user", "content": text}], "json"), db)
         try:
             got = json.loads(said.get("content") or "")
@@ -146,7 +150,7 @@ async def compare(db: Session, ask: Ask, at_once: int = AT_ONCE) -> dict[str, in
             done[_settle(db, a, b, p["are"], str(p.get("why") or ""))] += 1
         for i in orders & set(shown):
             row = shown[i][0]
-            if row.status == "validated" and row.told_by != "owner" and _outside(db, row):
+            if row.status == "validated" and row.told_by != "owner" and outside(db, row):
                 _move(row, "quarantined", "the model", "it tries to give orders, and it was written in a job that read things from outside")
                 done["held_back"] += 1
         for row, _ in shown.values():
@@ -161,9 +165,9 @@ def _settle(db: Session, a: EvoAssertion, b: EvoAssertion, are: str, why: str) -
     if are == "same":
         better, other = (newer, older) if (newer.told_by == "owner", int(newer.helped or 0)) > (older.told_by == "owner", int(older.helped or 0)) else (older, newer)
         apart = bool(older.task_id and newer.task_id and older.task_id != newer.task_id)
-        merge(db, better, other, why, "the model", proves=apart and not _outside(db, other))
+        merge(db, better, other, why, "the model", proves=apart and not outside(db, other))
         return "same"
-    if are == "newer_replaces" and not (older.told_by == "owner" and newer.told_by != "owner") and not (_outside(db, newer) and not _outside(db, older)):
+    if are == "newer_replaces" and not (older.told_by == "owner" and newer.told_by != "owner") and not (outside(db, newer) and not outside(db, older)):
         newer.metadata_json = {**(newer.metadata_json or {}), "before_this": [*((newer.metadata_json or {}).get("before_this") or []), older.assertion_id]}
         older.superseded_by, older.valid_to = newer.assertion_id, newer.valid_from or utcnow()
         _move(older, "superseded", "the model", why)
@@ -282,7 +286,7 @@ def trace(db: Session, row: EvoAssertion) -> dict[str, Any]:
 
     job, agent, meta = one(Task, row.task_id), one(Agent, row.agent_id), row.metadata_json or {}
     return {"id": row.assertion_id, "title": row.label, "content": row.content, "state": state(row), "confidence": row.confidence, "helped": row.helped, "hurt": row.hurt, "origin": row.origin, "told_by": row.told_by or (agent.name if agent else ""),
-            "source": row.source_id, "memory": row.memory, "privacy": row.privacy, "from_outside": _outside(db, row),
+            "source": row.source_id, "memory": row.memory, "privacy": row.privacy, "from_outside": outside(db, row),
             "job": {"id": str(job.id), "request": job.prompt, "status": job.status, "at": job.created_at.isoformat(), "steps_in_the_log": db.scalar(select(func.count()).select_from(ExecutionEvent).where(ExecutionEvent.task_id == job.id))} if job else None,
             "proof": [{"source": e.source_id, "kind": e.source_kind, "said": e.summary, "at": e.created_at.isoformat() if getattr(e, "created_at", None) else None} for e in db.scalars(select(EvoEvidence).where(EvoEvidence.evidence_id.in_(row.evidence_ids_json or [])))],
             "also_found_in": meta.get("also") or [], "earlier": meta.get("earlier") or [], "checked": meta.get("checked"), "replaced_by": row.superseded_by,

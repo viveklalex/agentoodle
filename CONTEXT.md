@@ -2013,3 +2013,15 @@ Retrieval on the 85 real questions: the right one stands first for 39 (31 before
   (`ahead`). Nothing is done with one by itself. API `/api/v1/together/next`, `/ahead`, `POST /ahead/{id}` (do, later, done, never).
 - **Every guess has its day** (`cognition/reasoning.py`): after five days a guess is held once against what was learned since (`settle_due`, column `checked_at`), after seven it is let go. Outcomes feed `rate` and `own_record`.
 Tests: `test_failures.py`, `test_graph_memory.py`, `test_package.py`, `test_lifecycle.py`, `test_ahead.py`.
+
+### 15.39 The memory plan, phase 9: agents learn from each other (31 Dec 2026)
+- **Lessons** (`evomind/shared.py`): when the memories are sorted, the model also says what of an agent's private memory would help others, with everything private taken out (`for_all`). It becomes a shared entry of kind "lesson"; the original stays private.
+  Never out of a job that read things from outside, nor from what is highly sensitive. Who may read both gets it once (`twice`).
+- **Claim, evidence and use stay apart** (`proof`): who claims it, whether it was held against its job, in how many jobs and for how many agents it held. Ten uses by one agent weigh less than three by three (`weight`). When it did harm, the condition under which it
+  does not hold is written to it first (`unless` in `playbook._LEARN`, `not_for`); it is given up when it goes on doing harm.
+- **Nobody learns a way round a refusal** (`failures.was_refused`): a blocked or not approved call is no failure to be learned from.
+- **Trust by kind of work** (`overseer/trust.py` `records`, `words`): from answers that were checked by others or the person, never from what an agent says of itself. Stands beside the kept agents when work is given away and beside the entries when two memories are
+  compared. Never loosens a permission; violations stay one record.
+- **Working memory of a job**: `notes` has `for_the_others`; the others on the job read it at their next step, and who does what is told to all. Events `job.board`; it ends with the job.
+- Sorting read nearly nothing before: lots were too long and the model described the drawer where its key was expected. Both are put right in `catalogue.sort`.
+Tests: `test_collective.py`.

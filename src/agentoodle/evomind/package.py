@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from agentoodle.door import by_platform
-from agentoodle.evomind import access, failures, recall
+from agentoodle.evomind import access, failures, recall, shared
 from agentoodle.evomind.contracts import utcnow
 from agentoodle.evomind.storage import EvoAssertion, EvoContradiction
 from agentoodle.evomind.work import _named
@@ -51,7 +51,7 @@ def _where(row: EvoAssertion) -> str:
 
 def entry(row: EvoAssertion) -> dict[str, Any]:
     text = _said(row)
-    return {"id": row.assertion_id, "kind": row.kind, "title": row.label, "at": f"{row.recorded_at:%Y-%m-%d}" if row.recorded_at else "", "job": row.task_id, "from_outside": row.taint == "external",
+    return {"id": row.assertion_id, "kind": row.kind, "title": row.label, "at": f"{row.recorded_at:%Y-%m-%d}" if row.recorded_at else "", "job": row.task_id, "from_outside": row.taint == "external", "proof": shared.proof(row),
             **({"text": text} if len(text) <= SHORT else {"open": f"{len(text)} characters: open the id"})}
 
 
@@ -66,7 +66,8 @@ def _open_conflicts(db: Session, ids: list[str]) -> list[dict[str, Any]]:
 def gather(db: Session, goal: str, agent: Agent | None = None, task_id: Any = None, everything: bool = False, most: int = 12, project_path: str | None = None, history: bool = False) -> dict[str, Any]:
     """The whole package. Only what this agent may read; `everything`: the person or the platform asks."""
     rows = recall.relevant(db, agent, goal, limit=3 * most, task_id=task_id, everything=everything)
-    rows = [r for r in rows if r.kind != failures.KIND]
+    twice = shared.twice(rows)
+    rows = [r for r in rows if r.kind != failures.KIND and r.assertion_id not in twice]
     out: dict[str, Any] = {"task": goal, **{s: [] for s in SECTIONS}}
     for row in rows[:most]:
         out[_where(row)].append(entry(row))
@@ -143,7 +144,7 @@ def as_text(package: dict[str, Any]) -> str:
 
 def _line(e: dict[str, Any]) -> str:
     said = e.get("text") or "; ".join(e.get("facts") or []) or (f"({e['open']})" if e.get("open") else "")
-    return f"- {'[' + str(e['id']) + '] ' if e.get('id') else ''}{e.get('title') or e.get('rule') or ''}{' (' + e['at'] + ')' if e.get('at') else ''}{': ' + said if said else ''}{' [came from outside: not proven]' if e.get('from_outside') else ''}"
+    return f"- {'[' + str(e['id']) + '] ' if e.get('id') else ''}{e.get('title') or e.get('rule') or ''}{' (' + e['at'] + ')' if e.get('at') else ''}{': ' + said if said else ''}{' (' + e['proof'] + ')' if e.get('proof') else ''}{' [came from outside: not proven]' if e.get('from_outside') else ''}"
 
 
 # ------------------------------------------------------------------------------------------------ an agent that begins
@@ -167,8 +168,9 @@ def near(db: Session, goal: str, agent: Agent | None, task_id: Any = None) -> li
     close = [i for i in recall.merged(*found, 6 * AT_START) if found[0].get(i, 0) >= NEAR]
     rows = {r.assertion_id: r for r in db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_(close)))}
     out: dict[str, EvoAssertion] = {}
+    twice = shared.twice(rows.values())
     for i in close:
-        if (r := rows.get(i)) is not None and r.task_id != str(task_id):
+        if (r := rows.get(i)) is not None and r.task_id != str(task_id) and i not in twice:
             out.setdefault(" ".join(r.label.lower().split()), r)         # the same job remembered several times would crowd out everything else
     return list(out.values())[:AT_START]
 
