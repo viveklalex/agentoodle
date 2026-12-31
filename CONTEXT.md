@@ -2025,3 +2025,10 @@ Tests: `test_failures.py`, `test_graph_memory.py`, `test_package.py`, `test_life
 - **Working memory of a job**: `notes` has `for_the_others`; the others on the job read it at their next step, and who does what is told to all. Events `job.board`; it ends with the job.
 - Sorting read nearly nothing before: lots were too long and the model described the drawer where its key was expected. Both are put right in `catalogue.sort`.
 Tests: `test_collective.py`.
+
+### 15.40 Connected apps were not understood any more: a write without a name (31 Dec 2026, 17:41)
+
+`integrations/platform/service.py: extract` is called by the worker with a session of its own that does not say who asks (door.py). Reading gave nothing, and writing the first thing found was refused by the database, so what was
+new in the connected apps stayed unread from 17:19 on. Now `by_platform` also takes functions that wait (`async`), and `extract` is one of them. The tests could not see it, because the database they run on refuses nothing and the
+sessions of tests look at everything: with `AGENTOODLE_MEMORY_STRICT=1` a write to a guarded table without a name fails too, and the test calls `extract` as the worker does. All 1,479 tests passed with it; no other place was found.
+Housekeeping of the memory (house.py) waits while a job of the person runs. A measurement that starts jobs of its own holds it up as well: 3,810 unsorted entries did not move for an hour because of mine.

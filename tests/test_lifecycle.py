@@ -140,7 +140,7 @@ def test_an_answer_that_cannot_be_used_does_not_stop_the_house(monkeypatch):
         i = r.assertion_id
 
     async def ask(role, messages, form):
-        return {"content": json.dumps({"entries": [{"n": 0, "memory": [{"key": "work.failures"}]}]}) if messages[0]["content"] == catalogue.SORT else "no JSON"}
+        return {"content": json.dumps({"entries": [{"n": 0, "memory": [{"key": "no.such.drawer"}]}]}) if messages[0]["content"] == catalogue.SORT else "no JSON"}
 
     async def broken(*a, **k):
         raise RuntimeError("stumbled")

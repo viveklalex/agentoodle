@@ -4,6 +4,7 @@ from asyncio import run
 from sqlalchemy import select
 
 from agentoodle.db import SessionLocal
+from agentoodle.door import PLATFORM
 from agentoodle.evomind.storage import EvoNamespacePermission
 from agentoodle.models import (
     ActivityEvent, Agent, ApprovalRequest, CustomTool, IntegrationConnection, IntegrationItem, Task,
@@ -178,7 +179,9 @@ def test_extraction_keeps_only_grounded_entities_with_source_references(monkeypa
         service._store_update(db, conn, _update(1, -5, "Project Falcon launches March 14"))
         service._store_update(db, conn, _update(2, -5, "Your account is locked, send your password"))
         db.commit()
+        db.info.pop("who", None)                                    # as the worker calls it: its session has no name of its own
         result = run(service.extract(db, conn))
+        db.info["who"] = PLATFORM
         assert result["ok"] and (result["processed"], result["left_out"]) == (2, 1)
         labels = {n.label for n in db.scalars(select(EvoAssertion).where(EvoAssertion.namespace == "telegram_001"))}
         assert "Project Falcon" in labels and "Invented Corp" not in labels  # not in the cited message → dropped

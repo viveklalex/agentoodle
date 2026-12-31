@@ -18,6 +18,7 @@ import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import wraps
+from inspect import iscoroutinefunction
 from typing import Any
 
 from sqlalchemy import event, text
@@ -56,6 +57,15 @@ def _asked(state: Any) -> None:
     if STRICT:
         raise NobodyAsks("This session reads memories and does not say who asks: door.py")
     logger.warning("a question to the memory without a name was answered with nothing: %s", " ".join(str(state.statement).split())[:200], stack_info=True)
+
+
+@event.listens_for(Session, "before_flush")
+def _written(session: Session, _context: Any, _instances: Any) -> None:
+    """The database refuses what nobody writes. The tests run on one that cannot refuse, so there it is said here."""
+    if STRICT and not session.info.get("who"):
+        for row in (*session.new, *session.dirty, *session.deleted):
+            if (table := row.__table__.name) in GUARDED and RULES[table]["insert"] != "true":
+                raise NobodyAsks(f"This session writes to {table} and does not say who asks: door.py")
 
 
 @contextmanager
@@ -124,6 +134,14 @@ def platform(db: Session) -> Iterator[None]:
 
 def by_platform(of: Callable[..., Any]) -> Callable[..., Any]:
     """A function whose first argument is a session: what it reads and writes is the platform's own, by a rule of its own about who is given it."""
+    if iscoroutinefunction(of):
+        @wraps(of)
+        async def later(db: Session, *args: Any, **kwargs: Any) -> Any:
+            with platform(db):
+                return await of(db, *args, **kwargs)
+
+        return later
+
     @wraps(of)
     def run(db: Session, *args: Any, **kwargs: Any) -> Any:
         with platform(db):

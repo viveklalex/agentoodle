@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from agentoodle.integrations.platform.telegram import TelegramClient, TelegramError, author_of, chat_name, message_of
 from agentoodle.messages import parts
 from agentoodle.evomind.contracts import new_id
+from agentoodle.door import by_platform
 from agentoodle.evomind.seal import closed_name, secret
 from agentoodle.evomind.storage import EvoAssertion, EvoEdge, EvoEntity, EvoEvidence, EvoNamespace, EvoNamespacePermission
 from agentoodle.evomind.work import ensure_namespace, link_edge
@@ -375,6 +376,7 @@ def _edge(db: Session, source: EvoAssertion, target: EvoAssertion, relationship:
     link_edge(db, source.assertion_id, target.assertion_id, relationship[:100], metadata)
 
 
+@by_platform
 async def extract(db: Session, conn: IntegrationConnection, *, limit: int = 30, batch: int = 10,
                   actor_type: str = "worker", actor: str | None = None) -> dict[str, Any]:
     """The configured model reads not-yet-extracted messages and writes entities/facts into the namespace graph with source refs."""
