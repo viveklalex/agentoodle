@@ -428,6 +428,8 @@ class Loop:
                     reply = await (self._end(shown) if self.one_step and self.went_well else self._think(shown))
                 self.one_step = False
                 calls = reply.get("tool_calls") or []
+                if not calls and not self.known_answer and (calls := self.hand.written(reply.get("content") or "")):
+                    reply = {**reply, "content": ""}
                 # What it thought stays in its talk. It had worked out in one step that the 5th is a Tuesday, no longer knew it in the next and wrote Wednesday (2026-12-26).
                 thought = {"thinking": str(reply["thinking"])} if reply.get("thinking") else {}
                 text = re.sub(r"<think>.*?</think>", "", reply.get("content") or "", flags=re.S).strip()

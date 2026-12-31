@@ -268,6 +268,28 @@ class Hand:
         spec = next((s for s in [*self.own, *(x for specs in self.groups.values() for x in specs)] if ten._fn(s).get("name") == tool), None)
         return tool, ten.typed(args, ten._fn(spec).get("parameters") or {}) if spec else args, wrong
 
+    def written(self, text: str) -> list[dict[str, Any]]:
+        """Calls that were written down as the reply instead of being made: the whole of it is calls of tools that are there, one or several. [] for anything else, which is an answer.
+        `{"action": "browser_get_dom_snapshot", "arguments": …}` twice, and a job without its file was "completed" with that as its answer (2026-12-31)."""
+        rest, calls = re.sub(r"</?tool_calls?>|```(?:json)?", " ", str(text or "")).strip(), []
+        have = {ten._fn(s).get("name") for s in [*self.own, *(x for specs in self.groups.values() for x in specs)]}
+        while rest:
+            try:
+                said, end = json.JSONDecoder().raw_decode(rest)
+            except ValueError:
+                return []
+            rest = rest[end:].lstrip(" \t\r\n,;")
+            for one in said if isinstance(said, list) else [said]:
+                one = one.get("function") if isinstance(one, dict) and isinstance(one.get("function"), dict) else one
+                word = next((k for k in ("name", "tool", "action") if one.get(k) and isinstance(one[k], str)), "") if isinstance(one, dict) else ""
+                if not word:
+                    return []
+                given = next((one[k] for k in ("arguments", "parameters") if k in one), {k: v for k, v in one.items() if k != word})
+                if self.real(one[word], given)[0] not in have:
+                    return []
+                calls.append({"function": {"name": one[word], "arguments": given}})
+        return calls
+
     def outdated(self, name: str, arguments: Any) -> bool:
         """Whether a call from earlier says something the tool does not take any more. The tool passed it over, but the model read it: "bring_to_front: true" in a step known by heart made it bring a program
         to the front by hand, for two minutes (2026-12-27)."""

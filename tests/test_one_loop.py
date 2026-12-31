@@ -649,6 +649,20 @@ def test_actions_with_long_explanations_are_told_in_a_line_and_explained_when_ch
     assert hand.real("screen", {"action": "list_apps", "arguments": {"window": "1"}}) == ("mcp__cua__list_apps", {"window": "1"}, "")
 
 
+def test_calls_written_down_as_the_answer_are_made(world):
+    """The job ended with the text of its next two steps as its answer, and counted as done (2026-12-31)."""
+    calls, _ = world
+    model = Model('{"action": "browser_snapshot", "arguments": {}}\n{"action": "files", "arguments": {"action": "read", "path": "C:/a/x.json"}}', "The page says 7.")
+    tid = ask()
+    go(tid, model)
+    assert [n for n, _ in calls] == ["mcp__ai_browser__browser_snapshot", tools.FILES] and task(tid)[1]["final_output"] == "The page says 7."
+    hand = tools.Hand(list(THERE.values()))
+    assert hand.written('```json\n{"name": "browser_navigate", "arguments": {"url": "https://a.example"}}\n```')[0]["function"]["name"] == "browser_navigate"
+    assert hand.written('{"action": "browser_navigate", "url": "https://a.example"}')[0]["function"]["arguments"] == {"url": "https://a.example"}
+    for answer in ("Done.", '{"action": "buy", "arguments": {"n": 1}}', '{"name": "Anna", "age": 7}', '[1, 2]', 'I called {"action": "browser_snapshot"}', '{"action": "browser_snapshot"} and it said 7', ""):
+        assert hand.written(answer) == [], answer
+
+
 def test_an_app_is_searched_with_its_own_search_and_not_in_our_copy():
     hand = tools.Hand([spec(n) for n in ("mcp__mail_1__search_threads", "mcp__mail_1__get_message", "int__mail_1__search_messages", "int__mail_1__sync_now", "int__bot_2__search_messages", "int__bot_2__send_message")])
     held = {ten._fn(s)["name"] for s in hand.groups["apps"]}

@@ -799,7 +799,7 @@ class AIBrowserOperations:
             shown = wanted[:max(1, int(max_nodes or SHOWN))]
             title, scroll, modals = await tab.page.title(), await get_scroll_info(tab.page), await detect_modals(tab.page)
             out: dict[str, Any] = {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "title": title, "elements": pages.lines(shown), "shown": len(shown), "total_found": len(nodes) - len(seen),
-                                   **({"matching": len(wanted)} if words else {}), **({"pictures": f'{len(seen)} more pictures are on the page; find="picture" (or a word of one, like "logo") lists them with their address'} if seen and not words else {}), "truncated": len(shown) < len(wanted), "scroll_info": scroll, **({"modals": modals} if modals else {})}
+                                   **({"matching": len(wanted)} if words else {}), **({"pictures": f'{len(seen)} more pictures are on the page; find="picture" (or a word of one, like "logo") lists them with their address'} if seen and not words else {}), "truncated": len(shown) < len(wanted), **({} if words else {"words": "Only what can be used is listed here. What the page says (names, amounts, texts) is told by browser_get_visible_text."}), "scroll_info": scroll, **({"modals": modals} if modals else {})}
             if len(shown) < len(wanted):
                 out["note"] = f"{len(wanted) - len(shown)} more are not shown: ask with find (words that stand on the element) or a larger max_nodes, or read data_path. Every ref works."
             if save_to_file:
