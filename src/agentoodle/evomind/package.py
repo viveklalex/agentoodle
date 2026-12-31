@@ -180,7 +180,8 @@ def _worth_most(of: list[EvoAssertion], known: dict[str, dict[str, Any]]) -> lis
     """Of the same thing remembered several times, which would crowd out everything else: the one whose job was judged best, and the newest that nobody has judged yet. The closest alone was
     taken, and of a request made three times that was the run that had failed (2026-12-31)."""
     judged, open_ = [r for r in of if r.task_id in known], [r for r in of if r.task_id not in known]
-    best = [max(judged, key=lambda r: ways.rank(known[r.task_id]))] if judged else []
+    first = ways.top([r.task_id for r in judged], known)
+    best = next(([r] for r in judged if r.task_id == first), [])
     newest = [max(open_, key=lambda r: r.recorded_at.timestamp() if r.recorded_at else 0.0)] if open_ else []
     return best + newest
 

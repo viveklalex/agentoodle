@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from agentoodle.db import SessionLocal, init_db
 from agentoodle.evomind import failures, package, ways
 from agentoodle.llm import embeddings
+from agentoodle.llm import judge as playbook_judge
 from agentoodle.models import Agent, ExecutionEvent, Task
 from agentoodle.overseer import learning, playbook
 from agentoodle.overseer.models import OverseerCursor
@@ -126,6 +127,31 @@ def test_a_job_is_learned_from_as_what_it_was_and_not_as_what_it_was_taken_for(d
     assert [(n["text"], n["hurt"]) for n in playbook.of_kind(db, "charts")["notes"]] == [("Label the axes.", 1)] and not playbook.of_kind(db, "charts")["guide"]["grades"]
     said, _ = playbook.offer(db, str(t.id), "fetch the orders")
     assert "Read the list in one call." in said and "axes" not in said
+
+
+def test_two_answers_to_the_same_request_are_held_against_each_other(db, monkeypatch):  # noqa: F811
+    """13 orders of 18 had been graded 95 by itself, all 18 with one number missing 80."""
+    me, goal, seen = _agent(db, "me"), f"list the orders {uuid.uuid4().hex[:6]}", []
+    few, all_, none = (_ran(db, me, goal, [(way, {}, True)], minutes=i) for i, way in enumerate(("few", "all", "none")))
+    for t, said in ((few, "13 orders"), (all_, "18 orders"), (none, "no orders")):
+        t.result = {"final_output": said}
+    db.commit()
+    marks = {"13 orders": (95, True, False), "18 orders": (80, False, True), "no orders": (70, False, False)}
+
+    async def ask(system, user, schema, **kw):
+        if schema is not playbook._GRADE_SHAPE:
+            return {"guide": ""} if schema is playbook._GUIDE_SHAPE else {"used": [], "seen": [], "failed": [], "outdated": []}
+        seen.append(user)
+        grade, right, better = marks[next(k for k in marks if f"(completed):\n{k}" in user)]
+        return {"why": "", "right": right, "before_was_wrong": False, "better": better, "grade": grade}
+    monkeypatch.setattr(playbook_judge, "ask", ask)
+    out = [asyncio.run(playbook.learn(db, t, "k")) for t in (few, all_, none)]
+    assert [o["best"] for o in out] == [str(few.id), str(all_.id), str(all_.id)]
+    assert "THE SAME REQUEST BEFORE" not in seen[0] and "BEFORE:\n13 orders" in seen[1] and "BEFORE:\n18 orders" in seen[2]
+    assert ways.told(db, uuid.uuid4(), goal, me)[1] == str(all_.id)
+    add_execution_event(db, "experience.learned", "", task_id=all_.id, details={"kind": "k", "grade": 10, "right": False, "best": str(all_.id)})             # the person says it was wrong after all
+    db.commit()
+    assert ways.told(db, uuid.uuid4(), goal, me)[1] == str(few.id)
 
 
 def test_the_guide_of_a_fitting_tool_is_told_before_it_is_chosen(db, monkeypatch):  # noqa: F811

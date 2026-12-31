@@ -33,11 +33,27 @@ def _ids(jobs: Iterable[Any]) -> list[uuid.UUID]:
 def verdicts(db: Session, jobs: Iterable[Any]) -> dict[str, dict[str, Any]]:
     """What each job was judged to be worth, the newest word about it: a person may have put the first one right."""
     of = select(ExecutionEvent).where(ExecutionEvent.task_id.in_(_ids(jobs)), ExecutionEvent.event_type == "experience.learned").order_by(ExecutionEvent.created_at)
-    return {str(e.task_id): e.details or {} for e in db.scalars(of)}
+    out: dict[str, dict[str, Any]] = {}
+    for e in db.scalars(of):
+        out.pop(str(e.task_id), None)                       # the last word stands last
+        out[str(e.task_id)] = e.details or {}
+    return out
 
 
 def rank(verdict: dict[str, Any] | None) -> tuple[bool, int]:
     return bool((verdict or {}).get("right")), int((verdict or {}).get("grade") or 0)
+
+
+def top(jobs: Iterable[str], known: dict[str, dict[str, Any]]) -> str:
+    """Of these jobs the one that went best. The word of whoever held two answers to the same request against each other comes first: graded each by itself, 13 orders of 18 got 95 of 100
+    and stood above all 18 (2026-12-31). Then the grade."""
+    judged = [j for j in jobs if j in known]
+    if not judged:
+        return ""
+    held = [v for v in known.values() if v.get("best") in judged]               # the order they were judged in
+    if held and not (known[held[-1]["best"]].get("right") is False and int(known[held[-1]["best"]].get("grade") or 0) < HALF):
+        return str(held[-1]["best"])
+    return max(judged, key=lambda j: rank(known[j]))
 
 
 def same(db: Session, goal: str, agent: Agent | None = None) -> list[Task]:
@@ -52,14 +68,14 @@ def same(db: Session, goal: str, agent: Agent | None = None) -> list[Task]:
 
 def kind(db: Session, goal: str) -> str:
     """What kind of work this request turned out to be, by the job of the same words that went best."""
-    known = [v for v in verdicts(db, (t.id for t in same(db, goal))).values() if v.get("kind")]
-    return str(max(known, key=rank)["kind"]) if known else ""
+    known = {j: v for j, v in verdicts(db, (t.id for t in same(db, goal))).items() if v.get("kind")}
+    return str(known[top(known, known)]["kind"]) if known else ""
 
 
 def _best(tasks: list[Task], known: dict[str, dict[str, Any]]) -> Task | None:
     """The one that was judged best; when none has done well, the newest that nobody has judged yet."""
-    good = [t for t in tasks if (r := rank(known.get(str(t.id))))[0] or r[1] >= HALF]
-    return max(good, key=lambda t: rank(known[str(t.id)])) if good else next((t for t in tasks if str(t.id) not in known), None)
+    good = {str(t.id): t for t in tasks if (r := rank(known.get(str(t.id))))[0] or r[1] >= HALF}
+    return good[top(good, known)] if good else next((t for t in tasks if str(t.id) not in known), None)
 
 
 def _found(db: Session, of: Task) -> str:
@@ -95,6 +111,13 @@ def steps(db: Session, of: Task, job: Any) -> list[str]:
         wrong = " ".join(str(scrub_everything(d.get("error") or d.get("result_preview") or e.message or "")).split()) if failed else ""
         out.append(f"{len(out) + 1}. {_short(call, job)}" + (f"\n   DID NOT WORK: {_short(wrong, job)}" if failed else ""))
     return out
+
+
+def best(db: Session, of: Task) -> Task | None:
+    """The best graded one of the other jobs with this request, to hold `of` against."""
+    others = [t for t in same(db, of.prompt or "") if t.id != of.id]
+    known = verdicts(db, (t.id for t in others))
+    return _best([t for t in others if str(t.id) in known], known)
 
 
 def told(db: Session, task_id: Any, goal: str, agent: Agent | None, near: Iterable[Any] = ()) -> tuple[str, str]:
