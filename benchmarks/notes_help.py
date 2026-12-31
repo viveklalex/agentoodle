@@ -16,6 +16,7 @@ import logging
 import math
 import random
 import re
+import signal
 import time
 
 END = "\n\nEnd your answer with one line: ANSWER: {form}"
@@ -186,6 +187,10 @@ async def main(a) -> None:
                 out = await asyncio.wait_for(loop.execute(db, task), 1500)
             except Exception as exc:  # noqa: BLE001 - it counts as not right, and is told
                 error = f"{type(exc).__name__}: {exc}"[:200]
+                db.rollback()
+                task = db.get(Task, task.id)
+                task.status, task.error, task.finished_at = "failed", error, dt.datetime.now(dt.timezone.utc)      # left as running, four had been told to the person as "Still working on" (2026-12-31)
+                db.commit()
             seconds = time.time() - began
         with SessionLocal() as db:
             count = lambda kind: db.scalar(select(func.count()).select_from(ExecutionEvent).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == kind))  # noqa: E731,B023
@@ -234,4 +239,5 @@ if __name__ == "__main__":
             print(*f(random.Random(f"{k}{a.start}")), sep="\n=> ", end="\n\n")
     else:
         logging.disable(logging.CRITICAL)
+        signal.signal(signal.SIGTERM, signal.default_int_handler)          # stopped from outside it also takes its jobs away
         asyncio.run(main(a))
