@@ -36,6 +36,7 @@ class ManagedTab:
     answer_to: Any = None                                  # the dialog behind it
     waiting: asyncio.Task[Any] | None = None               # the step that made it ask, and stands still with it
     cdp: Any = None                                        # holds the size a page is shown in, when it is not that of its window
+    filled: dict[str, Any] = field(default_factory=dict)   # what was filled in and not sent yet: the field, and what was put into it
     coming: str = ""                                       # the address that is being brought back into it after a start
     held_for: str = ""                                     # who had the tab before it was handed to the person
 

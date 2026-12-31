@@ -505,6 +505,11 @@ class AIBrowserOperations:
                 label = await self._label(loc)
                 if not confirm_sensitive and (ask := self._to_confirm(tab, label)):
                     return ask
+                try:
+                    if lost := await self._emptied(tab, loc):
+                        return {**lost, "selector": sel}
+                except Exception:  # noqa: BLE001 - what cannot be looked at does not hold up the click
+                    pass
                 primary = min(self.manager.config.action_timeout_ms, 5000)
 
                 async def step() -> None:
@@ -587,10 +592,37 @@ class AIBrowserOperations:
                 except Exception:  # noqa: BLE001 - the page went on by itself
                     return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": None}
                 same = now.strip() == str(value).strip()
+                if now.strip():
+                    tab.filled[selector] = (await loc.element_handle(timeout=1500), "" if secret else str(value))
+                else:
+                    tab.filled.pop(selector, None)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": same,
                         **({} if same else {"note": "The field holds something else than was filled in: the page changed it."} if secret else {"stands_there_now": now})}
 
         return await self._audit_run("fill", _go, agent_id=agent_id, tab_id=tab_id)
+
+    # Whether a click would send a form. What a page does the moment the button goes down is let happen first: a calendar throws away a date it cannot read only then.
+    _SENDS = """el => { const b = el.closest('button, input'); if (!b || !b.form || !/^(submit|image)$/.test(b.type)) return false;
+        b.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true, composed: true, view: window})); b.focus(); return true; }"""
+
+    async def _emptied(self, tab: ManagedTab, loc: Any) -> dict[str, Any] | None:
+        """Before a form is sent: the fields that were filled in and stand empty now. It is told once; the same click again sends the form as it is."""
+        if not tab.filled or not await loc.evaluate(self._SENDS, timeout=1500):
+            return None
+        await asyncio.sleep(0.05)
+        held, tab.filled, lost = tab.filled, {}, []
+        for selector, (field, put) in held.items():
+            try:
+                now, there = await field.evaluate("el => [el.isContentEditable ? el.innerText : (el.value ?? ''), el.isConnected]")
+            except Exception:  # noqa: BLE001 - it went with its page
+                continue
+            if there and not str(now).strip():
+                lost.append({"selector": selector, **({"put_in": put} if put else {})})
+        if not lost:
+            return None
+        return {"ok": False, "tab_id": tab.tab_id, "emptied": lost,
+                "error": "Not sent: " + ", ".join(f"{x['selector']}" + (f" (you put in {x['put_in']!r})" if x.get("put_in") else "") for x in lost)
+                + " stands empty now. The page threw away what was filled in, often because it wants it written another way or picked from what it offers. Fill it in anew, look that it stays, and click again; the same click again sends it as it is."}
 
     async def type_text(self, selector: str, text: str, delay_ms: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         async def _go() -> dict[str, Any]:

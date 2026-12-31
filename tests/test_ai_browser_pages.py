@@ -71,10 +71,19 @@ new IntersectionObserver(async es => { if (!es[0].isIntersecting || busy || part
 </script>"""
 
 
+# A calendar that throws away a date it cannot read, and only when the button goes down somewhere else; and a list whose field is empty after each entry.
+DATED = """<title>Dated</title><form action=/two><input id=name name=name><input id=date name=date><button id=send>Go on</button></form>
+<form id=todo><input id=item><button id=add>Add</button></form><ul id=u></ul><script>
+const d = document.getElementById('date'), t = document.getElementById('todo'), i = document.getElementById('item');
+document.addEventListener('mousedown', e => { if (e.target !== d && !/^\\d\\d.\\d\\d.\\d{4}$/.test(d.value)) d.value = ''; });
+t.addEventListener('submit', e => { e.preventDefault(); document.getElementById('u').insertAdjacentHTML('beforeend', '<li>' + i.value); i.value = ''; });
+</script>"""
+
+
 class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?")[0]
-        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/keeps": KEEPS, "/shy": SHY, "/late": LATE, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page",
+        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/keeps": KEEPS, "/shy": SHY, "/late": LATE, "/dated": DATED, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page",
                 "/pictures": "<h1>Pictures</h1><img alt='Our logo' src='/logo.svg'><img alt='Fold out' style='cursor:pointer' src='/logo.svg?2'><a href='/two'><img alt='Way on' src='/logo.svg?3'></a>",
                 "/logo.svg": "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'><rect width='80' height='40'/></svg>"}.get(path)
         if m := re.fullmatch(r"/order/(\d+)", path):
@@ -300,3 +309,39 @@ def test_a_tab_that_is_being_brought_back_is_not_taken_for_an_empty_one(tmp_path
     manager.tabs = tabs
     manager._save_tabs_snapshot()
     assert manager._load_saved_tabs() == ["https://a.example/"]            # and it is not forgotten when the browser ends meanwhile
+
+
+@pytest.mark.skipif(not _chrome_stable_present(), reason="Google Chrome Stable not installed")
+def test_a_form_is_not_sent_with_a_field_the_page_emptied(tmp_path: Path):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    home = f"http://127.0.0.1:{server.server_address[1]}"
+
+    async def run() -> None:
+        mgr = BrowserManager(AIBrowserConfig(profile_dir=tmp_path / "p", download_dir=tmp_path / "d", workspace_dir=tmp_path / "w"))
+        ops = AIBrowserOperations(mgr)
+        me = {"agent_id": "me"}
+        put = lambda date: [{"op": "fill", "selector": "#name", "value": "Asha"}, {"op": "fill", "selector": "#date", "value": date}, {"op": "click", "selector": "#send"}]  # noqa: E731
+        try:
+            assert (await ops.navigate(home + "/dated", **me))["ok"]
+            lost = await ops.run_steps(put("2027-03-15"), **me)
+            assert not lost["ok"] and "#date (you put in '2027-03-15')" in lost["error"] and "#name" not in lost["error"], lost
+            assert (await ops.get_url(**me))["url"].endswith("/dated")
+            # the way the page wants it goes through, with everything in it
+            sent = await ops.run_steps(put("03/15/2027"), **me)
+            assert sent["ok"] and "name=Asha&date=03%2F15%2F2027" in (await ops.get_url(**me))["url"], sent
+            # told once: the same click again sends it as it is
+            await ops.navigate(home + "/dated", **me)
+            assert not (await ops.run_steps(put("soon"), **me))["ok"]
+            assert (await ops.click("#send", **me))["ok"] and "name=Asha&date=" in (await ops.get_url(**me))["url"]
+            # a field that a page empties because it took the entry holds nothing up
+            await ops.navigate(home + "/dated", **me)
+            many = await ops.run_steps([s for n in ("milk", "tea", "salt") for s in ({"op": "fill", "selector": "#item", "value": n}, {"op": "click", "selector": "#add"})], **me)
+            assert many["ok"] and "salt" in (await ops.get_visible_text(**me))["text"], many
+        finally:
+            await mgr.shutdown()
+
+    try:
+        asyncio.run(run())
+    finally:
+        server.shutdown()
