@@ -13,7 +13,7 @@ from agentoodle.cognition import cass
 from agentoodle.cognition import memory as mem
 from agentoodle.db import SessionLocal
 from agentoodle.llm import embeddings
-from agentoodle.memory.texts import Texts
+from agentoodle.evomind.texts import Texts
 
 
 def test_the_turns_are_searched_for_whole_and_part_words_and_new_ones_are_read_once():
@@ -34,7 +34,7 @@ def test_the_turns_are_searched_for_whole_and_part_words_and_new_ones_are_read_o
 def test_one_question_gets_its_vector_once_also_when_several_ask_at_the_same_time(monkeypatch):
     made, gate = [], threading.Event()
 
-    def embed(texts):
+    def embed(texts, **k):
         made.append(texts)
         gate.wait(2)
         return [[1.0, 0.0] for _ in texts]
@@ -219,21 +219,21 @@ def test_a_finished_job_is_read_again_only_when_it_was_changed():
 
 
 def test_an_earlier_memory_is_found_by_its_words_also_after_it_was_changed():
-    from agentoodle.memory.work_graph import search_work
-    from agentoodle.models import MemoryNode
+    from agentoodle.evomind.work import search_work
+    from memory_rows import row
 
     a, b = (f"zq{uuid.uuid4().hex[:10]}" for _ in range(2))
     with SessionLocal() as db:
-        nodes = [MemoryNode(scope="shared", memory_type="shared", node_type="finding", label=label, content={"summary": said}) for label, said in ((f"{a} one", "first"), ("two", f"both {a.upper()} and {b}"), ("three", "nothing"))]
+        nodes = [row(label, {"summary": said}, kind="finding") for label, said in ((f"{a} one", "first"), ("two", f"both {a.upper()} and {b}"), ("three", "nothing"))]
         db.add_all(nodes)
         db.flush()
-        mine = {str(n.id): n.label for n in nodes}
+        mine = {n.assertion_id: n.label for n in nodes}
 
         def found(q):
             return [mine[r["id"]] for r in search_work(db, q, limit=5) if r["id"] in mine]
         assert found(f"{a} {b}") == ["two", f"{a} one"] and found(b) == ["two"]                # the one with more of the words comes first
-        nodes[2].content = {"summary": f"now {b}"}
-        nodes[1].content = {"summary": "empty"}
+        nodes[2].value_json = {"summary": f"now {b}"}
+        nodes[1].value_json = {"summary": "empty"}
         db.flush()
         assert found(b) == ["three"]
         db.rollback()
@@ -288,7 +288,7 @@ def test_things_light_up_along_the_strongest_way(monkeypatch):
 def test_the_list_of_words_finds_the_same_texts_as_looking_through_them():
     import random
 
-    from agentoodle.memory.texts import Texts, _Words
+    from agentoodle.evomind.texts import Texts, _Words
 
     rnd, parts = random.Random(3), ["dock", "docker", "image", "größe", "c++", "node.js", "e-mail", "foo_bar", "हिन्दी", "résumé", "a", "--", "x1"]
     texts = Texts()
@@ -308,19 +308,21 @@ def test_a_list_of_ids_is_kept_until_it_is_another_one_and_what_was_worked_out_f
 
     from agentoodle.db import SessionLocal
     from agentoodle.llm import embeddings
-    from agentoodle.memory.listed import listed
-    from agentoodle.models import MemoryNode
+    from agentoodle.evomind.listed import listed
+    from agentoodle.evomind.storage import EvoAssertion
+    from memory_rows import row
 
     kind = f"listed-{uuid.uuid4().hex[:6]}"
-    asked = select(MemoryNode.id).where(MemoryNode.node_type == kind).order_by(MemoryNode.label)
+    asked = select(EvoAssertion.assertion_id).where(EvoAssertion.kind == kind).order_by(EvoAssertion.source_id)
     with SessionLocal() as db:
-        one, two = (MemoryNode(scope="shared", memory_type="ltm", node_type=kind, label=n, content={}) for n in ("b", "a"))
+        one, two = (row(n, {}, kind=kind) for n in ("b", "a"))
+        one.source_id, two.source_id = "b", "a"
         db.add(one)
         db.flush()
         first = listed(db, kind, asked)
-        assert first == (str(one.id),) and listed(db, kind, asked) is first
+        assert first == (str(one.assertion_id),) and listed(db, kind, asked) is first
         embeddings._kept.pop((kind, 2), None)
-        vectors, loads = {str(one.id): [1.0, 0.0]}, []
+        vectors, loads = {str(one.assertion_id): [1.0, 0.0]}, []
 
         def load(missing):
             loads.append(missing)
@@ -329,8 +331,8 @@ def test_a_list_of_ids_is_kept_until_it_is_another_one_and_what_was_worked_out_f
         db.add(two)
         db.flush()
         both = listed(db, kind, asked)
-        assert both == (str(two.id), str(one.id))
+        assert both == (str(two.assertion_id), str(one.assertion_id))
         assert str(embeddings.nearness(kind, [1.0, 0.0], both, load).tolist()) == "[nan, 1.0]"
-        vectors[str(two.id)] = [0.0, 2.0]                                                                   # it gets its vector later: seen at the next question
+        vectors[str(two.assertion_id)] = [0.0, 2.0]                                                                   # it gets its vector later: seen at the next question
         assert embeddings.nearness(kind, [1.0, 0.0], both, load).tolist() == [0.0, 1.0]
         db.rollback()

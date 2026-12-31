@@ -450,7 +450,7 @@ def test_the_agent_is_told_the_size_of_its_window_and_can_change_it():
     assert "183 by 39 pixels on a screen of 1920 by 1080" in asyncio.run(loop.observe())
     asyncio.run(loop.act("resize_window", {}))
     asyncio.run(loop.act("resize_window", {"width": 900, "height": 700}))
-    assert [(a["window_id"], a["width"], a["height"]) for a in sent] == [(9, 1920, 1080), (9, 900, 700)]
+    assert [(a["window_id"], a.get("state"), a.get("width"), a.get("height")) for a in sent] == [(9, "maximize", None, None), (9, None, 900, 700)]
 
 
 def _asked_in(asked, desk, dones, places):

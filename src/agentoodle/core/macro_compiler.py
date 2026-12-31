@@ -15,13 +15,14 @@ import re
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from agentoodle.core import recovery
 from agentoodle.evomind import cdm as evomind_cdm
 from agentoodle.evomind.utils import normalize_os, scrub_secrets
 
 _DATA_FILE_RE = re.compile(r"([A-Za-z0-9_.\- ()]+\.(?:xlsx|xls|csv|tsv|json|pdf|docx))", re.I)
 _BROWSER_HINT_RE = re.compile(r"(?i)\b(chrome|edge|msedge|firefox|safari|brave|opera|vivaldi|chromium)\b")
 _SPREADSHEET_HINT_RE = re.compile(r"(?i)\b(excel|libreoffice\s+calc|calc|numbers|spreadsheet)\b")
+# A step that sends, pays or deletes is never done by a taught workflow without the person.
+_IRREVERSIBLE_RE = re.compile(r"(?i)\b(send|submit|apply|purchase|buy|pay|checkout|transfer|publish|post|delete|remove|permanent|empty\s+trash|kill|terminate|unsubscribe|revoke|deploy)\b")
 _IGNORE_EVENT_TITLE_RE = re.compile(r"(?i)\b(agentoodle|localhost:8001|127\.0\.0\.1:8001)\b")
 
 
@@ -30,12 +31,10 @@ def _extract_query_params(url: str) -> dict[str, str]:
     if not url:
         return out
     try:
-        qs = parse_qs(urlparse(url).query)
-        for k in ("keywords", "q", "query", "location", "f_TPR", "f_E", "f_WT", "sortBy"):
-            vals = qs.get(k)
-            if vals and str(vals[0]).strip():
-                out[k] = scrub_secrets(str(vals[0]).strip())[:80]
-    except Exception:
+        for k, vals in parse_qs(urlparse(url).query).items():
+            if str(vals[0]).strip():
+                out[k] = scrub_secrets(str(vals[0]).strip())
+    except ValueError:
         pass
     return out
 
@@ -94,7 +93,6 @@ def compile_trace(trace: dict[str, Any], *, name: str = "", persist: bool = True
     scopes: list[str] = []
     modalities: set[str] = set()
     approval_locks: list[str] = []
-    seen_sigs: set[str] = set()
 
     for ev in raw_events:
         if not isinstance(ev, dict):
@@ -124,19 +122,17 @@ def compile_trace(trace: dict[str, Any], *, name: str = "", persist: bool = True
                 params.setdefault(pk, pv)
         val = scrub_secrets(str(ev.get("value") or "")).strip()
         if val and val != "[REDACTED_PASSWORD]" and ev.get("role", "").lower() in {"edit", "textbox", "searchbox", "combobox", "entry"}:
-            params.setdefault("search_term", val[:80])
+            params.setdefault("search_term", val)
 
         action_text = _step_label(ev, modality)
-        # Skip duplicate consecutive identical semantic actions
-        sig = f"{modality}|{scope}|{action_text.lower()}"
-        if sig in seen_sigs and kind != "window_switch":
+        # The same step several times on end is told once, with how often; the same step later on is a step of its own. "Next" pressed on every page was kept once (2026-12-31).
+        if steps and steps[-1]["description"] == action_text and steps[-1]["scope"] == (scope or "scope:general"):
+            if kind in {"click", "key"}:
+                steps[-1]["times"] = steps[-1].get("times", 1) + 1
             continue
-        if steps and steps[-1]["description"] == action_text:
-            continue
-        seen_sigs.add(sig)
 
         # Lock any irreversible action behind explicit human confirmation!
-        locked = recovery.is_irreversible(f"{ev.get('name') or ''} {ev.get('note') or ''}", {"action": ev.get("name") or ""})
+        locked = bool(_IRREVERSIBLE_RE.search(f"{ev.get('name') or ''} {ev.get('note') or ''}"))
         if locked and action_text not in approval_locks:
             approval_locks.append(action_text)
 
@@ -152,12 +148,10 @@ def compile_trace(trace: dict[str, Any], *, name: str = "", persist: bool = True
             "scope": scope or "scope:general",
             "description": action_text,
             "role": str(ev.get("role") or ""),
-            "target_name": scrub_secrets(str(ev.get("name") or ""))[:80],
+            "target_name": scrub_secrets(str(ev.get("name") or "")),
             "postcondition": post,
             "requires_approval": locked,
         })
-        if len(steps) >= 24:
-            break
 
     # Infer a clean workflow name if user didn't supply one
     if not label:
@@ -188,7 +182,7 @@ def compile_trace(trace: dict[str, Any], *, name: str = "", persist: bool = True
     }
 
     if persist and steps:
-        summary = f"Taught workflow '{label}': " + " -> ".join(s["description"] for s in steps[:5])
+        summary = f"Taught workflow '{label}': " + " -> ".join(s["description"] for s in steps)
         evomind_cdm.record_episode(
             scope=primary_scope,
             summary=summary,
@@ -196,8 +190,8 @@ def compile_trace(trace: dict[str, Any], *, name: str = "", persist: bool = True
             os_family=os_family,
             goal=label,
             modality=sorted(modalities)[0] if modalities else "semantic_element",
-            steps=[s["description"] for s in steps[:8]],
-            semantic_targets=[s["target_name"] for s in steps if s.get("target_name")][:6],
+            steps=[s["description"] for s in steps],
+            semantic_targets=[s["target_name"] for s in steps if s.get("target_name")],
             postcondition=f"{len(steps)} verified semantic steps",
         )
     return recipe
@@ -225,7 +219,8 @@ def _build_job_prompt(
     lines += ["", "Semantic steps to execute (prefer API/Python/URL fast-path over slow GUI clicks; verify each postcondition):"]
     for s in steps:
         guard = " [STOP & ASK BEFORE EXECUTING — irreversible]" if s.get("requires_approval") else ""
-        lines.append(f"{s['index']}. [{s['modality']}] {s['description']} (verify: {s['postcondition']}){guard}")
+        times = f" ({s['times']} times)" if s.get("times") else ""
+        lines.append(f"{s['index']}. [{s['modality']}] {s['description']}{times} (verify: {s['postcondition']}){guard}")
 
     lines += [
         "",
@@ -236,7 +231,7 @@ def _build_job_prompt(
         "- Never click final Send / Submit / Apply / Delete / Pay — stop at draft/review and hand over to the user.",
     ]
     if approval_locks:
-        lines.append(f"- Irreversible actions locked for review: {', '.join(approval_locks[:5])}.")
+        lines.append(f"- Irreversible actions locked for review: {', '.join(approval_locks)}.")
     return "\n".join(lines)
 
 

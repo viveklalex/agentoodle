@@ -5,7 +5,7 @@ domain: browser
 title: Browser sessions, cookies and profiles
 description: Keep and reuse a browser session across steps; never extract or reuse someone's cookies or tokens.
 capabilities: []
-preferred_tools: [mcp__playwright__browser_tabs, mcp__playwright__browser_snapshot, mcp__playwright__browser_close]
+preferred_tools: [mcp__ai_browser__browser_get_tabs, mcp__ai_browser__browser_get_dom_snapshot, mcp__ai_browser__browser_close_tab]
 fallback_tools: [web]
 triggers: [session, cookie, logged in, profile]
 ---
@@ -22,7 +22,7 @@ Keep and reuse a browser session across steps; never extract or reuse someone's 
 - Copying cookies/tokens out of the browser — never allowed.
 
 ## Tools and dependencies
-- Preferred: `mcp__playwright__browser_tabs`, `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_close`
+- Preferred: `mcp__ai_browser__browser_get_tabs`, `mcp__ai_browser__browser_get_dom_snapshot`, `mcp__ai_browser__browser_close_tab`
 - Fallback: `web`
 
 ## Steps

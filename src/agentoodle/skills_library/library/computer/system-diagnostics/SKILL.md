@@ -5,7 +5,7 @@ domain: computer
 title: System diagnostics
 description: Find why the computer is slow or failing: CPU, memory, disk, processes, logs.
 capabilities: []
-preferred_tools: [mcp__terminal__list_processes, mcp__terminal__run_command, mcp__cua__health_report]
+preferred_tools: [mcp__terminal__list_processes, mcp__terminal__run_command, mcp__cua__get_backend_info]
 fallback_tools: []
 triggers: [slow, cpu, memory, disk full, process, crash, performance]
 adapted_from: agentic-awesome-skills/linux-troubleshooting (phases kept, adapted to Windows + terminal tool)
@@ -22,7 +22,7 @@ Find why the computer is slow or failing: CPU, memory, disk, processes, logs.
 - Killing processes the person needs without asking.
 
 ## Tools and dependencies
-- Preferred: `mcp__terminal__list_processes`, `mcp__terminal__run_command`, `mcp__cua__health_report`
+- Preferred: `mcp__terminal__list_processes`, `mcp__terminal__run_command`, `mcp__cua__get_backend_info`
 
 ## Steps
 1. Measure first: CPU, memory, disk free (PowerShell Get-Counter / Get-PSDrive, or top/df on Linux).

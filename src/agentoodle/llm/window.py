@@ -43,14 +43,12 @@ async def _reads(client: httpx.AsyncClient, target: registry.Target, chars: int)
     text, word = _text(chars)
     try:
         await registry.take(target)
-        strict_openai = any(
-            h in (getattr(target, "base_url", "") or "").lower()
-            for h in ("generativelanguage.googleapis.com", "api.openai.com", "api.groq.com", "api.mistral.ai", "api.cloudflare.com")
-        )
+        from agentoodle.llm.llamacpp import strict
+
         body = {
             "model": target.model, "messages": [{"role": "user", "content": f"{text}\n\nWhat is the password of this text? Answer with that one word."}],
             "max_tokens": 200, "temperature": 0, **(target.extra or {})}
-        if not strict_openai:
+        if not strict(target):
             body["chat_template_kwargs"] = {"enable_thinking": False}
         r = await client.post(target.url("chat/completions"), headers=target.headers(), json=body)
         r.raise_for_status()

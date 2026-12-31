@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from agentoodle.core import memory as core_memory
 from agentoodle.evomind import cdm, utils, wem, work
@@ -21,7 +22,7 @@ from agentoodle.evomind.storage import (
 
 
 def _make_session():
-    eng = create_engine("sqlite:///:memory:", future=True)
+    eng = create_engine("sqlite:///:memory:", future=True, poolclass=StaticPool, connect_args={"check_same_thread": False})
     ensure_schema(eng, enable_pgvector=False)
     Session = sessionmaker(bind=eng, future=True)
     return Session, eng
@@ -45,8 +46,7 @@ def test_evomind_work_graph_edges_and_search():
         assert any(n["id"] == a1.assertion_id for n in trav["nodes"])
         assert any(e["relationship"] == "builds_on" for e in trav["edges"])
 
-        assert "tool call" in work.done([{"name": "sql_query"}])
-        assert "nothing" in work.done([])
+        assert work.done([{"name": "sql_query"}]) == ["sql_query()"] and work.done([]).startswith("nothing")
 
         ns = work.ensure_namespace(db, "slack_001", kind="integration", description="Slack")
         assert isinstance(ns, EvoNamespace)
@@ -79,7 +79,7 @@ def test_evomind_only_core_memory_roundtrip(monkeypatch):
     assert "prefs.md" in standing and "concise Markdown tables" in standing
 
     r_search = asyncio.run(core_memory.run({"action": "search", "query": "Markdown tables"}, noop))
-    assert any("concise Markdown tables" in str(x.get("value", "")) for x in r_search.get("evomind_world", []))
+    assert any("concise Markdown tables" in x["text"] and x["file"] == "prefs.md" for x in r_search["files"])
 
     r_write = asyncio.run(core_memory.run({"action": "write", "name": "prefs", "text": "Prefers CSV downloads and concise tables."}, noop, may_write=True))
     assert r_write["ok"] and r_write["version"] == 2

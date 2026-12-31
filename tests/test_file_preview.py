@@ -75,6 +75,41 @@ def test_read_docx_and_pptx_markdown_stdlib_only(tmp_path):
     assert "### Slide 1" in pmd and "- Q4 Results" in pmd
 
 
+def test_an_agent_gets_every_row_column_and_formula_and_the_card_says_what_it_leaves_out(tmp_path):
+    from openpyxl import Workbook
+
+    fp = tmp_path / "big.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append([f"C{n}" for n in range(60)])
+    for r in range(1200):
+        ws.append([f"r{r}c{c}" for c in range(60)])
+    ws.append(["Total", "=SUM(A1:A9)"])
+    wb.save(fp)
+    text, _ = local_files.read_text(fp)
+    assert "r1199c59" in text and "=SUM(A1:A9)" in text and "(1201 rows)" in text
+    card = preview.read_spreadsheet(fp)["sheets"][0]
+    assert card["truncated"] and len(card["rows"]) == 500 and (len(card["columns"]), card["total_columns"]) == (40, 60)
+
+
+def test_notes_footnotes_fields_and_line_breaks_are_read(tmp_path):
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    docx, pptx = tmp_path / "a.docx", tmp_path / "a.pptx"
+    with zipfile.ZipFile(docx, "w") as zf:
+        zf.writestr("word/document.xml", f'<w:document {w}><w:body><w:sdt><w:sdtContent><w:p><w:r><w:t>Name</w:t><w:tab/><w:t>Anna</w:t><w:br/><w:t>Berlin</w:t></w:r></w:p></w:sdtContent></w:sdt></w:body></w:document>')
+        zf.writestr("word/footnotes.xml", f"<w:footnotes {w}><w:footnote><w:p><w:r><w:t>See page 9</w:t></w:r></w:p></w:footnote></w:footnotes>")
+    text = preview.read_docx_markdown(docx)
+    assert "Name\tAnna\nBerlin" in text and "See page 9" in text
+    a = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+    with zipfile.ZipFile(pptx, "w") as zf:
+        zf.writestr("ppt/slides/slide1.xml", f"<s {a}><a:p><a:r><a:t>Title</a:t></a:r></a:p></s>")
+        zf.writestr("ppt/slides/_rels/slide1.xml.rels", '<R><r Target="../notesSlides/notesSlide7.xml"/><r Target="../charts/chart2.xml"/></R>')
+        zf.writestr("ppt/notesSlides/notesSlide7.xml", f"<s {a}><a:p><a:r><a:t>Say hello</a:t></a:r></a:p></s>")
+        zf.writestr("ppt/charts/chart2.xml", '<c:c xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:val><c:v>42</c:v><c:v>43</c:v></c:val></c:c>')
+    text = preview.read_pptx_markdown(pptx)
+    assert "Title" in text and "Say hello" in text and "42 43" in text
+
+
 def test_text_kind_map_and_chat_js_syntax():
     for ext in (".xlsx", ".xlsm"):
         assert ext in preview.SPREADSHEET_SUFFIXES

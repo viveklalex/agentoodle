@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import atexit
-import base64
 import ctypes
 import io
 import json
@@ -13,6 +12,7 @@ import threading
 import time
 import zlib
 from ctypes import wintypes
+from pathlib import Path
 from typing import Any
 
 from agentoodle.omni_desktop.apps import resolve_app
@@ -57,382 +57,7 @@ PW_RENDERFULLCONTENT = 0x00000002
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
 
-BROWSERS = {
-    "chrome": "chrome",
-    "google chrome": "chrome",
-    "edge": "msedge",
-    "msedge": "msedge",
-    "microsoft edge": "msedge",
-    "firefox": "firefox",
-    "brave": "brave",
-    "opera": "opera",
-    "vivaldi": "vivaldi",
-}
-
-_UIA_TREE_PS = r"""
-param(
-  [Int64]$Hwnd = 0,
-  [int]$MaxDepth = 8,
-  [int]$MaxElements = 600,
-  [string]$Query = ""
-)
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-
-$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Hwnd)
-if ($null -eq $root) {
-  Write-Output '{"ok":false,"degraded":true,"elements":[]}'
-  exit 0
-}
-$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-$script:list = New-Object System.Collections.Generic.List[object]
-$q = $Query.ToLower().Trim()
-$script:idx = 0
-
-function Walk([System.Windows.Automation.AutomationElement]$el, [int]$depth) {
-  if ($script:list.Count -ge $MaxElements -or $depth -gt $MaxDepth) { return }
-  try {
-    $c = $el.Current
-    $ct = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-    $name = [string]$c.Name
-    $aid = [string]$c.AutomationId
-    $cls = [string]$c.ClassName
-    $rect = $c.BoundingRectangle
-    $rx = 0; $ry = 0; $rw = 0; $rh = 0
-    if (-not $rect.IsEmpty -and -not [double]::IsInfinity($rect.Width) -and -not [double]::IsInfinity($rect.Height)) {
-      $rx = [int][math]::Round($rect.X)
-      $ry = [int][math]::Round($rect.Y)
-      $rw = [int][math]::Round($rect.Width)
-      $rh = [int][math]::Round($rect.Height)
-    }
-    $val = ""
-    $actions = New-Object System.Collections.Generic.List[string]
-    try {
-      $pats = $el.GetSupportedPatterns()
-      foreach ($p in $pats) {
-        if ($p.ProgrammaticName -eq 'InvokePatternIdentifiers.Pattern') { $actions.Add('invoke') }
-        elseif ($p.ProgrammaticName -eq 'TogglePatternIdentifiers.Pattern') { $actions.Add('toggle') }
-        elseif ($p.ProgrammaticName -eq 'SelectionItemPatternIdentifiers.Pattern') { $actions.Add('select') }
-        elseif ($p.ProgrammaticName -eq 'ExpandCollapsePatternIdentifiers.Pattern') { $actions.Add('expand') }
-        elseif ($p.ProgrammaticName -eq 'ValuePatternIdentifiers.Pattern') {
-          $actions.Add('set_value')
-          $vp = $el.GetCurrentPattern($p)
-          $val = [string]$vp.Current.Value
-        }
-      }
-    } catch {}
-    $match = $true
-    if ($q -ne "") {
-      $hay = ("$name $val $aid $ct").ToLower()
-      $match = $false
-      foreach ($term in $q.Split('|')) {
-        if ($term -ne "" -and $hay.Contains($term)) { $match = $true; break }
-      }
-    }
-    if ($match -and ($name -ne "" -or $val -ne "" -or $aid -ne "" -or $actions.Count -gt 0 -or $depth -le 2)) {
-      $script:idx++
-      $rid = ""
-      try { $rid = ($el.GetRuntimeId() -join '.') } catch {}
-      $script:list.Add([pscustomobject]@{
-        element_index = [int]$script:idx
-        role = [string]$ct
-        name = [string]$name
-        value = [string]$val
-        automation_id = [string]$aid
-        class_name = [string]$cls
-        is_enabled = [bool]$c.IsEnabled
-        is_offscreen = [bool]$c.IsOffscreen
-        depth = [int]$depth
-        x = [int]$rx; y = [int]$ry; width = [int]$rw; height = [int]$rh
-        actions = [string[]]$actions.ToArray()
-        runtime_id = [string]$rid
-      })
-    }
-  } catch { return }
-  try {
-    $child = $walker.GetFirstChild($el)
-    while ($null -ne $child -and $script:list.Count -lt $MaxElements) {
-      Walk $child ($depth + 1)
-      $child = $walker.GetNextSibling($child)
-    }
-  } catch {}
-}
-
-Walk $root 0
-$titleStr = ""
-try { $titleStr = [string]$root.Current.Name } catch {}
-$out = [pscustomobject]@{
-  ok = $true
-  degraded = [bool]($script:list.Count -le 2)
-  title = $titleStr
-  elements = $script:list.ToArray()
-}
-$out | ConvertTo-Json -Depth 4 -Compress
-"""
-
-_UIA_ACT_PS = r"""
-param(
-  [Int64]$Hwnd = 0,
-  [string]$RuntimeId = "",
-  [string]$Action = "invoke",
-  [string]$Value = ""
-)
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-
-$targetIds = [int[]]($RuntimeId.Split('.') | ForEach-Object { [int]$_ })
-$cond = New-Object System.Windows.Automation.PropertyCondition(
-  [System.Windows.Automation.AutomationElement]::RuntimeIdProperty, $targetIds
-)
-$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Hwnd)
-$el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-if ($null -eq $el) {
-  Write-Output '{"ok":false,"error":"element_not_found"}'
-  exit 0
-}
-if ($Action -eq 'invoke') {
-  $p = $null
-  if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
-    $p.Invoke()
-    Write-Output '{"ok":true,"method":"InvokePattern"}'
-    exit 0
-  }
-  if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) {
-    $p.Select()
-    Write-Output '{"ok":true,"method":"SelectionItemPattern"}'
-    exit 0
-  }
-  if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) {
-    $p.Toggle()
-    Write-Output '{"ok":true,"method":"TogglePattern"}'
-    exit 0
-  }
-  Write-Output '{"ok":false,"error":"no_invoke_pattern"}'
-} elseif ($Action -eq 'set_value') {
-  $p = $null
-  if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
-    $p.SetValue($Value)
-    Write-Output '{"ok":true,"method":"ValuePattern"}'
-    exit 0
-  }
-  Write-Output '{"ok":false,"error":"no_value_pattern"}'
-}
-"""
-
-
-_UIA_DAEMON_PS = r"""
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-
-$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-
-function Get-TreePayload([Int64]$Hwnd, [int]$MaxDepth, [int]$MaxElements, [string]$Query) {
-  $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Hwnd)
-  if ($null -eq $root) {
-    return ([pscustomobject]@{ ok = $false; degraded = $true; title = ""; elements = @() } | ConvertTo-Json -Depth 4 -Compress)
-  }
-  $cache = New-Object System.Windows.Automation.CacheRequest
-  $cache.TreeScope = [System.Windows.Automation.TreeScope]::Element -bor [System.Windows.Automation.TreeScope]::Subtree
-  $cache.TreeFilter = [System.Windows.Automation.Automation]::ControlViewCondition
-  $cache.AutomationElementMode = [System.Windows.Automation.AutomationElementMode]::None
-  foreach ($prop in @(
-    [System.Windows.Automation.AutomationElement]::NameProperty,
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
-    [System.Windows.Automation.AutomationElement]::ClassNameProperty,
-    [System.Windows.Automation.AutomationElement]::BoundingRectangleProperty,
-    [System.Windows.Automation.AutomationElement]::IsEnabledProperty,
-    [System.Windows.Automation.AutomationElement]::IsOffscreenProperty,
-    [System.Windows.Automation.AutomationElement]::RuntimeIdProperty,
-    [System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty,
-    [System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty,
-    [System.Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty,
-    [System.Windows.Automation.AutomationElement]::IsExpandCollapsePatternAvailableProperty,
-    [System.Windows.Automation.AutomationElement]::IsValuePatternAvailableProperty,
-    [System.Windows.Automation.ValuePattern]::ValueProperty
-  )) { $cache.Add($prop) }
-
-  $list = New-Object System.Collections.Generic.List[object]
-  $q = ([string]$Query).ToLower().Trim()
-  $idxRef = @{ v = 0 }
-  $AE = [System.Windows.Automation.AutomationElement]
-  $VP = [System.Windows.Automation.ValuePattern]
-
-  function WalkCached([System.Windows.Automation.AutomationElement]$el, [int]$depth) {
-    if ($list.Count -ge $MaxElements -or $depth -gt $MaxDepth) { return }
-    try {
-      $c = $el.Cached
-      $ct = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-      $name = [string]$c.Name
-      $aid = [string]$c.AutomationId
-      $cls = [string]$c.ClassName
-      $rect = $c.BoundingRectangle
-      $rx = 0; $ry = 0; $rw = 0; $rh = 0
-      if (-not $rect.IsEmpty -and -not [double]::IsInfinity($rect.Width) -and -not [double]::IsInfinity($rect.Height)) {
-        $rx = [int][math]::Round($rect.X)
-        $ry = [int][math]::Round($rect.Y)
-        $rw = [int][math]::Round($rect.Width)
-        $rh = [int][math]::Round($rect.Height)
-      }
-      $val = ""
-      $actions = New-Object System.Collections.Generic.List[string]
-      if ([bool]$el.GetCachedPropertyValue($AE::IsInvokePatternAvailableProperty, $true)) { $actions.Add('invoke') }
-      if ([bool]$el.GetCachedPropertyValue($AE::IsTogglePatternAvailableProperty, $true)) { $actions.Add('toggle') }
-      if ([bool]$el.GetCachedPropertyValue($AE::IsSelectionItemPatternAvailableProperty, $true)) { $actions.Add('select') }
-      if ([bool]$el.GetCachedPropertyValue($AE::IsExpandCollapsePatternAvailableProperty, $true)) { $actions.Add('expand') }
-      if ([bool]$el.GetCachedPropertyValue($AE::IsValuePatternAvailableProperty, $true)) {
-        $actions.Add('set_value')
-        $rv = $el.GetCachedPropertyValue($VP::ValueProperty, $true)
-        if ($rv -ne $AE::NotSupported -and $null -ne $rv) { $val = [string]$rv }
-      }
-      $match = $true
-      if ($q -ne "") {
-        $hay = ("$name $val $aid $ct").ToLower()
-        $match = $false
-        foreach ($term in $q.Split('|')) {
-          if ($term -ne "" -and $hay.Contains($term)) { $match = $true; break }
-        }
-      }
-      if ($match -and ($name -ne "" -or $val -ne "" -or $aid -ne "" -or $actions.Count -gt 0 -or $depth -le 2)) {
-        $idxRef.v++
-        $rid = ""
-        try {
-          $rids = $el.GetCachedPropertyValue($AE::RuntimeIdProperty, $true)
-          if ($rids -ne $AE::NotSupported -and $null -ne $rids) { $rid = ($rids -join '.') }
-        } catch {}
-        $list.Add([pscustomobject]@{
-          element_index = [int]$idxRef.v
-          role = [string]$ct
-          name = [string]$name
-          value = [string]$val
-          automation_id = [string]$aid
-          class_name = [string]$cls
-          is_enabled = [bool]$c.IsEnabled
-          is_offscreen = [bool]$c.IsOffscreen
-          depth = [int]$depth
-          x = [int]$rx; y = [int]$ry; width = [int]$rw; height = [int]$rh
-          actions = [string[]]$actions.ToArray()
-          runtime_id = [string]$rid
-        })
-      }
-      $children = $el.CachedChildren
-      if ($null -ne $children) {
-        for ($i = 0; $i -lt $children.Count -and $list.Count -lt $MaxElements; $i++) {
-          WalkCached $children[$i] ($depth + 1)
-        }
-      }
-    } catch { return }
-  }
-
-  $scope = $cache.Activate()
-  try {
-    $cachedRoot = $root.GetUpdatedCache($cache)
-  } finally {
-    $scope.Dispose()
-  }
-  WalkCached $cachedRoot 0
-  $titleStr = ""
-  try { $titleStr = [string]$cachedRoot.Cached.Name } catch {}
-  return ([pscustomobject]@{
-    ok = $true
-    degraded = [bool]($list.Count -le 2)
-    title = $titleStr
-    elements = $list.ToArray()
-  } | ConvertTo-Json -Depth 4 -Compress)
-}
-
-function Invoke-UiaAction([Int64]$Hwnd, [string]$RuntimeId, [string]$Action, [string]$Value) {
-  $targetIds = [int[]]($RuntimeId.Split('.') | ForEach-Object { [int]$_ })
-  $cond = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::RuntimeIdProperty, $targetIds
-  )
-  $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Hwnd)
-  $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-  if ($null -eq $el) { return '{"ok":false,"error":"element_not_found"}' }
-  if ($Action -eq 'invoke') {
-    $p = $null
-    if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); return '{"ok":true,"method":"InvokePattern"}' }
-    if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); return '{"ok":true,"method":"SelectionItemPattern"}' }
-    if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) {
-      if ($p.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) {
-        return '{"ok":true,"method":"TogglePattern_already_on"}'
-      }
-      $p.Toggle()
-      return '{"ok":true,"method":"TogglePattern"}'
-    }
-    return '{"ok":false,"error":"no_invoke_pattern"}'
-  } elseif ($Action -eq 'set_value') {
-    $p = $null
-    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { $p.SetValue($Value); return '{"ok":true,"method":"ValuePattern"}' }
-    return '{"ok":false,"error":"no_value_pattern"}'
-  }
-  return '{"ok":false,"error":"unknown_action"}'
-}
-
-function Get-FocusedPayload {
-  $el = [System.Windows.Automation.AutomationElement]::FocusedElement
-  if ($null -eq $el) { return '{"ok":false,"focused":null}' }
-  $c = $el.Current
-  $ct = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-  $name = [string]$c.Name
-  $val = ""
-  $p = $null
-  try {
-    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
-      $val = [string]$p.Current.Value
-    }
-  } catch {}
-  $rect = $c.BoundingRectangle
-  $rx = 0; $ry = 0; $rw = 0; $rh = 0
-  if (-not $rect.IsEmpty -and -not [double]::IsInfinity($rect.Width) -and -not [double]::IsInfinity($rect.Height)) {
-    $rx = [int][math]::Round($rect.X)
-    $ry = [int][math]::Round($rect.Y)
-    $rw = [int][math]::Round($rect.Width)
-    $rh = [int][math]::Round($rect.Height)
-  }
-  $out = [pscustomobject]@{
-    ok = $true
-    role = [string]$ct
-    name = $name.Substring(0, [math]::Min($name.Length, 160))
-    value = $val.Substring(0, [math]::Min($val.Length, 200))
-    x = $rx; y = $ry; width = $rw; height = $rh
-  }
-  return ($out | ConvertTo-Json -Compress)
-}
-
-[Console]::Out.WriteLine('{"ready":true}')
-[Console]::Out.Flush()
-
-while ($true) {
-  $line = [Console]::In.ReadLine()
-  if ($null -eq $line) { break }
-  if ($line.Trim() -eq "") { continue }
-  try {
-    $req = $line | ConvertFrom-Json
-    if ($req.op -eq 'ping') {
-      $resp = '{"ok":true,"op":"ping"}'
-    } elseif ($req.op -eq 'tree') {
-      $resp = Get-TreePayload ([Int64]$req.hwnd) ([int]$req.max_depth) ([int]$req.max_elements) ([string]$req.query)
-    } elseif ($req.op -eq 'act') {
-      $resp = Invoke-UiaAction ([Int64]$req.hwnd) ([string]$req.runtime_id) ([string]$req.action) ([string]$req.value)
-    } elseif ($req.op -eq 'focused') {
-      $resp = Get-FocusedPayload
-    } elseif ($req.op -eq 'quit') {
-      break
-    } else {
-      $resp = '{"ok":false,"error":"unknown_op"}'
-    }
-  } catch {
-    $msg = ($_.Exception.Message -replace '"', "'") -replace "[\r\n]+", " "
-    $resp = '{"ok":false,"degraded":true,"error":"' + $msg + '","elements":[]}'
-  }
-  [Console]::Out.WriteLine($resp)
-  [Console]::Out.Flush()
-}
-"""
+_WORKER = Path(__file__).with_name("uia_worker.ps1")        # a file: as part of the command line it had grown too long for Windows
 
 
 class _PersistentUIAWorker:
@@ -444,9 +69,8 @@ class _PersistentUIAWorker:
         atexit.register(self.close)
 
     def _start_unlocked(self) -> subprocess.Popen[str]:
-        encoded = base64.b64encode(_UIA_DAEMON_PS.encode("utf-16-le")).decode("ascii")
         proc = subprocess.Popen(
-            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(_WORKER)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -791,8 +415,11 @@ class WindowsDriver(DesktopDriver):
         # Skip PrintWindow when the window thread is hung or blocked by a modal dialog.
         if not self._is_responsive(int(hwnd), timeout_ms=800):
             return None
-        x, y, w, h = self._window_rect(hwnd)
-        if w <= 1 or h <= 1:
+        sx, sy, sw, sh = self._window_rect(hwnd)
+        whole = wintypes.RECT()                      # with the border nobody sees: the program draws from there, and every place in the picture was 8 pixels off (2026-12-31)
+        self.user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(whole))
+        w, h = whole.right - whole.left, whole.bottom - whole.top
+        if min(w, h, sw, sh) <= 1:
             return None
         screen = self.user32.GetDC(None)
         mem = self.gdi32.CreateCompatibleDC(screen)
@@ -808,10 +435,14 @@ class WindowsDriver(DesktopDriver):
             if not self.gdi32.GetDIBits(mem, bmp, 0, h, buf, info, 0):
                 return None
             raw = buf.raw
-            # Reject all-black frames returned by some protected/GPU surfaces
-            if not any(raw[i] for i in range(0, min(len(raw), 16000), 16)):
+            # Reject all-black frames returned by some protected/GPU surfaces. A program with a black bar at its top is none: looked at is all of the picture.
+            step = max(1, w * h // 20011) * 4
+            if not any(any(raw[c::step]) for c in range(3)):
                 return None
-            return _bgra_to_png(raw, w, h), x, y, w, h
+            left, top = max(0, sx - whole.left), max(0, sy - whole.top)
+            sw, sh = min(sw, w - left), min(sh, h - top)
+            seen = raw if (left, top, sw, sh) == (0, 0, w, h) else b"".join(raw[(y * w + left) * 4:(y * w + left + sw) * 4] for y in range(top, top + sh))
+            return _bgra_to_png(seen, sw, sh), sx, sy, sw, sh
         finally:
             self.gdi32.SelectObject(mem, old)
             self.gdi32.DeleteObject(bmp)
@@ -1080,7 +711,7 @@ class WindowsDriver(DesktopDriver):
         window_id: int = 0,
         pid: int = 0,
         title: str = "",
-        max_depth: int = 8,
+        max_depth: int = 0,
         max_elements: int = 2500,
         query: str = "",
         timeout_ms: int = 15000,
@@ -1091,18 +722,17 @@ class WindowsDriver(DesktopDriver):
         target_hwnd = self._active_popup(int(win.window_id))
         if not self._is_responsive(target_hwnd, timeout_ms=1000):
             return win, [], True
-        timeout_s = max(3.0, min(float(timeout_ms or 8000) / 1000.0, 10.0))
-        cap = max(10, min(int(max_elements or 600), 1500))
-        depth = max(1, min(int(max_depth or 8), 16))
+        timeout_s = max(3.0, float(timeout_ms or 15000) / 1000.0)
         try:
             payload = _UIA_WORKER.call(
-                {"op": "tree", "hwnd": int(target_hwnd), "max_depth": depth, "max_elements": cap, "query": str(query or "")},
+                {"op": "tree", "hwnd": int(target_hwnd), "max_depth": int(max_depth or 200), "max_elements": max(10, int(max_elements or 2500)), "query": str(query or "")},
                 timeout_s=timeout_s,
             )
         except TimeoutError:
             return win, [], True
         if not payload or (payload.get("ok") is False and not payload.get("elements")):
             return win, [], True
+        self.more = bool(payload.get("more"))
         elems: list[UIElement] = []
         for item in payload.get("elements") or []:
             elems.append(
@@ -1122,15 +752,29 @@ class WindowsDriver(DesktopDriver):
                     height=int(item.get("height") or 0),
                     actions=list(item.get("actions") or []),
                     runtime_id=str(item.get("runtime_id") or ""),
+                    state=str(item.get("state") or ""),
                 )
             )
         return win, elems, bool(payload.get("degraded", len(elems) <= 2))
 
+    def read_text(self, window_id: int = 0, timeout_ms: int = 30000) -> list[dict[str, Any]]:
+        """The whole text of the documents and fields of a window, asked from the program itself: nothing is selected, copied or brought to the front."""
+        said = _UIA_WORKER.call({"op": "text", "hwnd": self._active_popup(int(window_id))}, timeout_s=max(3.0, timeout_ms / 1000.0))
+        return [p for p in said.get("parts") or [] if isinstance(p, dict)]
+
     def _run_uia_action(self, hwnd: int, runtime_id: str, action: str, value: str = "") -> dict[str, Any]:
         return _UIA_WORKER.call(
             {"op": "act", "hwnd": int(hwnd), "runtime_id": str(runtime_id), "action": str(action), "value": str(value)},
-            timeout_s=8.0,
+            timeout_s=8.0,                           # one that is busy says nothing; then the caller takes another way
         )
+
+    def element_text(self, element: UIElement, window_id: int = 0) -> str | None:
+        said = self._run_uia_action(window_id, element.runtime_id, "read") if window_id and element.runtime_id else {}
+        return str(said.get("text") or "") if said.get("ok") else None
+
+    def give_keyboard(self, element: UIElement, window_id: int = 0) -> bool:
+        said = self._run_uia_action(window_id, element.runtime_id, "focus") if window_id and element.runtime_id else {}
+        return said.get("has_keyboard") is True
 
     def invoke_element(self, element: UIElement, window_id: int = 0) -> dict[str, Any]:
         if window_id and element.runtime_id and any(a in element.actions for a in ("invoke", "select", "toggle")):

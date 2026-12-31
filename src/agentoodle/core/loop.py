@@ -10,7 +10,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -30,9 +29,8 @@ from agentoodle.config import get_settings
 from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
-from agentoodle.core import MODE, agents, begin, experience_graph, gate, known, memory, recovery, show, table, talk, tools, workflow_graph
-from agentoodle.evomind import cdm as evomind_cdm
-from agentoodle.evomind.utils import compile_semantic_recipe, normalize_os, normalize_scope, scrub_secrets
+from agentoodle.core import MODE, agents, begin, gate, known, memory, room, show, table, talk, tools
+from agentoodle.evomind.utils import normalize_os, normalize_scope
 from agentoodle.db import LightSession, SessionLocal, released
 from agentoodle.hitl import controller as hitl
 from agentoodle.jobs import watch
@@ -86,12 +84,8 @@ READ = ("Before this goes out: somebody who did not do the work has read it besi
         "in the files you made as well as in the answer, and leave the rest as it is. Then write your whole answer anew, as the one answer they get and not as a correction of an earlier one, without a word about this note.")
 READ_AFTER = ("The person already has this answer. Somebody who did not do the work has read it beside the record of your steps and says:\n{what}\n\nThey may be wrong. Check it against what you have. "
               "You have NO tools in this step — do NOT promise to click, scroll, run code, or create a file later, and do NOT mention this reviewer or note. "
-              "If your answer stands, reply with nothing but STANDS. If something in it would lead the person wrong, reply with an honest, complete user-facing answer stating what IS done and what is still missing.")
-_LEAKED_MONOLOGUE_RE = re.compile(
-    r"(?i)^\s*(?:the\s+(?:reviewer|second\s+reader|checker)\s+is\s+right|"
-    r"i\s+(?:haven't|have\s+not)\s+(?:created|collected|confirmed|completed).{0,160}\blet\s+me\b|"
-    r"let\s+me\s+(?:make\s+a\s+genuine\s+final\s+attempt|scroll\s+down|try\s+again|check\s+again))",
-)
+              "If your answer stands, reply with nothing but STANDS. If something in it would lead the person wrong, write the line ANSWER: and under it your whole answer anew, honest about what is done and what is still missing. "
+              "Only what stands under that line is shown to the person.")
 AS_SET = ("Before this goes out: the person set up how the answer of this agent has to be, and yours is not so yet:\n{what}\n\nWrite your whole answer anew so that it is, without a word about this note.")
 WAITS = ("Not run yet. A call like this waits until the person has said yes, and they may be away for hours. If the same can be had without touching their computer, do it that way: a program of yours (code) "
          "runs tests, programs and shell commands beside their computer, and gets the files and folders you name by path. If it has to be this call, or they asked for exactly this, make it again: then they are asked.")
@@ -105,307 +99,6 @@ _LOOKED_AT = {"files", "code", "terminal", "data", "browser"}          # what is
 
 def _same(path: Any) -> str:
     return str(path).replace("\\", "/").rstrip("/").lower()
-
-
-_BLIND_JUDGE_RE = re.compile(
-    r"(?i)\b(?:no\s+(?:[a-z]+\s+){0,2}(?:application|browser|open)\s+window|no\s+open\s+windows|"
-    r"no\s+app(?:lication)?\s+(?:is|are)\s+(?:open|visible)|picture\s+that\s+belongs\s+here\s+could\s+not)\b"
-)
-
-
-def _snapshot_meta(content: str) -> dict[str, Any] | None:
-    """Extract compact window metadata from a desktop window_state JSON result, or None if not a snapshot."""
-    if len(content) <= 1800 or ("tree_markdown" not in content and "snapshot_id" not in content):
-        return None
-    try:
-        obj = json.loads(content)
-    except Exception:
-        return {"ok": True, "pruned": True, "note": "Older snapshot pruned to save tokens."}
-    inner = obj
-    if isinstance(obj, dict) and isinstance(obj.get("content"), list) and obj["content"] and isinstance(obj["content"][0], str):
-        try:
-            parsed = json.loads(obj["content"][0])
-            if isinstance(parsed, dict):
-                inner = parsed
-        except Exception:
-            pass
-    if not isinstance(inner, dict):
-        return None
-    if "tree_markdown" not in inner and "snapshot_id" not in inner:
-        return None
-    meta: dict[str, Any] = {"ok": inner.get("ok", True), "pruned": True}
-    for k in ("window_id", "pid", "window_title", "app_name", "snapshot_id"):
-        if inner.get(k) not in (None, ""):
-            meta[k] = inner[k]
-    meta["note"] = "Older snapshot pruned to save tokens; use the latest snapshot or inspect again if needed."
-    return meta
-
-
-_PRUNE_TOOL_CHARS = 3000
-_KEEP_RECENT_LARGE_TOOLS = 2
-_COMPACT_CHAR_THRESHOLD = 48_000
-_COMPACT_KEEP_TAIL = 8
-_COMPACT_TAIL_TOOL_CHARS = 600
-_SHELF_REF_RE = re.compile(r'ref\s+"?(r[0-9a-f]{10})"?')
-_URL_RE = re.compile(r'https?://[^\s"\'<>)\]]+')
-
-
-def _unwrap_tool_json(raw: str) -> dict[str, Any] | None:
-    """Parse tool JSON, unwrapping single-item MCP text envelopes when present."""
-    try:
-        obj = json.loads(raw)
-    except Exception:
-        return None
-    if not isinstance(obj, dict):
-        return None
-    content = obj.get("content")
-    if isinstance(content, list) and content and isinstance(content[0], str):
-        try:
-            inner = json.loads(content[0])
-            if isinstance(inner, dict):
-                return inner
-        except Exception:
-            pass
-    return obj
-
-
-def _state_snapshot_kind(m: dict[str, Any]) -> str | None:
-    """Identify idempotent read-only state snapshots that are superseded by a newer call of the same kind."""
-    raw = m.get("content")
-    if m.get("role") != "tool" or not isinstance(raw, str):
-        return None
-    tool_name = str(m.get("tool_name") or "")
-    tail = tool_name.rsplit("__", 1)[-1]
-    parsed = _unwrap_tool_json(raw)
-    if parsed is not None and parsed.get("ok") is False:
-        return None
-    if tail == "list_windows" or (parsed is not None and isinstance(parsed.get("windows"), list) and "tree_markdown" not in parsed):
-        return "list_windows"
-    if tail == "get_screen_size" or (parsed is not None and {"width", "height"}.issubset(parsed.keys()) and len(parsed) <= 6):
-        return "get_screen_size"
-    if tail == "browser_snapshot" or ("Interactive elements:" in raw and "URL:" in raw):
-        return "browser_snapshot"
-    if tail == "get_desktop_state":
-        return "get_desktop_state"
-    return None
-
-
-def _extract_shelf_ref(raw: str, parsed: dict[str, Any] | None) -> str:
-    if parsed:
-        for k in ("ref", "result_id"):
-            v = parsed.get(k)
-            if isinstance(v, str) and v:
-                return v
-    hit = _SHELF_REF_RE.search(raw)
-    return hit.group(1) if hit else ""
-
-
-def _large_tool_stub(raw: str, *, job_id: Any = None, tool_name: str = "") -> tuple[str, str]:
-    """Losslessly compact an older oversized tool output: archive full payload in shelf when possible
-    and emit a compact metadata stub pointing to result_read(ref=...). Returns (stub_json, ref)."""
-    parsed = _unwrap_tool_json(raw)
-    stub: dict[str, Any] = {"pruned": True, "original_chars": len(raw)}
-    if tool_name:
-        stub["tool"] = tool_name
-    if isinstance(parsed, dict):
-        for k in ("ok", "url", "title", "result_id", "path", "saved", "error", "count"):
-            if k in parsed and parsed[k] is not None:
-                stub[k] = parsed[k]
-    ref = _extract_shelf_ref(raw, parsed)
-    if not ref and job_id:
-        try:
-            ref = shelf.keep(raw, job_id)
-        except Exception:  # noqa: BLE001 - compaction must never fail a run
-            ref = ""
-    if ref:
-        stub["ref"] = ref
-    stub["preview"] = raw[:320]
-    stub["note"] = (
-        f"Earlier large tool output archived losslessly; call result_read(ref=\"{ref}\") to inspect any part."
-        if ref
-        else "Earlier large tool output pruned from prompt; re-read via result_read if result_id is present."
-    )
-    return json.dumps(stub, ensure_ascii=False, default=str), ref
-
-
-def _superseded_stub(kind: str, tool_name: str, latest_idx: int, raw: str, *, job_id: Any = None) -> tuple[str, str]:
-    """1-line lossless replacement for an older idempotent state snapshot superseded by a newer call."""
-    ref = ""
-    if len(raw) > 1800 and job_id:
-        try:
-            ref = shelf.keep(raw, job_id)
-        except Exception:  # noqa: BLE001
-            ref = ""
-    stub: dict[str, Any] = {
-        "superseded": True,
-        "kind": kind,
-        "superseded_by_msg": latest_idx,
-        "note": f"Older {kind} snapshot superseded by a newer call.",
-    }
-    if tool_name:
-        stub["tool"] = tool_name
-    if ref:
-        stub["ref"] = ref
-    return json.dumps(stub, ensure_ascii=False), ref
-
-
-def _build_working_ledger(
-    messages: list[dict[str, Any]],
-    *,
-    archived_refs: list[tuple[str, str, int]],
-    made_files: list[str] | tuple[str, ...] = (),
-) -> str:
-    """Deterministic, zero-LLM pinned ledger keeping exact URLs, files, shelf refs, and errors visible."""
-    urls: list[str] = []
-    files: list[str] = list(dict.fromkeys(str(p) for p in made_files if p))
-    errors: list[str] = []
-    for m in messages:
-        if m.get("role") != "tool" or not isinstance(m.get("content"), str):
-            continue
-        raw = m["content"]
-        for u in _URL_RE.findall(raw):
-            u = u.rstrip(".,;:")
-            if u not in urls:
-                urls.append(u)
-        parsed = _unwrap_tool_json(raw)
-        if isinstance(parsed, dict):
-            for k in ("path", "saved"):
-                val = parsed.get(k)
-                if isinstance(val, str) and val and val not in files:
-                    files.append(val)
-            if parsed.get("ok") is False and parsed.get("error"):
-                err = str(parsed["error"]).strip().replace("\n", " ")[:160]
-                if err and err not in errors:
-                    errors.append(err)
-    lines: list[str] = []
-    if urls:
-        lines.append("URLs seen: " + ", ".join(urls[-10:]))
-    if files:
-        lines.append("Files/paths: " + ", ".join(files[-10:]))
-    if archived_refs:
-        formatted = [f"{r} ({t or 'tool'}, {n} chars)" for t, r, n in archived_refs[-12:]]
-        lines.append("Archived full results (use result_read(ref=...)): " + "; ".join(formatted))
-    if errors:
-        lines.append("Earlier errors: " + " | ".join(errors[-5:]))
-    if not lines:
-        return ""
-    return "PINNED WORKING LEDGER (exact facts preserved from earlier steps):\n- " + "\n- ".join(lines)
-
-
-def _prune_stale_snapshots(
-    messages: list[dict[str, Any]],
-    *,
-    job_id: Any = None,
-    made_files: list[str] | tuple[str, ...] = (),
-    return_ledger: bool = False,
-) -> Any:
-    """Lossless request-time compaction (never mutates the underlying transcript):
-    1. Keep only the latest desktop snapshot, latest screenshot, and latest call per state-snapshot kind.
-    2. Strip stale `thinking` traces from all earlier assistant messages (keep latest 1 for step continuity).
-    3. Keep latest 2 large non-snapshot tool outputs verbatim; archive older ones in shelf with result_read refs.
-    4. High-water-mark compaction: when total chars exceed _COMPACT_CHAR_THRESHOLD, archive older (>600 char)
-       tool outputs before the last _COMPACT_KEEP_TAIL messages.
-    """
-    last_snap = -1
-    last_img = -1
-    last_thinking = -1
-    snap_metas: dict[int, dict[str, Any]] = {}
-    state_kinds: dict[int, str] = {}
-    latest_by_kind: dict[str, int] = {}
-    large_tools: list[int] = []
-    for i, m in enumerate(messages):
-        if m.get("images"):
-            last_img = i
-        if m.get("role") == "assistant" and m.get("thinking"):
-            last_thinking = i
-        if m.get("role") == "tool" and isinstance(m.get("content"), str):
-            meta = _snapshot_meta(m["content"])
-            if meta is not None:
-                snap_metas[i] = meta
-                last_snap = i
-                continue
-            kind = _state_snapshot_kind(m)
-            if kind is not None:
-                state_kinds[i] = kind
-                latest_by_kind[kind] = i
-                continue
-            if len(m["content"]) > _PRUNE_TOOL_CHARS:
-                large_tools.append(i)
-    superseded = {i: k for i, k in state_kinds.items() if latest_by_kind.get(k) != i}
-    keep_large = set(large_tools[-_KEEP_RECENT_LARGE_TOOLS:]) if _KEEP_RECENT_LARGE_TOOLS > 0 else set()
-    prune_large = {i for i in large_tools if i not in keep_large}
-    strip_thinking = {
-        i for i, m in enumerate(messages)
-        if m.get("role") == "assistant" and m.get("thinking") and i != last_thinking
-    }
-    total_in = sum(len(str(m.get("content") or "")) for m in messages)
-    if (
-        not snap_metas
-        and last_img < 0
-        and not prune_large
-        and not superseded
-        and not strip_thinking
-        and total_in <= _COMPACT_CHAR_THRESHOLD
-    ):
-        return (messages, "") if return_ledger else messages
-    out: list[dict[str, Any]] = []
-    changed = False
-    archived_refs: list[tuple[str, str, int]] = []
-    pruned_any = False
-    for i, m in enumerate(messages):
-        if i in snap_metas and i != last_snap:
-            out.append({**m, "content": json.dumps(snap_metas[i], ensure_ascii=False)})
-            changed = True
-            pruned_any = True
-        elif i in superseded:
-            stub_txt, ref = _superseded_stub(superseded[i], str(m.get("tool_name") or ""), latest_by_kind[superseded[i]], m["content"], job_id=job_id)
-            if ref:
-                archived_refs.append((str(m.get("tool_name") or superseded[i]), ref, len(m["content"])))
-            out.append({**m, "content": stub_txt})
-            changed = True
-            pruned_any = True
-        elif i in prune_large:
-            stub_txt, ref = _large_tool_stub(m["content"], job_id=job_id, tool_name=str(m.get("tool_name") or ""))
-            if ref:
-                archived_refs.append((str(m.get("tool_name") or ""), ref, len(m["content"])))
-            out.append({**m, "content": stub_txt})
-            changed = True
-            pruned_any = True
-        elif i in strip_thinking:
-            out.append({k: v for k, v in m.items() if k != "thinking"})
-            changed = True
-        elif m.get("images") and i != last_img:
-            kept = {k: v for k, v in m.items() if k != "images"}
-            kept["content"] = f"{m.get('content') or ''}\n[Earlier screenshot pruned; see latest state.]".strip()
-            out.append(kept)
-            changed = True
-            pruned_any = True
-        else:
-            out.append(m)
-
-    # High-water-mark pass: compact older medium/large tool outputs before the active tail.
-    total_chars = sum(len(str(m.get("content") or "")) for m in out)
-    if total_chars > _COMPACT_CHAR_THRESHOLD and len(out) > _COMPACT_KEEP_TAIL + 2:
-        cutoff = len(out) - _COMPACT_KEEP_TAIL
-        for i in range(cutoff):
-            m = out[i]
-            if m.get("role") != "tool" or not isinstance(m.get("content"), str):
-                continue
-            if i in snap_metas or i in superseded or i in prune_large:
-                continue
-            if len(m["content"]) > _COMPACT_TAIL_TOOL_CHARS:
-                stub_txt, ref = _large_tool_stub(m["content"], job_id=job_id, tool_name=str(m.get("tool_name") or ""))
-                if ref:
-                    archived_refs.append((str(m.get("tool_name") or ""), ref, len(m["content"])))
-                out[i] = {**m, "content": stub_txt}
-                changed = True
-                pruned_any = True
-
-    final_msgs = out if changed else messages
-    if return_ledger:
-        ledger = _build_working_ledger(messages, archived_refs=archived_refs, made_files=made_files) if (pruned_any or archived_refs) else ""
-        return final_msgs, ledger
-    return final_msgs
 
 
 class Stopped(Exception):
@@ -448,7 +141,6 @@ class Job:
     made: list[str] = field(default_factory=list)
     born: list[str] = field(default_factory=list)                 # those of them that were not there before this job
     done_steps: list[str] = field(default_factory=list)           # compact provenance of completed live tool calls (for Overseer review)
-    call_counts: dict[str, int] = field(default_factory=dict)     # general within-task anti-loop counter for identical (tool, args) calls
     used: list[dict[str, Any]] = field(default_factory=list)
     usage: dict[str, float] = field(default_factory=dict)
     shown: list[dict[str, Any]] = field(default_factory=list)      # drawings for the chat
@@ -554,7 +246,7 @@ def _ai_browser_lease(op: str, job_id: str) -> bool:
             )
             return resp.status_code == 200
         except Exception as exc:  # noqa: BLE001
-            logger.debug("ai_browser %s skipped (%s)", op, exc)
+            logger.warning("the lease of the browser could not be changed (%s): %s", op, exc)
             return False
     try:
         from agentoodle.ai_browser.manager import get_browser_manager
@@ -566,7 +258,7 @@ def _ai_browser_lease(op: str, job_id: str) -> bool:
         asyncio.run(mgr.release_job(job_id, close_when_idle=True))
         return True
     except Exception as exc:  # noqa: BLE001
-        logger.debug("ai_browser local %s skipped (%s)", op, exc)
+        logger.warning("the lease of the browser could not be changed here (%s): %s", op, exc)
         return False
 
 
@@ -587,7 +279,6 @@ class Loop:
         self.went_well = False                             # whether every call of the last step worked
         self.brought: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []      # each step of this run with what came back
         self.known_answer = ""                             # what was said when the very same had come back before (core/known.py)
-        self.drifted_graph: tuple[str, str] | None = None  # (graph_id, failed_step_id) when a compiled graph drifted mid-run
         self.was_read, self.faults, self.resumed = False, "", False      # whether somebody has read the answer, and what they found; whether an earlier run began this job
         self.steps: list[list[dict[str, Any]]] = []        # the calls of each step that worked: one of them may be known by heart from now on (core/known.py)
         self.browser = False
@@ -601,7 +292,9 @@ class Loop:
         self.target_os: str = ""
         self.recalled_scopes: set[str] = set()
         self._win_list_cache: tuple[float, dict[str, Any]] | None = None
-        self.recovery = recovery.RecoveryState(os_family=normalize_os())
+        self.away: set[int] = set()                        # what in its talk has made room (core/room.py)
+        self.failed: dict[str, tuple[str, int, int, float]] = {}        # calls that failed: what they said, how often the same, how much was changed by then, and when
+        self.changed = 0                                   # how many calls have changed something
         self.page: dict[str, tuple[dict[str, Any], Any, int]] = {}      # the last call of each tool with what it brought, and how many entries so far: does the next one ask for the page after it?
         self.workspace = Path(get_settings().workspace_dir)
 
@@ -609,7 +302,7 @@ class Loop:
     def _keep(self, open_calls: list[dict[str, Any]], certain: bool = False, begun: bool = True) -> None:
         job = self.job
         working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "begun": begun, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "reminded": self.reminded, "named_missing": self.named_missing, "sure": self.sure, "heard": self.heard, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
-                                                   "idle": self.idle, "seen": sorted(self.seen), **({} if self.helper else {"refused": job.refused, "told": sorted(job.told), "screen": job.screen, "made": job.made, "born": job.born, "used": job.used, "usage": job.usage, "shown": job.shown})}, certain)
+                                                   "idle": self.idle, "seen": sorted(self.seen), **({} if self.helper else {"refused": job.refused, "told": sorted(job.told), "screen": job.screen, "made": job.made, "born": job.born, "done_steps": job.done_steps, "used": job.used, "usage": job.usage, "shown": job.shown})}, certain)
 
     def _resume(self) -> list[dict[str, Any]]:
         kept = working_state.load(self.job.task_id, self.key)
@@ -623,6 +316,7 @@ class Loop:
         if not self.helper:
             self.job.refused, self.job.made, self.job.used, self.job.usage, self.job.shown = kept["refused"], kept["made"], kept["used"], kept["usage"], kept.get("shown") or []
             self.job.told, self.job.screen, self.job.born = set(kept.get("told") or []), kept.get("screen") or {}, kept.get("born") or []
+            self.job.done_steps = kept.get("done_steps") or []
         self.resumed = True
         self._event("agent.resumed", f"{self.name} goes on where it was", {})
         return kept["open_calls"]
@@ -650,9 +344,6 @@ class Loop:
             detected = ""
         resolved = detected or normalize_os()
         self.target_os = resolved
-        rec = getattr(self, "recovery", None)
-        if rec is not None:
-            rec.os_family = resolved
         return resolved
 
     def _learned(self) -> str:
@@ -672,34 +363,12 @@ class Loop:
         try:
             from agentoodle.evomind import context as evomind_context
 
-            proc = evomind_context.assemble_safe(query=goal, os_family=self._detect_target_os(), char_budget=900)
+            proc = evomind_context.assemble_safe(query=goal, os_family=self._detect_target_os())
             if proc:
                 parts.append(proc)
         except Exception:  # noqa: BLE001 - unified recall must never block execution
-            logger.debug("evomind context assembly skipped", exc_info=True)
+            logger.exception("the rules and corrections could not be given along")
         return ("\n\n" + "\n\n".join(parts)) if parts else ""
-
-    async def _research_on_stuck(self, query: str) -> str:
-        """One bounded, non-fatal web lookup when the agent gets stuck repeatedly on an error or app."""
-        if not query or os.environ.get("LOOP_AUTO_RESEARCH", "1").strip().lower() in {"0", "off", "false"}:
-            return ""
-        try:
-            from agentoodle.web import service as web_service
-
-            res = await asyncio.wait_for(web_service.web_search(scrub_secrets(query), max_results=3), timeout=6.0)
-            rows = (res or {}).get("results") or []
-            if not rows:
-                return ""
-            snippets = []
-            for r in rows[:3]:
-                title = str(r.get("title") or "").strip()[:80]
-                snip = str(r.get("snippet") or r.get("content") or "").strip()[:160]
-                url = str(r.get("url") or "").strip()
-                if title or snip:
-                    snippets.append(f"- {title}: {snip} ({url})" if url else f"- {title}: {snip}")
-            return "\n".join(snippets)
-        except Exception:  # noqa: BLE001 - live lookup is strictly advisory
-            return ""
 
     # ------------------------------------------------------------------ the loop
     async def run(self) -> str:
@@ -709,29 +378,6 @@ class Loop:
         beginning = self.messages
         cut_off = self._resume()
         fresh = self.messages is beginning and not self.helper and not self.kept
-        if fresh and self.job.goal:
-            try:
-                from agentoodle.evomind import fast_path as evomind_fp, ple as evomind_ple
-
-                with SessionLocal() as _fpdb:
-                    fp_match = evomind_fp.match_fast_path(_fpdb, goal=self.job.goal, os_family=self._detect_target_os())
-                if fp_match is not None:
-                    fp_res = await evomind_fp.execute_fast_path(fp_match, lambda tool, a: self._small(tool, a))
-                    with SessionLocal() as _fpdb:
-                        evomind_ple.record_outcome(
-                            _fpdb,
-                            succeeded=bool(fp_res.get("ok")),
-                            verifier="delta",
-                            patch_id=fp_match["patch_id"],
-                            scope_key=f"fastpath:{fp_match['recipe'].get('name') or 'run'}",
-                            task_id=str(self.job.task_id),
-                        )
-                        _fpdb.commit()
-                    if fp_res.get("ok"):
-                        self._event("fastpath.hit", f"Executed compiled Fast-Path `{fp_res.get('name')}` (0 LLM calls)", {"patch_id": fp_match["patch_id"], "steps": len(fp_res.get("results") or [])})
-                        return f"Done via fast path (`{fp_res.get('name')}`): executed {len(fp_res.get('results') or [])} verified step(s)."
-            except Exception:  # noqa: BLE001 - fast path miss falls straight into normal LLM loop
-                logger.debug("evomind fast-path skipped", exc_info=True)
         begun = fresh and await self._by_heart()
         if self.messages is beginning and not self.known_answer:  # not after a restart: there it stands already
             self.messages[0] = {**self.messages[0], "content": self.messages[0]["content"] + await off_loop(self._learned)}
@@ -861,74 +507,7 @@ class Loop:
         return True
 
     async def _by_heart(self) -> bool:
-        """Try a compiled deterministic workflow graph first (0 LLM calls to execute), then single-step known.by_heart."""
-        # 1) Self-compiled deterministic workflow graph (multi-step replay + single-step self-healing on drift)
-        try:
-            hit = await off_loop(workflow_graph.match_goal, self.job.goal)
-        except Exception:  # noqa: BLE001
-            logger.exception("compiled workflow graph lookup failed")
-            hit = None
-        if hit is not None:
-            graph, bindings = hit
-            steps = list(graph.get("steps") or [])
-            if steps and not any(self.hand.outdated(str(s.get("tool") or ""), s.get("args") or {}) for s in steps):
-                await self._may_begin()
-                run_res = await workflow_graph.execute_graph(
-                    graph,
-                    bindings,
-                    lambda t, a: self._one(t, a, ""),
-                )
-                completed = list(run_res.get("executed") if run_res.get("ok") else run_res.get("completed_steps") or [])
-                if completed:
-                    calls = [
-                        {"id": f"wg_{c['step_id']}", "type": "function", "function": {"name": c["tool"], "arguments": json.dumps(c["args"], ensure_ascii=False, default=str)}}
-                        for c in completed
-                    ]
-                    self.messages.append({"role": "assistant", "content": "", "tool_calls": calls})
-                    for c in completed:
-                        self.messages.append({
-                            "role": "tool",
-                            "tool_call_id": f"wg_{c['step_id']}",
-                            "name": c["tool"],
-                            "content": json.dumps(c.get("result"), ensure_ascii=False, default=str)[:8000],
-                        })
-                    self.brought.append((calls, [c.get("result") for c in completed]))
-                if run_res.get("ok"):
-                    self.one_step = self.job.waits
-                    self._event(
-                        "workflow_graph.replayed",
-                        f"Replayed compiled workflow '{graph.get('name')}' ({run_res.get('steps_run')} steps in {run_res.get('elapsed_ms')} ms, 0 LLM calls)",
-                        {"graph_id": graph.get("id"), "version": graph.get("version"), "steps_run": run_res.get("steps_run"), "elapsed_ms": run_res.get("elapsed_ms"), "bindings": bindings},
-                    )
-                    self.messages.append({
-                        "role": "system",
-                        "content": (
-                            f"[Compiled Workflow Graph {graph.get('id')} v{graph.get('version')} executed {run_res.get('steps_run')} "
-                            f"steps deterministically in {run_res.get('elapsed_ms')} ms with all assertions passing. "
-                            "Synthesize the concise final answer strictly from the tool outputs above — do NOT re-run those steps.]"
-                        ),
-                    })
-                    return True
-                gid = str(run_res.get("graph_id") or "")
-                fsid = str(run_res.get("failed_step_id") or "")
-                self.drifted_graph = (gid, fsid)
-                self._event(
-                    "workflow_graph.drifted",
-                    f"Compiled workflow '{graph.get('name')}' drifted at step {fsid} ({run_res.get('failed_tool')}): {run_res.get('failure_reason')} — repairing only this step",
-                    {"graph_id": gid, "failed_step_id": fsid, "failed_tool": run_res.get("failed_tool"), "reason": run_res.get("failure_reason")},
-                    "warning",
-                )
-                self.messages.append({
-                    "role": "system",
-                    "content": (
-                        f"[Compiled Workflow Graph {gid} completed steps 1..{len(completed)} cleanly and drifted ONLY at step "
-                        f"{fsid} ({run_res.get('failed_tool')}: {run_res.get('failure_reason')}). "
-                        "Do NOT restart from step 1. Repair ONLY that failed step and continue from the completed outputs above.]"
-                    ),
-                })
-                return True
-
-        # 2) Fallback: single first-step cache (core/known.py)
+        """The first step of a request that came before in the same words (core/known.py)."""
         try:
             step = await off_loop(known.by_heart, self.job.goal)
         except Exception:  # noqa: BLE001 - then it is thought about
@@ -1078,13 +657,8 @@ class Loop:
         reply = await self.job.client.chat(messages=[*self.messages, {"role": "assistant", "content": text}, {"role": "user", "content": READ_AFTER.format(what=said)}], model=self.job.model, think=True)
         self._count(reply)
         better = re.sub(r"<think>.*?</think>", "", reply.get("content") or "", flags=re.S).strip()
-        if better.strip(" .*`\"").upper() == "STANDS" or len(better) < 2:
-            return ""
-        # Never overwrite the user's final message with leaked reviewer/tool-planning monologue (READ_AFTER has no tools).
-        if _LEAKED_MONOLOGUE_RE.search(better):
-            logger.info("read_after rejected leaked monologue instead of overwriting user answer")
-            return ""
-        return better
+        _, line, anew = better.partition("ANSWER:")        # talk about the note had been put in the place of the answer
+        return anew.strip(" *\n") if line else ""
 
     async def _may_begin(self) -> None:
         if self.job.allowed is not None:
@@ -1096,32 +670,9 @@ class Loop:
         self.job.usage["calls"] = self.job.usage.get("calls", 0) + 1
 
     async def _think(self, shown: list[dict[str, Any]] | None) -> dict[str, Any]:
-        talk, ledger = _prune_stale_snapshots(
-            self.messages,
-            job_id=str(self.job.task_id),
-            made_files=self.job.made,
-            return_ledger=True,
-        )
-        if ledger:
-            talk = [*talk, {"role": "user", "content": ledger}]
+        talk = await off_loop(room.made, self.messages, str(self.job.task_id), self.away, min(room.MOST, result_chars(self.job.model) * 7 // 2))
         if self.notes and len(talk) > self.notes_at:
             talk = [*talk, {"role": "user", "content": f"YOUR NOTES, as you last wrote them:\n{self.notes}"}]
-        if self.job.used or self.brought:
-            try:
-                from agentoodle.evomind import situation as evomind_situation
-
-                tool_names = [str((t.get("function") or {}).get("name") or "") for t in (shown or []) if isinstance(t, dict)]
-                frame = evomind_situation.build_frame_safe(
-                    goal=self.job.goal,
-                    step=len(self.brought) + 1,
-                    receipts=self.job.used,
-                    os_family=self._detect_target_os(),
-                    available_tools=[n for n in tool_names if n],
-                )
-                if frame:
-                    talk = [*talk, {"role": "user", "content": frame}]
-            except Exception:  # noqa: BLE001 - frame must never interrupt execution
-                logger.debug("evomind situation frame skipped", exc_info=True)
         client, model = self.job.client, self.job.model
         voice = live.Voice(self.job.task_id, "" if not self.helper else self.name)
         hears = llamacpp.HEARD.set(voice)
@@ -1183,40 +734,27 @@ class Loop:
     def _only_looks(self, name: str, args: dict[str, Any], wrong: str) -> bool:
         return bool(wrong) or not self._changes(name, args, wrong) and name not in {"notes", "helpers", "ask_first"} and not name.startswith(("mcp__ai_browser__", desktop_loop.CUA, "custom__"))
 
-    _LOOP_EXEMPT = frozenset({
-        "notes", "find_tools", "result_read",
-        "mcp__ai_browser__browser_scroll",
-        "mcp__ai_browser__browser_get_active_tab",
-        "mcp__ai_browser__browser_get_tabs",
-    })
-
-    def _call_sig(self, name: str, args: dict[str, Any]) -> str:
-        sig_args = {k: v for k, v in (args or {}).items() if k != "agent_id"}
-        return hashlib.sha256(json.dumps([name, sig_args], sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
-
     async def _one(self, name: str, args: dict[str, Any], wrong: str) -> dict[str, Any]:
-        """One call; whatever happens comes back as a result. Hard circuit-breaker stops exact 3x loops across ANY tool."""
+        """One call; whatever happens comes back as a result. A call that failed twice in the same way, with nothing changed in between, is not made a third time right away."""
         if wrong:
             result = {"ok": False, "not_run": True, "error": wrong}
             self._log(name, args, result)
             return result
-        if name not in self._LOOP_EXEMPT:
-            sig = self._call_sig(name, args)
-            prior = self.job.call_counts.get(sig, 0)
-            if prior >= 2:
-                self.job.call_counts[sig] = prior + 1
-                blocked = {
-                    "ok": False,
-                    "blocked_by_loop_guard": True,
-                    "repeat_count": prior + 1,
-                    "error": (
-                        f"Hard loop circuit-breaker: identical {name} call already ran {prior} times in this task. "
-                        "Do NOT repeat the same arguments — reuse prior results/data_path, pick a different target, "
-                        "or switch to a batch tool (e.g. browser_collect_items / browser_run_steps)."
-                    ),
-                }
-                self._log(name, args, blocked)
-                return blocked
+        same = json.dumps([name, args], sort_keys=True, default=str)
+        said, times, then, at = self.failed.get(same) or ("", 0, 0, 0.0)
+        if times >= 2 and then == self.changed and perf_counter() - at < A_WHILE:
+            result = {"ok": False, "not_run": True, "error": f"Not run again: this very call has just failed {times} times in the same way, and nothing was changed in between. It said: {said}"}
+            self._log(name, args, result)
+            return result
+        result = await self._run(name, args)
+        if result.get("ok") is not False:
+            self.failed.pop(same, None)
+            self.changed += self._changes(name, args, "")
+        elif not result.get("not_run"):
+            self.failed[same] = (now := str(result.get("error") or result), times + 1 if now == said else 1, self.changed, perf_counter())
+        return result
+
+    async def _run(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         own = {tools.LOOK: self._look, "notes": self._notes, "code": self._code, "memory": self._memory, "helpers": self._helpers, "ask_first": self._ask_first, "schedule": self._schedule, "window_text": self._window_text, "screen_act": self._screen_act, "screen_work": self._screen, "show": self._show, "picture": self._image, "agents": self._agents}.get(name)
         try:
             result = await (own(args) if own else self._to_the_end(name, args))
@@ -1304,76 +842,7 @@ class Loop:
             self._win_list_cache = (perf_counter(), dict(result))
         if result.get("blocked_by") in {"overseer", "owner"}:
             self.job.refused = self.job.refused or str(result.get("error") or "")
-        # Track non-desktop tool failures via the transactional recovery state machine
-        if not name.startswith("mcp__cua__"):
-            rec = getattr(self, "recovery", None)
-            if rec is not None:
-                scope = normalize_scope(tool=name)
-                sig = f"{name}:{args.get('action') or ''}"
-                if result.get("ok") is False and result.get("blocked_by") not in {"overseer", "owner"}:
-                    advice = rec.record_and_advise(
-                        scope=scope,
-                        signature=sig,
-                        result=result,
-                        current_modality="api_cli_hotkey",
-                        tool_name=name,
-                        args=args,
-                    )
-                    if advice.get("failure_kind") != "none":
-                        result = {**result, "recovery": advice}
-                        if advice.get("should_research") and advice.get("research_query"):
-                            docs = await self._research_on_stuck(advice["research_query"])
-                            if docs:
-                                result["live_docs_hint"] = docs
-                        if advice.get("attempt", 0) >= 2 and not advice.get("irreversible"):
-                            evomind_cdm.record_episode(
-                                scope=scope,
-                                summary=f"{sig} failed ({advice['failure_kind']})",
-                                succeeded=False,
-                                os_family=self._detect_target_os(),
-                                failure_kind=advice["failure_kind"],
-                                avoid_note=str(result.get("error") or advice["guidance"])[:180],
-                            )
-                elif result.get("ok") is not False:
-                    rec.reset(scope, sig)
         self._log(name, args, result)
-        # Self-healing Right + Wrong Path Experience Graph (general across browser, SQL, files, APIs, desktop).
-        try:
-            if name not in self._LOOP_EXEMPT:
-                opened_eg = _opened(result)
-                cur_url = str(opened_eg.get("url") or "") if isinstance(opened_eg, dict) else ""
-                _sc, skey = experience_graph.state_key_for(name, args, current_url=cur_url)
-                ok_eg = result.get("ok") is not False and not result.get("blocked_by_loop_guard")
-                err_eg = "" if ok_eg else str(result.get("error") or "")[:180]
-                if not result.get("blocked_by_loop_guard"):
-                    edge = await off_loop(experience_graph.record_outcome, skey, name, args, ok=ok_eg, error=err_eg)
-                    if not ok_eg:
-                        adv = await off_loop(experience_graph.advise, skey)
-                        if adv.get("preferred") or edge.get("status") == "avoid":
-                            result = {
-                                **result,
-                                "_experience_hint": {
-                                    "state": skey,
-                                    "edge_status": edge.get("status"),
-                                    "preferred_alternatives": adv.get("preferred", [])[:3],
-                                    "avoid_edges": adv.get("avoid", [])[:3],
-                                },
-                            }
-        except Exception:  # noqa: BLE001
-            logger.debug("experience_graph update skipped", exc_info=True)
-        # General within-task anti-loop guard: warn on repeat #2; hard circuit-breaker blocks repeat #3+ in _one().
-        if name not in self._LOOP_EXEMPT:
-            sig = self._call_sig(name, args)
-            cnt = self.job.call_counts.get(sig, 0) + 1
-            self.job.call_counts[sig] = cnt
-            if cnt >= 2 and isinstance(result, dict) and not result.get("blocked_by"):
-                result = {
-                    **result,
-                    "_loop_warning": (
-                        f"Repeated identical call (#{cnt}) in this task — next identical call will be hard-blocked. "
-                        "Reuse the prior result/data_path, pick a different target, or switch to a batch tool."
-                    ),
-                }
         return result
 
     def _waits(self, payload: dict[str, Any]) -> str:
@@ -1405,12 +874,10 @@ class Loop:
                 for k in ("url", "path", "domain", "query", "selector"):
                     val = args.get(k)
                     if isinstance(val, str) and val.strip():
-                        hint = f"{k}={val.strip()[:80]}"
+                        hint = f"{k}={val.strip()}"
                         break
             extra = " (resumed after user sign-in/input)" if (isinstance(opened, dict) and opened.get("resumed")) or bare.get("resumed") else ""
             entry = f"{name}({hint}) -> ok{extra}" if hint else f"{name} -> ok{extra}"
-            if len(self.job.done_steps) >= 24:
-                self.job.done_steps.pop(0)
             self.job.done_steps.append(entry)
         said = tools.saved(name, args, bare)
         self.job.used.append({"name": name, "arguments": args, "result": {k: said[k] for k in _TELLS if k in said}})
@@ -1810,11 +1277,11 @@ class Loop:
             sc = desktop_loop._sc(raw)
             return {"ok": raw.get("ok") is not False, "windows": sc.get("windows") or []}
 
-        force = act in {"window_state", "focus", "maximize", "resize", "read_text"}
-        win, there = await self._resolve_screen_window(args, force_refresh=force)
+        # Looked up anew each time: a window that was moved meanwhile had its clicks land where it had stood.
+        win, there = await self._resolve_screen_window(args, force_refresh=act not in {"clipboard_read", "clipboard_write", "clipboard_image_file"})
         need_win = act in {"window_state", "focus", "maximize", "resize", "read_text"}
         if need_win and not win:
-            return {"ok": False, "error": f"Window not found for window={args.get('window')!r}, window_id={args.get('window_id')!r}.", "open_windows": [w.get("title") for w in there[:15]]}
+            return {"ok": False, "error": f"Window not found for window={args.get('window')!r}, window_id={args.get('window_id')!r}.", "open_windows": [w.get("title") for w in there]}
         wid = int(win["window_id"]) if win else 0
         pid = int(win["pid"]) if win else 0
         bounds = (win.get("bounds") or {}) if win else {}
@@ -1829,8 +1296,15 @@ class Loop:
             return {"ok": raw.get("ok") is not False, "text": str(sc.get("text") or ""), "has_image": bool(sc.get("has_image"))}
 
         if act == "read_text":
+            told = desktop_loop._sc(await self._small(cua + "read_text", {"window_id": wid}))
+            if parts := [p for p in told.get("parts") or [] if str(p.get("text") or "").strip()]:
+                whole = "\n\n".join(str(p["text"]) if len(parts) == 1 else f"[{p.get('role')} \"{p.get('name') or ''}\"]\n{p['text']}" for p in parts)
+                return {"ok": True, "window": win.get("title"), "source": "told_by_the_program", "text": whole, "chars": len(whole)}
+            # The program tells no text. Then it is marked and copied; what the person had in the clipboard comes back, and a picture there is not touched.
             prev_raw = await self._small(cua + "clipboard_read", {})
             prev_sc = desktop_loop._sc(prev_raw)
+            if prev_sc.get("has_image"):
+                return {"ok": False, "window": win.get("title"), "error": "This program does not tell its text, and copying it would push the picture out that the person has in the clipboard. Read the window with window_state and a screenshot."}
             prev_text = str(prev_sc.get("text") or "") if prev_raw.get("ok") is not False and not prev_sc.get("has_image") else None
             await self._small(cua + "bring_to_front", {"pid": pid, "window_id": wid})
             mod = "cmd" if target_os == "macos" else "ctrl"
@@ -1843,6 +1317,7 @@ class Loop:
                 {"action": "sleep", "seconds": 0.08},
                 {"action": "hotkey", "keys": [mod, "c"]},
                 {"action": "sleep", "seconds": 0.15},
+                {"action": "press_key", "key": "right"},            # nothing stays marked: what is typed next would take the place of all of it
             ]
             batch_res = await self._small(cua + "execute_batch", {"actions": ops, "stop_on_error": True, "target_window_id": wid})
             if batch_res.get("ok") is False:
@@ -1858,9 +1333,8 @@ class Loop:
                 "ok": copied_raw.get("ok") is not False and bool(trimmed),
                 "window": win.get("title"),
                 "source": "clipboard_exact_utf8",
-                "text": copied[:20000],
+                "text": copied,
                 "chars": len(copied),
-                "truncated": len(copied) > 20000,
                 **({"hint": "Only a URL was copied (the address bar was focused). Call read_text again with neutral page-body x,y coordinates (e.g. blank margin inside the page)."} if looks_like_url_only else {}),
                 **({"hint": "Window text copy returned empty; fall back to window_state screenshot/OCR only if the content is drawn on a canvas/image."} if not trimmed else {}),
             }
@@ -1892,8 +1366,10 @@ class Loop:
                 "ruler": bool(sc.get("ruler", False)),
                 "degraded": bool(sc.get("degraded", False)),
                 "areas": areas,
-                "controls": desktop_loop.readable(str(sc.get("tree_markdown") or ""))[:14000],
+                "controls": desktop_loop.readable(str(sc.get("tree_markdown") or "")),
             }
+            if inc_shot and float(sc.get("frame_scale") or 1) != 1 and not sc.get("ruler"):
+                out["places"] = f"The controls are told in pixels of the window. A place read in the picture has to be divided by {sc['frame_scale']} before it is clicked."
             if areas:
                 big = areas[-1]
                 bx, by, bw, bh = int(big.get("x") or 0), int(big.get("y") or 0), int(big.get("width") or 0), int(big.get("height") or 0)
@@ -1913,7 +1389,6 @@ class Loop:
                         query=str((win or {}).get("title") or win_scope),
                         scope_key=win_scope,
                         os_family=target_os,
-                        char_budget=700,
                     )
                 except Exception:
                     proc_hint = ""
@@ -1971,13 +1446,9 @@ class Loop:
             if win and not win.get("is_foreground"):
                 await self._small(cua + "bring_to_front", {"pid": pid, "window_id": wid})
                 self.screen_win_cache = {**win, "is_foreground": True}
-            rec = getattr(self, "recovery", None)
-            if rec is not None:
-                rec.checkpoints.push_desktop(scope=win_scope, window_id=wid, window_title=str((win or {}).get("title") or ""), os_family=target_os)
             from agentoodle.omni_desktop.schema import normalize_op
 
             converted: list[dict[str, Any]] = []
-            semantic_raw: list[dict[str, Any]] = []
             for idx, item in enumerate(raw_ops):
                 if not isinstance(item, dict):
                     return {"ok": False, "error": f"Pre-flight validation failed: Step {idx + 1} must be an object."}
@@ -1994,7 +1465,6 @@ class Loop:
                     entry = normalize_op(entry, idx)
                 except ValueError as exc:
                     return {"ok": False, "error": f"Pre-flight validation failed: {exc}"}
-                semantic_raw.append(entry)
                 if rel:
                     entry = self._shift_batch_op(entry, ox, oy)
                 converted.append(entry)
@@ -2009,13 +1479,7 @@ class Loop:
                 self.screen_dirty = True
                 if wid:
                     self.screen_last_win = (pid, wid)
-            unwrapped = self._unwrap_batch_delta(raw, scope=win_scope, ops=semantic_raw, os_family=target_os)
-            adv = unwrapped.get("recovery") if isinstance(unwrapped.get("recovery"), dict) else None
-            if adv and adv.get("should_research") and adv.get("research_query"):
-                docs = await self._research_on_stuck(adv["research_query"])
-                if docs:
-                    unwrapped["live_docs_hint"] = docs
-            return unwrapped
+            return self._unwrap_batch_delta(raw)
 
         # Single direct actions (forwarded through execute_batch for uniform cross-OS normalization + state delta)
         if win and not win.get("is_foreground") and act in {"click", "double_click", "right_click", "drag", "drag_path", "type_text", "press_key", "hotkey", "scroll"}:
@@ -2028,10 +1492,6 @@ class Loop:
             single = normalize_op(single, 0)
         except ValueError as exc:
             return {"ok": False, "error": f"Pre-flight validation failed: {exc}"}
-        semantic_single = single
-        rec = getattr(self, "recovery", None)
-        if rec is not None:
-            rec.checkpoints.push_desktop(scope=win_scope, window_id=wid, window_title=str((win or {}).get("title") or ""), os_family=target_os)
         if rel:
             single = self._shift_batch_op(single, ox, oy)
         raw = await self._small(cua + "execute_batch", {
@@ -2045,23 +1505,10 @@ class Loop:
             self.screen_dirty = True
             if wid:
                 self.screen_last_win = (pid, wid)
-        unwrapped = self._unwrap_batch_delta(raw, scope=win_scope, ops=[semantic_single], os_family=target_os)
-        adv = unwrapped.get("recovery") if isinstance(unwrapped.get("recovery"), dict) else None
-        if adv and adv.get("should_research") and adv.get("research_query"):
-            docs = await self._research_on_stuck(adv["research_query"])
-            if docs:
-                unwrapped["live_docs_hint"] = docs
-        return unwrapped
+        return self._unwrap_batch_delta(raw)
 
-    def _unwrap_batch_delta(
-        self,
-        raw: dict[str, Any],
-        *,
-        scope: str = "",
-        ops: list[dict[str, Any]] | None = None,
-        os_family: str = "",
-    ) -> dict[str, Any]:
-        """Lift delta_image_base64 into images[], update window cache, drive recovery, and record verified procedures."""
+    def _unwrap_batch_delta(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """What the step on the screen changed, with the picture of it as a picture."""
         sc = dict(desktop_loop._sc(raw))
         crop_b64 = str(sc.pop("delta_image_base64", "") or "")
         delta = sc.get("delta") if isinstance(sc.get("delta"), dict) else None
@@ -2084,74 +1531,8 @@ class Loop:
                 fc_desc = f"{fc.get('role', '')} {fc.get('name', '')!r}".strip() if fc else "unknown"
                 out["hint"] = (
                     f"NO VISUAL CHANGE DETECTED (focused_control={fc_desc}). "
-                    "The action likely missed or had no effect — inspect coordinates/window_state before repeating."
+                    "The action may have missed or had no effect: look at window_state before you repeat it."
                 )
-        # Wire transactional recovery + outcome-verified procedural memory when scope is provided
-        if scope and ops:
-            rec = getattr(self, "recovery", None)
-            recipe = compile_semantic_recipe(ops, os_family=os_family)
-            sig = "->".join(recipe.get("steps") or ["step"])[:80]
-            cur_mod = "visual_coordinate"
-            mods = recipe.get("modalities") or []
-            if "hotkey" in mods:
-                cur_mod = "api_cli_hotkey"
-            elif "semantic_element" in mods:
-                cur_mod = "semantic_element"
-
-            if rec is not None:
-                adv = rec.record_and_advise(
-                    scope=scope,
-                    signature=sig,
-                    result=out,
-                    current_modality=cur_mod,
-                    tool_name="screen_act",
-                    args=ops[0] if ops else {},
-                    delta=delta,
-                )
-                if adv.get("failure_kind") != "none":
-                    out["recovery"] = adv
-                    if adv.get("attempt", 0) >= 2:
-                        evomind_cdm.record_episode(
-                            scope=scope,
-                            summary=f"{sig} ({adv['failure_kind']})",
-                            succeeded=False,
-                            os_family=os_family,
-                            modality=cur_mod,
-                            steps=recipe.get("steps"),
-                            semantic_targets=recipe.get("semantic_targets"),
-                            failure_kind=adv["failure_kind"],
-                            avoid_note=str(out.get("hint") or out.get("error") or adv["guidance"])[:180],
-                        )
-                elif delta and delta.get("screen_changed") is True and ("hotkey" in mods or "semantic_element" in mods):
-                    fc = delta.get("focused_control") or {}
-                    targets = list(recipe.get("semantic_targets") or [])
-                    if isinstance(fc, dict) and fc.get("name"):
-                        targets.append(f"{fc.get('role', '')}:{fc.get('name', '')}".strip(":"))
-                    evomind_cdm.record_episode(
-                        scope=scope,
-                        summary=f"Verified {' -> '.join(recipe.get('steps') or [])}",
-                        succeeded=True,
-                        os_family=os_family,
-                        modality=cur_mod,
-                        steps=recipe.get("steps"),
-                        semantic_targets=targets,
-                        postcondition=f"screen_changed ({delta.get('change_pct', 0)}%)",
-                    )
-                    try:
-                        from agentoodle.evomind import ple as evomind_ple
-
-                        with SessionLocal() as _edb:
-                            evomind_ple.record_outcome(
-                                _edb,
-                                succeeded=True,
-                                verifier="delta",
-                                scope_key=scope,
-                                task_id=str(getattr(getattr(self, "job", None), "task_id", "")),
-                                diagnosis=f"screen_changed ({delta.get('change_pct', 0)}%)",
-                            )
-                            _edb.commit()
-                    except Exception:
-                        pass
         return out
 
     async def _verify_screen_result(self) -> dict[str, Any] | None:
@@ -2187,7 +1568,8 @@ class Loop:
                 {"role": "system", "content": desktop_loop.READER},
                 {
                     "role": "user",
-                    "content": f"REQUEST:\n{self.job.goal}\n\nInspect ONLY the attached live screenshot pixels (there is no agent summary to trust).",
+                    "content": f"REQUEST:\n{self.job.goal}\n\nThe attached picture was taken just now. It shows the open window \"{(desktop_loop._sc(raw) or {}).get('window_title') or ''}\". "
+                               "Judge only by what is to be seen in it (there is no agent summary to trust). If you cannot make out anything in it, write NOTHING under visible.",
                     "images": images,
                 },
             ]
@@ -2199,12 +1581,8 @@ class Loop:
             if not verdict:
                 logger.warning("visual completion check got unparseable JSON reply")
                 return None
-            # Reject hallucinated "empty desktop / no open window" verdicts when the live window metadata confirms an open app.
-            meta = desktop_loop._sc(raw) if isinstance(raw, dict) else {}
-            live_title = str((meta or {}).get("window_title") or "").strip()
-            vis_text = str(verdict.get("visible") or "")
-            if live_title and _BLIND_JUDGE_RE.search(vis_text):
-                logger.warning("visual completion check rejected likely blind-judge hallucination for window %r: %s", live_title, vis_text[:160])
+            if str(verdict.get("visible") or "").strip(" .").upper() == "NOTHING":
+                logger.warning("the picture of the window told the checking model nothing")
                 return None
             self._event("desktop.judge", "Verified" if verdict.get("done") is True else f"Not done: {verdict.get('missing') or ''}", verdict)
             return verdict
@@ -2317,35 +1695,6 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
                 await known.learn(main.job.client, main.job.model, main.job.goal, main.steps)
         except Exception:  # noqa: BLE001 - then it is thought about again the next time
             logger.exception("a first step was not kept")
-    if main.job.remember and main.went_well and not main.faults and not main.known_answer:
-        try:
-            if main.drifted_graph and main.brought:
-                gid, fsid = main.drifted_graph
-                last_calls, last_results = main.brought[-1]
-                if last_calls and last_results:
-                    fn = (last_calls[0].get("function") or {}) if isinstance(last_calls[0], dict) else {}
-                    tname = str(fn.get("name") or "")
-                    targs = workflow_graph._parse_call_args(fn.get("arguments"))
-                    ok_patch = workflow_graph.patch_step(gid, fsid, tname, targs) if tname else None
-                    if ok_patch:
-                        with SessionLocal() as db:
-                            add_execution_event(db, "workflow_graph.repaired", f"Patched drifted step {fsid} in compiled workflow {gid} (v{ok_patch.get('version')})", task_id=task_id, details={"graph_id": gid, "step_id": fsid, "version": ok_patch.get("version")})
-                            db.commit()
-            elif len(main.brought) >= 2:
-                compiled = workflow_graph.compile_from_trace(main.job.goal, main.brought)
-                if compiled is not None:
-                    saved_g = await off_loop(workflow_graph.save_graph, compiled)
-                    with SessionLocal() as db:
-                        add_execution_event(
-                            db,
-                            "workflow_graph.compiled",
-                            f"Compiled deterministic workflow '{saved_g.get('name')}' ({len(saved_g.get('steps') or [])} steps, v{saved_g.get('version')})",
-                            task_id=task_id,
-                            details={"graph_id": saved_g.get("id"), "version": saved_g.get("version"), "steps": len(saved_g.get("steps") or []), "params": [p.get("name") for p in saved_g.get("params") or []]},
-                        )
-                        db.commit()
-        except Exception:  # noqa: BLE001
-            logger.exception("compiled workflow graph save/patch failed")
     try:
         with llm_priority("low"):                          # whoever waits for an answer comes first
             better = await main.read_after(answer)
@@ -2356,7 +1705,8 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
                 with SessionLocal() as db:
                     task = db.get(Task, task_id)
                     if task is not None and task.status == "completed":
-                        task.status = "completed_with_warnings"
+                        # A status of its own was known in one place only: elsewhere the job counted as failed or as still running (2026-12-31).
+                        task.result = {**(task.result or {}), "doubt": main.faults}
                         add_execution_event(
                             db,
                             "answer.unverified_fault",
@@ -2443,11 +1793,6 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
             answer = rescued_text or "Here is the interactive chart:"
             job.shown.extend(rescued_cards)
             job.used.append({"name": "show", "ok": True, "auto_rescued": "xychart-beta"})
-        else:
-            tbl_card = show.rescue_table_chart(job.goal, answer)
-            if tbl_card is not None:
-                job.shown.append(tbl_card)
-                job.used.append({"name": "show", "ok": True, "auto_rescued": "markdown_table"})
     db.refresh(task)
     result = {"task_id": str(task_id), "execution_mode": MODE, "final_output": answer, "usage": job.usage, **({"shown": job.shown} if job.shown else {}),
               "outputs": [{"agent_id": str(agent.id), "agent_name": name, "role": agent.role, "output": answer, "tools_used": job.used}]}
@@ -2476,12 +1821,11 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
                 verifier="exit_code",
                 tools_used=job.used,
                 error_text=str(error or ""),
-                os_family=main._detect_target_os() if main is not None else "",
                 agent_id=str(agent.id),
                 latency_ms=float((job.usage or {}).get("latency_ms") or 0.0),
             )
         except Exception:  # noqa: BLE001 - flywheel capture must never fail task completion
-            logger.debug("evomind flywheel capture skipped", exc_info=True)
+            logger.exception("how the job went was not written down")
     record_audit(db, f"task.{ending}", "task", str(task_id), {"agent_count": 1, "outcome": "success" if answer else "stopped"})
     add_execution_event(db, f"task.{ending}", "Done" if answer else str(error), task_id=task_id, details={"agent_count": 1, "outcome": "success" if answer else "stopped", **job.usage})
     if merged:                                             # the same work goes on in another job; its answer comes here too

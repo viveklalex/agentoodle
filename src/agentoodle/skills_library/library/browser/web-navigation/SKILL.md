@@ -5,7 +5,7 @@ domain: browser
 title: Navigating complex websites
 description: Find the right page in menus, search boxes, pagination and multi-step flows.
 capabilities: []
-preferred_tools: [mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_navigate_back, mcp__playwright__browser_find]
+preferred_tools: [mcp__ai_browser__browser_navigate, mcp__ai_browser__browser_get_dom_snapshot, mcp__ai_browser__browser_click, mcp__ai_browser__browser_go_back]
 fallback_tools: [web]
 triggers: [navigate, find page, menu, pagination]
 ---
@@ -21,7 +21,7 @@ Find the right page in menus, search boxes, pagination and multi-step flows.
 - A direct URL or site search gives it.
 
 ## Tools and dependencies
-- Preferred: `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_click`, `mcp__playwright__browser_navigate_back`, `mcp__playwright__browser_find`
+- Preferred: `mcp__ai_browser__browser_navigate`, `mcp__ai_browser__browser_get_dom_snapshot`, `mcp__ai_browser__browser_click`, `mcp__ai_browser__browser_go_back`
 - Fallback: `web`
 
 ## Steps

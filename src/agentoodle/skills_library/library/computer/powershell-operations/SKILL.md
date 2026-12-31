@@ -6,7 +6,7 @@ title: PowerShell operations (Windows administration)
 description: Run safe, read-first PowerShell on the Windows host for system information and administration.
 capabilities: [inspect_system, manage_services, query_files]
 preferred_tools: [mcp__terminal__run_command, mcp__terminal__shell_info, mcp__terminal__list_processes]
-fallback_tools: [mcp__cua__health_report]
+fallback_tools: [mcp__cua__get_backend_info]
 triggers: [powershell, windows command, service, registry, get-process, winget]
 adapted_from: agentic-awesome-skills/powershell-windows (pitfalls kept; execution through the terminal tool)
 ---
@@ -24,7 +24,7 @@ Run safe, read-first PowerShell on the Windows host for system information and a
 
 ## Tools and dependencies
 - Preferred: `mcp__terminal__run_command`, `mcp__terminal__shell_info`, `mcp__terminal__list_processes`
-- Fallback: `mcp__cua__health_report`
+- Fallback: `mcp__cua__get_backend_info`
 
 ## Steps
 1. shell_info first: confirm PowerShell edition (5.1 has no && / || / ?: / ?? operators).

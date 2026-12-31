@@ -1,0 +1,255 @@
+"""What stands on a page and can be used there: every element with a short handle that stays with it, read in the page itself.
+
+A handle (e12) belongs to one element for as long as that element lives; the number after it is never given twice in a tab. They were counted anew at every look before, so
+a handle from the look before could mean another button by then (2026-12-31). Shadow parts and visible frames are read too: many sign-in and pay boxes live in them.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Any
+
+from agentoodle.ai_browser.verifier import capture_page_state
+
+REF = re.compile(r"^(?:ref=)?\[?(e\d+)\]?$", re.IGNORECASE)
+HAS_TEXT = re.compile(r":has-text\(\s*(['\"])(.*?)\1\s*\)")
+SHOWN_TEXT, SHOWN_LINK, SHOWN_OPTIONS = 200, 160, 30       # what one line shows of an element; the whole stands in the file beside it
+
+# Everything that can be used, in the order of the page. `start`: the last number this tab has given.
+_READ = r"""(start) => {
+  let last = start;
+  const taken = new Set(), nodes = [];
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const ROLES = new Set(['button','link','tab','textbox','searchbox','combobox','listbox','option','checkbox','radio','switch','menuitem','menuitemcheckbox','menuitemradio','slider','spinbutton','treeitem']);
+  const own = el => {
+    const t = el.tagName;
+    if (t === 'INPUT') return el.type !== 'hidden';
+    if (t === 'A') return el.hasAttribute('href') || el.hasAttribute('onclick');
+    return t === 'BUTTON' || t === 'SELECT' || t === 'TEXTAREA' || t === 'SUMMARY' || el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)
+      || ROLES.has(el.getAttribute('role')) || el.hasAttribute('onclick');
+  };
+  const heading = el => /^H[1-6]$/.test(el.tagName) || el.getAttribute('role') === 'heading';
+  const parentOf = el => el.parentElement || (el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null);
+  const cursor = el => getComputedStyle(el).cursor;
+  const tall = el => el.getBoundingClientRect().height > 420;
+  const said = (el, root) => {
+    const by = clean((el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(i => { const x = root.getElementById ? root.getElementById(i) : null; return x ? x.innerText : ''; }).join(' '));
+    const field = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
+    const text = field || el.isContentEditable ? '' : clean(el.innerText);
+    if (text) return text;
+    const label = field && el.labels && el.labels.length ? clean(Array.from(el.labels).map(l => l.innerText).join(' ')) : '';
+    const inside = field ? null : el.querySelector('img[alt]:not([alt=""]), svg title, [aria-label]');
+    return by || clean(el.getAttribute('aria-label')) || label || clean(el.getAttribute('placeholder')) || (/^(button|submit|reset)$/.test(el.type || '') ? clean(el.value) : '')
+      || clean(el.getAttribute('title')) || clean(el.getAttribute('alt')) || (inside ? clean(inside.getAttribute('alt') || inside.getAttribute('aria-label') || inside.textContent) : '');
+  };
+  const secret = el => el.type === 'password' || /password|^cc-|one-time-code/.test(el.getAttribute('autocomplete') || '');
+  const state = (el, n) => {
+    const t = el.tagName, box = t === 'LABEL' && el.control ? el.control : el;
+    if (box.type === 'checkbox' || box.type === 'radio') n.checked = !!box.checked;
+    else if (t === 'INPUT' && box.type === 'file') { if (el.files && el.files.length) n.value = Array.from(el.files).map(f => f.name).join(', '); }
+    else if (t === 'INPUT' && !/^(button|submit|reset|image)$/.test(el.type) || t === 'TEXTAREA') { if (el.value) { if (secret(el)) n.filled = true; else n.value = el.value; } }
+    else if (t === 'SELECT') { n.value = Array.from(el.selectedOptions).map(o => clean(o.text)).join(', '); n.options = Array.from(el.options).map(o => clean(o.text) + (o.disabled ? ' (disabled)' : '')); }
+    else if (el.isContentEditable) { const v = clean(el.innerText); if (v) n.value = v; }
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') n.disabled = true;
+    if (el.readOnly) n.readonly = true;
+    if (el.required || el.getAttribute('aria-required') === 'true') n.required = true;
+    if (el.getAttribute('aria-invalid') === 'true') n.invalid = true;
+    for (const k of ['expanded', 'selected', 'pressed', 'checked']) { const v = el.getAttribute('aria-' + k); if (v === 'true' || v === 'false' && (k === 'expanded' || k === 'checked')) n[k] = v === 'true'; }
+    if (t === 'SUMMARY' && el.parentElement && el.parentElement.tagName === 'DETAILS') n.expanded = el.parentElement.open;
+    if (el.getAttribute('aria-current') && el.getAttribute('aria-current') !== 'false') n.current = true;
+  };
+  const look = (el, root) => {
+    if (el.ownerSVGElement) return;
+    const mine = own(el), head = heading(el), upload = el.tagName === 'INPUT' && el.type === 'file';
+    const r = el.getBoundingClientRect();
+    if (!upload) {
+      if (r.width < 1 || r.height < 1) return;
+      const st = getComputedStyle(el);
+      if (st.visibility !== 'visible') return;
+      if (!mine && !head) {
+        if (st.cursor !== 'pointer' && !(el.tabIndex >= 0 && el.hasAttribute('tabindex'))) return;
+        if (tall(el) || el === document.body) return;
+        const up = parentOf(el);                                  // the pointer is handed down: only where it begins is the thing to click
+        if (st.cursor === 'pointer' && up && cursor(up) === 'pointer' && (own(up) || !tall(up))) return;
+      }
+    }
+    const n = {ref: '', tag: el.tagName.toLowerCase()};
+    const text = said(el, root);
+    if (!mine && !head) {
+      const only = el.querySelector('a[href],button');
+      if (only && clean(only.innerText) === text) return;          // a frame round one button says nothing the button does not
+    }
+    const ref = el.getAttribute('data-ab-ref');
+    if (ref && !taken.has(ref)) n.ref = ref; else { last += 1; n.ref = 'e' + last; el.setAttribute('data-ab-ref', n.ref); }
+    taken.add(n.ref);
+    const role = el.getAttribute('role'); if (role) n.role = role;
+    if (el.id) n.id = el.id;
+    const name = el.getAttribute('name'); if (name) n.name = name;
+    if (el.tagName === 'INPUT') n.type = el.type;
+    if (text) n.text = text;
+    else if (!head) { const c = clean(el.getAttribute('data-testid') || (typeof el.className === 'string' ? el.className : '')); if (c) n.looks_like = c; }
+    if (el.tagName === 'A' && el.getAttribute('href')) n.href = el.getAttribute('href');
+    if (upload && r.width < 1) n.hidden = true;
+    state(el, n);
+    nodes.push(n);
+  };
+  const walk = root => { for (const el of root.querySelectorAll('*')) { look(el, root); if (el.shadowRoot) walk(el.shadowRoot); } };
+  walk(document);
+  return {nodes, last};
+}"""
+
+# The words on a page as they are shown, with what stands in open shadow parts (innerText leaves it out).
+TEXT = r"""() => {
+  const more = [];
+  const walk = root => { for (const el of root.querySelectorAll('*')) if (el.shadowRoot) {
+    const r = el.getBoundingClientRect();
+    if (r.width >= 1 && r.height >= 1) for (const c of el.shadowRoot.children) if (!/^(STYLE|SCRIPT|SLOT)$/.test(c.tagName) && c.innerText) more.push(c.innerText);
+    walk(el.shadowRoot);
+  } };
+  walk(document);
+  return (document.body ? document.body.innerText : '') + (more.length ? '\n' + more.join('\n') : '');
+}"""
+
+
+async def ask(frame: Any, script: str, arg: Any = None) -> Any:
+    """Run a reading script in a page or frame; once more when the page was just changing to another one."""
+    try:
+        return await (frame.evaluate(script, arg) if arg is not None else frame.evaluate(script))
+    except Exception as exc:  # noqa: BLE001
+        if not any(w in str(exc).lower() for w in ("context was destroyed", "navigat", "cannot find context")):
+            raise
+        await frame.wait_for_load_state("domcontentloaded", timeout=10_000)
+        return await (frame.evaluate(script, arg) if arg is not None else frame.evaluate(script))
+
+
+async def frames(page: Any) -> list[Any]:
+    """The page itself, then every frame in it that can be seen."""
+    async def seen(frame: Any) -> bool:
+        try:
+            box = await (await frame.frame_element()).bounding_box()
+            return bool(box and box["width"] >= 20 and box["height"] >= 20)
+        except Exception:  # noqa: BLE001 - gone, or not to be looked into
+            return False
+
+    inner = [f for f in page.frames if f != page.main_frame]
+    if not inner:
+        return [page.main_frame]
+    try:
+        shown = await asyncio.wait_for(asyncio.gather(*(seen(f) for f in inner)), timeout=3)
+    except asyncio.TimeoutError:
+        shown = [False] * len(inner)
+    return [page.main_frame, *(f for f, ok in zip(inner, shown) if ok)]
+
+
+async def elements(tab: Any) -> list[dict[str, Any]]:
+    """Everything on the page that can be used, each with its handle."""
+    out: list[dict[str, Any]] = []
+    for frame in await frames(tab.page):
+        try:
+            got = await (ask(frame, _READ, tab.refs) if frame == tab.page.main_frame else asyncio.wait_for(ask(frame, _READ, tab.refs), timeout=4))
+        except Exception:  # noqa: BLE001
+            if frame == tab.page.main_frame:
+                raise
+            continue
+        tab.refs = max(tab.refs, int(got["last"]))
+        out += [{**n, "frame": frame.url} for n in got["nodes"]] if frame != tab.page.main_frame else got["nodes"]
+    return out
+
+
+async def text(page: Any) -> str:
+    """All words on the page, those in its frames under the address of the frame."""
+    parts = []
+    for frame in await frames(page):
+        try:
+            said = str(await (ask(frame, TEXT) if frame == page.main_frame else asyncio.wait_for(ask(frame, TEXT), timeout=4)) or "")
+        except Exception:  # noqa: BLE001
+            if frame == page.main_frame:
+                raise
+            continue
+        if said.strip():
+            parts.append(said if frame == page.main_frame else f"[in the frame {frame.url}]\n{said}")
+    return "\n\n".join(parts)
+
+
+_KINDS = {"a": "link", "div": "clickable", "span": "clickable", "li": "clickable", "article": "clickable", "td": "clickable", "tr": "clickable", "svg": "clickable", "img": "clickable"}
+
+
+def _short(value: str, most: int) -> str:
+    return value if len(value) <= most else f"{value[:most]}… (+{len(value) - most} characters)"
+
+
+def line(node: dict[str, Any]) -> str:
+    """One element in one line: e12 button "Add to cart" (disabled)."""
+    kind = node.get("role") or _KINDS.get(node["tag"], node["tag"])
+    if node["tag"] == "input":
+        kind = f"input {node.get('type') or 'text'}" + (f" {node['role']}" if node.get("role") else "")
+    words = [node["ref"], kind]
+    if node.get("text"):
+        words.append(f'"{_short(node["text"], SHOWN_TEXT)}"')
+    elif node.get("name") or node.get("id"):
+        words.append(f"[{node.get('name') or node.get('id')}]")
+    elif node.get("looks_like"):
+        words.append(f"[{_short(node['looks_like'], 60)}]")
+    if node.get("value") is not None:
+        words.append(f'= "{_short(str(node["value"]), SHOWN_TEXT)}"')
+    if node.get("options"):
+        shown = node["options"][:SHOWN_OPTIONS]
+        words.append("[" + " | ".join(shown) + (f" | … {len(node['options']) - len(shown)} more" if len(node["options"]) > len(shown) else "") + "]")
+    if node.get("href"):
+        words.append(f"→ {_short(node['href'], SHOWN_LINK)}")
+    marks = [k for k in ("filled", "disabled", "readonly", "required", "invalid", "hidden", "current", "selected", "pressed") if node.get(k)]
+    marks += [("checked" if node["checked"] else "not checked")] if "checked" in node else []
+    marks += [("open" if node["expanded"] else "closed")] if "expanded" in node else []
+    return " ".join(words) + (f" ({', '.join(marks)})" if marks else "")
+
+
+def lines(nodes: list[dict[str, Any]]) -> str:
+    out, frame = [], ""
+    for n in nodes:
+        if n.get("frame", "") != frame:
+            frame = n.get("frame", "")
+            out.append(f"in the frame {frame}:")
+        out.append(line(n))
+    return "\n".join(out)
+
+
+def nearest(nodes: list[dict[str, Any]], words: str, most: int) -> list[dict[str, Any]]:
+    """The elements that share the most words with these."""
+    asked = {w for w in re.findall(r"\w+", words.lower()) if len(w) > 1}
+    scored = [(len(asked & set(re.findall(r"\w+", str(n.get("text") or n.get("value") or n.get("name") or "").lower()))), i) for i, n in enumerate(nodes)]
+    return [nodes[i] for score, i in sorted(scored, key=lambda s: (-s[0], len(str(nodes[s[1]].get("text") or "")))) if score][:most]
+
+
+async def goto(page: Any, url: str, *, wait_until: str = "domcontentloaded", timeout: float = 30_000) -> Any:
+    """Open an address. A browser that has just started may still be putting up a page of its own, and gives up ours for it: then it is asked once more.
+    The first page after a start had failed for that, and the agent did the whole job without the browser (2026-12-31)."""
+    try:
+        return await page.goto(url, wait_until=wait_until, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - every other error goes on as it is
+        if "ERR_ABORTED" not in str(exc) or "ownload" in str(exc):
+            raise
+    try:
+        await page.wait_for_load_state("domcontentloaded", timeout=timeout)
+    except Exception:  # noqa: BLE001, S110 - only waited for
+        pass
+    return await page.goto(url, wait_until=wait_until, timeout=timeout)
+
+
+async def quiet(page: Any, most: float = 2.5, was: Any = None) -> None:
+    """Wait until a page that builds itself has something on it and stands still, at most this many seconds. Read too early, a page says "Loading".
+    `was`: how it was before (capture_page_state); an app that only changed its address shows the old page a moment longer."""
+    loop, before = asyncio.get_running_loop(), None
+    if was is not None:
+        until = loop.time() + 1.5
+        while loop.time() < until and (now := await capture_page_state(page)) is not None and now.text_hash == was.text_hash:
+            await asyncio.sleep(0.08)
+    until = loop.time() + most
+    while loop.time() < until:
+        try:
+            now = await page.evaluate("() => [document.readyState !== 'loading', document.body ? document.body.innerText.length : 0, document.getElementsByTagName('*').length]")
+        except Exception:  # noqa: BLE001 - it is changing right now
+            now = None
+        if now and now == before and now[0] and now[1] > 0:
+            return
+        before = now
+        await asyncio.sleep(0.12)

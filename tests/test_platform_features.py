@@ -4,8 +4,9 @@ from asyncio import run
 from sqlalchemy import select
 
 from agentoodle.db import SessionLocal
+from agentoodle.evomind.storage import EvoNamespacePermission
 from agentoodle.models import (
-    ActivityEvent, Agent, ApprovalRequest, CustomTool, IntegrationConnection, IntegrationItem, MemoryPermission, Task,
+    ActivityEvent, Agent, ApprovalRequest, CustomTool, IntegrationConnection, IntegrationItem, Task,
 )
 from agentoodle.schemas import AgentCreate
 from agentoodle.services.agents import create_agent, seed_default_agents
@@ -149,7 +150,7 @@ def test_integration_tools_are_deny_by_default_and_follow_memory_permissions():
 
         service.revoke(db, conn, agent, "tester")
         db.commit()
-        assert not db.scalar(select(MemoryPermission).where(MemoryPermission.agent_id == agent.id, MemoryPermission.status == "active"))
+        assert not db.scalar(select(EvoNamespacePermission).where(EvoNamespacePermission.agent_id == str(agent.id), EvoNamespacePermission.status == "active"))
         assert not any(t.startswith("int__") for t in agent.allowed_tools)
 
 
@@ -158,7 +159,7 @@ def test_extraction_keeps_only_grounded_entities_with_source_references(monkeypa
 
     from agentoodle.integrations.platform import service
     from agentoodle.llm import ollama
-    from agentoodle.models import MemoryEdge, MemoryNode
+    from agentoodle.evomind.storage import EvoAssertion, EvoEdge
 
     async def fake_chat(self, messages, **kwargs):
         props = kwargs["response_format"]["properties"]
@@ -179,9 +180,9 @@ def test_extraction_keeps_only_grounded_entities_with_source_references(monkeypa
         db.commit()
         result = run(service.extract(db, conn))
         assert result["ok"] and (result["processed"], result["left_out"]) == (2, 1)
-        labels = {n.label for n in db.scalars(select(MemoryNode).where(MemoryNode.namespace == "telegram_001"))}
+        labels = {n.label for n in db.scalars(select(EvoAssertion).where(EvoAssertion.namespace == "telegram_001"))}
         assert "Project Falcon" in labels and "Invented Corp" not in labels  # not in the cited message → dropped
-        fact = db.scalar(select(MemoryEdge).where(MemoryEdge.relationship == "launches on"))
+        fact = db.scalar(select(EvoEdge).where(EvoEdge.relationship == "launches on"))
         assert fact.metadata_json["external_id"] == "-5:1"
         assert db.scalar(select(IntegrationItem.extracted_at)) is not None
 

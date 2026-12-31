@@ -239,7 +239,7 @@
           return `<span class="ov-pill ${cls}" title="${esc(s.detail || tag)}">${esc(s.name)} · ${tag}</span>`;
         }).join('') || '<span class="muted small">No sensors reported yet.</span>'}</div>
         <div class="ov-maint-row">
-          <span class="small muted">Daily briefings live in <a href="#/together?tab=briefings">Together → Briefings</a>. Operational logs auto-prune daily (audit chain is never modified).</span>
+          <span class="small muted">Daily briefings live in <a href="#/together?tab=briefings">Together → Briefings</a>. Copies of agent events are cleared after 14 days; what the Overseer thought and did stays (audit chain is never modified).</span>
           <button type="button" class="small-button" id="ovPruneLogs">Prune old logs</button>
         </div>`;
       el.querySelectorAll('[data-ov-jump]').forEach(node => node.addEventListener('click', ev => { ev.preventDefault(); openTab(ev.currentTarget.dataset.ovJump); }));

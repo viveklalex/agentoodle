@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Index, Integer, String, Text, text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, event, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from agentoodle.db import Base, engine as default_engine
@@ -86,6 +86,41 @@ class EvoAssertion(Base):
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def label(self) -> str:
+        return str((self.metadata_json or {}).get("label") or self.predicate or "memory")
+
+    @label.setter
+    def label(self, title: str) -> None:
+        self.metadata_json = {**(self.metadata_json or {}), "label": title[:240]}
+
+    @property
+    def content(self) -> dict[str, Any]:
+        """What it says, always as a dict (a fact of the world model may be a plain value)."""
+        return self.value_json if isinstance(self.value_json, dict) else {} if self.value_json is None else {"text": self.value_json}
+
+
+@event.listens_for(EvoAssertion, "before_insert")
+@event.listens_for(EvoAssertion, "before_update")
+def _no_credentials(mapper, connection, row: EvoAssertion) -> None:
+    """Whoever writes a memory: passwords, keys and tokens do not go in."""
+    from agentoodle.evomind.utils import scrub_everything
+
+    for name in ("value_json", "metadata_json"):
+        was = getattr(row, name)
+        if (clean := scrub_everything(was)) != was:
+            setattr(row, name, clean)
+
+
+class EvoVector(Base):
+    """A memory's meaning as numbers (the embedding model), for finding it in other words. Made anew when its text or the model changes; goes with its memory."""
+    __tablename__ = "evomind_vectors"
+
+    assertion_id: Mapped[str] = mapped_column(String(64), ForeignKey("evomind_assertions.assertion_id", ondelete="CASCADE"), primary_key=True)
+    model: Mapped[str] = mapped_column(String(200))
+    text_hash: Mapped[str] = mapped_column(String(40))
+    vector: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class EvoDecisionPatch(Base):
@@ -331,6 +366,7 @@ def ensure_schema(bind: Any = None, *, enable_pgvector: bool = True) -> dict[str
             EvoEntity.__table__,
             EvoEvidence.__table__,
             EvoAssertion.__table__,
+            EvoVector.__table__,
             EvoDecisionPatch.__table__,
             EvoOutcome.__table__,
             EvoOutboxEvent.__table__,
@@ -378,7 +414,7 @@ def ensure_schema(bind: Any = None, *, enable_pgvector: bool = True) -> dict[str
     return {"ok": True, "dialect": dialect, "pgvector": pgvec}
 
 
-def emit_event(db: Session, event: EvoEvent) -> str:
+def emit_event(db: Session, event: EvoEvent) -> str:  # noqa: F811 - the event of EvoMind, not of SQLAlchemy
     """Idempotent outbox write inside the caller's DB transaction."""
     existing = db.get(EvoOutboxEvent, event.event_id)
     if existing is not None:

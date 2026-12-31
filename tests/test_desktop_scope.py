@@ -331,11 +331,11 @@ def test_looking_again_puts_the_window_in_front_and_reads_it_as_a_picture_when_n
     async def read(images):
         pictures.append(images)
         return "Price 20,049"
-    windows: list = []
+    windows: list = [{"pid": 2, "window_id": 12, "title": "Letter", "is_on_screen": True, "z_index": 9}]          # what the person has in front of it
 
     async def call(tool, args):
         if tool == "launch_app":
-            windows.append({"pid": 1, "window_id": 11, "title": "Shop"})
+            windows.append({"pid": 1, "window_id": 11, "title": "Shop", "is_on_screen": True, "z_index": 1})
             return {"ok": True, "structured_content": {}, "ready_window": {"pid": 1, "window_id": 11}}
         if tool == "list_windows":
             return {"ok": True, "structured_content": {"windows": list(windows)}}

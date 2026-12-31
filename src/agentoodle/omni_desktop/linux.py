@@ -237,7 +237,7 @@ class LinuxDriver(DesktopDriver):
         if self._xdotool:
             try:
                 ids = subprocess.run([self._xdotool, "search", "--onlyvisible", "--name", "."], capture_output=True, text=True, timeout=5).stdout.split()
-                for i, raw_id in enumerate(ids[:80]):
+                for i, raw_id in enumerate(ids):
                     wid = int(raw_id)
                     title = subprocess.run([self._xdotool, "getwindowname", raw_id], capture_output=True, text=True, timeout=3).stdout.strip()
                     if not title or title in ghost_titles:
@@ -399,8 +399,8 @@ class LinuxDriver(DesktopDriver):
                                     bounds = {"x": 0, "y": 0, "width": 0, "height": 0}
                                 return {
                                     "role": str(node.getRoleName() or ""),
-                                    "name": str(node.name or "")[:160],
-                                    "value": val[:200],
+                                    "name": str(node.name or ""),
+                                    "value": val,
                                     "bounds": bounds,
                                 }
                             for i in range(node.childCount):
@@ -417,7 +417,7 @@ class LinuxDriver(DesktopDriver):
         window_id: int = 0,
         pid: int = 0,
         title: str = "",
-        max_depth: int = 8,
+        max_depth: int = 0,
         max_elements: int = 2500,
         query: str = "",
         timeout_ms: int = 15000,
@@ -432,8 +432,13 @@ class LinuxDriver(DesktopDriver):
         q_terms = [t.strip().lower() for t in (query or "").split("|") if t.strip()]
         deadline = time.monotonic() + max(1.0, float(timeout_ms) / 1000.0)
 
+        self.more = False
+
         def walk(node, depth: int) -> None:
-            if len(elems) >= max_elements or depth > max_depth or node is None or time.monotonic() > deadline:
+            if len(elems) >= max_elements or depth > (max_depth or 200) or time.monotonic() > deadline:
+                self.more = True
+                return
+            if node is None:
                 return
             try:
                 role = node.getRoleName()

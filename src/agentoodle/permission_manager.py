@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -46,14 +45,6 @@ class PermissionManager:
             if not requested_app or requested_app not in allowed_apps:
                 return False
         return True
-
-    @staticmethod
-    def can_access_memory(agent_id: UUID | None, node, include_shared: bool = True, system_access: bool = False) -> bool:
-        if system_access:
-            return True
-        if node.scope == "shared":
-            return include_shared
-        return agent_id is not None and node.agent_id == agent_id
 
 
 permission_manager = PermissionManager()

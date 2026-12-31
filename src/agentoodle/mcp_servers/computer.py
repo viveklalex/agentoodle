@@ -540,6 +540,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Agentoodle built-in computer control MCP server")
     parser.add_argument("--workspace", default=os.environ.get("WORKSPACE_DIR", "./workspace"))
     args = parser.parse_args()
+    from agentoodle.mcp_servers import own_input
+
+    own_input.keep()
     build_server(Path(args.workspace)).run()
 
 

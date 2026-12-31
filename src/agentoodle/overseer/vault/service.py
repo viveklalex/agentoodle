@@ -5,10 +5,11 @@ Rules (docs/overseer-plan.md §7b):
   * Inferences and observations never become preferences silently: they enter as `needs_confirmation`.
   * No psychological / medical / political / religious / sexual labels are inferred — those categories of statement
     are only stored when the owner states them explicitly.
-  * Agents never query the vault; they receive a minimal, logged context slice."""
+  * Agents never query the vault; they receive a minimal, logged context slice. What the owner let be copied to the front of the agents follows the vault (`copies_follow`)."""
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
 from datetime import datetime, timedelta
@@ -21,6 +22,7 @@ from agentoodle.overseer.vault.store import CATEGORIES, PERMISSIONS, ContextSlic
 from agentoodle.timeutil import aware as _aware, now as _now
 from agentoodle.llm.embeddings import cosine as _cos
 
+logger = logging.getLogger("agentoodle.overseer")
 SENSITIVE = re.compile(r"\b(depress|anxi|adhd|autis|bipolar|diagnos|disorder|illness|disease|medicat|therap|mental|"
                        r"religio|caste|politic|vote[sd]?|sexual|gay|lesbian|pregnan|addict|trauma)\w*", re.I)
 DECAY_PER_WEEK = 0.03
@@ -41,6 +43,27 @@ def consents(db: Session) -> dict[str, dict[str, bool]]:
     return out
 
 
+def copies_follow(db: Session) -> int:
+    """What stands in front of the agents from this vault (core/memory.py) stands there only as long as it holds here: what the person removed, put right or no longer
+    allows is gone there too. The copy was made once and never looked at again (2026-12-31)."""
+    from agentoodle.core.memory import OWNER_FACT
+    from agentoodle.db import SessionLocal
+    from agentoodle.evomind.storage import EvoAssertion
+    from agentoodle.evomind.work import remove
+
+    try:
+        with SessionLocal() as main:
+            copies = {i: source.removeprefix(OWNER_FACT) for i, source in main.execute(select(EvoAssertion.assertion_id, EvoAssertion.source_id).where(EvoAssertion.source_id.like(f"{OWNER_FACT}%")))}
+            holds = {str(i) for i, status in db.execute(select(OwnerMemory.id, OwnerMemory.status)) if status in {"active", "needs_confirmation"}} if copies else set()
+            if gone := [i for i, mid in copies.items() if mid not in holds]:
+                remove(main, gone)
+                main.commit()
+            return len(gone)
+    except Exception as exc:  # noqa: BLE001 - what the person did in the vault stands; the next look (lifecycle) tries again
+        logger.warning("copies of removed memories are still there: %s: %s", type(exc).__name__, str(exc)[:200])
+        return 0
+
+
 def set_consent(db: Session, category: str, permission: str, value: bool, purge: bool = False) -> dict[str, Any]:
     if category not in CATEGORIES or permission not in PERMISSIONS:
         raise ValueError("unknown category or permission")
@@ -59,6 +82,8 @@ def set_consent(db: Session, category: str, permission: str, value: bool, purge:
             purged += 1
     _log(db, "owner", f"consent.{permission}.{'on' if value else 'off'}", category, [], f"purged {purged}")
     db.commit()
+    if purged:
+        copies_follow(db)
     return {"category": category, "permission": permission, "value": value, "purged": purged}
 
 
@@ -168,6 +193,7 @@ def lifecycle(db: Session) -> dict[str, int]:
             m.status = "needs_confirmation"     # "Is this still true?" twice a year for facts too
             n_ask += 1
     db.commit()
+    copies_follow(db)
     return {"decayed": n_decay, "expired": n_expire, "ask_again": n_ask}
 
 
@@ -182,6 +208,8 @@ def confirm(db: Session, mid: uuid.UUID, still_true: bool) -> dict[str, Any]:
         m.status = "revoked"
     _log(db, "owner", "confirm" if still_true else "reject", m.category, [str(mid)])
     db.commit()
+    if not still_true:
+        copies_follow(db)
     return {"id": str(mid), "status": m.status}
 
 
@@ -197,6 +225,7 @@ def correct(db: Session, mid: uuid.UUID, new_statement: str) -> dict[str, Any]:
     old.status, old.superseded_by = "superseded", new.id
     db.add(OwnerMemoryEdge(src=new.id, dst=old.id, relation="supersedes"))
     db.commit()
+    copies_follow(db)
     return {"id": str(new.id), "replaces": str(mid)}
 
 
@@ -208,6 +237,7 @@ def forget(db: Session, mid: uuid.UUID) -> None:
         db.execute(delete(OwnerMemoryEdge).where((OwnerMemoryEdge.src == mid) | (OwnerMemoryEdge.dst == mid)))
         _log(db, "owner", "forget", cat, [str(mid)])
         db.commit()
+        copies_follow(db)
 
 
 # --------------------------------------------------------------------------------------------- reading
@@ -327,6 +357,7 @@ def delete_all(db: Session) -> dict[str, Any]:
         key.wrapped_dek, key.destroyed = b"", True
     db.add(VaultAccess(who="owner", action="delete_all", detail=json.dumps(counts)))
     db.commit()
+    copies_follow(db)
     return {"deleted": counts, "key_destroyed": True}
 
 

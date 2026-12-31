@@ -300,8 +300,8 @@ class MacDriver(DesktopDriver):
                 return v if e == 0 and v is not None else default
 
             role = str(_attr("AXRole", "")).removeprefix("AX")
-            title = str(_attr("AXTitle", "") or _attr("AXDescription", ""))[:160]
-            val = str(_attr("AXValue", ""))[:200]
+            title = str(_attr("AXTitle", "") or _attr("AXDescription", ""))
+            val = str(_attr("AXValue", ""))
             bx, by, bw, bh = self._ax_bounds(AS, focused)
             return {"role": role, "name": title, "value": val, "bounds": {"x": bx, "y": by, "width": bw, "height": bh}}
         except Exception:
@@ -313,7 +313,7 @@ class MacDriver(DesktopDriver):
         window_id: int = 0,
         pid: int = 0,
         title: str = "",
-        max_depth: int = 8,
+        max_depth: int = 0,
         max_elements: int = 2500,
         query: str = "",
         timeout_ms: int = 15000,
@@ -338,8 +338,11 @@ class MacDriver(DesktopDriver):
             err, val = AXUIElementCopyAttributeValue(el, name, None)
             return val if err == 0 else None
 
+        self.more = False
+
         def walk(el, depth: int) -> None:
-            if len(elems) >= max_elements or depth > max_depth or time.monotonic() > deadline:
+            if len(elems) >= max_elements or depth > (max_depth or 200) or time.monotonic() > deadline:
+                self.more = True
                 return
             role = str(attr(el, "AXRole") or "AXUnknown")
             name = str(attr(el, "AXTitle") or attr(el, "AXDescription") or "")

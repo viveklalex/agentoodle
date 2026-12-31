@@ -74,16 +74,13 @@ def test_execute_batch_normalizes_coords(monkeypatch):
     assert calls[2] == ("drag_path", [(5.0, 6.0), (7.0, 8.0)])
 
 
-def test_judge_forces_fresh_screenshot():
-    seen_show = []
+@pytest.mark.parametrize("by_place", [True, False])
+def test_what_was_drawn_is_judged_by_a_new_picture_and_thought_about_before_it_is_sent_back(by_place):
+    seen_show, thought = [], []
 
     loop = dl.DesktopLoop.__new__(dl.DesktopLoop)
-    loop.show = False
-    loop.shown = ["fake_b64"]
-    loop.seen = {}
-    loop.actions = ["batch: 16/16 ops"]
-    loop.talk = ""
-    loop.before = ""
+    loop.show, loop.shown, loop.seen, loop.actions, loop.talk, loop.before = False, ["fake_b64"], {}, ["batch: 16/16 ops"], "", ""
+    loop.current, loop.by_picture = {"window_id": 5}, {5} if by_place else set()
     loop._ask_ahead = lambda goal, said: None
 
     async def fake_observe():
@@ -93,14 +90,30 @@ def test_judge_forces_fresh_screenshot():
 
     async def fake_chat(ask, json_mode=False, schema=None, think=None):
         assert ask[1].get("images") == ["fake_b64"]
+        thought.append(think)
         return {"content": '{"visible":"empty white canvas","shown":"missing all bands","done":false,"missing":"draw flag","getting_on":true}'}
 
     loop.observe = fake_observe
     loop.chat = fake_chat
     verdict = asyncio.run(loop.judge("draw Indian flag", "I drew it!"))
-    assert seen_show == [True]
-    assert verdict["done"] is False
-    assert "empty white canvas" in verdict["visible"]
+    assert seen_show == [by_place] and thought == [False, True]
+    assert verdict["done"] is False and "empty white canvas" in verdict["visible"]
+
+
+def test_places_are_told_in_the_picture_and_go_back_to_the_window_with_the_size_they_were_read_in():
+    tree = '- [1] Button "Save" @200,100\n- (area 2) Document "Page" @500,400 rect=(100,100,800x600)\n- [3] Edit "Name"'
+    told = dl.attach_coords(tree, {"3": (10, 20, 40, 20)}, 0.5)
+    assert '"Save" @100,50' in told and "@250,200 rect=(50,50,400x300)" in told and '"Name" @15,15' in told
+    loop = dl.DesktopLoop.__new__(dl.DesktopLoop)
+    loop.scale, loop.meant, sent = 1.0, 0.5, []                      # read in a picture half as large; since then another look was taken without one
+    loop.wrote, loop.by_picture = set(), set()
+
+    async def call(tool, args):
+        sent.append((tool, args))
+        return {"ok": True, "structured_content": {"windows": [{"window_id": 5, "is_on_screen": True, "z_index": 1, "bounds": {"x": 30, "y": 40, "width": 1000, "height": 800}}]}}
+    loop.call = call
+    asyncio.run(loop._run_batch([{"action": "click", "x": 100, "y": 50}], 5, 1))
+    assert sent[-1][1]["actions"] == [{"action": "click", "x": 230.0, "y": 140.0}] and loop.by_picture == {5}
 
 
 def test_windows_driver_modal_helpers_safe_on_zero():

@@ -13,6 +13,7 @@ from agentoodle.orchestration import shelf
 @pytest.fixture(autouse=True)
 def place(tmp_path, monkeypatch):
     monkeypatch.setattr(shelf, "_root", lambda: tmp_path / "results")
+    monkeypatch.setattr(shelf, "ROOM", 0)                 # whatever the disk of this computer has left
     yield tmp_path / "results"
     shelf.written()
 
@@ -133,3 +134,17 @@ def test_a_long_result_can_be_read_before_the_disk_has_it_and_when_the_disk_refu
     shelf.written()
     assert not (place / job / f"{other}.gz").exists() and shelf.whole(job, other) == LONG + "x"
     shelf._ON_THE_WAY.clear()
+
+
+def test_on_a_full_disk_nothing_is_lost_and_it_is_written_as_soon_as_there_is_room(place, monkeypatch):
+    """Under 500 MB the end of every long result was cut off, on a computer whose disk had 222 MB left (2026-12-31)."""
+    job = str(uuid4())
+    monkeypatch.setattr(shelf, "ROOM", 1 << 60)
+    refs = [shelf.keep(LONG + str(n), job) for n in range(2)]
+    shelf.written()
+    assert not list((place / job).glob("*.gz")) and [shelf.whole(job, r) for r in refs] == [LONG + "0", LONG + "1"]
+    monkeypatch.setattr(shelf, "ROOM", 0)
+    shelf.keep("something else", job)
+    for _ in range(5):
+        shelf.written()
+    assert len(list((place / job).glob("*.gz"))) == 3 and not shelf._ON_THE_WAY and shelf.whole(job, refs[0]) == LONG + "0"

@@ -49,7 +49,9 @@ def _told(spec: dict[str, Any]) -> dict[str, Any]:
 
 NOTES = _spec("notes", "Your plan and what you found out so far, for yourself. Worth it when a task has several parts: write the parts down, and write the notes anew as you get on. "
               "Each call replaces what stood there; it stays in front of you when the talk grows long.", {"text": {"type": "string"}}, ["text"])
-CODE = _spec("code", "Run Python or JavaScript in the sandbox: calculate, parse data/tables/documents, or write scripts. {there}Save user-facing outputs there and print needed values. Named full paths are mounted into the sandbox automatically (pass folders/computed paths in `files`). For saved scripts, use relative paths.",
+CODE = _spec("code", "Run Python or JavaScript in the sandbox: calculate, parse data/tables/documents, or write scripts. {there}It opens the folder where things made for the person are kept by its full path; what is meant for them goes there. Print every value you need. "
+             "A file of the person whose full path stands in the program is brought here and opened by that very path, and what the program changed or made there is put in its place (the earlier version is kept); "
+             "folders and paths the program puts together are named in `files`. In a program you save, write paths relative to it.",
              {"program": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}, "description": "full paths on the person's computer"},
               "language": {"type": "string", "enum": ["python", "javascript"]}, "timeout_seconds": {"type": "integer", "description": "60 default, max 600"}}, ["program"])
 HELPERS = _spec("helpers", "Spawn parallel sub-agents (fresh context, same tools) for independent tasks or independent review. Don't use for single or sequential steps.",
@@ -63,18 +65,21 @@ ASK_FIRST = _spec("ask_first", "Lay something before the person in the middle of
                   "They want everything else done without being asked, and what needs their permission by the rules is asked for by itself. In a talk where nothing is begun yet, simply end your answer with the question instead. "
                   "They can say yes, say no and why, or change the text; you go on from what comes back, also when that is tomorrow.",
                   {"show": {"type": "string", "description": "what they are to decide on, complete: the steps of the plan, the whole draft, each way with what speaks for it"}, "question": {"type": "string"}}, ["show"])
-SCHEDULE = _spec("schedule", "Run work later, on a schedule, or when something changes (for plain reminders, use `message` reminder). Actions: `create` (pass `task` + one of `watch`, `cron`, `at`, `pause`; `once=true` ends a watch after first alert), `list`, `stop`, `run`, `jobs`, `pause`, `resume`, `end`.",
+SCHEDULE = _spec("schedule", "Work that an agent like you does later, again and again, or the moment something happens, also when this chat is closed (a plain reminder is the reminder of `message`).\n"
+                 "- create: `task` complete in itself, with what the person wants to hear of and how, and exactly one of: `watch` (as soon as something changes: \"tell me when\", \"keep an eye on\"; costs nothing while nothing changes, so better than looking by a plan; "
+                 "`once` ends it when they were told), `cron` (fixed times: minute hour day month weekday), `at` (once: 2026-12-31T18:00), `pause` (never ends: begins anew so many seconds after it was done).\n"
+                 "- list: plans and saved workflows. stop: switch off a plan by `id`. run: start it now. jobs: what is at work or waits. pause, resume, end: hold, go on with or stop a job by `id`.",
                  {"action": {"type": "string", "enum": ["create", "list", "stop", "run", "jobs", "pause", "resume", "end"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
                   "watch": {"type": "object", "description": "Trigger source to monitor (checked immediately).", "properties": {
                       "repository": {"type": "string", "description": "git clone URL"},
                       "branch": {"type": "string", "description": "optional branch"},
-                      "address": {"type": "string", "description": "URL, RSS/Atom feed, or JSON API"},
+                      "address": {"type": "string", "description": "web address; a feed (RSS, Atom) or JSON API of what they want to know is better than a page made for reading"},
                       "path": {"type": "string", "description": "local file or folder"},
                       "app": {"type": "string", "description": "connected app name"},
-                      "tool": {"type": "string", "description": "read-only tool name"},
+                      "tool": {"type": "string", "description": "one of your tools that only reads, asked with `arguments`: for what needs a sign-in"},
                       "arguments": {"type": "object"},
                       "every": {"type": "integer", "description": "poll interval in seconds"},
-                      "as_it_is": {"type": "boolean", "description": "true: notify raw changes immediately; false: run agent on `task` first"}}, "required": ["as_it_is"]},
+                      "as_it_is": {"type": "boolean", "description": "true: the platform itself tells every change within a second, in the words of the place. false: an agent does `task` with it first, which takes a minute or more; only when something is to be judged, left out, summed up or done"}}, "required": ["as_it_is"]},
                   "once": {"type": "boolean"}, "pause": {"type": "integer"},
                   "timezone": {"type": "string", "description": "defaults to user timezone"}, "id": {"type": "string"}}, ["action"])
 WINDOW_TEXT = _spec("window_text", "Read what a program on the person's computer shows, as text, at once: everything in its window, also what lies below the part one sees, and also when it is minimized or behind others. Nothing on their screen moves and no picture is taken. "
@@ -83,9 +88,10 @@ WINDOW_TEXT = _spec("window_text", "Read what a program on the person's computer
                     {"window": {"type": "string", "description": "words of its title or the name of its program"},
                      "picture": {"type": "boolean", "description": "true: a picture of the window is taken and read too. Slower; only when the text was not enough, or when it is about how something looks"}}, [])
 READ_BY_WINDOW_TEXT = (desktop_loop.CUA + "get_window_state", desktop_loop.CUA + "list_windows")      # one way to read a window, not two
-SCREEN_WORK = _spec("screen_work", "Autonomous sub-loop for working inside a desktop program when you want the platform to plan & verify all UI clicks for you. "
-                    "For fast, exact control alongside `code` (recommended for precision drawing, math-computed coordinates, complex multi-step sequences, or checking live screenshots directly), prefer `screen_act`! "
-                    "Never use `code` with `pyautogui`/`win32gui`/`PIL` directly to pretend you drove the screen (Python runs inside a sandbox). Say in `goal` everything that is to be done and how one sees it is done.", {"goal": {"type": "string"}}, ["goal"])
+SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's computer, done for you by an agent that sees each window before it acts and checks at the end whether it is done. It starts a closed program and brings up a minimized one itself, "
+                    "so the person never has to open anything, works in windows of its own, and puts everything back at the end. Give it the whole piece of work at once. "
+                    "For exact control alongside `code` (a drawing, computed places, a sequence you know) `screen_act` is faster. A program in `code` runs in a sandbox and cannot reach the screen. "
+                    "Say in `goal` everything that is to be done there and how one sees that it is done.", {"goal": {"type": "string"}}, ["goal"])
 SCREEN_ACT = _spec(
     "screen_act",
     "Direct cross-OS (Windows/macOS/Linux) desktop control.\n"

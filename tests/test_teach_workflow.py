@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from agentoodle.core import macro_compiler, procedural
+from agentoodle.core import macro_compiler
+from agentoodle.evomind import cdm
 from agentoodle.omni_desktop.base import CaptureResult, WindowInfo
 from agentoodle.omni_desktop.recorder import WorkflowRecorder
 
@@ -78,8 +79,15 @@ def test_recorder_captures_semantic_events_masks_secrets_and_ignores_agentoodle(
     assert rec._last_png is None  # no raw image bytes retained after stop
 
 
-def test_compile_trace_upgrades_excel_to_python_and_locks_send(monkeypatch, tmp_path):
-    monkeypatch.setenv("AGENTOODLE_MEMORY_DIR", str(tmp_path / "mem"))
+@pytest.fixture
+def kept(monkeypatch):
+    """What is written down of a taught workflow."""
+    rows = []
+    monkeypatch.setattr(cdm, "record_episode", lambda **k: rows.append(k) or {"ok": True})
+    return rows
+
+
+def test_compile_trace_upgrades_excel_to_python_and_locks_send(kept):
     trace = {
         "os_family": "windows",
         "label": "",
@@ -99,13 +107,24 @@ def test_compile_trace_upgrades_excel_to_python_and_locks_send(monkeypatch, tmp_
     assert "GitHub-Flavored Markdown table" in recipe["prompt"]
     assert recipe["suggested_cron"] == "0 9 * * 5"
 
-    # Verified persisted in procedural memory
-    hits = procedural.query_procedures(scope="app:excel", os_family="windows")
-    assert hits and "PRIME_Scenarios_by_Typology" in hits[0]["summary"]
+    assert kept and kept[0]["scope"] == "app:excel" and "PRIME_Scenarios_by_Typology" in kept[0]["summary"]
 
 
-def test_compile_trace_upgrades_linkedin_job_search_and_extracts_filters(monkeypatch, tmp_path):
-    monkeypatch.setenv("AGENTOODLE_MEMORY_DIR", str(tmp_path / "mem"))
+def test_a_long_demonstration_is_kept_whole_and_every_filter_with_it(kept):
+    url = "https://shop.example.com/list?category=shoes&size=42&max_price=80"
+    pages = [{"kind": "window_switch", "app": "Google Chrome", "title": "Shop", "url": url, "scope": "domain:shop.example.com"}]
+    for n in range(30):
+        pages += [{"kind": "click", "app": "Google Chrome", "title": "Shop", "role": "Link", "name": f"Shoe {n}", "scope": "domain:shop.example.com"},
+                  {"kind": "click", "app": "Google Chrome", "title": "Shop", "role": "Button", "name": "Next", "scope": "domain:shop.example.com"}]
+    pages.append({**pages[-1]})
+    recipe = macro_compiler.compile_trace({"os_family": "windows", "events": pages}, persist=True)
+    assert recipe["step_count"] == 61                          # it had ended after 24 steps, and "Next" was kept once
+    assert recipe["steps"][-1]["times"] == 2 and "(2 times)" in recipe["prompt"]
+    assert recipe["params"]["category"] == "shoes" and recipe["params"]["max_price"] == "80"
+    assert len(kept[0]["steps"]) == 61
+
+
+def test_compile_trace_upgrades_linkedin_job_search_and_extracts_filters(kept):
     url = "https://www.linkedin.com/jobs/search/?keywords=Data%20Engineer&location=India&f_TPR=r86400"
     trace = {
         "os_family": "macos",

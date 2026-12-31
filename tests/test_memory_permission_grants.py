@@ -4,7 +4,8 @@ from sqlalchemy import select
 
 from agentoodle.db import SessionLocal
 from agentoodle.integrations.platform import service
-from agentoodle.models import Agent, MemoryPermission
+from agentoodle.evomind.storage import EvoNamespacePermission
+from agentoodle.models import Agent
 
 
 def test_several_tools_of_one_app_grant_once():
@@ -19,7 +20,7 @@ def test_several_tools_of_one_app_grant_once():
         for action in ["search_messages", "send_message"]:                                         # a later plan grants again
             service.sync_grant_from_tool_approval(db, agent, p + action, "policy:auto-grant")
         db.commit()
-        rows = db.scalars(select(MemoryPermission).where(MemoryPermission.agent_id == agent.id)).all()
+        rows = db.scalars(select(EvoNamespacePermission).where(EvoNamespacePermission.agent_id == str(agent.id))).all()
         assert sorted(r.permission for r in rows) == ["read", "write"]
         assert all(r.status == "active" for r in rows)
 
@@ -29,11 +30,11 @@ def test_revoked_permission_is_reactivated_not_duplicated():
         agent = Agent(name="Reader", role="specialist", system_prompt="Read.")
         db.add(agent)
         db.flush()
-        db.add(MemoryPermission(namespace="telegram_001", agent_id=agent.id, permission="read", granted_by="x", status="revoked"))
+        db.add(EvoNamespacePermission(namespace="telegram_001", agent_id=str(agent.id), permission="read", granted_by="x", status="revoked"))
         db.commit()
         service.sync_grant_from_tool_approval(db, agent, service.TOOL_PREFIX + "telegram_001__list_chats", "owner")
         db.commit()
-        rows = db.scalars(select(MemoryPermission).where(MemoryPermission.agent_id == agent.id)).all()
+        rows = db.scalars(select(EvoNamespacePermission).where(EvoNamespacePermission.agent_id == str(agent.id))).all()
         assert [(r.permission, r.status) for r in rows] == [("read", "active")]
 
 
@@ -72,8 +73,8 @@ def test_the_platforms_agent_may_use_the_chat_unless_the_person_took_it_away():
         reader = Agent(name="Main that may only read", role="orchestrator", system_prompt="x", is_system=True)
         db.add_all([main, other, denied, reader])
         db.flush()
-        db.add(MemoryPermission(namespace="telegram_001", agent_id=denied.id, permission="write", granted_by="policy:auto-grant", status="revoked"))
-        db.add(MemoryPermission(namespace="telegram_001", agent_id=reader.id, permission="read", granted_by="owner", status="active"))
+        db.add(EvoNamespacePermission(namespace="telegram_001", agent_id=str(denied.id), permission="write", granted_by="policy:auto-grant", status="revoked"))
+        db.add(EvoNamespacePermission(namespace="telegram_001", agent_id=str(reader.id), permission="read", granted_by="owner", status="active"))
         db.commit()
         for agent in (main, other, denied, reader):
             service._given_with_the_work(db, agent, name)

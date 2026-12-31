@@ -9,6 +9,12 @@ from typing import Any
 from agentoodle.ai_browser.telemetry import TabTelemetry
 
 
+# Whose tabs anybody may go on with: nobody's, and the pages opened for the person by open_app (a job was refused the page it had just opened itself, 2026-12-27).
+PERSON = "open_app"
+FREE = {"", "shared", PERSON}
+EMPTY = {"", "about:blank", "chrome://newtab/", "chrome://new-tab-page/"}
+
+
 class TabAccessDenied(PermissionError):
     """Raised when an agent attempts to mutate or close a tab owned by another agent."""
 
@@ -23,6 +29,14 @@ class ManagedTab:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     telemetry: TabTelemetry = field(default_factory=TabTelemetry)
     listeners_attached: bool = False
+    refs: int = 0                                          # the last handle given to an element in this tab; none is given twice
+    downloads: list[dict[str, Any]] = field(default_factory=list)
+    said: list[str] = field(default_factory=list)          # notices the page put up since the last step
+    question: dict[str, Any] | None = None                 # a yes-or-no question of the page that waits
+    answer_to: Any = None                                  # the dialog behind it
+    waiting: asyncio.Task[Any] | None = None               # the step that made it ask, and stands still with it
+    cdp: Any = None                                        # holds the size a page is shown in, when it is not that of its window
+    held_for: str = ""                                     # who had the tab before it was handed to the person
 
     def is_closed(self) -> bool:
         try:
@@ -32,7 +46,7 @@ class ManagedTab:
 
     def can_mutate(self, agent_id: str) -> bool:
         actor = (agent_id or "shared").strip()
-        if self.owner_agent_id in {"", "shared"}:
+        if self.owner_agent_id in FREE:
             return True
         return actor == self.owner_agent_id
 
@@ -71,7 +85,7 @@ class TabRegistry:
         if existing_id and existing_id in self._tabs:
             tab = self._tabs[existing_id]
             actor = (owner_agent_id or "shared").strip() or "shared"
-            if actor != "shared" and tab.owner_agent_id == "shared":
+            if actor != "shared" and tab.owner_agent_id in FREE:
                 tab.owner_agent_id = actor
             if make_active:
                 self._set_active(tab.tab_id, actor)
@@ -130,6 +144,21 @@ class TabRegistry:
             return self._tabs[self._active_tab_id]
         return next(iter(self._tabs.values()), None)
 
+    def at_hand(self, agent_id: str = "", *, empty: bool = False) -> ManagedTab | None:
+        """The tab an agent means without naming one: its own; else the one in front that belongs to nobody, or with `empty` only one with nothing on it.
+        Never a tab another agent works in: its page was read and clicked by mistake before (2026-12-31)."""
+        actor = (agent_id or "").strip()
+        if actor in FREE - {PERSON}:
+            return self.get("") if not empty else next((t for t in self._tabs.values() if t.owner_agent_id in FREE and t.meta()["url"] in EMPTY), None)
+        self.prune_closed()
+        mine = [t for t in self._tabs.values() if t.owner_agent_id == actor]
+        if mine:
+            return next((t for t in mine if t.tab_id == self._agent_active_tab.get(actor)), mine[-1])
+        free = [t for t in self._tabs.values() if t.owner_agent_id in FREE]
+        if empty:
+            return next((t for t in free if t.meta()["url"] in EMPTY), None)
+        return next((t for t in free if t.tab_id == self._active_tab_id), free[-1] if len(free) == 1 else None)
+
     def require_tab(self, tab_id: str = "", *, agent_id: str = "", mutate: bool = False) -> ManagedTab:
         tab = self.get(tab_id, agent_id=agent_id)
         if tab is None:
@@ -143,7 +172,7 @@ class TabRegistry:
 
     def claim_if_shared(self, tab: ManagedTab, agent_id: str) -> None:
         actor = (agent_id or "shared").strip()
-        if actor and actor != "shared" and tab.owner_agent_id == "shared":
+        if actor and actor != "shared" and tab.owner_agent_id in FREE:
             tab.owner_agent_id = actor
             self._agent_active_tab[actor] = tab.tab_id
 
@@ -161,6 +190,10 @@ class TabRegistry:
         for agent, atid in list(self._agent_active_tab.items()):
             if atid == tab_id:
                 self._agent_active_tab.pop(agent, None)
+
+    def all(self) -> list[ManagedTab]:
+        self.prune_closed()
+        return list(self._tabs.values())
 
     def list_tabs(self) -> list[dict[str, Any]]:
         self.prune_closed()

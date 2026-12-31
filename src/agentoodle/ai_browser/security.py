@@ -24,10 +24,10 @@ _SENSITIVE_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The words on a button that may pay, send, publish, delete or sign something. They decide nothing: they only make the platform look at the step (supervisor, then the owner) before it is done.
 _SENSITIVE_ACTION_RE = re.compile(
-    r"\b(?:pay\s*now|place\s+order|complete\s+(?:purchase|payment|order)|checkout|confirm\s+payment|"
-    r"transfer\s+(?:funds|money)|wire\s+transfer|delete\s+account|permanently\s+delete|"
-    r"revoke\s+(?:key|token)|buy\s+now|subscribe\s+now|submit\s+payment)\b",
+    r"\b(?:pay|buy|purchase|donate|check\s?out|(?:place|confirm|complete|submit|cancel)\s+(?:\w+\s+)?(?:order|purchase|payment|booking|reservation|subscription)|order\s+now|book\s+now|reserve\s+now|"
+    r"transfer|withdraw|wire|send|publish|post|submit|subscribe|unsubscribe|delete|remove|erase|deactivate|revoke|permanently|approve|authori[sz]e|sign\s+(?:and|now|contract|document))\b",
     re.IGNORECASE,
 )
 

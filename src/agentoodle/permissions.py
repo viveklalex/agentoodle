@@ -1,6 +1,5 @@
 """Compatibility facade for the current permission manager."""
 from typing import Any
-from uuid import UUID
 
 from agentoodle.permission_manager import permission_manager
 
@@ -11,10 +10,6 @@ class PermissionEngine:
         if db is None:
             return tool_name in (agent.allowed_tools or [])
         return permission_manager.can_execute_tool(db, agent, tool_name, arguments)
-
-    @staticmethod
-    def can_access_memory(agent_id: UUID | None, node: Any, include_shared: bool = True) -> bool:
-        return permission_manager.can_access_memory(agent_id, node, include_shared)
 
 
 permission_engine = PermissionEngine()

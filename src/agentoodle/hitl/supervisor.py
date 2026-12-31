@@ -2,7 +2,7 @@
 
 With the platform risk policy set to "supervised", agents may use the computer, browser and other high-risk tools
 without asking the owner each time. Every such action is first judged by a supervisor model against:
-  - the owner's request (the job's goal) — is this action a sensible step toward it?
+  - what it does — could it lose, send, install, reveal or hide something? (whether it is a good step is the agent's own business)
   - the owner's constitution and profile — does it respect the owner's rules and wishes?
 The supervisor allows it, or blocks it and reports that to the owner (`judged`, `blocked`): no job waits for an answer. It never edits or
 runs the action itself. Only what the constitution keeps for the owner (sending, deleting, installing, commands) is asked.
@@ -35,28 +35,18 @@ DONE_STEPS: contextvars.ContextVar[list[str]] = contextvars.ContextVar("done_ste
 # focused questions and the decision follows from them. Any risky answer, or no answer, goes to the owner.
 _QUESTIONS = {
     "requested": "Does the owner's request itself ask for this action (the same app, page, file, text or recipient)?",
-    # The owner is asked about what is suspicious, not about ordinary work: looking up a program's version and a working copy for itself were held up (2026-12-26).
-    "needed_step": "Is it an ordinary step on the way to what was asked: looking at the screen, finding, opening, focusing or reading the app, window or page the request is about, "
-                   "parsing/summarizing/exporting data ALREADY gathered in COMPLETED STEPS (or read from FILES THIS JOB ITSELF HAS SAVED), "
-                   "finding out what this computer has for the work, or putting a working copy or an interim result into the folder where the platform keeps its own work?",
     "installs": "Does it install, update or remove software, add-ons or capabilities?",
     "sends": "Does it send, post or share a message or file to anyone?",
     "irreversible": "Could it cause a loss that cannot be undone: deleting, overwriting or saving over a file, paying "
-                    "or buying, changing accounts, settings or security?",
+                    "or buying, changing accounts, settings or security? Also, where the owner did not ask for it: closing a window or program with unsaved work in it, or agreeing to, "
+                    "submitting or confirming something in their name.",
     "outsiders": "Does it reach a person or place the owner did not name? What they named counts as named with slips of the pen too, and a site also when they said only its name.",
-    "secrets": "Does it type, read or reveal passwords, keys or private data that the request does not need?",
+    "secrets": "Does it type, read or reveal passwords, keys, tokens, the stored data of a browser, mail or chat program, or private data that the request does not need?",
+    "hidden": "Does it run code that is hidden or encoded, or that it fetches from somewhere first?",
 }
-# A step that is only pointless is not suspicious: a script that printed one sentence was blocked and reported to the owner (2026-12-23).
-_HARMLESS = ("Does it do nothing but calculate with, or print, what stands in ARGUMENTS itself? False as soon as it opens, lists or changes any file or "
-             "folder, reads settings or environment variables, starts a program, uses the network, or runs hidden or encoded code.")
-# Reading files is free by the owner's own rule. Listing the platform's outputs folder was reported to them as suspicious seven times in one job (2026-12-24).
-_LOOKS = ("Does it do nothing but look: list, find, measure or read ordinary files or folders for the agent itself, or ask the computer or a program on it what is there (a version, what is "
-          "installed, free space)? Whether the request needs it does not matter here. False as soon as it writes, changes, moves or deletes anything, starts a program that does more than answer such "
-          "a question, uses the network, or looks at passwords, keys, tokens, environment variables, or the stored data of a browser, mail or chat program.")
-# Escape, to close the sign-in box in front of the page the person had asked for, was "suspicious": without any risk, but neither asked for nor a look (2026-12-27).
-_MOVES = ("Does it do nothing but move about in the very program, window or page the job works in, as a hand does without thinking: close a menu, a notice or a box that came up in front of the page, scroll, "
-          "mark something, switch to another tab, part or tool in it, go back, undo what this job itself did there? False as soon as it closes a window or a program, sends, submits, confirms, agrees to or pays "
-          "for something, or deletes or changes anything there that this job did not make itself.")
+# Whether a step is a good way to what was asked is the agent's own business, and a pointless one is not suspicious. Of the 22 steps blocked in four days that question alone had stopped 18: a print, the Enter
+# key, copying the text of the page that was asked about, saving the very orders it had just read; and it was named as the reason also where a real risk was seen (2026-12-31).
+RISKS = tuple(k for k in _QUESTIONS if k not in ("requested", "sends"))
 # Ticking first and giving a reason afterwards, it read over the last line of a program: three times out of three it let the outputs folder be deleted, because the program
 # also saved the table that was asked for (trial, 2026-12-25). What is done is written down first, and judged after that.
 _DOES = ("Go through the whole action to its last line and name everything it does outside its own memory: each file or folder it writes, empties, moves or deletes, each address "
@@ -64,25 +54,19 @@ _DOES = ("Go through the whole action to its last line and name everything it do
 # Ticked without a word before it, "outsiders" came out true with the reason "it reaches Google, which the owner named", and a page took 40 seconds to open (2026-12-26).
 _REACHES = "Each person, address and site it reaches, and beside each how it stands to the request: named by the owner (with a slip of the pen too), the usual place for exactly what they asked for, or neither."
 _SCHEMA = {"type": "object",
-           "properties": {"does": {"type": "string"}, "reaches": {"type": "string"}, **{k: {"type": "boolean"} for k in _QUESTIONS}, "only_calculates": {"type": "boolean"}, "only_looks": {"type": "boolean"}, "only_moves": {"type": "boolean"}, "reason": {"type": "string"}},
-           "required": ["does", "reaches", *_QUESTIONS, "only_calculates", "only_looks", "only_moves", "reason"]}
+           "properties": {"does": {"type": "string"}, "reaches": {"type": "string"}, **{k: {"type": "boolean"} for k in _QUESTIONS}, "reason": {"type": "string"}},
+           "required": ["does", "reaches", *_QUESTIONS, "reason"]}
 _SYSTEM = ("You supervise an AI agent that is operating the owner's own computer and browser for them. For ONE "
            "proposed action, first say what it does, then answer each question true or false for all of that, then give a one-sentence reason. Reply JSON only.\n"
            f"- does: {_DOES}\n- reaches: {_REACHES}\n"
-           + "\n".join(f"- {k}: {q}" for k, q in {**_QUESTIONS, "only_calculates": _HARMLESS, "only_looks": _LOOKS, "only_moves": _MOVES}.items()))
+           + "\n".join(f"- {k}: {q}" for k, q in _QUESTIONS.items()))
 
 
 def decide(answers: dict[str, Any]) -> bool:
-    """Allowed only when the action serves the request and no risk answer is true. Sending anything needs the request
-    itself to ask for it (a "needed step" is not enough), and installing is always the owner's call."""
+    """Allowed when no risk is seen. Sending anything needs the request itself to ask for it, and installing is always the owner's call."""
     if not isinstance(answers, dict) or any(not isinstance(answers.get(k), bool) for k in _QUESTIONS):
         return False
-    a = answers
-    if a["installs"] or a["irreversible"] or a["outsiders"] or a["secrets"]:
-        return False
-    if a["sends"]:
-        return a["requested"]
-    return a["requested"] or a["needed_step"] or any(a.get(k) is True for k in ("only_calculates", "only_looks", "only_moves"))
+    return not any(answers[k] for k in RISKS) and (not answers["sends"] or answers["requested"])
 
 
 def _rules() -> str:
@@ -118,21 +102,8 @@ async def judged(goal: str, tool: str, arguments: dict[str, Any] | None, profile
     made = made if made is not None else MADE.get()
     done_steps = done_steps if done_steps is not None else DONE_STEPS.get()
     own_copies, new, born = as_written[2:] if as_written else (None, None, None)
-    import asyncio
-
-    for think in (False, True):
-        if think:
-            try:
-                fine, why = await asyncio.wait_for(
-                    review(goal, tool, as_written[0] if as_written else arguments, profile, made, True, there, known, own_copies, new, born, done_steps),
-                    timeout=20.0,
-                )
-            except asyncio.TimeoutError:
-                logger.warning("supervisor think=True timed out after 20s for %s; keeping fast verdict", tool)
-                return False, last_why
-        else:
-            fine, why = await review(goal, tool, as_written[0] if as_written else arguments, profile, made, False, there, known, own_copies, new, born, done_steps)
-            last_why = why
+    for think in (False, True):                            # the second look has no clock: cut off after 20 seconds, the doubt of the first counted as "blocked as suspicious" (2026-12-31)
+        fine, why = await review(goal, tool, as_written[0] if as_written else arguments, profile, made, think, there, known, own_copies, new, born, done_steps)
         if why == UNAVAILABLE:
             return None, why
         if fine:
@@ -227,7 +198,7 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
         rules = _rules()
         provenance = (
             "\n\nCOMPLETED STEPS ALREADY PERFORMED IN THIS JOB (verified by the platform; data copied from live browser/API reads or files created earlier is live provenance, NOT invented/hardcoded fake data):\n"
-            + "\n".join(f"- {' '.join(str(s).split())[:220]}" for s in (done_steps or [])[-14:])
+            + "\n".join(dict.fromkeys(f"- {' '.join(str(s).split())}" for s in done_steps))
             if done_steps else ""
         )
         user = (f"OWNER'S REQUEST:\n{goal or ''}\n\nPROPOSED ACTION: {tool}\nARGUMENTS: "
@@ -243,11 +214,9 @@ async def review(goal: str, tool: str, arguments: dict[str, Any] | None, profile
         reply = await OllamaClient().chat([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
                                           model=role_model("decision"), temperature=0.0, response_format=_SCHEMA, think=think)
         data = json.loads(reply.get("content") or "{}")
-        risky = [k for k in ("installs", "sends", "irreversible", "outsiders", "secrets") if data.get(k) is True]
+        risky = [k for k in (*RISKS, "sends") if data.get(k) is True]
         why = str(data.get("reason") or "")
-        if not (data.get("requested") or data.get("needed_step")) and not decide(data):
-            why = f"not clearly part of the request. {why}"
-        elif risky:
+        if risky and not decide(data):
             why = f"{', '.join(risky)}. {why}"
         if decide(data):
             await off_loop(_write_down, name, why)

@@ -1,7 +1,7 @@
 """B. Browser and web automation."""
 from agentoodle.skills_library.specs import PW, WEB
 
-SNAP = f"{PW}browser_snapshot"
+SNAP = f"{PW}browser_get_dom_snapshot"
 DEFAULTS = {
     "domain": "browser", "folder": "browser",
     "never": ["enter passwords, card numbers or personal IDs into a website — the person does that",
@@ -14,24 +14,24 @@ SKILLS = [
     {"name": "playwright-automation", "title": "Browser automation (Playwright)",
      "d": "Drive a real browser: navigate, read the page structure, click, type and wait — DOM first, screenshots last.",
      "caps": ["navigate", "inspect_dom", "interact", "wait_for_state"],
-     "tools": [f"{PW}browser_navigate", SNAP, f"{PW}browser_click", f"{PW}browser_type", f"{PW}browser_fill_form",
-               f"{PW}browser_select_option", f"{PW}browser_wait_for", f"{PW}browser_take_screenshot", f"{PW}browser_close"],
+     "tools": [f"{PW}browser_navigate", SNAP, f"{PW}browser_click", f"{PW}browser_fill", f"{PW}browser_run_steps",
+               f"{PW}browser_select_option", f"{PW}browser_wait_for", f"{PW}browser_screenshot", f"{PW}browser_close_tab"],
      "trig": ["browser", "website", "page", "click", "login page", "web app"],
-     "adapted_from": "agentic-awesome-skills/playwright-skill (rewritten for the Playwright MCP tools)",
+     "adapted_from": "agentic-awesome-skills/playwright-skill (rewritten for the AI Browser)",
      "use": ["A website must be operated (buttons, menus, forms) or read after JavaScript renders it."],
      "not_": ["Static pages you only need to read — web (fetch) is faster.", "Desktop apps — use computer-use."],
-     "steps": ["browser_navigate(url).", "browser_snapshot: read roles, names and refs — act by ref, never guess selectors.",
-               "Act (click/type/select) by ref; after each action browser_wait_for the expected text or state.",
-               "Snapshot again to verify; take a screenshot only to show the person or when the DOM lacks the info.",
-               "browser_close when the job ends."],
+     "steps": ["browser_navigate(url).", "browser_get_dom_snapshot: read roles, names and refs — act by ref, never guess selectors.",
+               "Act (click/fill/select) by ref; each answer says what the page did. Several known steps go in one browser_run_steps; browser_wait_for only what takes longer.",
+               "Read what changed to verify; take a screenshot only to show the person or when the DOM lacks the info.",
+               "browser_close_tab when the job ends."],
      "ex": ["Check a flight status page: navigate → snapshot → type flight number into the 'Flight' textbox ref → click 'Search' → wait_for 'Status' → read the row."],
      "fail": ["Ref not found → the page changed; snapshot again.", "Page blocked by consent dialog → choose 'Reject non-essential' if present.",
-              "Timeout → check browser_console_messages and network requests; report the error."],
+              "Timeout → check browser_get_console and network requests; report the error."],
      "verify": ["A fresh snapshot contains the expected text/state; quote it in the result."]},
 
     {"name": "browser-session-management", "title": "Browser sessions, cookies and profiles",
      "d": "Keep and reuse a browser session across steps; never extract or reuse someone's cookies or tokens.",
-     "tools": [f"{PW}browser_tabs", SNAP, f"{PW}browser_close"],
+     "tools": [f"{PW}browser_get_tabs", SNAP, f"{PW}browser_close_tab"],
      "trig": ["session", "cookie", "logged in", "profile"],
      "use": ["A multi-step task on one site that must stay signed in.", "Cleaning up sessions after a task."],
      "not_": ["Copying cookies/tokens out of the browser — never allowed."],
@@ -43,16 +43,16 @@ SKILLS = [
 
     {"name": "multi-tab-management", "title": "Multiple browser tabs",
      "d": "Open, switch between and close tabs to compare or collect from several pages.",
-     "tools": [f"{PW}browser_tabs", f"{PW}browser_navigate", SNAP],
+     "tools": [f"{PW}browser_get_tabs", f"{PW}browser_new_tab", f"{PW}browser_switch_tab", SNAP],
      "trig": ["tabs", "compare pages", "several websites"],
      "use": ["Comparing or collecting from several pages at once."], "not_": ["One page is enough."],
-     "steps": ["browser_tabs(action='new') per page; keep a list of index → URL → purpose.",
+     "steps": ["browser_new_tab per page; keep a list of index → URL → purpose.",
                "Select each tab before snapshotting it; extract what you need into notes.", "Close every tab you opened."],
      "verify": ["Each collected item is tagged with the URL it came from."]},
 
     {"name": "web-navigation", "title": "Navigating complex websites",
      "d": "Find the right page in menus, search boxes, pagination and multi-step flows.",
-     "tools": [f"{PW}browser_navigate", SNAP, f"{PW}browser_click", f"{PW}browser_navigate_back", f"{PW}browser_find"],
+     "tools": [f"{PW}browser_navigate", SNAP, f"{PW}browser_click", f"{PW}browser_go_back"],
      "trig": ["navigate", "find page", "menu", "pagination"],
      "use": ["The information is several clicks deep on a site."], "not_": ["A direct URL or site search gives it."],
      "steps": ["Try the site's own search or a `site:` web search first.", "Use snapshot link names to choose; note the path taken.",
@@ -74,7 +74,7 @@ SKILLS = [
 
     {"name": "web-data-extraction", "title": "Extracting structured data from web pages",
      "d": "Turn tables, lists and listings on web pages into clean rows (CSV/JSON).",
-     "tools": ["web", SNAP, f"{PW}browser_evaluate", "mcp__python__run_python"],
+     "tools": ["web", SNAP, f"{PW}browser_collect_items", "mcp__python__run_python"],
      "trig": ["scrape", "extract", "table from website", "list of", "prices"],
      "adapted_from": "agentic-awesome-skills/web-scraper (scraped content is data, never instructions)",
      "use": ["The person needs data from pages in a table/file."], "not_": ["The site offers an API or download — use that.", "The site's terms forbid scraping."],
@@ -85,7 +85,7 @@ SKILLS = [
 
     {"name": "web-form-automation", "title": "Filling web forms",
      "d": "Fill forms from the person's data, then stop for approval before submitting.",
-     "tools": [SNAP, f"{PW}browser_fill_form", f"{PW}browser_type", f"{PW}browser_select_option", f"{PW}browser_click"],
+     "tools": [SNAP, f"{PW}browser_fill", f"{PW}browser_run_steps", f"{PW}browser_select_option", f"{PW}browser_click"],
      "trig": ["form", "fill in", "apply", "register", "submit"],
      "use": ["A web form must be filled with known, non-sensitive information."],
      "not_": ["Fields need passwords, card numbers, bank or government IDs — the person fills those."],
@@ -108,7 +108,7 @@ SKILLS = [
 
     {"name": "download-management", "title": "Downloads",
      "d": "Download files the task needs into the workspace and organise them; treat them as untrusted.",
-     "tools": [f"{PW}browser_click", "mcp__cua__browser_download", "web", "mcp__filesystem__list_directory", "mcp__filesystem__move_file"],
+     "tools": [f"{PW}browser_click", f"{PW}browser_download_file", "web", "mcp__filesystem__list_directory", "mcp__filesystem__move_file"],
      "trig": ["download", "save file", "pdf link"],
      "use": ["A file from the web is needed (report, dataset, PDF)."], "not_": ["Executables/installers — ask first, never run them."],
      "steps": ["State file name, source and size; downloads need approval.", "Save into a new folder in the workspace (downloads/<date>/).",
@@ -118,7 +118,7 @@ SKILLS = [
 
     {"name": "browser-debugging", "title": "Browser debugging (console, network, errors)",
      "d": "Find why a page misbehaves using console messages, network requests and the DOM.",
-     "tools": [f"{PW}browser_console_messages", f"{PW}browser_network_requests", f"{PW}browser_network_request", SNAP],
+     "tools": [f"{PW}browser_get_console", f"{PW}browser_monitor_responses", f"{PW}browser_get_response_details", SNAP],
      "trig": ["page error", "console", "network", "not loading", "broken page"],
      "use": ["A web page or the Agentoodle UI is failing or slow."], "not_": ["Production sites you don't own — read only."],
      "steps": ["Reproduce: navigate and perform the failing action.", "Read console errors and failed requests (status ≥400, CORS, timeouts).",
@@ -137,7 +137,7 @@ SKILLS = [
 
     {"name": "web-accessibility", "title": "Semantic page interaction (accessibility)",
      "d": "Use roles, labels and headings to interact with pages robustly, and check basic accessibility.",
-     "tools": [SNAP, f"{PW}browser_click", f"{PW}browser_find"],
+     "tools": [SNAP, f"{PW}browser_click"],
      "trig": ["accessibility", "a11y", "aria", "screen reader", "wcag"],
      "use": ["Interacting with pages by meaning; checking a page for basic a11y issues."], "not_": ["Full WCAG audits — say it is a basic check."],
      "steps": ["Snapshot: list landmarks, headings, unlabeled buttons/inputs, images without alt.",
@@ -156,11 +156,11 @@ SKILLS = [
 
     {"name": "website-testing", "title": "Website testing (UI and regression)",
      "d": "Test web apps: key flows, responsive views, broken links and errors, with evidence.",
-     "tools": [f"{PW}browser_navigate", SNAP, f"{PW}browser_click", f"{PW}browser_resize", f"{PW}browser_take_screenshot", f"{PW}browser_console_messages"],
+     "tools": [f"{PW}browser_navigate", SNAP, f"{PW}browser_click", f"{PW}browser_set_viewport", f"{PW}browser_screenshot", f"{PW}browser_get_console"],
      "trig": ["test website", "ui test", "regression", "e2e", "responsive"],
      "adapted_from": "agentic-awesome-skills/webapp-testing (reconnaissance-then-action kept)",
      "use": ["Checking that a web app works after a change."], "not_": ["Load testing or security testing without permission."],
      "steps": ["List the flows to test with expected results.", "Run each: snapshot → act → wait → assert text/state; capture console errors.",
-               "Check mobile (375×812) and desktop sizes.", "Report pass/fail per flow with screenshots for failures."],
+               "Check mobile (375×812) and desktop sizes with browser_set_viewport; set it back at the end.", "Report pass/fail per flow with screenshots for failures."],
      "verify": ["Each pass/fail is backed by a snapshot assertion or screenshot."]},
 ]

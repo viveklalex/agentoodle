@@ -19,17 +19,17 @@ from typing import Any
 from agentoodle.evomind.utils import normalize_os, normalize_scope, scrub_secrets
 from agentoodle.omni_desktop.delta import compute_visual_delta
 
-MAX_EVENTS = 250
 POLL_INTERVAL_S = 0.22
-_PASSWORD_ROLE_RE = re.compile(r"(?i)(password|passphrase|pin|secret|credential)")
+_PASSWORD_ROLE_RE = re.compile(r"(?i)password|passwort|passcode|passphrase|secret|credential|\b(?:pin|otp|cvv|cvc)\b")
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.I)
 _IGNORE_TITLE_RE = re.compile(r"(?i)\b(agentoodle|localhost:8001|127\.0\.0\.1:8001)\b")
 
 
-def _sanitize_value(role: str, value: str) -> str:
-    if _PASSWORD_ROLE_RE.search(role or ""):
+def _sanitize_value(role: str, value: str, name: str = "") -> str:
+    """What stands in a field; never what stands in one for a password. Most programs tell a password field only by its name."""
+    if value and (_PASSWORD_ROLE_RE.search(role or "") or _PASSWORD_ROLE_RE.search(name or "")):
         return "[REDACTED_PASSWORD]"
-    return scrub_secrets(str(value or ""))[:160]
+    return scrub_secrets(str(value or ""))
 
 
 def _extract_url(text: str) -> str:
@@ -80,14 +80,24 @@ class WorkflowRecorder:
 
     def _append_event(self, ev: dict[str, Any]) -> None:
         with self._lock:
-            if len(self._events) >= MAX_EVENTS:
-                return
             t_rel = round(max(0.0, time.monotonic() - self._started_at), 2)
             self._events.append({"t": t_rel, **ev})
 
+    def _goes_on(self, ev: dict[str, Any]) -> bool:
+        """Typing into a field shows a new value at each look. That is one step with the text it ends with, not one for each letter: a long demonstration was full of them and its end
+        was thrown away (2026-12-31)."""
+        with self._lock:
+            last = self._events[-1] if self._events else None
+            if ev["kind"] != "control_focus" or not last or last.get("kind") not in {"control_focus", "click"}:
+                return False
+            if any(last.get(k) != ev.get(k) for k in ("app", "title", "url", "role", "name")):
+                return False
+            last["value"] = ev["value"]
+            return True
+
     def mark_step(self, note: str, kind: str = "note", extra: dict[str, Any] | None = None) -> dict[str, Any]:
         """Manually annotate the live trace (also used cleanly by tests and UI bookmarks)."""
-        clean_note = scrub_secrets(str(note or "")).strip()[:200]
+        clean_note = scrub_secrets(str(note or "")).strip()
         ev = {"kind": str(kind or "note"), "note": clean_note, **(extra or {})}
         self._append_event(ev)
         return ev
@@ -96,7 +106,7 @@ class WorkflowRecorder:
         with self._lock:
             if self._recording:
                 return self.status()
-            self._label = scrub_secrets(str(label or "")).strip()[:120]
+            self._label = scrub_secrets(str(label or "")).strip()
             self._os_family = normalize_os()
             self._events = []
             self._last_win_key = (0, "")
@@ -157,7 +167,7 @@ class WorkflowRecorder:
         fg = next((w for w in wins if getattr(w, "is_foreground", False)), None) or (wins[0] if wins else None)
         if fg is None:
             return
-        title = scrub_secrets(str(getattr(fg, "title", "") or ""))[:180]
+        title = scrub_secrets(str(getattr(fg, "title", "") or ""))
         app_name = str(getattr(fg, "app_name", "") or "").strip()
         wid = int(getattr(fg, "window_id", 0) or 0)
         # Skip Agentoodle's own UI so Start/Stop clicks never pollute the compiled workflow.
@@ -199,8 +209,8 @@ class WorkflowRecorder:
             focused = None
 
         ctrl_role = str((focused or {}).get("role") or "")
-        ctrl_name = scrub_secrets(str((focused or {}).get("name") or ""))[:120]
-        ctrl_val = _sanitize_value(ctrl_role, str((focused or {}).get("value") or ""))
+        ctrl_name = scrub_secrets(str((focused or {}).get("name") or ""))
+        ctrl_val = _sanitize_value(ctrl_role, str((focused or {}).get("value") or ""), ctrl_name)
         ctrl_key = (ctrl_role, ctrl_name, ctrl_val)
 
         if clicked_at is not None or (focused and ctrl_key != self._last_ctrl_key):
@@ -241,7 +251,8 @@ class WorkflowRecorder:
                 ev["x"], ev["y"] = int(clicked_at[0]), int(clicked_at[1])
             if delta_meta:
                 ev["delta"] = delta_meta
-            self._append_event(ev)
+            if not self._goes_on(ev):
+                self._append_event(ev)
 
     def _run_loop(self) -> None:
         drv = None

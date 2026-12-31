@@ -5,7 +5,7 @@ domain: computer
 title: Linux AT-SPI accessibility
 description: Find and invoke Linux GUI controls through the AT-SPI accessibility bus.
 capabilities: []
-preferred_tools: [mcp__cua__get_accessibility_tree, mcp__cua__click, mcp__cua__set_value]
+preferred_tools: [mcp__cua__get_ui_tree, mcp__cua__click, mcp__cua__set_value]
 fallback_tools: [mcp__terminal__run_command]
 triggers: [at-spi, linux accessibility, dbus]
 ---
@@ -21,7 +21,7 @@ Find and invoke Linux GUI controls through the AT-SPI accessibility bus.
 - Windows/macOS hosts.
 
 ## Tools and dependencies
-- Preferred: `mcp__cua__get_accessibility_tree`, `mcp__cua__click`, `mcp__cua__set_value`
+- Preferred: `mcp__cua__get_ui_tree`, `mcp__cua__click`, `mcp__cua__set_value`
 - Fallback: `mcp__terminal__run_command`
 
 ## Steps

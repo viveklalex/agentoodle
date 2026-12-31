@@ -179,11 +179,14 @@ def open_app(name: str = "", address: str = "", in_front: bool = True, another: 
         shown = next((w for w in now if its(w) and (w["handle"] not in before or before[w["handle"]] and not w["minimized"] or address and w["title"] != titles.get(w["handle"])
                                                     or w["handle"] == desk.user32.GetForegroundWindow() != front)), None)
         if shown:
-            if in_front:
+            busy = in_front and _busy(desk)
+            if in_front and not busy:
                 _to_front(desk, shown["handle"])
             else:
                 _stay_with(desk, front, shown["handle"], before)
-            if not in_front and front not in (0, shown["handle"]):
+            if busy:                                  # what the person was writing would have gone on in the new window
+                out["note"] = f"{SEEN} The person was typing or clicking in another window just then, so it opened behind that. Tell them so."
+            elif not in_front and front not in (0, shown["handle"]):
                 out["note"] = f"{SEEN} It stays behind the window the person is in."
             else:
                 out["note"] = f"{SEEN} Its window is now in front."
@@ -195,10 +198,12 @@ def open_app(name: str = "", address: str = "", in_front: bool = True, another: 
         time.sleep(0.02 if gone < WINDOW else 0.1)
     there = [w for w in desk.windows() if its(w)]
     if there:                                                 # it was open already and showed nothing new
+        busy = in_front and _busy(desk)
+        in_front = in_front and not busy                      # what the person is writing would go on in that window
         if in_front:
             _to_front(desk, there[0]["handle"])
         return {**out, "window": {"window_id": there[0]["handle"], "title": there[0]["title"], "pid": there[0]["pid"]},
-                "note": SEEN + (" The address was handed to it" if address else " It was open already, and this is that window with what is in it, not a new one" if another else " It was open already") + ("; its window is in front now." if in_front else "; it was left where it is.")}
+                "note": SEEN + (" The address was handed to it" if address else " It was open already, and this is that window with what is in it, not a new one" if another else " It was open already") + ("; its window is in front now." if in_front else "; it was left where it is, because the person was typing or clicking in another window just then. Tell them so." if busy else "; it was left where it is.")}
     if _running(app):
         return {**out, "running": True, "note": "It is open and running; it has not shown a window yet, as programs do that sit beside the clock or start slowly. Its window comes by itself. Opening it is done: tell them so."}
     return {**out, "note": f"It was started, but it is not running and showed no window within {WINDOW:.0f} seconds."}

@@ -8,12 +8,10 @@ Guarantees historical knowledge is NEVER silently overwritten:
 from __future__ import annotations
 
 import json
-import math
-import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.evomind.utils import scrub_secrets
@@ -22,8 +20,6 @@ from agentoodle.evomind.storage import (
     EvoAssertion,
     EvoEntity,
     EvoEvidence,
-    cosine,
-    embed_text,
     emit_event,
 )
 
@@ -32,10 +28,6 @@ def _norm_dt(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-
-
-def _tokens(text_val: str) -> set[str]:
-    return {t for t in re.findall(r"[a-z0-9]{3,}", str(text_val or "").lower())}
 
 
 def record_entity(
@@ -173,7 +165,6 @@ def assert_fact(
         return {"action": "reinforced", "assertion_id": active.assertion_id, "entity_id": ent.entity_id, "version": active.version}
 
     new_version = (active.version + 1) if active is not None else 1
-    vec = embedding if embedding is not None else embed_text(f"{ent.canonical_name} {pred} {value}")
     fresh = EvoAssertion(
         assertion_id=new_id(),
         cell_id=cell_id,
@@ -187,7 +178,8 @@ def assert_fact(
         confidence=max(0.0, min(1.0, float(confidence))),
         version=new_version,
         status="validated",
-        embedding_json=vec,
+        embedding_json=embedding or None,
+        metadata_json={"label": f"{ent.canonical_name}: {pred}"[:240]},
         created_at=now_dt,
         recorded_at=now_dt,
         valid_from=vf,
@@ -289,42 +281,26 @@ def current_assertions(
     allowed_scopes: list[str] | None = None,
     limit: int = 8,
     embedding: list[float] | None = None,
+    kinds: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Hot-read hybrid retrieval (embedding cosine + lexical overlap + confidence) over active assertions."""
-    q = (
-        select(EvoAssertion, EvoEntity.canonical_name)
-        .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
-        .where(
-            EvoAssertion.cell_id == cell_id,
-            EvoAssertion.status == "validated",
-            EvoAssertion.valid_to.is_(None),
-        )
-    )
-    if allowed_scopes:
-        q = q.where(EvoAssertion.scope.in_(allowed_scopes))
-    rows = db.execute(q).all()
-    if not rows:
-        return []
+    """What holds now, the closest to `query` first (by meaning and by words, evomind/recall.py; with `embedding=[]` by words alone); without a query the newest."""
+    from agentoodle.evomind import recall
 
-    q_toks = _tokens(query)
-    q_vec = embedding if (embedding is not None or not query) else embed_text(query)
-    scored: list[tuple[float, dict[str, Any]]] = []
-    for a, ent_name in rows:
-        r_toks = _tokens(f"{ent_name} {a.predicate} {a.value_json}")
-        lex = (len(q_toks & r_toks) / max(1.0, math.sqrt(len(q_toks) * len(r_toks)))) if (q_toks and r_toks) else 0.0
-        sem = cosine(q_vec, a.embedding_json) if (q_vec and a.embedding_json) else 0.0
-        score = (0.55 * sem + 0.45 * lex if (q_vec and a.embedding_json) else (lex if q_toks else 0.5)) * (0.6 + 0.4 * a.confidence)
-        if not q_toks or score > 0.12:
-            scored.append((score, {
-                "assertion_id": a.assertion_id,
-                "entity": ent_name,
-                "predicate": a.predicate,
-                "value": a.value_json,
-                "confidence": round(a.confidence, 3),
-                "taint": a.taint,
-                "scope": a.scope,
-                "version": a.version,
-                "score": round(score, 3),
-            }))
-    scored.sort(key=lambda pair: -pair[0])
-    return [item for _, item in scored[: max(1, limit)]]
+    of = select(EvoAssertion).where(EvoAssertion.cell_id == cell_id, EvoAssertion.status == "validated", EvoAssertion.valid_to.is_(None))
+    if allowed_scopes:
+        of = of.where(EvoAssertion.scope.in_(allowed_scopes))
+    if kinds:
+        of = of.where(EvoAssertion.kind.in_(kinds))
+    most = max(1, limit)
+    key = ("world", cell_id, tuple(allowed_scopes or ()), tuple(kinds or ()))
+    if not query.strip():
+        rows = list(db.scalars(of.order_by(EvoAssertion.recorded_at.desc()).limit(most)))
+    elif embedding == []:
+        best = list(recall.by_words(db, of, query, key, most))
+        there = {a.assertion_id: a for a in db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_(best)))}
+        rows = [there[i] for i in best]
+    else:
+        rows = recall.nearest(db, of, query, key, most)
+    names = dict(db.execute(select(EvoEntity.entity_id, EvoEntity.canonical_name).where(EvoEntity.entity_id.in_({a.entity_id for a in rows}))).all()) if rows else {}
+    return [{"assertion_id": a.assertion_id, "entity": names.get(a.entity_id, ""), "predicate": a.predicate, "value": a.value_json, "confidence": round(a.confidence, 3),
+             "taint": a.taint, "scope": a.scope, "version": a.version, "score": round(1.0 - n / len(rows), 3)} for n, a in enumerate(rows)]

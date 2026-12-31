@@ -97,7 +97,8 @@ class Screen:
         if tool == "list_windows":
             return {"ok": True, "structured_content": {"windows": [{"pid": 7, "window_id": 9, "title": "Sketch", "app_name": "Sketch.exe", "z_index": 3, "bounds": {"width": 1000, "height": 800}}]}}
         if tool == "get_window_state" and args.get("include_screenshot"):
-            return {"ok": True, "images": [{"data": "img"}], "structured_content": {"frame_scale": 0.5, "screenshot_width": 500, "screenshot_height": 400}}
+            told = {} if args.get("include_accessibility_tree") is False else (await self.execute(db, agent, name, {**args, "include_screenshot": False}))["structured_content"]
+            return {"ok": True, "images": [{"data": "img"}], "structured_content": {**told, "frame_scale": 0.5, "screenshot_width": 500, "screenshot_height": 400}}
         if tool == "get_window_state":
             rows = "" if self.blind else "".join(f'- [{i}] Button "b{i}"\n' for i in range(8)) + '- [8] Pane "Paper"\n'
             return {"ok": True, "structured_content": {"snapshot_id": "s1", "tree_markdown": rows, "window_title": "Sketch", "degraded": self.blind,
@@ -372,11 +373,12 @@ def test_a_further_window_is_waited_for_when_one_is_wanted(monkeypatch):
     monkeypatch.setattr(apps, "_desk", lambda: desk)
     monkeypatch.setattr(apps, "installed", lambda anew=False: {"Sketch": sketch})
     monkeypatch.setattr(apps, "ready", lambda: None)
-    monkeypatch.setattr(apps, "_start", lambda app, address: None)
+    monkeypatch.setattr(apps, "_start", lambda app, address, another=False: None)
     monkeypatch.setattr(apps, "_running", lambda app: True)
     monkeypatch.setattr(apps, "_program_of", lambda pid: "")
     monkeypatch.setattr(apps, "_stay_with", lambda *a: None)
     monkeypatch.setattr(apps, "_one_window", set())
+    monkeypatch.setattr(apps, "_busy", lambda desk: True)
     monkeypatch.setattr(apps, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + max(s, 0.05))))
     assert apps.open_app("Sketch", another=True)["window"]["window_id"] == 2
     clock[0] = 100.0

@@ -1,4 +1,4 @@
-"""EvoMind-only Memory API — zero legacy `memory_nodes` / `memory_edges` tables or imports."""
+"""The memory for the person: what is in it, whose it is, and taking things out of it."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -9,7 +9,7 @@ from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
-from agentoodle.evomind import assurance
+from agentoodle.evomind import access, assurance
 from agentoodle.evomind.storage import (
     EvoAssertion,
     EvoContradiction,
@@ -23,7 +23,7 @@ from agentoodle.evomind.storage import (
     has_pgvector,
     pgvector_installed,
 )
-from agentoodle.evomind.work import create_assertion_node, link_edge, traverse_graph
+from agentoodle.evomind.work import create_assertion_node, link_edge, remove, traverse_graph
 from agentoodle.models import Agent, Task
 from agentoodle.schemas import MemoryEdgeCreate, MemoryNodeCreate
 from agentoodle.security import require_api_key
@@ -89,6 +89,12 @@ def _node_dict(a: EvoAssertion, ent_name: str, agents: dict[str, Agent], tasks: 
     }
 
 
+def _agent(db: Session, agent_id: UUID) -> Agent:
+    if agent := db.get(Agent, agent_id):
+        return agent
+    raise HTTPException(status_code=404, detail="Agent not found")
+
+
 @router.post("/agents/{agent_id}/memory", status_code=201)
 def add_agent_memory(agent_id: UUID, payload: MemoryNodeCreate, db: Session = Depends(get_db)):
     if not db.get(Agent, agent_id):
@@ -116,7 +122,12 @@ def list_agent_memory(agent_id: UUID, query: str = "", limit: int = 30, db: Sess
 
 
 @router.post("/agents/{agent_id}/memory/edges", status_code=201)
-def add_agent_memory_edge(agent_id: UUID, payload: MemoryEdgeCreate, db: Session = Depends(get_db)):  # noqa: ARG001
+def add_agent_memory_edge(agent_id: UUID, payload: MemoryEdgeCreate, db: Session = Depends(get_db)):
+    ends = {str(payload.source_node_id), str(payload.target_node_id)}
+    if len(set(db.scalars(select(EvoAssertion.assertion_id).where(EvoAssertion.assertion_id.in_(ends))))) < len(ends):
+        raise HTTPException(status_code=404, detail="Source or target memory not found")
+    if len(set(db.scalars(select(EvoAssertion.assertion_id).where(EvoAssertion.assertion_id.in_(ends), access.readable(db, _agent(db, agent_id)))))) < len(ends):
+        raise HTTPException(status_code=403, detail="Cannot link another agent's private memory")
     edge = link_edge(db, str(payload.source_node_id), str(payload.target_node_id), payload.relationship, payload.metadata)
     if edge is None:
         raise HTTPException(status_code=400, detail="Invalid edge")
@@ -125,8 +136,14 @@ def add_agent_memory_edge(agent_id: UUID, payload: MemoryEdgeCreate, db: Session
 
 
 @router.get("/agents/{agent_id}/memory/{node_id}/graph")
-def get_agent_memory_graph(agent_id: UUID, node_id: str, depth: int = 2, db: Session = Depends(get_db)):  # noqa: ARG001
-    return traverse_graph(db, node_id, depth=depth)
+def get_agent_memory_graph(agent_id: UUID, node_id: str, depth: int = 2, db: Session = Depends(get_db)):
+    agent = _agent(db, agent_id)
+    if db.get(EvoAssertion, node_id) is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    graph = traverse_graph(db, node_id, depth=depth, agent=agent)
+    if not graph["nodes"]:
+        raise HTTPException(status_code=403, detail="This agent may not read that memory")
+    return graph
 
 
 @router.post("/memory/shared", status_code=201)
@@ -202,14 +219,22 @@ def expire_memory_node(node_id: str, db: Session = Depends(get_db)):
 
 @router.delete("/memory/nodes/{node_id}")
 def delete_memory_node(node_id: str, db: Session = Depends(get_db)):
-    return expire_memory_node(node_id, db)
+    """Taken out for good, with its ties: what the person deletes is not kept as "revoked"."""
+    row = db.get(EvoAssertion, node_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    record_audit(db, "memory.node.deleted", "memory_node", node_id, {"label": row.label, "agent_id": row.agent_id})
+    remove(db, [node_id])
+    db.commit()
+    return {"ok": True, "id": node_id, "status": "deleted"}
 
 
 @router.delete("/memory/edges/{edge_id}")
 def delete_memory_edge(edge_id: str, db: Session = Depends(get_db)):
     edge = db.get(EvoEdge, edge_id)
     if not edge:
-        raise HTTPException(status_code=404, detail="EvoMind edge not found")
+        raise HTTPException(status_code=404, detail="Memory edge not found")
+    record_audit(db, "memory.edge.deleted", "memory_edge", edge_id, {"relationship": edge.relationship})
     db.delete(edge)
     db.commit()
     return {"ok": True, "id": edge_id, "status": "deleted"}

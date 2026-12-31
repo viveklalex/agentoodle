@@ -44,3 +44,17 @@ def test_without_a_model_no_skill_is_guessed_by_words(monkeypatch):
     assert asyncio.run(sel.choose(None, "find data engineer jobs in Berlin"))[0] == []
     monkeypatch.setattr(sel, "shortlist", lambda text, k=10: ["job-search", "computer-use"])
     assert asyncio.run(sel.choose(away, "find data engineer jobs in Berlin"))[0] == ["job-search"]
+
+
+def test_a_skill_names_only_tools_that_are_there():
+    """After the browsers became one, the skills named the tools of the old one under the new name: none of them could be found (2026-12-31)."""
+    import asyncio
+    import re
+
+    from agentoodle.ai_browser.server import build_server as browser
+    from agentoodle.mcp_servers.omni_desktop import build_server as desktop
+    from agentoodle.skills_library.load import LIBRARY
+
+    have = {f"mcp__{name}__{t.name}" for name, build in (("ai_browser", browser), ("cua", desktop)) for t in asyncio.run(build().list_tools())}
+    named = {n for f in LIBRARY.rglob("SKILL.md") for n in re.findall(r"mcp__(?:ai_browser|cua|playwright)__\w+", f.read_text(encoding="utf-8"))}
+    assert named and not named - have

@@ -295,6 +295,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Agentoodle adapter MCP servers")
     parser.add_argument("--provider", required=True, choices=sorted(BUILDERS))
     args = parser.parse_args()
+    from agentoodle.mcp_servers import own_input
+
+    own_input.keep()
     BUILDERS[args.provider]().run("stdio")
 
 

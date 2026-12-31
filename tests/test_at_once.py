@@ -96,7 +96,7 @@ def test_who_sits_in_the_chat_gets_the_answer_before_it_is_read_over(world):  # 
 
 
 def test_a_fault_found_afterwards_is_put_right_where_the_person_sees_it(world):  # noqa: F811
-    model = Model(LOOK, "Four files.", "Five files.")
+    model = Model(LOOK, "Four files.", "ANSWER:\nFive files.")
     model.reader = "SURE: 20\nFAULTS: There are five files, not four."
     got, _ = _run(job := ask(trigger_json={"session_id": CHAT}), model)
     assert got["final_output"] == "Four files."
@@ -125,7 +125,7 @@ def started(monkeypatch):
     monkeypatch.setattr(apps, "installed", lambda anew=False: KNOWN)
     monkeypatch.setattr(apps, "ready", lambda: None)
     monkeypatch.setattr(apps, "_desk", lambda: None)
-    monkeypatch.setattr(apps, "_start", lambda app, address: done.append((app and app["by"], address)))
+    monkeypatch.setattr(apps, "_start", lambda app, address, another=False: done.append((app and app["by"], address)))
     return done
 
 

@@ -7,11 +7,9 @@ public Bing News feed, web results from the configured search engines.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import xml.etree.ElementTree as ET
-from contextlib import asynccontextmanager
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlparse
@@ -21,6 +19,7 @@ import httpx
 from agentoodle.web import service as web
 
 logger = logging.getLogger(__name__)
+READ_PAGE = "mcp__ai_browser__browser_read_page"
 
 
 def _date(text: str | None) -> str | None:
@@ -63,62 +62,24 @@ async def news_feeds(query: str, limit: int = 20) -> list[dict[str, Any]]:
     return items[: limit * 2]
 
 
-
-
-
-
-browser_lock = asyncio.Lock()              # one step in the browser at a time: a page read here must not take away the page an agent is clicking on
-
-
 async def browser_html(url: str, picture: dict[str, Any] | None = None) -> str:
-    """A page as the dedicated AI Browser shows it, scrolled to its end. "" when unavailable."""
-    try:
-        from agentoodle.integrations.mcp_bridge import mcp_bridge
-    except Exception:  # noqa: BLE001
+    """A page as the AI Browser shows it, scrolled to its end, in a tab of its own that is closed again. "" when unavailable."""
+    from agentoodle.integrations.mcp_bridge import mcp_bridge
+
+    if READ_PAGE not in mcp_bridge.external_tools:
         return ""
-    if "mcp__ai_browser__browser_new_tab" not in mcp_bridge.external_tools:
-        return ""
-    tab_id = ""
     try:
-        async with browser_lock:
-            opened = await asyncio.wait_for(
-                mcp_bridge.call("mcp__ai_browser__browser_new_tab", {"url": url, "agent_id": "research"}),
-                timeout=60,
-            )
-            tab_id = str((opened.get("structured_content") or {}).get("tab_id") or "")
-            if not tab_id:
-                return ""
-            html_res = await asyncio.wait_for(
-                mcp_bridge.call("mcp__ai_browser__browser_get_page_html", {"tab_id": tab_id, "agent_id": "research"}),
-                timeout=60,
-            )
-            if picture is not None and "mcp__ai_browser__browser_screenshot" in mcp_bridge.external_tools:
-                try:
-                    seen = await asyncio.wait_for(
-                        mcp_bridge.call("mcp__ai_browser__browser_screenshot", {"tab_id": tab_id, "agent_id": "research"}),
-                        timeout=45,
-                    )
-                    picture.update({k: seen[k] for k in ("images", "saved_images") if seen.get(k)})
-                except Exception as exc:  # noqa: BLE001
-                    logger.info("no picture of the page: %s", type(exc).__name__)
+        got = await mcp_bridge.call(READ_PAGE, {"url": url, "picture": picture is not None})
     except Exception as exc:  # noqa: BLE001
         logger.info("the browser did not read the page: %s", type(exc).__name__)
         return ""
-    finally:
-        if tab_id:
-            try:
-                await asyncio.wait_for(
-                    mcp_bridge.call("mcp__ai_browser__browser_close_tab", {"tab_id": tab_id, "agent_id": "research"}),
-                    timeout=30,
-                )
-            except Exception:  # noqa: BLE001
-                pass
-    sc = html_res.get("structured_content") if isinstance(html_res, dict) else {}
-    return str((sc or {}).get("html") or "")
+    if picture is not None:
+        picture.update({k: got[k] for k in ("images", "saved_images") if got.get(k)})
+    return str((got.get("structured_content") or {}).get("html") or "")
 
 
 async def browser_text(url: str, sem: asyncio.Semaphore | None = None) -> str:
-    """The text of a page in the connected browser (one page at a time: it is one browser)."""
+    """The text of a page as the browser shows it."""
     body = await browser_html(url)
     return web._page(url, body, None)["text"] if body else ""
 

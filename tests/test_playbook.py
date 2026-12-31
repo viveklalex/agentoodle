@@ -6,7 +6,8 @@ import pytest
 
 from agentoodle.db import SessionLocal, init_db
 from agentoodle.llm import judge
-from agentoodle.models import MemoryNode, Task
+from agentoodle.evomind.storage import EvoAssertion
+from agentoodle.models import Task
 from agentoodle.overseer import learning, playbook
 from agentoodle.services.execution_events import add_execution_event
 
@@ -16,11 +17,11 @@ def db(monkeypatch):
     init_db()
     monkeypatch.setattr(playbook, "_embed", lambda text: [1.0, 0.0])
     with SessionLocal() as s:
-        s.query(MemoryNode).filter(MemoryNode.node_type.in_([playbook.NODE, "lesson"])).delete()
+        s.query(EvoAssertion).filter(EvoAssertion.kind == playbook.NODE).delete()
         s.commit()
         yield s
         s.rollback()
-        s.query(MemoryNode).filter(MemoryNode.node_type == playbook.NODE).delete()
+        s.query(EvoAssertion).filter(EvoAssertion.kind == playbook.NODE).delete()
         s.commit()
 
 
@@ -98,12 +99,14 @@ def test_only_notes_that_were_offered_are_counted_and_no_answer_changes_nothing(
     assert asyncio.run(playbook.learn(db, _job(db), "k")) == {} and len(playbook.of_kind(db, "k")["notes"]) == 1
 
 
-def test_the_old_lessons_move_into_the_book(db):
-    db.add(MemoryNode(scope="shared", memory_type="ltm", node_type="lesson", label="Lesson: old", content={"kind": "old", "lesson": "- Look first.\n- Then write.", "embedding": [1.0, 0.0]}))
+def test_a_book_keeps_all_of_its_vector_and_the_guide_of_a_tool_is_told(db):
+    """After the move to EvoMind the vectors were cut to 80 numbers and no book was ever found again, and what was learned about the tools was told to nobody (2026-12-29)."""
+    playbook._save(db, {**playbook._blank("k"), "embedding": [1.0] + [0.0] * 1023, "notes": [{"id": f"n{i}", "text": "x" * 9000, "helped": 0, "hurt": 0} for i in range(120)]})
+    playbook._save(db, {**playbook._blank(tool="web"), "guide": {"text": "Read the page itself.", "version": 1, "grades": []}})
     db.commit()
-    assert playbook.adopt(db) == 1 and playbook.adopt(db) == 0
-    assert [n["text"] for n in playbook.of_kind(db, "old")["notes"]] == ["Look first.", "Then write."] and playbook.closest(db, "x")["kind"] == "old"
-    assert learning.report(db)["playbooks"][0]["name"] == "old"
+    book = playbook.of_kind(db, "k")
+    assert len(book["embedding"]) == 1024 and len(book["notes"]) == 120 and len(book["notes"][-1]["text"]) == 9000
+    assert playbook.about_tools(db, ["web", "unknown"]) == "Read the page itself."
 
 
 def test_a_repeated_job_counts_as_the_same_procedure_even_with_other_looks_in_between(monkeypatch):

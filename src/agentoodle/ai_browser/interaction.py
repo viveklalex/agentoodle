@@ -100,7 +100,7 @@ async def detect_modals(page: Any) -> list[dict[str, Any]]:
         out.push({
           tag: el.tagName.toLowerCase(),
           role: el.getAttribute('role') || 'dialog',
-          text: (el.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 180),
+          text: (el.innerText || '').replace(/\\s+/g, ' ').trim().replace(/^(.{180}).+$/, '$1…'),
         });
         if (out.length >= 5) break;
       }
@@ -167,9 +167,9 @@ async def get_scroll_info(page: Any, *, container_selector: str = "") -> dict[st
 async def scroll_to_load(
     page: Any,
     *,
-    max_scrolls: int = 15,
+    max_scrolls: int = 0,
     pause_seconds: float = 0.5,
-    max_seconds: float = 20.0,
+    max_seconds: float = 60.0,
     stop_when_regex: str = "",
     stop_when_selector: str = "",
     target_count: int = 0,
@@ -184,19 +184,18 @@ async def scroll_to_load(
     import re
     import time
 
-    cap_scrolls = max(1, min(int(max_scrolls or 15), 40))
-    pause = max(0.1, min(float(pause_seconds or 0.5), 3.0))
-    budget_s = max(1.0, min(float(max_seconds or 20.0), 120.0))
-    compiled_re = None
+    cap_scrolls = int(max_scrolls or 0)                    # 0: as long as something new comes
+    pause = max(0.05, float(pause_seconds or 0.5))
+    budget_s = max(1.0, min(float(max_seconds or 60.0), 150.0))        # a call to a tool may take three minutes; `has_more_possible` says that it can go on
     if stop_when_regex:
         try:
-            compiled_re = re.compile(stop_when_regex, re.IGNORECASE)
+            re.compile(stop_when_regex, re.IGNORECASE)
         except re.error as exc:
             return {"ok": False, "error": f"Invalid stop_when_regex: {exc}"}
 
     async def _probe() -> dict[str, Any]:
         js = """(args) => {
-          const { cSel, sSel, iSel } = args;
+          const { cSel, sSel, iSel, re } = args;
           let c = null;
           if (cSel) {
             try { c = document.querySelector(cSel); } catch (e) {}
@@ -222,6 +221,8 @@ async def scroll_to_load(
           const cScrollable = !!(c && (cH - cClient) > 24);
           const cAtBottom = !cScrollable || ((cTop + cClient) >= (cH - 24));
           const text = document.body ? (document.body.innerText || '') : '';
+          let matchedText = false;
+          if (re) { try { matchedText = new RegExp(re, 'i').test(text); } catch (e) {} }
           let matchedSel = false;
           if (sSel) {
             try {
@@ -242,14 +243,15 @@ async def scroll_to_load(
             container_scrollable: cScrollable,
             container_height: cH,
             at_bottom: winAtBottom && cAtBottom,
+            place: winY + cTop,
             chars: text.length,
             matched_selector: matchedSel,
             item_count: itemCount,
-            tail_sample: text.slice(-4000),
+            matched_text: matchedText,
           };
         }"""
-        res = await page.evaluate(js, {"cSel": container_selector or "", "sSel": stop_when_selector or "", "iSel": item_selector or ""})
-        return res if isinstance(res, dict) else {"height": 0, "at_bottom": True, "chars": 0, "item_count": 0, "tail_sample": ""}
+        res = await page.evaluate(js, {"cSel": container_selector or "", "sSel": stop_when_selector or "", "iSel": item_selector or "", "re": stop_when_regex or ""})
+        return res if isinstance(res, dict) else {"height": 0, "at_bottom": True, "chars": 0, "item_count": 0}
 
     async def _step_scroll() -> str:
         js = """(cSel) => {
@@ -281,6 +283,7 @@ async def scroll_to_load(
     t0 = time.perf_counter()
     initial = await _probe()
     height_before = int(initial.get("height") or 0)
+    place = int(initial.get("place") or 0)
     prev_sig = (int(initial.get("height") or 0), int(initial.get("chars") or 0), int(initial.get("item_count") or 0))
     stable_rounds = 0
     scrolls_done = 0
@@ -291,7 +294,7 @@ async def scroll_to_load(
     def _hit_optional(snap: dict[str, Any]) -> str | None:
         if stop_when_selector and snap.get("matched_selector"):
             return "matched_selector"
-        if compiled_re is not None and compiled_re.search(str(snap.get("tail_sample") or "")):
+        if snap.get("matched_text"):
             return "matched_regex"
         if target_count > 0 and item_selector and int(snap.get("item_count") or 0) >= int(target_count):
             return "target_count_reached"
@@ -301,7 +304,7 @@ async def scroll_to_load(
     if early:
         stop_reason = early
     else:
-        for _ in range(cap_scrolls):
+        while not cap_scrolls or scrolls_done < cap_scrolls:
             if (time.perf_counter() - t0) >= budget_s:
                 stop_reason = "max_seconds"
                 break
@@ -316,7 +319,9 @@ async def scroll_to_load(
             sig = (int(cur.get("height") or 0), int(cur.get("chars") or 0), int(cur.get("item_count") or 0))
             if sig == prev_sig:
                 stable_rounds += 1
-                if stable_rounds >= 2:
+                # Nothing new was loaded. While it still moves down there is page left to go through; at the end the next part may be a moment on its way.
+                stood, place = int(cur.get("place") or 0) == place, int(cur.get("place") or 0)
+                if stable_rounds >= 3 and (cur.get("at_bottom") or stood):
                     stop_reason = "reached_bottom" if cur.get("at_bottom") else "content_stabilized"
                     break
             else:

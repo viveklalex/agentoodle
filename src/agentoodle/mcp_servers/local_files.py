@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import fnmatch
+import functools
 import html
 import json
 import os
@@ -184,13 +185,19 @@ def _packed_text(path: Path) -> tuple[str | None, str]:
 
 
 def read_text(path: Path) -> tuple[str | None, str]:
-    """(text, how) — text is None for files that have no readable text."""
+    """(text, how) — text is None for files that have no readable text. A document is taken apart once: whoever pages through a big workbook asks for it again and again."""
+    seen = path.stat()
+    return _read_text(path, seen.st_mtime_ns, seen.st_size) if path.suffix.lower() in {".xlsx", ".xlsm", ".pptx", ".docx", ".pdf"} else _read_text.__wrapped__(path, 0, 0)
+
+
+@functools.lru_cache(maxsize=4)
+def _read_text(path: Path, _changed: int, _size: int) -> tuple[str | None, str]:
     suffix = path.suffix.lower()
     if suffix in {".xlsx", ".xlsm"}:
         try:
             from agentoodle.files.preview import format_spreadsheet_markdown, read_spreadsheet
 
-            return format_spreadsheet_markdown(read_spreadsheet(path)), "spreadsheet"
+            return format_spreadsheet_markdown(read_spreadsheet(path, max_rows=None, max_cols=None)), "spreadsheet"      # all of it: an agent got the first 200 rows of each sheet (2026-12-31)
         except Exception:
             pass
     if suffix == ".pptx":
@@ -739,16 +746,12 @@ def build_server():
         import socket
         from urllib.parse import urlparse
 
+        from agentoodle.ai_browser.config import BROWSER_NAMES
         from agentoodle.mcp_servers import apps
 
-        _browser_names = {
-            "", "browser", "edge", "msedge", "microsoft edge", "chrome", "google chrome",
-            "chromium", "firefox", "mozilla firefox", "safari", "webkit",
-            "brave", "brave browser", "opera", "opera browser", "opera gx",
-        }
         raw_addr = (address or "").strip()
         raw_name = (name or "").strip().lower()
-        if raw_addr and raw_name in _browser_names and not another_window:
+        if raw_addr and raw_name in BROWSER_NAMES and not another_window:
             norm_url = raw_addr if "://" in raw_addr else f"https://{raw_addr}"
             parsed = urlparse(norm_url)
             scheme = (parsed.scheme or "").lower()
@@ -771,7 +774,7 @@ def build_server():
                     import urllib.request
 
                     port = (os.environ.get("DESKTOP_HOST_PORT") or "8765").strip()
-                    req_body = json.dumps({"url": norm_url, "agent_id": "open_app"}).encode("utf-8")
+                    req_body = json.dumps({"url": norm_url}).encode("utf-8")
                     req = urllib.request.Request(
                         f"http://127.0.0.1:{port}/ai-browser/open",
                         data=req_body,
@@ -792,7 +795,7 @@ def build_server():
                 from agentoodle.ai_browser.operations import AIBrowserOperations
 
                 mgr = get_browser_manager()
-                res = await AIBrowserOperations(mgr).navigate(norm_url, agent_id="open_app")
+                res = await AIBrowserOperations(mgr).open_for_person(norm_url)
                 if res.get("ok"):
                     res["note"] = "Opened in the dedicated AI Browser (Google Chrome Stable, persistent profile)."
                 return res
@@ -905,6 +908,9 @@ def main() -> None:
     args = parser.parse_args()
     speed.normal()
     CONFIG = Path(args.config)
+    from agentoodle.mcp_servers import own_input
+
+    own_input.keep()
     keep_ready()
     build_server().run()
 

@@ -5,7 +5,7 @@ domain: browser
 title: Authorized sign-in flows
 description: Handle sites that need sign-in by letting the person sign in; never handle their passwords.
 capabilities: []
-preferred_tools: [mcp__playwright__browser_snapshot, mcp__playwright__browser_wait_for, notify]
+preferred_tools: [mcp__ai_browser__browser_get_dom_snapshot, mcp__ai_browser__browser_wait_for, notify]
 fallback_tools: [web]
 triggers: [login, sign in, 2fa, otp]
 ---
@@ -21,7 +21,7 @@ Handle sites that need sign-in by letting the person sign in; never handle their
 - You would need to type a password or code — never.
 
 ## Tools and dependencies
-- Preferred: `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_wait_for`, `notify`
+- Preferred: `mcp__ai_browser__browser_get_dom_snapshot`, `mcp__ai_browser__browser_wait_for`, `notify`
 - Fallback: `web`
 
 ## Steps

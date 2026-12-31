@@ -5,7 +5,7 @@ domain: computer
 title: macOS desktop automation
 description: Operate Mac apps through the CUA Driver's macOS mode (accessibility API) when the host is a Mac.
 capabilities: [manage_applications, interact_with_controls]
-preferred_tools: [mcp__cua__list_apps, mcp__cua__list_windows, mcp__cua__get_window_state, mcp__cua__launch_app, mcp__cua__click, mcp__cua__type_text, mcp__cua__press_key, mcp__cua__hotkey, mcp__cua__set_value, mcp__cua__check_permissions]
+preferred_tools: [mcp__cua__list_apps, mcp__cua__list_windows, mcp__cua__get_window_state, mcp__cua__launch_app, mcp__cua__click, mcp__cua__type_text, mcp__cua__press_key, mcp__cua__hotkey, mcp__cua__set_value, mcp__cua__get_backend_info]
 fallback_tools: [applescript-automation, mcp__terminal__run_command]
 triggers: [mac, macos, finder, safari, keynote]
 ---
@@ -15,17 +15,17 @@ triggers: [mac, macos, finder, safari, keynote]
 Operate Mac apps through the CUA Driver's macOS mode (accessibility API) when the host is a Mac.
 
 ## When to use
-- The host is macOS (health_report/shell_info says Darwin) and the task needs an app's UI.
+- The host is macOS (get_backend_info/shell_info says Darwin) and the task needs an app's UI.
 
 ## When not to use
 - The host is Windows or Linux — this Agentoodle host is usually Windows; check first.
 
 ## Tools and dependencies
-- Preferred: `mcp__cua__list_apps`, `mcp__cua__list_windows`, `mcp__cua__get_window_state`, `mcp__cua__launch_app`, `mcp__cua__click`, `mcp__cua__type_text`, `mcp__cua__press_key`, `mcp__cua__hotkey`, `mcp__cua__set_value`, `mcp__cua__check_permissions`
+- Preferred: `mcp__cua__list_apps`, `mcp__cua__list_windows`, `mcp__cua__get_window_state`, `mcp__cua__launch_app`, `mcp__cua__click`, `mcp__cua__type_text`, `mcp__cua__press_key`, `mcp__cua__hotkey`, `mcp__cua__set_value`, `mcp__cua__get_backend_info`
 - Fallback: `applescript-automation`, `mcp__terminal__run_command`
 
 ## Steps
-1. check_permissions: the driver needs Accessibility and Screen Recording permission — if missing, ask the person to grant it in System Settings (never try to grant it yourself).
+1. get_backend_info: the driver needs Accessibility and Screen Recording permission — if missing, ask the person to grant it in System Settings (never try to grant it yourself).
 2. Find/launch by app name or bundle id (com.apple.TextEdit); work on its pid.
 3. Same loop as computer-use: look → act on pid → verify → close only what you opened.
 

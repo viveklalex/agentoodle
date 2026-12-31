@@ -279,7 +279,7 @@ Open **Integrations** (or **MCP & tools → Discover**) and click **Connect…**
 | Discord | Agentoodle adapter over the Discord API | `DISCORD_BOT_TOKEN` |
 | WhatsApp Business | Agentoodle adapter over the WhatsApp Cloud API | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` |
 | Telegram | built in (Integrations page) | a bot token from **@BotFather** in Telegram |
-| Playwright, Filesystem, Python sandbox | stdio MCP servers in `MCP_SERVERS_JSON` | nothing; these are preconfigured in `.env.windows.example` |
+| AI Browser, Filesystem, Python sandbox | stdio MCP servers in `MCP_SERVERS_JSON` | nothing; these are preconfigured in `.env.windows.example` |
 | Databases, data lakes, file stores, cloud, REST APIs | placeholders in the catalog | not live yet. For local files use the Knowledge Layer; for MySQL, PostgreSQL or REST GET use AI Boards → sources. |
 
 ### Built-in tools: Terminal and Desktop (CUA)
@@ -289,12 +289,14 @@ Open **Integrations** (or **MCP & tools → Discover**) and click **Connect…**
 | Server | Default | What agents get |
 |---|---|---|
 | `terminal`: Terminal Execution | **on** | `run_command` (PowerShell, cmd, bash or sh), `start_process` / `read_process_output` / `send_process_input` / `stop_process` for servers and long jobs, `list_processes`, `shell_info` |
-| `playwright`, `python` | **on** | a headless web browser, sandboxed Python |
-| `cua`: CUA Driver desktop automation | **off** | screenshots (`get_desktop_state`), windows, apps, mouse, keyboard, accessibility trees, browser pages, on Windows, macOS and Linux |
+| `ai_browser`, `python` | **on** | one Google Chrome of the agents' own, with its own profile, on your computer; sandboxed Python |
+| `cua`: desktop automation (Agentoodle's own driver; the name is older) | **off** | screenshots (`get_desktop_state`), windows, apps, mouse, keyboard, accessibility trees, browser pages, on Windows, macOS and Linux |
 
 Switch a server off and no agent can use it, even an agent that was granted it. Turn off what you don't want agents near, for example Files or Terminal if agents shouldn't touch your folders. Switching on grants nothing by itself, because each agent still needs approval per tool. The switch is saved (`platform_settings.mcp_server_toggles`) and the worker applies it within about 15 seconds.
 
 **Terminal Execution** runs commands in the workspace folder by default, or in any absolute folder an agent passes as `cwd`. Commands run without Agentoodle's secrets in their environment (database URL, keys and tokens are removed), with a time limit (`TERMINAL_MAX_SECONDS`, default 600), and long output is cut. Every command, process start and process input is high-risk, so with risk-based approval on it waits for you each time.
+
+**Agentoodle brings its own desktop driver** (`omni_desktop`): switch `cua` on and nothing has to be installed. The rest of this section is about the older TryCua CUA Driver, which is used only with `DESKTOP_BACKEND=cua`.
 
 **CUA: just switch it on.** You don't install anything yourself. Switching CUA on checks for the driver. If it is missing, Agentoodle installs **only the CUA Driver** (the `cua-driver` binary from [trycua/cua](https://github.com/trycua/cua): no VM, no Python, no Cua Spaces). Then it connects the driver as MCP server `cua`. The install log shows under the CUA row, and the connection completes on the server even if you close the page.
 

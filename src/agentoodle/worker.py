@@ -13,7 +13,6 @@ from sqlalchemy import and_, delete, func, not_, or_, select
 
 from agentoodle.bell import Bell
 from agentoodle.evomind import work as warm
-from agentoodle.evomind.work import purge_expired
 from agentoodle.config import get_settings
 from agentoodle.core.loop import Paused, execute
 from agentoodle.db import SessionLocal, init_db
@@ -379,7 +378,6 @@ class TaskWorker:
                     last_plugin_sync = loop.time()
                 if loop.time() - last_cleanup > 60:
                     with SessionLocal.begin() as db:
-                        purge_expired(db)
                         lifecycle_manager.cleanup_expired(db)
                     with contextlib.suppress(Exception):
                         from agentoodle.jobs import space

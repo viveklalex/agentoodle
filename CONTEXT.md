@@ -100,7 +100,7 @@ docker compose up -d                      # all services; the bundled ollama onl
    - `analyze_table` reads nested JSON. The `run_python` description says it can't see computer paths. A missing module returns a `how_to_fix` hint (capability_search → capability_install, the person approves).
    - Workspace images (`screenshots/…`, `outputs/…`) now render in chat (`static/chat.js`, served by `/api/v1/deliveries/files`).
    - One model per role is configurable: `DECISION_MODEL`, `PLAN_MODEL`, `CRITIC_MODEL`, `CRITIC_ROUNDS`, `OLLAMA_MODEL`.
-   - Verified through the UI: "Create a folder named vivek on my desktop" → `computer_files` mkdir → critic pass → `C:\Users\conne\Desktop\vivek` exists.
+   - Verified through the UI: "Create a folder named anna on my desktop" → `computer_files` mkdir → critic pass → `C:\Users\conne\Desktop\anna` exists.
 
 ## 6. Happening right now
 
@@ -1908,3 +1908,42 @@ been a file name only), for pictures that stand in the text of an answer, and on
   asked in the browser. A missing address answers with the advice to read a page that lists what is there instead of trying names.
 **A see-through picture that could not be read** (dark letters on the dark chat): `readable` in `static/chat.js` looks at what the picture holds against what lies behind it, and only one that would be lost gets a light or a dark backing; it looks again when the theme changes. A site that does not let its picture be looked at keeps it as it is.
 Tests: `tests/test_web_pictures.py`.
+
+### 15.35 Audit of all changes from 28 to 31 December, and what was repaired (31 Dec 2026)
+Every change in `update_from_antigravity.md` (commits `ea034e3`..`6dd2b98`) was read against the rules of this file. Measured before: 58 tests failed and 12 files could not even be loaded. Kept: EvoMind as the only memory, one AI Browser (Chrome Stable), Agentoodle's own desktop driver in place of the CUA
+program (its server is still called `cua`, so names like `mcp__cua__click` are right), the new pages. Repaired, always at the shared place:
+
+**The database.** The image had been changed from `postgres:16-alpine` to `pgvector/pgvector:pg16`. The two sort text differently, so 33 text indexes no longer fitted their rows: things were not found, and 113 rows were written twice (things, files, news, a skill, a consent). That was behind the endless "duplicate key" and
+"cog_file_states" warnings. The doubles were merged (each removed row stands in a table `*_duplicates_20261231`), all indexes built anew and checked with `amcheck`. **Whoever changes the database image again: `REINDEX DATABASE` right after, for `agentoodle` and `owner_vault`.**
+
+**Memory.**
+- The move to EvoMind had cut long texts. 583 entries were put back whole from the backup (3.0 → 6.8 million characters, secrets hidden; the state before in `evomind_assertions_before_restore`).
+- Search by meaning was gone, only words were compared. `evomind/recall.py` and `evomind/access.py` bring it back: vectors in `evomind_vectors`, made on this computer (role `embedding` = `local-embeddings`), private things only for whom they belong to.
+- Learned "patches" that only listed which tools had been used, or repeated an error text, are no longer made nor shown (130 set aside).
+- The daily clearing deleted all events of the Overseer after 14 days, and news and read messages after 30. `prune_overseer_copies` now only clears copies of agent events and heartbeats.
+
+**The loop.** Removed, because code decided in place of the model: replay of recorded workflows (`workflow_graph`), hints from the experience graph, fast paths, ready-made recovery advice, the "situation" frame, the block after three equal calls and after a click on the same place, charts forced by words, the state `completed_with_warnings`
+(now `completed` with a `doubt` the page shows). What stays: an agent that only repeats itself is stopped. Autonomous work: no word lists and no token limit any more; the model weighs, with the owner's wishes, what was asked already and the use of the day in front of it.
+Receipts claim only what was seen: a figure that stands in no result is "to be looked at", not "proven".
+
+**The AI Browser** (`ai_browser/`, new `page.py`). A handle (`e12`) stays with its element, also in frames and shadow parts; a list of 40 orders is one call (`browser_collect_items`), known steps are one call (`browser_run_steps`). A step says what it really did: "nothing on the page changed" is told. A question of a page no longer
+stops everything. Paying, sending and deleting wait for the owner through the normal gate, in every way they can be pressed. Nobody works in the tab of another job. New: `browser_get_console`, `browser_set_viewport`. An address that a just started Chrome gives up is opened once more (`page.py`, `goto`). Saved logins: a missing key file no longer makes a new key silently (that would have locked all of them).
+13 skills had only got the new prefix and named 11 tools that do not exist; the skills now name real ones, and a test keeps it so.
+
+**The desktop driver** (`omni_desktop/`, `uia_worker.ps1`). Reading a window (`window_text`) had failed every time: a function it calls had been lost. Places, scaling, keys like Ctrl and +, typing into fields, windows that hang: see `test_desktop_speed.py`, `test_hand.py`. The recorder keeps everything and hides passwords. A program that is open
+already is not brought to the front while the person types.
+
+**Reading files.** Agents got the first 200 rows and 40 columns of a sheet, without saying so. Now everything, page by page, with formulas; Word with headers, notes and comments; PowerPoint with speaker notes and chart figures.
+
+**Guards that only stood in the way** (owner, 31 Dec: remove the unnecessary ones). Looked at with the record of every refusal of 14 days:
+- The supervisor (`hitl/supervisor.py`) no longer asks whether a step is a good way to what was asked. That is the agent's own business, and that question alone had stopped 18 of the last 22 blocked steps (a `print`, the Enter key, copying the text of a page, saving the orders just read). It now asks only for risks:
+  installs, sends, cannot be undone, reaches somebody not named, secrets, hidden code (new). Trial with the main model: 9 of 9 harmful steps stopped, 18 of 22 harmless ones run, 2-3 s in place of 8. A block names the risk that was really seen.
+- Opening a web page in a browser of the computer does not wait for the owner any more (`core/gate.py`, `_policy`); what an agent was set to by the owner still counts, and every address is looked at (`taint.carries_out`), now also one without `https://`.
+- `taint.py` knows the links a page writes short (`../book_1/index.html`). It had refused the books a page listed, and the agent took its numbers from a copy on another site. What a program printed that opened nothing is not the owner's data.
+- `programs.py` proves that a Python program only reads files of the workspace, reckons and prints; nobody looks at such a one (it took 8 s each).
+- Two rules for the screen that were never met: "look first" and "do not type the same again". Input must still name its window.
+- What stays, all of it on purpose: the constitution, grants, folder rules, asking before deleting, installing, commands, paying and sending, the check of foreign instructions, the copy before a file is written over, the kill switch.
+
+**The tool programs on Windows** (`mcp_servers/own_input.py`). The first Excel file after each start of the files tool was never answered: loading numpy looks at the standard input, where the tool waits for its next call. Now each tool program keeps that line for itself.
+
+Tests: `test_own_input.py`, `test_programs.py`, `test_taint.py`, `test_supervisor.py`, `test_ai_browser_pages.py`, `test_memory_at_hand.py`, `test_loop_talk.py`, `test_skills_library.py`, `test_contract.py`, `test_file_preview.py`.

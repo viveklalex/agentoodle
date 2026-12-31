@@ -74,7 +74,7 @@ CITY, THING, DAY = "Oslo Turin Ghent Porto Cracow Lyon Bergen Malaga".split(), "
 database(True)
 try:
     from agentoodle.db import SessionLocal, init_db
-    from agentoodle.memory.work_graph import record_work, search_work
+    from agentoodle.evomind.work import record_work, search_work
     from agentoodle.models import Agent
     from agentoodle.services.agents import seed_default_agents
 
@@ -103,7 +103,7 @@ try:
         first = time.perf_counter() - began
         made = -1
         for _ in range(200):                               # the vectors are made in the background, as after every job
-            before, made = made, db.execute(text("select count(*) from memory_vectors")).scalar() or 0
+            before, made = made, db.execute(text("select count(*) from evomind_vectors")).scalar() or 0
             if made == before:                            # the same words twice share one
                 break
             search_work(db, "warming up", agent=agent)
@@ -122,7 +122,7 @@ try:
                    ("Norrland Timber papers", "Contract"), ("what was with Ironworks", "Gym"), ("Marlow", "Invoice rule")]
         named = sum(title in [r["title"] for r in search_work(db, q, agent=agent)] for q, title in by_name)
         took.sort()
-        print(json.dumps({"entries": len(lines), "vectors": db.execute(text("select count(*) from memory_vectors")).scalar(), "asked": len(FACTS), "found_first": sum(p == 1 for p in told), "found_among_eight": sum(p > 0 for p in told),
+        print(json.dumps({"entries": len(lines), "vectors": db.execute(text("select count(*) from evomind_vectors")).scalar(), "asked": len(FACTS), "found_first": sum(p == 1 for p in told), "found_among_eight": sum(p > 0 for p in told),
                           "names_found": f"{named} of {len(by_name)}", "ms_median": round(took[len(took) // 2]), "ms_most": round(took[-1]), "first_search_s": round(first, 1), "not_first": missed}))
 finally:
     database(False)

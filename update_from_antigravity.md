@@ -168,7 +168,7 @@
 ### `2026-12-29` — 4 Desktop Speed & Accuracy Fixes (Instagram Trace `fde77db6` Post-Mortem)
 - **Root causes found in `fde77db6` (`8m 34s`, `34` LLM calls, `1.71M` prompt tokens, `20` Supervisor calls = `54.0s`):**
   1. Blind visual judge mismatch (`supports_vision()` checked `reader_for` while `chat()` checked `target_for`, stripping images and causing fake `"empty desktop / 2025/6/12"` `done: false` verdicts twice → 3 restarts).
-  2. `HOW` rule #4 listed `"scroll lists"` before `"use search bars"` → 8 blind scrolls instead of searching `"pankaj"` in the followers modal (`pankaj24or_` OCR misread).
+  2. `HOW` rule #4 listed `"scroll lists"` before `"use search bars"` → 8 blind scrolls instead of searching `"friend"` in the followers modal (`friend01_` OCR misread).
   3. All `12` old `get_window_state` trees (`max_elements: 2500`) stayed permanently in `self.messages` (`17k → 75.5k` tokens/turn).
   4. `core/gate.py` called the Supervisor LLM (`2.70s` avg) on every benign `scroll`, `move`, and `bring_to_front`.
 - **Modified:**
@@ -196,7 +196,7 @@
   - Live HTTP smoke test on `agentoodle-api` (`pgvector_enabled: true`): **`5.63 ms`** HTTP round-trip Fast-Path match, `os_isolation_blocked: true`, `compound_guard_blocked: true`, `irreversible_blocked: true`, temporary smoke-test patch cleaned up.
 
 ### `2026-12-29` — Prevent Guessed Profile URLs From OCR (Generic Desktop & Main Loop Fix)
-- **Root cause found in task `b0c499b7`:** Agent read `"vivek alex."` via OCR on Instagram's logged-in page, dropped the dot/guessed `https://www.instagram.com/vivek_alex/`, and typed it into Edge's address bar via `mcp__cua__set_value` after Overseer blocked its direct click — navigating to a stranger's profile without checking ownership.
+- **Root cause found in task `b0c499b7`:** Agent read `"anna_example"` via OCR on Instagram's logged-in page, dropped the dot/guessed `https://www.instagram.com/anna_example/`, and typed it into Edge's address bar via `mcp__cua__set_value` after Overseer blocked its direct click — navigating to a stranger's profile without checking ownership.
 - **Modified:** `src/agentoodle/core/loop.py` (added desktop rule #6) and `src/agentoodle/orchestration/desktop_loop.py` (generic rule: never guess/OCR-reconstruct profile/account URLs into an address bar; click the logged-in Profile/Account control and verify the loaded page belongs to the signed-in user before reading personal lists).
 
 ### `2026-12-29` — Deterministic Live Situation Frame (`PAST | NOW | NEXT`)
@@ -265,7 +265,7 @@
   - **`46/46` pytest passed** (`tests/test_evomind.py`, `tests/evomind_validation/`, `tests/test_gemini_thought_signature.py`, `tests/test_antigravity_pillars.py`, `tests/test_production_contracts.py`, `tests/test_state_delta.py`, `31.17s`).
   - Full Docker stack rebuilt & running (`api`, `worker`, `scheduler`, `guardian`, `gateway`, `overseer`); zero `ImportError`, `UndefinedTable`, or `Traceback` errors in logs.
   - Live API checks: `engine=evomind`, `total=6,553` (`wem=4,117`, `work=2,346`, `app=90`), `edges=2,559`, `entities=5,652`, `patches=1`, `namespaces=2`, `lineage jobs=5`.
-  - **Live Browser UI & Chat (`http://localhost:8001/` — zero JS errors, zero HTTP 500s):** Legend shows ONLY `WEM`, `CDM`, `WORK`, `APP` (no `STM`/`WM`/`LTM`). Background job live-incremented `6,553→6,555` active, `5,652→5,654` entities, `2,559→2,560` edges, `3→4` outbox. Chat recalled `evomind_ui_check.md` straight from EvoMind WEM (*"Vivek prefers dark-mode compact tables for EvoMind reports."*, `5 steps · 15.4s`).
+  - **Live Browser UI & Chat (`http://localhost:8001/` — zero JS errors, zero HTTP 500s):** Legend shows ONLY `WEM`, `CDM`, `WORK`, `APP` (no `STM`/`WM`/`LTM`). Background job live-incremented `6,553→6,555` active, `5,652→5,654` entities, `2,559→2,560` edges, `3→4` outbox. Chat recalled `evomind_ui_check.md` straight from EvoMind WEM (*"Anna prefers dark-mode compact tables for EvoMind reports."*, `5 steps · 15.4s`).
 
 ### `2026-12-29` — EvoMind `EVOMIND_PRIMARY=1` Full Live Sync Across Every Step, Chat & Memory UI
 - **Modified:** `docker-compose.yml` — enabled `EVOMIND_PRIMARY: "1"` for `api`, `worker`, and `scheduler`.
@@ -781,6 +781,11 @@
   - `src/agentoodle/api/routes/workflows.py` — exposed `GET /api/v1/workflows/experience` for live inspection.
   - `tests/test_experience_graph.py` — added alias checks, right→wrong→heal drift reversal tests, secret-stripping & non-browser scope tests, and quantitative A/B benchmark reproducing `f907960e`.
   - **Verified:** `py_compile` OK; `pytest -q -s tests/test_experience_graph.py tests/test_workflow_graph.py tests/test_ai_browser.py` **`19 passed in 18.46s`**; **`AB_BENCHMARK: failures 5->0 (100% reduction), wasted_calls 7->1 (86% reduction)`**.
+
+### `2026-12-31` — Audit and repair of all entries above
+- Every entry was checked and repaired where needed. What was kept, changed and removed, and why: `CONTEXT.md` section 15.35.
+- **Removed again:** `core/workflow_graph.py`, `core/experience_graph.py`, `core/recovery.py`, `evomind/fast_path.py`, `evomind/situation.py` and their tests; `completed_with_warnings`; forced charts; word lists and the token limit in autonomous work.
+- **Guards (owner: remove the unnecessary ones):** the supervisor asks only for risks, no longer whether a step is a good way; pages open without a yes; the links a page writes short are known; two screen rules that never met anything are gone (`supervisor.py`, `gate.py`, `taint.py`, `gateway.py`).
 
 ---
 

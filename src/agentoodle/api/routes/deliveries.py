@@ -28,7 +28,7 @@ from agentoodle.models import ChatMessage, ChatSession, GeneratedApp, Task
 
 router = APIRouter(prefix="/api/v1/deliveries", tags=["deliveries"])
 
-FINISHED = ("completed", "completed_with_warnings", "failed", "partial", "cancelled", "stopped")
+FINISHED = ("completed", "failed", "partial", "cancelled", "stopped")
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 FILE_KEYS = ("path", "file_path", "filename", "output_path", "destination")
 _URL_IMG = re.compile(r"!\[[^\]]*\]\(([^)\s]+)\)")

@@ -29,6 +29,8 @@ ALIASES: dict[str, str] = {
     "arrowright": "right",
     " ": "space",
     "plus": "=",
+    "+": "=",
+    "minus": "-",
 }
 
 
@@ -39,7 +41,8 @@ def normalize_key(key: str) -> str:
 
 def parse_hotkey(keys: str | list[str]) -> list[str]:
     if isinstance(keys, str):
-        parts = [p for p in keys.replace(" ", "").split("+") if p]
+        text = keys.replace(" ", "")
+        parts = [p for p in text.split("+") if p] + (["+"] if text.endswith("+") else [])
     else:
         parts = [str(p) for p in keys if str(p).strip()]
     out = [normalize_key(p) for p in parts]

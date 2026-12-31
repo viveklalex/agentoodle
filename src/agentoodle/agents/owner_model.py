@@ -177,7 +177,7 @@ def confirm(db: Session, note_id: str) -> bool:
 
 def edit(db: Session, note_id: str, new_text: str) -> bool:
     """Edit a learned note's wording in place, confirm it, and clear any conflict warning."""
-    clean = " ".join(str(new_text or "").split())[:300]
+    clean = " ".join(str(new_text or "").split())
     if not clean:
         return False
     row = _locked(db)
@@ -213,7 +213,7 @@ def promote(db: Session, note_id: str) -> dict[str, Any] | None:
     if target is None:
         return None
     row.value = {**value, "notes": [n for n in notes if n["id"] != note_id]}
-    profile = save_profile(db, {"facts": [str(target["text"])[:300]]})
+    profile = save_profile(db, {"facts": [str(target["text"])]})
     db.commit()
     return profile
 
@@ -223,7 +223,7 @@ def clear_pending(db: Session) -> int:
     row = _locked(db)
     value = dict(row.value or {})
     notes = list(value.get("notes") or [])
-    keep = [n for n in notes if note_status(n) == "active"]
+    keep = [n for n in notes if note_status(n) != "pending"]                # one that speaks against the profile waits for the person's word
     removed = len(notes) - len(keep)
     if removed:
         row.value = {**value, "notes": keep}

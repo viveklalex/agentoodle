@@ -47,15 +47,18 @@ def _told(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def strict(target) -> bool:
+    """A provider that refuses a request with a field it does not know (chat_template_kwargs, reasoning_content)."""
+    url = (getattr(target, "base_url", "") or "").lower()
+    return any(h in url for h in ("generativelanguage.googleapis.com", "api.openai.com", "api.groq.com", "api.mistral.ai", "api.cloudflare.com"))
+
+
 def to_openai(payload: dict[str, Any], target=None) -> dict[str, Any]:
     """target: a registry Target (any OpenAI-compatible provider); None = the local llama.cpp gateway."""
     options = payload.get("options") or {}
     base_url = (getattr(target, "base_url", "") or "").lower() if target is not None else ""
     is_google = "generativelanguage.googleapis.com" in base_url
-    strict_openai = any(
-        h in base_url
-        for h in ("generativelanguage.googleapis.com", "api.openai.com", "api.groq.com", "api.mistral.ai", "api.cloudflare.com")
-    )
+    strict_openai = strict(target)
     messages: list[dict[str, Any]] = []
     waiting: list[str] = []         # ids of tool calls whose results have not come yet
     from agentoodle.config import get_settings

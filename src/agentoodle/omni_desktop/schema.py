@@ -6,6 +6,7 @@ returning actionable contract errors instead of raw KeyError/ValueError exceptio
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 OP_SPECS: dict[str, str] = {
@@ -47,7 +48,10 @@ def _num(val: Any, field: str, op: str) -> float:
 
 
 def _split_combo(text: str) -> list[str]:
-    parts = [p.strip().lower() for p in text.replace("-", "+").split("+") if p.strip()]
+    """"ctrl+shift+s" and "ctrl-s", and the keys + and - themselves: "ctrl+-" makes the page smaller, "ctrl++" bigger."""
+    text = text.strip().lower()
+    last = text[-1:] if text[-1:] in {"+", "-"} else ""
+    parts = [p.strip() for p in re.split(r"[+-]", text[:-1] if last else text) if p.strip()] + ([last] if last else [])
     return [_MOD_ALIASES.get(p, p) for p in parts]
 
 
@@ -120,7 +124,7 @@ def normalize_op(raw: Any, index: int = 0) -> dict[str, Any]:
             if isinstance(mods, str):
                 mods = _split_combo(mods)
             key_val = str(entry["key"]).strip().lower()
-            parts = _split_combo(key_val) if ("+" in key_val or "-" in key_val and len(key_val) > 2) else [key_val]
+            parts = _split_combo(key_val) if len(key_val) > 1 and ("+" in key_val or "-" in key_val) else [key_val]
             keys = [*(_MOD_ALIASES.get(str(m).strip().lower(), str(m).strip().lower()) for m in mods), *parts]
         elif isinstance(keys, list):
             keys = [_MOD_ALIASES.get(str(k).strip().lower(), str(k).strip().lower()) for k in keys if str(k).strip()]
@@ -147,7 +151,7 @@ def normalize_op(raw: Any, index: int = 0) -> dict[str, Any]:
             sec = _num(entry.pop("ms"), "ms", op) / 1000.0
         else:
             sec = 0.1
-        entry["seconds"] = max(0.0, min(sec, 10.0))
+        entry["seconds"] = max(0.0, sec)
         return entry
 
     if op == "set_clipboard_image_base64" and not str(entry.get("png_base64") or "").strip():

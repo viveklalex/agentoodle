@@ -266,6 +266,9 @@ def main() -> None:
     parser.add_argument("--max-seconds", type=int, default=600)
     args = parser.parse_args()
     speed.normal()
+    from agentoodle.mcp_servers import own_input
+
+    own_input.keep()
     build_server(Path(args.workspace), args.max_seconds).run()
 
 

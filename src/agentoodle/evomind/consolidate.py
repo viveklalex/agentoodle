@@ -61,9 +61,9 @@ def run_consolidation(
                     payload={"scope_key": p.scope_key, "confidence": p.confidence},
                 ),
             )
-        if archive_superseded and p.status in {"rolled_back", "expired", "rejected"}:
+        if archive_superseded and p.status in {"rolled_back", "expired", "rejected"} and not store.exists(key := f"patches/{cell_id}/{p.patch_id}.json"):
             store.put_json(
-                f"patches/{cell_id}/{p.patch_id}.json",
+                key,
                 {
                     "patch_id": p.patch_id,
                     "scope_key": p.scope_key,
@@ -81,8 +81,10 @@ def run_consolidation(
         for a in db.scalars(
             select(EvoAssertion).where(EvoAssertion.cell_id == cell_id, EvoAssertion.status == "superseded")
         ).all():
+            if store.exists(key := f"assertions/{cell_id}/{a.assertion_id}.json"):         # it does not change any more
+                continue
             store.put_json(
-                f"assertions/{cell_id}/{a.assertion_id}.json",
+                key,
                 {
                     "assertion_id": a.assertion_id,
                     "entity_id": a.entity_id,

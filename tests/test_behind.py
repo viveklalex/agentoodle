@@ -30,7 +30,7 @@ class Handles:
 def pc(monkeypatch):
     desk, started = Handles(), []
 
-    def start(app, address):
+    def start(app, address, another=False):
         started.append(address)
         desk.all.insert(0, {"handle": 2, "pid": 2, "title": "Results - Brave", "minimized": False})
         desk.front = 2
@@ -46,20 +46,21 @@ def pc(monkeypatch):
 
 def test_a_page_opens_behind_or_in_front_as_it_is_wanted(pc):
     desk, started = pc
-    said = apps.open_app("Brave", "https://a.example/search?q=norway+flag")
-    assert said["window"]["window_id"] == 2 and desk.front == 1 and started == ["https://a.example/search?q=norway+flag"] and "right so" in said["note"]          # where it is, and that this is no mistake
+    said = apps.open_app("Brave", "https://a.example/search?q=norway+flag", in_front=False)
+    assert said["window"]["window_id"] == 2 and desk.front == 1 and started == ["https://a.example/search?q=norway+flag"] and "behind" in said["note"]          # where it is, and that this is no mistake
     assert [w["handle"] for w in desk.all] == [1, 2]          # it does not cover the window they are in either
     desk.all.pop()
     apps.open_app("Brave", "https://a.example", in_front=True)
     assert desk.front == 2 and started[-1] == "https://a.example"
 
 
-def test_an_address_never_becomes_a_tab_in_the_window_the_person_reads(monkeypatch):
+def test_an_address_is_a_new_tab_and_a_window_of_its_own_where_that_is_wanted(monkeypatch):
     ran = []
     monkeypatch.setattr(apps.os, "name", "nt")
     monkeypatch.setattr(apps.subprocess, "Popen", lambda line, **k: ran.append(line))
     apps._start({"by": "Brave", "program": "C:/brave.exe"}, "https://a.example")
-    assert ran == [["C:/brave.exe", "--new-window", "https://a.example"]]
+    apps._start({"by": "Brave", "program": "C:/brave.exe"}, "https://a.example", another=True)
+    assert ran == [["C:/brave.exe", "https://a.example"], ["C:/brave.exe", "--new-window", "https://a.example"]]
 
 
 def test_an_address_alone_opens_in_the_browser_they_use_and_behind_as_well(pc, monkeypatch):
@@ -127,7 +128,7 @@ def test_a_program_that_starts_slowly_is_waited_for_and_never_looked_for_by_the_
     """WhatsApp stood on the screen while the agent asked for it again and again, for three minutes (2026-12-27)."""
     desk, _ = pc
     calls = []
-    monkeypatch.setattr(apps, "_start", lambda app, address: None)
+    monkeypatch.setattr(apps, "_start", lambda app, address, another=False: None)
     monkeypatch.setattr(apps, "WINDOW", 0.05)
 
     def running(app):

@@ -40,6 +40,11 @@ def _normalize_keys(drv, keys: list[str]) -> list[str]:
     return [mod if str(k).strip().lower() == "mod" else str(k) for k in keys]
 
 
+def _rest(drv, told: int) -> str:
+    """Whether there is more than was read, and the way to it: a list that ends early looks like a window that has no more."""
+    return f"\n(There is more in this window than these {told} rows: ask with a higher max_elements, or with query=\"word|other word\" for the rows that carry a word.)" if getattr(drv, "more", False) else ""
+
+
 def _ensure_focused_if_foreground(driver, pid: int = 0, window_id: int = 0, delivery_mode: str = "") -> None:
     if delivery_mode == "foreground" and (window_id or pid):
         try:
@@ -157,7 +162,7 @@ def build_server() -> FastMCP:
                 if tree_format in {"both", "markdown"}:
                     payload["tree_markdown"] = format_tree_markdown(
                         elems, win_x=win.x, win_y=win.y, win_w=win.width, win_h=win.height, include_coords=True
-                    )
+                    ) + _rest(drv, len(elems))
                 if tree_format in {"both", "json", "elements"}:
                     payload["elements"] = [e.to_dict() for e in elems]
                 try:
@@ -240,7 +245,7 @@ def build_server() -> FastMCP:
     def get_ui_tree(
         window_title: str = "",
         window_id: int = 0,
-        max_depth: int = 8,
+        max_depth: int = 0,
         max_elements: int = 250,
     ) -> dict[str, Any]:
         """Return structured UI automation / accessibility elements for a window."""
@@ -249,7 +254,7 @@ def build_server() -> FastMCP:
             win, elems, degraded = drv.get_ui_tree(
                 window_id=int(window_id or 0),
                 title=window_title,
-                max_depth=int(max_depth or 8),
+                max_depth=int(max_depth or 0),
                 max_elements=int(max_elements or 250),
             )
             if not win:
@@ -264,8 +269,20 @@ def build_server() -> FastMCP:
                 "elements": [e.to_dict() for e in elems],
                 "tree_markdown": format_tree_markdown(
                     elems, win_x=win.x, win_y=win.y, win_w=win.width, win_h=win.height, include_coords=True
-                ),
+                ) + _rest(drv, len(elems)),
             }
+        except Exception as exc:
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    @mcp.tool()
+    def read_text(window_id: int = 0, title: str = "", timeout_ms: int = 30000) -> dict[str, Any]:
+        """The whole text of the documents and text fields of a window, exactly as its program holds it. Nothing is selected, copied or brought to the front."""
+        try:
+            drv = get_driver()
+            win = drv.resolve_window(window_id=int(window_id or 0), title=title)
+            if not win:
+                return {"ok": False, "error": "Window not found"}
+            return {"ok": True, "window": win.title, "parts": drv.read_text(window_id=win.window_id, timeout_ms=int(timeout_ms or 30000))}
         except Exception as exc:
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -355,10 +372,15 @@ def build_server() -> FastMCP:
                 e for e in elems
                 if needle in e.name.lower() and (not ctype or ctype in e.role.lower())
             ]
-            exact = [e for e in candidates if e.name.strip().lower() == needle]
-            match = (exact or candidates or [None])[0]
-            if not match:
+            fits = [e for e in candidates if e.name.strip().lower() == needle] or candidates
+            fits = [e for e in fits if e.is_enabled and not e.is_offscreen] or fits
+            fits = [e for e in fits if e.actions or e.role != "Text"] or fits           # the button, not the words that stand on it
+            if not fits:
                 return {"ok": False, "error": f"Element '{name}' not found in '{win.title}'"}
+            if len({e.center for e in fits}) > 1:                                      # the first of them was pressed, whichever that was (2026-12-31)
+                return {"ok": False, "error": f"{len(fits)} elements in '{win.title}' carry '{name}': nothing was clicked. Name the one you mean by its full name or control_type, or click its place.",
+                        "candidates": [{"name": e.name, "control_type": e.role, "x": e.center[0], "y": e.center[1]} for e in fits]}
+            match = fits[0]
             res = drv.invoke_element(match, window_id=win.window_id)
             return {**res, "element": match.to_dict()}
         except Exception as exc:
@@ -476,11 +498,7 @@ def build_server() -> FastMCP:
                     return {"ok": False, "error": f"Unknown element_token: {element_token}"}
                 swid = int((snap or {}).get("window_id") or rwid)
                 _ensure_focused_if_foreground(drv, rpid, swid, delivery_mode or "foreground")
-                cx, cy = el.center
-                drv.click(cx, cy)
-                time.sleep(0.05)
-                drv.type_text(text)
-                return {"ok": True, "typed_chars": len(text), "element_token": element_token}
+                return {**drv.write_into(el, text, window_id=swid), "typed_chars": len(text), "element_token": element_token}
             _ensure_focused_if_foreground(drv, rpid, rwid, delivery_mode)
             drv.type_text(text)
             return {"ok": True, "typed_chars": len(text)}
@@ -818,7 +836,7 @@ def build_server() -> FastMCP:
                             sec = float(step["amount"])
                         else:
                             sec = float(step.get("ms") or 100) / 1000.0
-                        time.sleep(max(0.0, min(sec, 10.0)))
+                        time.sleep(max(0.0, sec))
                         res = {"ok": True, "slept_s": sec}
                     else:
                         res = {"ok": False, "error": f"Unknown batch action: {op}"}
@@ -912,6 +930,9 @@ def build_server() -> FastMCP:
 
 
 def main() -> None:
+    from agentoodle.mcp_servers import own_input
+
+    own_input.keep()
     build_server().run()
 
 

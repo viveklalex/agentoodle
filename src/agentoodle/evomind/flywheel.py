@@ -147,13 +147,10 @@ def capture_task_outcome(
     agent_id: str = "",
     latency_ms: float = 0.0,
     cell_id: str = "default",
-    human_approved: bool = False,
 ) -> dict[str, Any]:
-    """Close the loop after a job completes or fails: record outcome, mint candidate patches/rules, evaluate."""
+    """After a job: what came of it is written down, and an error that comes again becomes a candidate for a rule."""
     ensure_schema(db.get_bind())
-    clean_goal = scrub_secrets(str(goal or "")).strip()[:240]
     clean_err = scrub_secrets(str(error_text or "")).strip()[:300]
-    os_norm = normalize_os(os_family)
     used_list = [u for u in (tools_used or []) if isinstance(u, dict)]
     tool_names = list(dict.fromkeys(str(u.get("name") or "") for u in used_list if u.get("name")))
     scope_key = f"tool:{tool_names[0]}" if tool_names else "scope:general"
@@ -169,7 +166,6 @@ def capture_task_outcome(
     if existing_out is not None:
         return {"ok": True, "skipped": "already_captured", "outcome_id": existing_out}
 
-    patch: EvoDecisionPatch | None = None
     rule_minted: str | None = None
     error_class = ""
 
@@ -185,50 +181,16 @@ def capture_task_outcome(
             )
             if r_obj is not None:
                 rule_minted = r_obj.name
-                if r_obj.status == "candidate":
-                    # Auto-activate ONLY pure safe advisory templates after >= 1 real observed occurrence? No — stay eval-gated!
-                    pass
 
-    # 2. Detect in-run self-correction: a tool failed earlier, then task succeeded -> compile reusable DecisionPatch!
-    failed_tools = [u for u in used_list if u.get("ok") is False or u.get("error")]
-    if succeeded and tool_names:
-        if failed_tools:
-            failed_name = str(failed_tools[0].get("name") or "step")
-            win_seq = " -> ".join(tool_names[-4:])
-            patch = _find_or_create_patch(
-                db,
-                situation=f"{clean_goal[:140]} (after {failed_name} failure)",
-                intervention=f"Recover using verified sequence: {win_seq}",
-                scope_key=scope_key,
-                os_family=os_norm,
-                cell_id=cell_id,
-            )
-        elif len(tool_names) >= 1 and len(clean_goal) >= 12:
-            win_seq = " -> ".join(tool_names[:4])
-            patch = _find_or_create_patch(
-                db,
-                situation=clean_goal[:160],
-                intervention=f"Verified workflow tools: {win_seq}",
-                scope_key=scope_key,
-                os_family=os_norm,
-                cell_id=cell_id,
-            )
-    elif (not succeeded) and clean_err:
-        patch = _find_or_create_patch(
-            db,
-            situation=clean_goal[:160] or scope_key,
-            intervention=f"Avoid failure ({error_class or 'runtime_error'}): {clean_err[:180]}",
-            scope_key=scope_key,
-            os_family=os_norm,
-            cell_id=cell_id,
-        )
+    # What helped or failed in a job is told by whoever reads its steps (overseer/playbook.py). From the names of the tools alone nothing can be learned: "Verified workflow tools: web"
+    # had been written down 97 times, and stood before other jobs as advice (2026-12-31).
 
-    # 3. Record objective outcome into PLE (updates patch stats atomically)
+    # 2. What came of it is written down
     out_res = ple.record_outcome(
         db,
         succeeded=succeeded,
         verifier=verifier,
-        patch_id=patch.patch_id if patch else None,
+        patch_id=None,
         scope_key=scope_key,
         agent_id=agent_id,
         task_id=str(task_id),
@@ -237,18 +199,11 @@ def capture_task_outcome(
         cell_id=cell_id,
     )
 
-    # 4. Run anti-autophagy evaluation gate (never auto-promotes external taint or unvalidated rules)
-    eval_res = None
-    if patch is not None:
-        eval_res = ple.evaluate_and_evolve(db, patch_id=patch.patch_id, cell_id=cell_id, human_approved=human_approved)
-
     db.flush()
     return {
         "ok": True,
         "outcome_id": out_res["outcome_id"],
-        "patch_id": patch.patch_id if patch else None,
         "rule_minted": rule_minted,
-        "evaluation": eval_res,
     }
 
 
@@ -276,7 +231,6 @@ def capture_user_rating(
         error_text="" if right else (clean_words or "user_marked_not_right"),
         os_family=os_family,
         cell_id=cell_id,
-        human_approved=bool(right),
     )
     # If the user supplied an explicit correction with "Not right", store a corrective candidate patch!
     if (not right) and clean_words:

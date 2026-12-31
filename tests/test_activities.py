@@ -75,6 +75,29 @@ async def test_nothing_starts_before_it_was_weighed_and_only_what_is_worth_it_st
 
 
 @pytest.mark.asyncio
+async def test_what_the_person_said_for_good_is_read_by_the_one_that_weighs_and_no_word_or_limit_decides_over_it(db):
+    activities.update_settings(db, mode="quiet", daily_token_budget=100_000)
+    _run(db, _plan(db), tokens=5_000_000)
+    activities.follow(db)
+    _idea(db, "Send the weekly report to Anna")
+    first = _model(weigh={"items": [_item(1, "ask", question="Shall I send the weekly report to Anna?")]})
+    await activities.weigh(db, first)
+    activities.answer(db, db.scalar(select(Activity).where(Activity.status == "needs_you")), 1)                       # always
+    assert activities.get_settings(db)["always_allow"] == ["Idea 1: Shall I send the weekly report to Anna?"]
+    _idea(db, "Send the weekly report to Berta")
+    b = _idea(db, "Look at the holiday plan")
+    second = _model(weigh={"items": [_item(1, "ask", question="Shall I send the weekly report to Berta?"), _item(2, "start")]})
+    assert await activities.weigh(db, second) == {"ask": 1, "start": 1} and activities.may_start(b)
+    said = second.asked[0][1]
+    assert said["WISHES"]["they said always"] == ["Idea 1: Shall I send the weekly report to Anna?"] and "as little as possible" in said["WISHES"]["how much by itself"]
+    assert said["TODAY"]["tokens"] >= 5_000_000 and said["TODAY"]["tokens they reckon with for a day"] == 100_000
+    _idea(db, "Something else")
+    third = _model(weigh={"items": []})
+    await activities.weigh(db, third)
+    assert third.asked[0][1]["ASKED_ALREADY"][0]["question"] == "Shall I send the weekly report to Berta?"
+
+
+@pytest.mark.asyncio
 async def test_what_the_owner_ordered_is_not_weighed_and_what_was_put_off_comes_up_again(db):
     mine, later = _idea(db, "Do this for me", created_by="owner"), _idea(db, "Maybe one day")
     chat = _model(weigh={"items": [_item(1, "later")]})

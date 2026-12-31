@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.evomind.utils import normalize_os, normalize_scope, scrub_secrets
+from agentoodle.evomind.utils import normalize_os, scrub_secrets
 from agentoodle.evomind.contracts import BlastRadius, EvoEvent, Scope, TaintLevel, new_id, utcnow
 from agentoodle.evomind.storage import EvoDecisionPatch, cosine, embed_text, emit_event
 
@@ -229,12 +229,12 @@ def record_episode(
 
     clean_scope = str(scope or "scope:general").strip()[:120]
     clean_os = normalize_os(os_family)
-    clean_summary = scrub_secrets(str(summary or "")).strip()[:280]
+    clean_summary = scrub_secrets(str(summary or "")).strip()
     if not clean_summary:
         return {"ok": False, "error": "empty summary"}
-    clean_goal = scrub_secrets(str(goal or "")).strip()[:200]
-    clean_avoid = scrub_secrets(str(avoid_note or "")).strip()[:220]
-    clean_post = scrub_secrets(str(postcondition or "")).strip()[:160]
+    clean_goal = scrub_secrets(str(goal or "")).strip()
+    clean_avoid = scrub_secrets(str(avoid_note or "")).strip()
+    clean_post = scrub_secrets(str(postcondition or "")).strip()
     clean_kind = str(failure_kind or "").strip().lower()[:40]
     rid = hashlib.sha256(f"{clean_scope}|{clean_os}|{clean_kind if not succeeded else ''}|{clean_summary.lower()}".encode("utf-8")).hexdigest()[:16]
     src_id = f"cdm_episode:{rid}"

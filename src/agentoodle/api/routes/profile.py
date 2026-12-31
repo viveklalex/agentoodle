@@ -123,7 +123,7 @@ def strike(note_id: str, db: Session = Depends(get_db)):
 def put_profile(payload: dict[str, Any], db: Session = Depends(get_db)):
     patch = {k: str(v)[:500] for k, v in payload.items() if k in PROFILE_FIELDS}
     if isinstance(payload.get("facts"), list):
-        patch["facts_replace"] = list(dict.fromkeys(str(f).strip()[:300] for f in payload["facts"] if str(f).strip()))[:60]
+        patch["facts_replace"] = list(dict.fromkeys(str(f).strip() for f in payload["facts"] if str(f).strip()))
     profile = save_profile(db, patch)
     db.commit()
     z = whereabouts.zone()

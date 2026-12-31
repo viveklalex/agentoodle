@@ -1,5 +1,5 @@
 """Skill specs, one module per area. Tool names are Agentoodle's real ones (see build.py for the format)."""
-C = "mcp__cua__"            # desktop (CUA Driver, Windows host)
+C = "mcp__cua__"            # desktop (Agentoodle's own driver, on the host; the name is older)
 T = "mcp__terminal__"       # host terminal
 PW = "mcp__ai_browser__"    # dedicated AI Browser (Google Chrome Stable + Playwright)
 FS = "mcp__filesystem__"    # workspace files

@@ -5,7 +5,7 @@ domain: browser
 title: Website testing (UI and regression)
 description: Test web apps: key flows, responsive views, broken links and errors, with evidence.
 capabilities: []
-preferred_tools: [mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_resize, mcp__playwright__browser_take_screenshot, mcp__playwright__browser_console_messages]
+preferred_tools: [mcp__ai_browser__browser_navigate, mcp__ai_browser__browser_get_dom_snapshot, mcp__ai_browser__browser_click, mcp__ai_browser__browser_set_viewport, mcp__ai_browser__browser_screenshot, mcp__ai_browser__browser_get_console]
 fallback_tools: [web]
 triggers: [test website, ui test, regression, e2e, responsive]
 adapted_from: agentic-awesome-skills/webapp-testing (reconnaissance-then-action kept)
@@ -22,13 +22,13 @@ Test web apps: key flows, responsive views, broken links and errors, with eviden
 - Load testing or security testing without permission.
 
 ## Tools and dependencies
-- Preferred: `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_click`, `mcp__playwright__browser_resize`, `mcp__playwright__browser_take_screenshot`, `mcp__playwright__browser_console_messages`
+- Preferred: `mcp__ai_browser__browser_navigate`, `mcp__ai_browser__browser_get_dom_snapshot`, `mcp__ai_browser__browser_click`, `mcp__ai_browser__browser_set_viewport`, `mcp__ai_browser__browser_screenshot`, `mcp__ai_browser__browser_get_console`
 - Fallback: `web`
 
 ## Steps
 1. List the flows to test with expected results.
 2. Run each: snapshot → act → wait → assert text/state; capture console errors.
-3. Check mobile (375×812) and desktop sizes.
+3. Check mobile (375×812) and desktop sizes with browser_set_viewport; set it back at the end.
 4. Report pass/fail per flow with screenshots for failures.
 
 ## Examples

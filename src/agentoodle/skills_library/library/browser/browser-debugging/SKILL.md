@@ -5,7 +5,7 @@ domain: browser
 title: Browser debugging (console, network, errors)
 description: Find why a page misbehaves using console messages, network requests and the DOM.
 capabilities: []
-preferred_tools: [mcp__playwright__browser_console_messages, mcp__playwright__browser_network_requests, mcp__playwright__browser_network_request, mcp__playwright__browser_snapshot]
+preferred_tools: [mcp__ai_browser__browser_get_console, mcp__ai_browser__browser_monitor_responses, mcp__ai_browser__browser_get_response_details, mcp__ai_browser__browser_get_dom_snapshot]
 fallback_tools: [web]
 triggers: [page error, console, network, not loading, broken page]
 ---
@@ -21,7 +21,7 @@ Find why a page misbehaves using console messages, network requests and the DOM.
 - Production sites you don't own — read only.
 
 ## Tools and dependencies
-- Preferred: `mcp__playwright__browser_console_messages`, `mcp__playwright__browser_network_requests`, `mcp__playwright__browser_network_request`, `mcp__playwright__browser_snapshot`
+- Preferred: `mcp__ai_browser__browser_get_console`, `mcp__ai_browser__browser_monitor_responses`, `mcp__ai_browser__browser_get_response_details`, `mcp__ai_browser__browser_get_dom_snapshot`
 - Fallback: `web`
 
 ## Steps

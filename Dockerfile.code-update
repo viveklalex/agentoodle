@@ -2,5 +2,8 @@
 # Use when the network is down:  docker build -f Dockerfile.code-update -t agentoodle-app:latest .
 # A normal `docker compose build` (Dockerfile) rebuilds everything, including dependencies.
 FROM agentoodle-app:latest
+# What was removed from the code is to be gone from the image too
+USER root
+RUN rm -rf /usr/local/lib/python3.11/site-packages/agentoodle ./src/agentoodle
 COPY src/agentoodle /usr/local/lib/python3.11/site-packages/agentoodle
 COPY src ./src

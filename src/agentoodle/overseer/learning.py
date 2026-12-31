@@ -148,7 +148,6 @@ async def learn(db: Session, limit: int = 10) -> dict[str, Any]:
     telling = [t for t in tasks if not taught_nothing(t)]
     kinds = await _kinds(db, telling) if telling else {}
     learned, procs, taught = 0, 0, []
-    playbook.adopt(db)
 
     def done(t: Task) -> None:
         """Each job is finished with by itself: nothing stays locked while the model thinks about the next one, and none is learned from twice."""

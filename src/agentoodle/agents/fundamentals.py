@@ -1,6 +1,7 @@
 """What every agent is told about the person, their folder and the other work going on. The profile is a platform setting: edited under Settings → Profile and learned from the chat."""
 from __future__ import annotations
 
+import logging
 import textwrap
 from typing import Any
 
@@ -32,40 +33,19 @@ def save_profile(db, patch: dict[str, Any]) -> dict[str, Any]:
     try:
         from sqlalchemy import select
 
-        from agentoodle.evomind import work as evomind_work
-        from agentoodle.evomind.storage import EvoAssertion, EvoEntity
+        from agentoodle.evomind.storage import EvoAssertion
+        from agentoodle.evomind.work import remember_shared
 
-        expected: set[str] = set()
-        for key in PROFILE_FIELDS:
-            if current.get(key):
-                label = f"User profile: {key}"
-                expected.add(label)
-                evomind_work.remember_shared(db, label, {"value": current[key]}, node_type="user_profile",
-                                             provenance={"source": "user_profile"})
-        for fact in current.get("facts", []):
-            label = f"User said: {str(fact)[:200]}"
-            expected.add(label)
-            evomind_work.remember_shared(db, label, {"fact": fact}, node_type="user_profile",
-                                         provenance={"source": "user_profile"})
-        # Two-way sync: supersede & remove stale user_profile rows cleared or deleted by the owner.
-        stale = list(db.scalars(select(EvoEntity).where(
-            EvoEntity.cell_id == "default",
-            EvoEntity.scope == "project",
-            EvoEntity.entity_type == "user_profile",
-        )))
-        for ent in stale:
-            if ent.canonical_name not in expected:
-                for a in db.scalars(select(EvoAssertion).where(
-                    EvoAssertion.cell_id == "default",
-                    EvoAssertion.entity_id == ent.entity_id,
-                    EvoAssertion.kind == "user_profile",
-                    EvoAssertion.status == "validated",
-                )):
-                    a.status = "superseded"
-                db.delete(ent)
+        said = [(f"User profile: {key}", {"value": current[key]}) for key in PROFILE_FIELDS if current.get(key)]
+        said += [(f"User said: {str(fact)[:200]}", {"fact": fact}) for fact in current.get("facts", [])]
+        stay = {remember_shared(db, label, content, node_type="user_profile", provenance={"source": "user_profile"}).assertion_id for label, content in said}
+        # What the owner cleared or took out of the profile is no longer told to anybody.
+        for a in db.scalars(select(EvoAssertion).where(EvoAssertion.kind == "user_profile", EvoAssertion.scope == "project", EvoAssertion.status == "validated")):
+            if a.assertion_id not in stay:
+                a.status = "superseded"
         db.flush()
-    except Exception:  # memory mirroring never blocks saving the profile
-        pass
+    except Exception as exc:  # memory mirroring never blocks saving the profile
+        logging.getLogger("agentoodle.memory").warning("the profile was not written into the memory: %s: %s", type(exc).__name__, str(exc)[:200])
     if row is None:
         db.add(PlatformSetting(key=PROFILE_KEY, value=current))
         db.flush()  # a second save before commit must find this row

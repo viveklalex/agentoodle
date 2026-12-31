@@ -129,7 +129,7 @@ def test_ple_anti_autophagy_eval_gate_taint_block_and_auto_rollback():
 def test_attenuated_capability_tokens_strictly_narrow_and_resist_tampering():
     secret = b"test-signing-key-32-bytes-minimum!!"
     root = capabilities.issue_root_token(
-        owner_id="vivek", agent_id="lead", tools=["read", "write", "delete"],
+        owner_id="anna", agent_id="lead", tools=["read", "write", "delete"],
         scopes=["owner_private", "project"], max_budget_usd=10.0, ttl_s=600, secret=secret,
     )
     child = capabilities.attenuate(

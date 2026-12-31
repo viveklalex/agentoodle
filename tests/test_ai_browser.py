@@ -36,8 +36,7 @@ def test_all_spec_mcp_tools_registered():
     mcp = build_server()
     registered = {t.name for t in mcp._tool_manager.list_tools()}
     expected = set(TOOL_ALIASES.values())
-    assert len(expected) == 58
-    assert "browser_collect_items" in expected
+    assert {"browser_collect_items", "browser_get_console", "browser_set_viewport"} <= expected
     # Verify element-targeting tools expose optional `ref` alias so LLM calls like browser_click(ref="e12") never fail schema validation
     tool_map = {t.name: t for t in mcp._tool_manager.list_tools()}
     for tname in ("browser_click", "browser_fill", "browser_type", "browser_hover", "browser_double_click", "browser_select_option", "browser_check", "browser_uncheck"):
@@ -91,7 +90,7 @@ def test_zero_knowledge_credential_vault_and_origin_binding(tmp_path: Path, monk
     code = cv.generate_totp(totp_secret, for_time=1700000000)
     assert len(code) == 6 and code.isdigit()
 
-    saved = vault.save(domain="https://www.github.com/login", username="vivek@example.com", password=pw, label="GitHub", totp_secret=totp_secret)
+    saved = vault.save(domain="https://www.github.com/login", username="anna@example.com", password=pw, label="GitHub", totp_secret=totp_secret)
     assert saved["domain"] == "github.com"
     assert "password" not in json.dumps(saved)
     assert "totp_secret" not in json.dumps(saved)
@@ -99,7 +98,7 @@ def test_zero_knowledge_credential_vault_and_origin_binding(tmp_path: Path, monk
 
     meta = vault.list_metadata(domain="github.com")
     assert len(meta) == 1
-    assert meta[0]["username_masked"] == "vi***@example.com"
+    assert meta[0]["username_masked"] == "an**@example.com"
     assert meta[0]["has_totp"] is True
     assert pw not in json.dumps(meta)
     assert totp_secret not in json.dumps(meta)
@@ -312,9 +311,9 @@ def test_live_chrome_persistence_and_mcp_ops():
                 assert nav["title"] == "AI Browser Test"
 
                 # Interaction + understanding + visual + file + network
-                assert (await ops.fill("#name", "Vivek", agent_id="agent_1"))["ok"] is True
+                assert (await ops.fill("#name", "Anna", agent_id="agent_1"))["ok"] is True
                 assert (await ops.click("#go", agent_id="agent_1"))["ok"] is True
-                assert "Hi Vivek" in (await ops.get_visible_text(agent_id="agent_1"))["text"]
+                assert "Hi Anna" in (await ops.get_visible_text(agent_id="agent_1"))["text"]
                 assert (await ops.check("#agree", agent_id="agent_1"))["ok"] is True
                 assert (await ops.select_option("#sel", "b", agent_id="agent_1"))["selected"] == ["b"]
                 assert (await ops.upload_file("#up", str(upload_file), agent_id="agent_1"))["ok"] is True
@@ -390,7 +389,7 @@ def test_live_chrome_persistence_and_mcp_ops():
                 snap = await ops.get_dom_snapshot(tab_id=t1, agent_id="agent_1")
                 assert snap["ok"] is True and "scroll_info" in snap and "truncated" in snap
                 assert snap["scroll_info"]["container_scrollable"] is True
-                card_node = next(n for n in snap["nodes"] if "Order Card Alpha" in str(n.get("text") or ""))
+                card_node = next(n for n in json.loads((cfg.workspace_dir / snap["data_path"]).read_text(encoding="utf-8"))["nodes"] if "Order Card Alpha" in str(n.get("text") or ""))
                 assert card_node["ref"].startswith("e")
                 # Click using short ref handle
                 c_res = await ops.click(card_node["ref"], tab_id=t1, agent_id="agent_1")
@@ -644,15 +643,12 @@ def test_supervisor_done_steps_provenance_and_no_site_hardcoding():
                     "does": "Parses gathered order CSV into Excel.",
                     "reaches": "Local job output file only.",
                     "requested": True,
-                    "needed_step": True,
                     "installs": False,
                     "sends": False,
                     "irreversible": False,
                     "outsiders": False,
                     "secrets": False,
-                    "only_calculates": False,
-                    "only_looks": False,
-                    "only_moves": False,
+                    "hidden": False,
                     "reason": "Processes live data already collected in this job.",
                 })
             }

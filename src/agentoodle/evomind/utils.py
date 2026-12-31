@@ -1,6 +1,6 @@
 """Pure EvoMind utility helpers (cross-OS normalization, secret scrubbing, semantic recipe compilation).
 
-Zero filesystem or legacy persistence dependencies.
+Zero filesystem or persistence dependencies.
 """
 from __future__ import annotations
 
@@ -31,11 +31,22 @@ def normalize_os(os_name: str | None = None) -> str:
 
 
 def scrub_secrets(text: str) -> str:
-    """Redact API keys, bearer tokens, and passwords before persistence or search."""
-    out = str(text or "")
+    """Redact API keys, private keys, bearer tokens, and passwords before persistence or search."""
+    from agentoodle.cognition.scrub import scrub
+
+    out = scrub(str(text or ""))
     for pat in _SECRET_PATTERNS:
         out = pat.sub("[REDACTED]", out)
     return out
+
+
+def scrub_everything(value: Any) -> Any:
+    """The same for every text inside a list or dict; nothing else is changed and nothing is left out."""
+    if isinstance(value, dict):
+        return {k: scrub_everything(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return value if value and all(isinstance(v, (int, float)) for v in value) else [scrub_everything(v) for v in value]
+    return scrub_secrets(value) if isinstance(value, str) else value
 
 
 def _slug(text: str, max_len: int = 48) -> str:

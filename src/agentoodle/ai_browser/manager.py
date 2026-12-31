@@ -10,9 +10,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from agentoodle.ai_browser import page as pages
 from agentoodle.ai_browser.audit import ExecutionAuditLog
 from agentoodle.ai_browser.config import AIBrowserConfig, get_logger
-from agentoodle.ai_browser.sessions import ManagedTab, TabRegistry
+from agentoodle.ai_browser.sessions import PERSON, ManagedTab, TabRegistry
 from agentoodle.ai_browser.telemetry import DownloadRegistry
 
 logger = get_logger("agentoodle.ai_browser.manager")
@@ -92,7 +93,7 @@ class BrowserManager:
         self._active_jobs: set[str] = set()
         self._visited_by_job: dict[str, dict[str, set[str]]] = {}
         self._user_hold: dict[str, Any] | None = None
-        self._hold_event: asyncio.Event | None = None
+        self._waiters: list[asyncio.Event] = []            # jobs that wait until the person is done, each with a tab of its own
         self._lock = asyncio.Lock()
         self._profile_lock = _ProfileFileLock(self.config.lock_file)
         self._pw: Any = None
@@ -101,6 +102,7 @@ class BrowserManager:
         self._restart_count: int = 0
         self._last_error: str = ""
         self._shutting_down: bool = False
+        self._behind: set[asyncio.Task[Any]] = set()
 
     @property
     def is_running(self) -> bool:
@@ -130,8 +132,16 @@ class BrowserManager:
             except Exception:
                 pass
 
+        def _on_console(said: Any) -> None:
+            at = getattr(said, "location", None) or {}
+            tab.telemetry.record_message(str(said.type), str(said.text), f"{at.get('url')}:{int(at.get('lineNumber') or 0) + 1}" if at.get("url") else "")
+
+        def _on_failed(req: Any) -> None:
+            tab.telemetry.record_message("not loaded", str(req.failure or ""), str(req.url))
+
         def _on_download(dl: Any) -> None:
             entry = self.downloads.register(getattr(dl, "suggested_filename", "download"), getattr(dl, "url", ""))
+            tab.downloads.append(entry)
             logger.info("download_started", extra={"ai_browser_data": {"download_id": entry["download_id"], "filename": entry["filename"]}})
 
             async def _save() -> None:
@@ -149,23 +159,22 @@ class BrowserManager:
                 pass
 
         def _on_dialog(dialog: Any) -> None:
-            info = {
-                "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-                "tab_id": tab.tab_id,
-                "type": str(getattr(dialog, "type", "") or ""),
-                "message": str(getattr(dialog, "message", "") or "")[:200],
-            }
+            kind, said = str(getattr(dialog, "type", "") or "").lower(), str(getattr(dialog, "message", "") or "")
+            info = {"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "tab_id": tab.tab_id, "type": kind, "message": said[:200]}
             self.recent_dialogs.append(info)
             if len(self.recent_dialogs) > 30:
                 self.recent_dialogs.pop(0)
             logger.info("dialog_detected", extra={"ai_browser_data": info})
-            # Dismiss alert/beforeunload safely only — never auto-accept confirms/prompts.
-            dtype = info["type"].lower()
-            if dtype in {"alert", "beforeunload"}:
-                try:
-                    asyncio.get_running_loop().create_task(dialog.dismiss())
-                except Exception:
-                    pass
+            if tab.owner_agent_id == "user":               # the person has the tab: they answer in the window
+                return
+            if kind in {"alert", "beforeunload"}:          # nothing to decide: a notice is closed and told with the step, and a page the job leaves is left
+                if kind == "alert":
+                    tab.said.append(said)
+                asyncio.get_running_loop().create_task(dialog.accept())
+                return
+            # The page stands still until this is answered. Left alone, every later step hung on it for minutes (2026-12-31).
+            tab.question = {"type": kind, "message": said, **({"suggested_text": dialog.default_value} if kind == "prompt" else {})}
+            tab.answer_to = dialog
 
         def _on_close(*_: Any) -> None:
             self.tabs.remove(tab.tab_id)
@@ -174,6 +183,9 @@ class BrowserManager:
         try:
             page.on("request", _on_request)
             page.on("response", _on_response)
+            page.on("console", _on_console)
+            page.on("pageerror", lambda error: tab.telemetry.record_message("page error", str(error)))
+            page.on("requestfailed", _on_failed)
             page.on("download", _on_download)
             page.on("dialog", _on_dialog)
             page.on("close", _on_close)
@@ -256,14 +268,17 @@ class BrowserManager:
                     only_blank = len(current_urls) <= 1 and all(u in {"", "about:blank", "chrome://newtab/"} for u in current_urls)
                     if saved and only_blank:
                         first_page = context.pages[0] if context.pages else await context.new_page()
-                        for idx, url in enumerate(saved):
+                        async def bring_back(pg: Any, url: str) -> None:
                             try:
-                                pg = first_page if idx == 0 else await context.new_page()
-                                tab = self.tabs.register(pg, owner_agent_id="shared")
-                                self._attach_page_listeners(tab)
-                                await pg.goto(url, wait_until="domcontentloaded", timeout=self.config.nav_timeout_ms)
+                                await pages.goto(pg, url, wait_until="commit", timeout=self.config.nav_timeout_ms)
                             except Exception as exc:  # noqa: BLE001
                                 logger.warning("tab_restore_failed", extra={"ai_browser_data": {"url": url, "error": str(exc)[:200]}})
+
+                        for idx, url in enumerate(saved):          # all at once and beside the work: one after the other they held up the first step
+                            pg = first_page if idx == 0 else await context.new_page()
+                            self._attach_page_listeners(self.tabs.register(pg, owner_agent_id="shared"))
+                            self._behind.add(back := asyncio.create_task(bring_back(pg, url)))
+                            back.add_done_callback(self._behind.discard)
 
                 logger.info(
                     "browser_started",
@@ -323,11 +338,14 @@ class BrowserManager:
         """
         await self.ensure_started()
         self.sync_tabs()
-        target_tab = self.tabs.get(tab_id) if tab_id else self.tabs.get("")
+        target_tab = self.tabs.get(tab_id) if tab_id else self.tabs.at_hand(waiting_agent_id)
+        if target_tab is None:
+            return {"ok": False, "error": "There is no such tab to hand over: open the page first, then hand it over."}
         url = ""
         tid = ""
         if target_tab is not None:
             tid = target_tab.tab_id
+            target_tab.held_for = waiting_agent_id if wait_for_takeover else ""
             target_tab.owner_agent_id = "user"
             try:
                 url = str(target_tab.page.url or "")
@@ -335,7 +353,8 @@ class BrowserManager:
             except Exception:
                 pass
         ev = asyncio.Event() if wait_for_takeover else None
-        self._hold_event = ev
+        if ev is not None:
+            self._waiters.append(ev)
         self._user_hold = {
             "reason": str(reason or "Manual user input needed").strip()[:240],
             "tab_id": tid,
@@ -348,11 +367,12 @@ class BrowserManager:
         if not wait_for_takeover or ev is None:
             return {"ok": True, "user_hold": dict(self._user_hold), "browser_kept_open": True}
 
-        wait_s = max(5, min(int(timeout_seconds or 600), 1800))
         try:
-            await asyncio.wait_for(ev.wait(), timeout=wait_s)
+            await asyncio.wait_for(ev.wait(), timeout=max(5, int(timeout_seconds or 600)))
         except asyncio.TimeoutError:
+            self._waiters.remove(ev)
             return {
+                "note": "The person is not done yet. The tab stays open for them; go on with something else, or hand it over again to wait on.",
                 "ok": True,
                 "resumed": False,
                 "timed_out": True,
@@ -382,28 +402,31 @@ class BrowserManager:
         """Clear manual user hold (optionally waking a waiting agent without closing Chrome)."""
         prev = self._user_hold
         self._user_hold = None
-        restore_owner = str((prev or {}).get("waiting_agent_id") or "") if not close_when_idle else ""
         for tab in list(self.tabs._tabs.values()):
             if tab.owner_agent_id == "user":
-                tab.owner_agent_id = restore_owner or "shared"
-        ev, self._hold_event = self._hold_event, None
-        if ev is not None:
-            ev.set()
+                tab.owner_agent_id = (tab.held_for if not close_when_idle else "") or "shared"
+                tab.held_for = ""
+        ev, self._waiters = bool(self._waiters), self._wake()
         closed = False
         if close_when_idle and not self._active_jobs and self.is_running:
             await self.shutdown(save_tabs=False)
             closed = True
         logger.info(
             "browser_user_hold_released",
-            extra={"ai_browser_data": {"had_hold": prev is not None, "browser_closed": closed, "resumed_agent": bool(ev and not close_when_idle)}},
+            extra={"ai_browser_data": {"had_hold": prev is not None, "browser_closed": closed, "resumed_agent": ev and not close_when_idle}},
         )
         return {
             "ok": True,
             "released": prev is not None,
-            "resumed_agent": bool(ev is not None and not close_when_idle),
+            "resumed_agent": ev and not close_when_idle,
             "browser_closed": closed,
             "remaining_jobs": len(self._active_jobs),
         }
+
+    def _wake(self) -> list[asyncio.Event]:
+        for ev in self._waiters:
+            ev.set()
+        return []
 
     def clear_job_ledger(self, job_id: str) -> None:
         jid = str(job_id or "").strip()
@@ -413,15 +436,14 @@ class BrowserManager:
     def record_url(self, job_id: str, url: str, *, read: bool = False) -> dict[str, bool]:
         """Track task-scoped visited/read URLs and report whether this URL was already seen in this task."""
         jid = str(job_id or "").strip()
-        norm = str(url or "").split("#", 1)[0].rstrip("/")
+        norm = str(url or "").rstrip("/#")                 # what stands after # is a page of its own in many apps
         if not jid or not norm or norm.startswith("about:"):
             return {"already_visited": False, "already_read": False}
         bucket = self._visited_by_job.setdefault(jid, {"visited": set(), "read": set()})
         already_visited = norm in bucket["visited"]
         already_read = norm in bucket["read"]
-        if len(bucket["visited"]) < 200:
-            bucket["visited"].add(norm)
-        if read and len(bucket["read"]) < 200:
+        bucket["visited"].add(norm)
+        if read:
             bucket["read"].add(norm)
         return {"already_visited": already_visited, "already_read": already_read}
 
@@ -438,13 +460,17 @@ class BrowserManager:
                         try:
                             tab = self.tabs.get(tab_meta["tab_id"])
                             if tab is not None:
-                                async with tab.lock:
-                                    await tab.page.close()
+                                if tab.question is not None:           # a page that still asks something does not close
+                                    await tab.answer_to.dismiss()
+                                    tab.question = None
+                                await asyncio.wait_for(tab.page.close(), timeout=5)
                                 self.tabs.remove(tab.tab_id)
                         except Exception:
                             pass
         remaining = len(self._active_jobs)
-        if remaining > 0 or self._user_hold is not None:
+        # A page that was opened for the person stays: the end of some other job closed it under their hands before (2026-12-31).
+        theirs = self.is_running and any(t["owner_agent_id"] == PERSON for t in self.tabs.list_tabs())
+        if remaining > 0 or self._user_hold is not None or theirs:
             logger.info(
                 "browser_job_released_kept_open",
                 extra={"ai_browser_data": {"job_id": jid, "remaining_jobs": remaining, "user_hold": bool(self._user_hold)}},
@@ -513,9 +539,7 @@ class BrowserManager:
         async with self._lock:
             self._shutting_down = True
             self._user_hold = None
-            if self._hold_event is not None:
-                self._hold_event.set()
-                self._hold_event = None
+            self._waiters = self._wake()
             if save_tabs and self.is_running:
                 self._save_tabs_snapshot()
             ctx, self._context = self._context, None

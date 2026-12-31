@@ -5,7 +5,7 @@ domain: browser
 title: Downloads
 description: Download files the task needs into the workspace and organise them; treat them as untrusted.
 capabilities: []
-preferred_tools: [mcp__playwright__browser_click, mcp__cua__browser_download, web, workspace_list, mcp__computer_files__files]
+preferred_tools: [mcp__ai_browser__browser_click, mcp__ai_browser__browser_download_file, web, workspace_list, mcp__computer_files__files]
 fallback_tools: [web]
 triggers: [download, save file, pdf link]
 ---
@@ -21,7 +21,7 @@ Download files the task needs into the workspace and organise them; treat them a
 - Executables/installers — ask first, never run them.
 
 ## Tools and dependencies
-- Preferred: `mcp__playwright__browser_click`, `mcp__cua__browser_download`, `web`, `workspace_list`, `mcp__computer_files__files`
+- Preferred: `mcp__ai_browser__browser_click`, `mcp__ai_browser__browser_download_file`, `web`, `workspace_list`, `mcp__computer_files__files`
 - Fallback: `web`
 
 ## Steps

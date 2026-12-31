@@ -8,7 +8,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -68,6 +68,7 @@ class UIElement:
     height: int = 0
     actions: list[str] = field(default_factory=list)
     runtime_id: str = ""
+    state: str = ""          # On / Off, Selected, Expanded / Collapsed
 
     @property
     def center(self) -> tuple[int, int]:
@@ -87,6 +88,7 @@ class UIElement:
             "frame": {"x": self.x, "y": self.y, "w": self.width, "h": self.height},
             "actions": self.actions,
             "runtime_id": self.runtime_id,
+            **({"state": self.state} if self.state else {}),
         }
 
 
@@ -171,12 +173,14 @@ def format_tree_markdown(
         parts = [f"{indent}- [{el.element_index}] {el.role}"]
         if el.name:
             clean_name = el.name.replace('"', "'").replace("\r", " ").replace("\n", " ").strip()
-            parts.append(f'"{clean_name[:180]}"')
+            parts.append(f'"{clean_name}"')
         if el.value:
             clean_val = el.value.replace('"', "'").replace("\r", " ").replace("\n", " ").strip()
-            parts.append(f'value="{clean_val[:180]}"')
+            parts.append(f'value="{clean_val}"')
         if not el.is_enabled:
             parts.append("(disabled)")
+        if (said := [x for x in el.state.split(",") if x and x != "LeafNode"]):
+            parts.append(f"({', '.join(said).lower()})")
         if include_coords and el.width > 0 and el.height > 0:
             rx = int(el.x - win_x)
             ry = int(el.y - win_y)
@@ -208,6 +212,10 @@ def interpolate_points(
             if (px, py) != out[-1]:
                 out.append((px, py))
     return out
+
+
+def _plain(text: str) -> str:
+    return " ".join(str(text).split())
 
 
 class SnapshotStore:
@@ -256,6 +264,7 @@ class DesktopDriver(ABC):
 
     def __init__(self) -> None:
         self.snapshots = SnapshotStore()
+        self.more = False        # the last reading of a window ended before its last row
 
     def check_failsafe(self) -> None:
         if not self.failsafe_enabled:
@@ -342,28 +351,70 @@ class DesktopDriver(ABC):
         window_id: int = 0,
         pid: int = 0,
         title: str = "",
-        max_depth: int = 8,
+        max_depth: int = 0,
         max_elements: int = 2500,
         query: str = "",
         timeout_ms: int = 15000,
     ) -> tuple[WindowInfo | None, list[UIElement], bool]:
         """Return ``(window_info, elements, degraded)`` for a window."""
 
+    def read_text(self, window_id: int = 0, timeout_ms: int = 30000) -> list[dict[str, Any]]:
+        """The whole text of a window, as its program tells it ([] where the system has no way for that)."""
+        return []
+
+    def element_text(self, element: UIElement, window_id: int = 0) -> str | None:
+        """What a field holds now; None where the system cannot tell."""
+        return None
+
+    def write_into(self, element: UIElement, text: str, window_id: int = 0) -> dict[str, Any]:
+        """Write at the cursor of a field, and look whether it stands there. The keyboard goes to the field without a click where it holds text already: a click in its middle put the
+        cursor there, and the new words stood inside an old one (2026-12-31)."""
+        before = self.element_text(element, window_id)
+        if not (before and self.give_keyboard(element, window_id)):
+            self.click(*element.center)
+        time.sleep(0.05)
+        self.type_text(text)
+        if before is None:
+            return {"ok": True}
+        for _ in range(6):
+            time.sleep(0.05)
+            now = self.element_text(element, window_id) or ""
+            if _plain(now).count(_plain(text)) > _plain(before).count(_plain(text)):
+                return {"ok": True, "effect": "confirmed"}
+        return {"ok": True, "effect": "not_seen_in_the_field"}
+
+    def give_keyboard(self, element: UIElement, window_id: int = 0) -> bool:
+        return False
+
     def invoke_element(self, element: UIElement, window_id: int = 0) -> dict[str, Any]:
-        """Try native UIA InvokePattern; fallback to clicking its center."""
+        """Try native UIA InvokePattern; fallback to clicking its center. The window is brought up for that: a click on a place hits whatever lies on top there (2026-12-31)."""
+        if window_id:
+            self.focus_window(window_id=window_id)
         cx, cy = element.center
         self.click(cx, cy, button="left", clicks=1)
         return {"ok": True, "method": "click_center", "x": cx, "y": cy}
 
     def set_element_value(self, element: UIElement, value: str, window_id: int = 0) -> dict[str, Any]:
         """Try native ValuePattern; fallback to click + select-all + type."""
+        if window_id:
+            self.focus_window(window_id=window_id)
         cx, cy = element.center
         self.click(cx, cy, button="left", clicks=1)
         time.sleep(0.05)
-        self.hotkey(["ctrl", "a"])
+        self.hotkey(["cmd" if self.platform_name == "Darwin" else "ctrl", "a"])
         time.sleep(0.03)
         self.type_text(value)
-        return {"ok": True, "method": "type_fallback", "x": cx, "y": cy}
+        time.sleep(0.1)
+        now = self.element_text(element, window_id)
+        if now is not None and _plain(now) != _plain(value) and self.platform_name != "Darwin":      # not every field marks all of itself with Ctrl+A
+            self.hotkey(["ctrl", "home"])
+            self.hotkey(["ctrl", "shift", "end"])
+            self.type_text(value)
+            time.sleep(0.1)
+            now = self.element_text(element, window_id)
+        if now is not None and _plain(now) != _plain(value):
+            return {"ok": False, "method": "type_fallback", "error": "The field does not hold this value now.", "holds": now}
+        return {"ok": True, "method": "type_fallback", **({"effect": "confirmed"} if now is not None else {}), "x": cx, "y": cy}
 
     # --- Pointer ---
     @abstractmethod

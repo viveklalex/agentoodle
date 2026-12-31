@@ -117,7 +117,8 @@ def poll_due_schedules() -> int:
 
 
 def _purge_memory() -> None:
-    """Run EvoMind consolidation sweep so stale assertions/patches expire cleanly."""
+    """What is over or was let go of 30 days ago is deleted, and EvoMind puts its patches in order. Every 30 minutes here and nowhere else: the worker did it
+    every minute between the jobs, and nothing else could run in it meanwhile (up to 14 seconds, 2026-12-30)."""
     from agentoodle.evomind.work import purge_expired
 
     try:

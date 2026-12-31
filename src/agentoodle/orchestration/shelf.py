@@ -27,6 +27,7 @@ JOB: ContextVar[str] = ContextVar("shelf_job", default="")
 MOST = 20_000_000          # characters of one result
 JOB_MOST = 300_000_000     # bytes on disk for one job
 DAYS = 7
+ROOM = 500_000_000         # bytes the disk keeps free for everything else
 TOOL = "result_read"
 _WINDOW = 700
 _RECORDS = "RECORDS\n"
@@ -35,6 +36,7 @@ _RECORDS = "RECORDS\n"
 _WRITER = ThreadPoolExecutor(1, thread_name_prefix="shelf")
 _ON_THE_WAY: dict[tuple[str, str], str] = {}
 _SIZES: dict[str, int] = {}
+_TOLD: set[str] = set()
 _LOCK = threading.Lock()
 
 
@@ -73,7 +75,7 @@ def keep(text: str, job: Any = None) -> str:
                 folder.mkdir(parents=True, exist_ok=True)
                 _WRITER.submit(_tidy)
             _SIZES[folder.name] = sum(f.stat().st_size for f in folder.glob("*.gz"))
-        if len(text) > MOST or shutil.disk_usage(folder).free < 500_000_000 or _SIZES[folder.name] > JOB_MOST:
+        if len(text) > MOST or _SIZES[folder.name] > JOB_MOST:
             return ""
     except OSError:
         return ""
@@ -89,7 +91,16 @@ def written() -> None:
 
 
 def _write(here: tuple[str, str], file: Path, text: str) -> None:
+    """On a disk that is nearly full nothing is written: the text stays in memory, where it can be read as well, and goes to the disk as soon as there is room. It was cut off for good before, and
+    nobody was told that the disk was the reason (2026-12-31)."""
+    if here not in _ON_THE_WAY:
+        return                                                 # written meanwhile
     try:
+        if shutil.disk_usage(file.parent).free < ROOM:
+            if here[0] not in _TOLD:
+                _TOLD.add(here[0])
+                logger.warning("the disk is nearly full: long results of job %s stay in memory", here[0])
+            return
         small = gzip.compress(text.encode("utf-8", "replace"), 5)
         file.parent.mkdir(parents=True, exist_ok=True)
         part = file.with_name(f"{here[1]}.{time.monotonic_ns()}.part")
@@ -101,6 +112,10 @@ def _write(here: tuple[str, str], file: Path, text: str) -> None:
     with _LOCK:
         _SIZES[here[0]] = _SIZES.get(here[0], 0) + len(small)
         _ON_THE_WAY.pop(here, None)
+        waiting = next(iter(_ON_THE_WAY.items()), None)
+    if waiting:                                                # one that had no room before
+        (job, ref), rest = waiting
+        _WRITER.submit(_write, (job, ref), _root() / job / f"{ref}.gz", rest)
 
 
 def any_kept(job: Any) -> bool:

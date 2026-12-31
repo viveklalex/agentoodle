@@ -97,20 +97,22 @@ def test_text_tool_calls_are_recovered():
     assert OllamaClient.parse_text_tool_calls('{"name": "rm_rf", "arguments": {}}', names) == []
 
 
-def test_memory_relevance_needs_several_shared_words_and_purge_removes_expired():
-    """One common word must not make a memory 'relevant'; expired memories are deleted."""
+def test_the_memory_with_most_of_the_words_comes_first_and_purge_removes_expired():
+    """One common word does not put a memory before the one that is meant; expired memories are deleted."""
     from datetime import datetime, timedelta, timezone
-    from agentoodle.memory.manager import memory_manager, purge_expired
-    from agentoodle.models import MemoryNode
+    from agentoodle.evomind import recall
+    from agentoodle.evomind.work import purge_expired, remember_shared
+    from memory_rows import row
     with SessionLocal() as db:
-        memory_manager.remember_shared(db, "Chat: data engineer jobs Chennai", {"user": "find data engineer jobs in Chennai"})
-        memory_manager.remember_shared(db, "Chat: data cleaning tips", {"user": "how to clean data"})
-        db.add(MemoryNode(agent_id=None, scope="shared", memory_type="wm", node_type="note", label="old", content={},
-                          provenance={}, confidence=1.0, expires_at=datetime.now(timezone.utc) - timedelta(hours=1)))
+        remember_shared(db, "Chat: data engineer jobs Chennai", {"user": "find data engineer jobs in Chennai"})
+        remember_shared(db, "Chat: data cleaning tips", {"user": "how to clean data"})
+        old = row("old", {}, kind="note")
+        old.valid_to = datetime.now(timezone.utc) - timedelta(hours=1)
+        db.add(old)
         db.commit()
-        hits = memory_manager.relevant(db, None, "list data engineer openings in Chennai this week", only_matches=True)
+        hits = recall.relevant(db, None, "list data engineer openings in Chennai this week")
         labels = [n.label for n in hits]
-        assert "Chat: data engineer jobs Chennai" in labels and "Chat: data cleaning tips" not in labels
+        assert labels[0] == "Chat: data engineer jobs Chennai" and "old" not in labels
         assert purge_expired(db) == 1
 
 

@@ -216,6 +216,16 @@ FILE_ACTIONS = {"write": "write", "write_file": "write", "save": "write", "appen
 EXEC_EXT = {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".lnk", ".com", ".scr", ".py", ".sh", ".jar", ".reg"}
 
 
+def proved_harmless(name: str, args: dict[str, Any] | None) -> bool:
+    """A program of the sandbox that only reads the job's own files, reckons and prints (programs.py)."""
+    if name != "mcp__python__run_python" or not isinstance(code := (args or {}).get("code"), str):
+        return False
+    from agentoodle.config import get_settings
+    from agentoodle.programs import only_reads
+
+    return only_reads(code, str(get_settings().workspace_dir))
+
+
 def effects(name: str, args: dict[str, Any] | None) -> list[Effect]:
     args = placed(name, dict(args or {}))
     if name.endswith("computer_files__files"):
@@ -263,11 +273,13 @@ def effects(name: str, args: dict[str, Any] | None) -> list[Effect]:
         if short in {"browser_upload_file", "browser_download_file"}:
             return [Effect("execute", f"{name} {json.dumps(args, default=str)[:300]}")]
         # Navigation, reading, clicking, and deterministic browser_run_steps run directly in the dedicated AI Browser;
-        # sensitive clicks (pay/checkout/delete) are gated inside ai_browser/operations.py.
+        # a button that may pay, send or delete is looked at before it is pressed (core/gate.py, _run).
         return []
     if name.startswith("mcp__") and not name.startswith(("mcp__computer_files__", "mcp__terminal__")):
         from agentoodle.hitl.controller import is_high_risk
 
+        if proved_harmless(name, args):
+            return []
         short = name.split("__")[-1].lower()
         if is_high_risk(name, args) or re.search(r"(write|edit|create|delete|remove|move|rename|save|upload|exec|run|install|patch|put|update)", short):
             return [Effect("execute", f"{name} {json.dumps(args, default=str)[:300]}")]

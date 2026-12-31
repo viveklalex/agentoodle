@@ -491,8 +491,7 @@ def build_app(token: str) -> Starlette:
                 from agentoodle.ai_browser.operations import AIBrowserOperations
 
                 url = str((body or {}).get("url") or "").strip()
-                agent_id = str((body or {}).get("agent_id") or "open_app")
-                return JSONResponse(await AIBrowserOperations(mgr).navigate(url, agent_id=agent_id))
+                return JSONResponse(await AIBrowserOperations(mgr).open_for_person(url))
             if op == "handover" and request.method == "POST":
                 return JSONResponse(await mgr.handover_to_user(
                     str((body or {}).get("reason") or "Manual user input needed"),

@@ -5,7 +5,7 @@ domain: computer
 title: macOS accessibility controls
 description: Use AXUIElement roles/labels on macOS to find and press controls reliably.
 capabilities: []
-preferred_tools: [mcp__cua__get_window_state, mcp__cua__get_accessibility_tree, mcp__cua__click, mcp__cua__set_value]
+preferred_tools: [mcp__cua__get_window_state, mcp__cua__get_ui_tree, mcp__cua__click, mcp__cua__set_value]
 fallback_tools: []
 triggers: [axuielement, mac accessibility, voiceover]
 ---
@@ -21,7 +21,7 @@ Use AXUIElement roles/labels on macOS to find and press controls reliably.
 - On Windows (use windows-uia) or Linux (use linux-at-spi).
 
 ## Tools and dependencies
-- Preferred: `mcp__cua__get_window_state`, `mcp__cua__get_accessibility_tree`, `mcp__cua__click`, `mcp__cua__set_value`
+- Preferred: `mcp__cua__get_window_state`, `mcp__cua__get_ui_tree`, `mcp__cua__click`, `mcp__cua__set_value`
 
 ## Steps
 1. Snapshot the window; find AXButton/AXTextField by AXTitle/AXDescription.

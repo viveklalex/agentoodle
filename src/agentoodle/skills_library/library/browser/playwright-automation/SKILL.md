@@ -5,10 +5,10 @@ domain: browser
 title: Browser automation (Playwright)
 description: Drive a real browser: navigate, read the page structure, click, type and wait — DOM first, screenshots last.
 capabilities: [navigate, inspect_dom, interact, wait_for_state]
-preferred_tools: [mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_type, mcp__playwright__browser_fill_form, mcp__playwright__browser_select_option, mcp__playwright__browser_wait_for, mcp__playwright__browser_take_screenshot, mcp__playwright__browser_close]
+preferred_tools: [mcp__ai_browser__browser_navigate, mcp__ai_browser__browser_get_dom_snapshot, mcp__ai_browser__browser_click, mcp__ai_browser__browser_fill, mcp__ai_browser__browser_run_steps, mcp__ai_browser__browser_select_option, mcp__ai_browser__browser_wait_for, mcp__ai_browser__browser_screenshot, mcp__ai_browser__browser_close_tab]
 fallback_tools: [web]
 triggers: [browser, website, page, click, login page, web app]
-adapted_from: agentic-awesome-skills/playwright-skill (rewritten for the Playwright MCP tools)
+adapted_from: agentic-awesome-skills/playwright-skill (rewritten for the AI Browser)
 ---
 
 # Browser automation (Playwright)
@@ -23,15 +23,15 @@ Drive a real browser: navigate, read the page structure, click, type and wait �
 - Desktop apps — use computer-use.
 
 ## Tools and dependencies
-- Preferred: `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_click`, `mcp__playwright__browser_type`, `mcp__playwright__browser_fill_form`, `mcp__playwright__browser_select_option`, `mcp__playwright__browser_wait_for`, `mcp__playwright__browser_take_screenshot`, `mcp__playwright__browser_close`
+- Preferred: `mcp__ai_browser__browser_navigate`, `mcp__ai_browser__browser_get_dom_snapshot`, `mcp__ai_browser__browser_click`, `mcp__ai_browser__browser_fill`, `mcp__ai_browser__browser_run_steps`, `mcp__ai_browser__browser_select_option`, `mcp__ai_browser__browser_wait_for`, `mcp__ai_browser__browser_screenshot`, `mcp__ai_browser__browser_close_tab`
 - Fallback: `web`
 
 ## Steps
 1. browser_navigate(url).
-2. browser_snapshot: read roles, names and refs — act by ref, never guess selectors.
-3. Act (click/type/select) by ref; after each action browser_wait_for the expected text or state.
-4. Snapshot again to verify; take a screenshot only to show the person or when the DOM lacks the info.
-5. browser_close when the job ends.
+2. browser_get_dom_snapshot: read roles, names and refs — act by ref, never guess selectors.
+3. Act (click/fill/select) by ref; each answer says what the page did. Several known steps go in one browser_run_steps; browser_wait_for only what takes longer.
+4. Read what changed to verify; take a screenshot only to show the person or when the DOM lacks the info.
+5. browser_close_tab when the job ends.
 
 ## Examples
 - Check a flight status page: navigate → snapshot → type flight number into the 'Flight' textbox ref → click 'Search' → wait_for 'Status' → read the row.
@@ -39,7 +39,7 @@ Drive a real browser: navigate, read the page structure, click, type and wait �
 ## Failure scenarios and recovery
 - Ref not found → the page changed; snapshot again.
 - Page blocked by consent dialog → choose 'Reject non-essential' if present.
-- Timeout → check browser_console_messages and network requests; report the error.
+- Timeout → check browser_get_console and network requests; report the error.
 
 ## Verification
 - A fresh snapshot contains the expected text/state; quote it in the result.

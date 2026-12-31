@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from agentoodle import net
@@ -648,8 +648,19 @@ def computer_install_status():
         return {"osquery_installed": None, "install": None, "host_agent_online": False, "error": str(getattr(exc, "detail", exc))[:160]}
 
 
+def prune_overseer_copies(db: Session, days: int = 14) -> int:
+    """What goes by itself: old copies. An event of an agent stands here only for the live view; the event itself stays in execution_events. What the Overseer thought, decided, did and found
+    stands nowhere else and stays: it had been thrown away with the copies after 14 days, and the routines of the last 30 days could not be seen (2026-12-31)."""
+    from sqlalchemy import delete
+
+    done = db.execute(delete(OverseerEvent).where(OverseerEvent.ts < datetime.now(timezone.utc) - timedelta(days=days), OverseerEvent.correlation_id.is_(None),
+                                                  or_(OverseerEvent.source == "agent", OverseerEvent.kind == "heartbeat")))
+    db.commit()
+    return int(done.rowcount or 0)
+
+
 def prune_overseer_logs(db: Session, event_days: int = 14, world_days: int = 30) -> dict[str, int]:
-    """Delete high-volume operational telemetry older than retention windows. Never modifies overseer_audit."""
+    """The owner's own button: everything of the live view older than this goes. Never modifies overseer_audit."""
     from sqlalchemy import delete
 
     event_days = max(7, min(365, int(event_days)))

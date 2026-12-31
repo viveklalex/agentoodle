@@ -893,7 +893,7 @@
       const tabs = list.length > 1
         ? `<div class="fv-sheets">${list.map((s, i) => `<button type="button" class="fv-sheet-tab${i === active ? ' active' : ''}" data-fv-sheet="${i}">${esc(s.name || `Sheet ${i + 1}`)} <span class="muted">(${Number(s.total_rows ?? (s.rows || []).length)})</span></button>`).join('')}</div>`
         : `<div class="fv-sheet-single"><strong>${esc(sh.name || 'Sheet 1')}</strong> <span class="muted">· ${Number(sh.total_rows ?? (sh.rows || []).length)} rows</span></div>`;
-      const trunc = sh.truncated ? `<p class="muted small">Showing first ${(sh.rows || []).length} of ${sh.total_rows} rows. Use Download for the full workbook.</p>` : '';
+      const trunc = sh.truncated ? `<p class="muted small">Showing ${(sh.rows || []).length} of ${sh.total_rows} rows${sh.total_columns > (sh.columns || []).length ? ` and ${sh.columns.length} of ${sh.total_columns} columns` : ''}. Use Download for the full workbook.</p>` : '';
       const tableHtml = (sh.columns || []).length
         ? renderLivingTable(sh.columns, sh.rows || [], 'xlsx')
         : '<p class="empty-note">This sheet is empty.</p>';

@@ -30,7 +30,7 @@
     people: 'Important people', location: 'City / region', timezone: 'Time zone', language: 'Language',
   };
   const HINT = {
-    name: 'e.g. Vivek',
+    name: 'e.g. Anna',
     profession: 'e.g. Data Engineer',
     goals: 'What you are actively working toward right now',
     preferences: 'e.g. Concise bullet points, show exact commands, tables for comparisons',

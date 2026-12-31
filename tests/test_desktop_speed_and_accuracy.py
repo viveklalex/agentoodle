@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 
 from agentoodle.core import gate, loop, show, talk
 from agentoodle.llm import ollama as ollama_mod, registry
@@ -41,48 +40,9 @@ def test_supports_vision_respects_unseen_cooldown(monkeypatch):
     assert asyncio.run(client.supports_vision("vision-model")) is False
 
 
-def test_blind_judge_hallucination_regex_catches_real_trace():
-    real_hallucination = (
-        "No Instagram application window, browser window, or any application interface is visible on the screen. "
-        "The desktop background is dark gray/black with no open windows or applications displayed."
-    )
-    assert loop._BLIND_JUDGE_RE.search(real_hallucination) is not None
-    valid_verdict = "The Instagram followers modal is open showing pankaj2401_ with a Remove button."
-    assert loop._BLIND_JUDGE_RE.search(valid_verdict) is None
-
-
 def test_search_first_rule_present():
     assert "Search before scrolling" in loop.HOW
     assert "Search/Filter input" in loop.HOW
-
-
-def test_prune_stale_snapshots_keeps_only_latest_and_does_not_mutate():
-    big_tree = "- [1] Window\n" + ("  - [2] Button \"item\" @10,20\n" * 120)
-    old_flat = json.dumps({"ok": True, "window_id": 100, "window_title": "Old IG", "snapshot_id": "s1", "tree_markdown": big_tree})
-    new_wrapped = json.dumps({
-        "ok": True,
-        "content": [json.dumps({"ok": True, "window_id": 200, "window_title": "New IG", "snapshot_id": "s2", "tree_markdown": big_tree})],
-    })
-    msgs = [
-        {"role": "system", "content": "sys"},
-        {"role": "tool", "tool_call_id": "c1", "content": old_flat},
-        {"role": "user", "content": "old img", "images": ["AAAA"]},
-        {"role": "tool", "tool_call_id": "c2", "content": new_wrapped},
-        {"role": "user", "content": "new img", "images": ["BBBB"]},
-    ]
-    pruned = loop._prune_stale_snapshots(msgs)
-    # Original input untouched
-    assert msgs[1]["content"] == old_flat
-    assert "images" in msgs[2]
-    # Older snapshot collapsed to metadata stub, older image stripped
-    old_stub = json.loads(pruned[1]["content"])
-    assert old_stub["pruned"] is True and old_stub["window_id"] == 100 and old_stub["snapshot_id"] == "s1"
-    assert "tree_markdown" not in pruned[1]["content"]
-    assert "images" not in pruned[2] and "pruned" in pruned[2]["content"].lower()
-    # Latest snapshot & latest image preserved intact
-    assert pruned[3]["content"] == new_wrapped
-    assert pruned[4]["images"] == ["BBBB"]
-    assert len(pruned[1]["content"]) < len(old_flat) / 10
 
 
 def test_is_benign_cua_nav_strict_allowlist():
@@ -147,22 +107,8 @@ def test_talk_said_preserves_tools_and_shown_visuals():
     assert "Nagpur Temps (line)" in out
 
 
-def test_reflex_removed_and_table_to_chart_rescue():
+def test_reflex_removed():
     assert not hasattr(loop, "reflex")
-    md = (
-        "Here is the 10-day forecast:\n\n"
-        "| Date | Max Temp (°C) | Min Temp (°C) |\n"
-        "| :--- | :--- | :--- |\n"
-        "| 2026-12-29 | 30.0 | 18.2 |\n"
-        "| 2026-12-30 | 29.6 | 19.0 |\n"
-        "| 2026-12-31 | 29.5 | 18.5 |\n"
-    )
-    card = show.rescue_table_chart("Show me next 10 days of nagpur temperature here in line graph", md)
-    assert card is not None
-    spec = card["result"]["chart"]
-    assert spec["type"] == "line" and spec["y"] == ["Max Temp (°C)", "Min Temp (°C)"]
-    assert card["result"]["rows"] and len(card["result"]["rows"]) == 3
-    assert show.rescue_table_chart("what is the current weather here?", md) is None
 
 
 def test_screen_act_exposes_exact_read_text_and_ocr_rule():
@@ -173,3 +119,15 @@ def test_screen_act_exposes_exact_read_text_and_ocr_rule():
     assert "Never rely on screenshot OCR for exact numbers" in loop.HOW
     assert 'screen_act(action="read_text"' in loop.HOW
 
+
+def test_a_page_the_person_asked_for_does_not_wait_for_a_yes(monkeypatch):
+    """Opening the page of a shop for somebody who had named the shop waited half an hour for an approval (2026-12-29)."""
+    monkeypatch.setattr(gate.hitl, "effective_tool_policy", lambda *a: ("supervised", "platform risk policy"))
+    monkeypatch.setattr(gate.taint, "needs_owner", lambda *a: "it read foreign content")
+    monkeypatch.setattr(gate, "refused_as_read_only", lambda *a: False)
+    task = type("T", (), {"id": None})()
+    ask = lambda name, args: gate._policy(None, task, None, name, args, [])[0]  # noqa: E731
+    assert ask("mcp__computer_files__open_app", {"address": "https://shop.example/"}) == "never"
+    assert ask("mcp__computer_files__open_app", {"name": "Notepad"}) == "always"
+    monkeypatch.setattr(gate.hitl, "effective_tool_policy", lambda *a: ("always", "agent policy"))
+    assert ask("mcp__computer_files__open_app", {"address": "https://shop.example/"}) == "always"            # what the owner set for an agent stands

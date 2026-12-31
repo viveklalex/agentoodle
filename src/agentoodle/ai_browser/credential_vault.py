@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -71,7 +71,11 @@ def mask_username(username: str) -> str:
 
 def generate_totp(secret_b32: str, *, for_time: float | None = None, digits: int = 6, interval: int = 30) -> str:
     """RFC 6238 TOTP generator (pure stdlib — never exposes the base32 secret to the LLM)."""
-    clean = "".join(ch for ch in str(secret_b32 or "").upper() if ch.isalnum())
+    given = str(secret_b32 or "").strip()
+    if given.lower().startswith("otpauth://"):                              # as Bitwarden and QR codes give it: the secret and its settings in one address
+        query = {k.lower(): v[0] for k, v in parse_qs(urlparse(given).query).items()}
+        given, digits, interval = query.get("secret", ""), int(query.get("digits") or digits), int(query.get("period") or interval)
+    clean = "".join(ch for ch in given.upper() if ch.isalnum())
     if not clean:
         return ""
     pad = "=" * ((8 - len(clean) % 8) % 8)
@@ -186,6 +190,8 @@ class CredentialVault:
             raw = base64.b64decode(self.key_path.read_text(encoding="utf-8").strip())
             if len(raw) == 32:
                 return raw
+        if self.store_path.is_file():                                       # a new key would lock everything saved away for good
+            raise RuntimeError(f"The key of the password store ({self.key_path}) is missing or damaged. The saved logins are untouched; put the key file back, or delete {self.store_path} to start anew.")
         key = AESGCM.generate_key(bit_length=256)
         self.key_path.write_text(base64.b64encode(key).decode("ascii"), encoding="utf-8")
         try:

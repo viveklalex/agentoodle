@@ -1,15 +1,20 @@
-"""All 53 AI Browser operations with ownership, locking, verification, human-like interaction, audit logging, and secret redaction."""
+"""Every operation of the AI Browser: tab ownership, one step at a time in a tab, what a step changed, an audit log, and no secret in what is told."""
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
+import inspect
+import ipaddress
 import json
 import re
 import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+from agentoodle.ai_browser import page as pages
 from agentoodle.ai_browser.interaction import (
     click_coordinates,
     detect_modals,
@@ -18,9 +23,6 @@ from agentoodle.ai_browser.interaction import (
     scroll_to_load as lazy_scroll_to_load,
     smooth_click_element,
 )
-
-_REF_RE = re.compile(r"^(?:ref=)?(e\d+)$", re.IGNORECASE)
-_HAS_TEXT_RE = re.compile(r":has-text\(\s*(['\"])(.*?)\1\s*\)")
 from agentoodle.ai_browser.manager import BrowserManager
 from agentoodle.ai_browser.security import (
     detect_user_input_needed,
@@ -31,8 +33,35 @@ from agentoodle.ai_browser.security import (
     requires_confirmation,
     untrusted_payload,
 )
-from agentoodle.ai_browser.sessions import ManagedTab, TabAccessDenied
+from agentoodle.ai_browser.sessions import FREE, PERSON, ManagedTab
 from agentoodle.ai_browser.verifier import capture_page_state, classify_failure
+
+SHOWN = 300                                                # elements told in one look; the file beside it has all of them
+INLINE = 40_000                                            # characters of collected items told at once; more are in the file
+_BOX: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("ai_browser_tab", default=None)
+
+
+class QuestionOpen(RuntimeError):
+    """The page asks yes or no and does nothing until it has an answer."""
+
+
+def address(url: str) -> str:
+    """The address as it is opened: without a scheme it is https, and http for this computer and the home network."""
+    raw = url.strip()
+    if raw.lower().startswith(("http://", "https://", "about:")):
+        return raw
+    host = (urlsplit(f"//{raw}").hostname or "").lower()
+    try:
+        near = ipaddress.ip_address(host).is_private or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        near = host == "localhost" or host.endswith((".localhost", ".local"))
+    return f"{'http' if near else 'https'}://{raw}"
+
+
+def _same(a: str, b: str) -> bool:
+    """Whether two addresses are the same page. The part after # counts: many apps keep their page there."""
+    x, y = urlsplit(a), urlsplit(b)
+    return (x.scheme, x.netloc.lower(), x.path.rstrip("/"), x.query, x.fragment) == (y.scheme, y.netloc.lower(), y.path.rstrip("/"), y.query, y.fragment)
 
 
 class AIBrowserOperations:
@@ -41,228 +70,203 @@ class AIBrowserOperations:
     def __init__(self, manager: BrowserManager) -> None:
         self.manager = manager
 
-    async def _tab(self, tab_id: str = "", agent_id: str = "", *, mutate: bool = False) -> ManagedTab:
+    async def _tab(self, tab_id: str = "", agent_id: str = "", *, mutate: bool = False, fresh: bool = False) -> ManagedTab:
+        """The tab a step works in. Without a tab_id it is the agent's own; `fresh`: one is opened for it when it has none, rather than taking the page somebody else has open."""
         await self.manager.ensure_started()
         self.manager.sync_tabs()
-        if not self.manager.tabs.list_tabs():
-            page = await self.manager.context.new_page()
-            tab = self.manager.tabs.register(page, owner_agent_id=agent_id or "shared", make_active=True)
-            self.manager._attach_page_listeners(tab)
-            return tab
-        tab = self.manager.tabs.require_tab(tab_id, agent_id=agent_id, mutate=mutate)
-        if mutate:
-            self.manager.tabs.claim_if_shared(tab, agent_id)
+        tabs = self.manager.tabs
+        tab = tabs.get(tab_id, agent_id=agent_id) if tab_id else tabs.at_hand(agent_id, empty=fresh)
+        if tab is None and tab_id:
+            raise LookupError(f"There is no tab {tab_id!r} any more; it was closed. Leave tab_id away to work in your own tab, or open one with browser_navigate.")
+        if tab is None:
+            if not fresh:
+                raise LookupError("No tab of yours is open yet: open a page with browser_navigate.")
+            tab = self._own(await self.manager.context.new_page(), agent_id)
+        elif mutate:
+            tabs.require_tab(tab.tab_id, agent_id=agent_id, mutate=True)
+            tabs.claim_if_shared(tab, agent_id)
+        box = _BOX.get()
+        if box is not None:
+            box["tab"] = tab
+        if tab.question is not None and tab.waiting is not None and tab.waiting.done():
+            tab.question = tab.waiting = None              # somebody answered it in the window itself
+        if tab.question is not None:
+            raise QuestionOpen(f"The page asks: {tab.question['message']!r} ({tab.question['type']}). Nothing else works in this tab until it is answered with browser_answer_dialog.")
+        return tab
+
+    def _own(self, page: Any, agent_id: str) -> ManagedTab:
+        tab = self.manager.tabs.register(page, owner_agent_id=agent_id or "shared", make_active=True)
+        self.manager._attach_page_listeners(tab)
         return tab
 
     def _err(self, exc: Exception) -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "failure": classify_failure(exc)}
 
     def _write_data_file(self, prefix: str, payload: dict[str, Any]) -> str:
-        """Persist full untruncated UTF-8 live browser data straight to the shared workspace `_browser_data/` folder.
-
-        Returns a portable workspace-relative POSIX path (`_browser_data/<file>.json`) readable directly by
-        Python sandbox / Docker containers without passing bulky payloads through the LLM context.
-        """
+        """Keep everything that was read as a file in the shared workspace, so that programs read it there and it need not pass through a model.
+        Returns the path as the workspace knows it (`_browser_data/<file>.json`)."""
         self.manager.config.ensure_dirs()
         fname = f"{prefix}_{int(time.time())}_{uuid.uuid4().hex[:6]}.json"
-        out = self.manager.config.data_dir / fname
-        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        (self.manager.config.data_dir / fname).write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
         return f"_browser_data/{fname}"
 
-    def _normalize_selector(self, selector: str) -> str:
+    # ------------------------------------------------------------------ Finding an element
+    @staticmethod
+    def _css(selector: str) -> str:
         raw = str(selector or "").strip()
-        m = _REF_RE.match(raw)
-        if m:
-            return f'[data-ab-ref="{m.group(1).lower()}"]'
-        return raw
+        ref = pages.REF.match(raw)
+        return f'[data-ab-ref="{ref[1].lower()}"]' if ref else raw
 
-    async def _locate_best(self, page: Any, selector: str, *, prefer_visible: bool = True) -> Any:
-        """Prefer a visible match when duplicate DOM nodes exist (e.g. collapsed nav/search boxes on Wikipedia)."""
-        raw = self._normalize_selector(selector)
-        base = page.get_by_text(raw[5:], exact=False) if raw.startswith("text=") else page.locator(raw)
-        if prefer_visible:
-            try:
-                vis = base.filter(visible=True)
-                if await vis.count() > 0:
-                    return vis.first
-            except Exception:
-                pass
-        return base.first
+    def _in(self, frame: Any, selector: str) -> Any:
+        css = self._css(selector)
+        return frame.get_by_text(css[5:], exact=False) if css.startswith("text=") else frame.locator(css)
 
-    def _locate(self, page: Any, selector: str) -> Any:
-        raw = self._normalize_selector(selector)
-        if raw.startswith("text="):
-            return page.get_by_text(raw[5:], exact=False).first
-        return page.locator(raw).first
+    async def _found(self, page: Any, selector: str) -> tuple[Any, int]:
+        """(what the selector means, how many of it can be seen): on the page itself, else in the first frame that has it."""
+        hidden = None
+        for frame in await pages.frames(page):
+            base = self._in(frame, selector)
+            if n := await base.filter(visible=True).count():
+                return base.filter(visible=True), n
+            if hidden is None and await base.count():
+                hidden = base
+        return hidden if hidden is not None else self._in(page.main_frame, selector), 0
 
-    async def _find_click_candidates(self, page: Any, hint: str = "", limit: int = 5) -> list[dict[str, Any]]:
-        """Return top visible clickable elements (including SPA cursor:pointer cards) matching optional hint words."""
-        m = _HAS_TEXT_RE.search(hint or "")
-        label = (m.group(2) if m else (hint or "")).strip()
-        stop = {"div", "span", "button", "link", "input", "role", "aria", "label", "href", "has", "text", "nth", "first", "last", "visible", "true", "false"}
-        words = [w.lower() for w in re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", label) if len(w) >= 2 and w.lower() not in stop][:6]
-        js = """(args) => {
-          const { words, limit } = args;
-          const nodes = [];
-          let refCounter = document.querySelectorAll('[data-ab-ref]').length;
-          const seen = new Set();
-          for (const el of document.querySelectorAll('a, button, [role="button"], [role="link"], [role="tab"], [onclick], div, li, article')) {
-            if (seen.has(el)) continue;
-            const tag = el.tagName.toLowerCase();
-            const isNative = tag === 'a' || tag === 'button' || el.hasAttribute('onclick') || el.getAttribute('role') === 'button' || el.getAttribute('role') === 'link' || el.getAttribute('role') === 'tab';
-            const r = el.getBoundingClientRect();
-            if (r.width < 12 || r.height < 12) continue;
-            const st = getComputedStyle(el);
-            if (st.display === 'none' || st.visibility === 'hidden') continue;
-            if (!isNative) {
-              if (el === document.body || el === document.documentElement || st.cursor !== 'pointer' || r.height > 420) continue;
-            }
-            const txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
-            if (!txt || txt.length > 220) continue;
-            seen.add(el);
-            const low = txt.toLowerCase();
-            let score = isNative ? 1 : 0;
-            for (const w of words) { if (low.includes(w)) score += 3; }
-            if (words.length && score <= 1) continue;
-            let ref = el.getAttribute('data-ab-ref') || '';
-            if (!ref) { refCounter += 1; ref = 'e' + refCounter; el.setAttribute('data-ab-ref', ref); }
-            nodes.push({ score, ref, tag, role: el.getAttribute('role') || '', text: txt.slice(0, 90) });
-          }
-          nodes.sort((a, b) => b.score - a.score || a.text.length - b.text.length);
-          return nodes.slice(0, limit).map(({score, ...rest}) => rest);
-        }"""
+    async def _locate_best(self, page: Any, selector: str) -> Any:
+        """The element a step is for. A handle that is gone is told at once, not after the whole waiting time."""
+        if not str(selector or "").strip():
+            raise ValueError("a non-empty selector or ref (e.g. 'e12') is needed")
+        found, seen = await self._found(page, selector)
+        if not seen and pages.REF.match(str(selector).strip()) and not await found.count():
+            raise LookupError(self._gone(selector))
+        return found.first
+
+    @staticmethod
+    def _gone(selector: str) -> str:
+        return f"Element ref {selector!r} is no longer on the page: look again with browser_get_dom_snapshot."
+
+    async def _resolve_click_target(self, tab: ManagedTab, selector: str) -> tuple[Any | None, str, dict[str, Any]]:
+        """(element, how it was found, what is worth telling about it). A selector that matches nothing is taken as the words on the element, and only when they fit exactly one."""
+        page, raw = tab.page, str(selector or "").strip()
+        is_ref = bool(pages.REF.match(raw))
         try:
-            res = await page.evaluate(js, {"words": words, "limit": limit})
-            return res if isinstance(res, list) else []
-        except Exception:
-            return []
-
-    async def _resolve_click_target(self, page: Any, selector: str, *, primary_timeout_ms: int = 5000) -> tuple[Any | None, str, str]:
-        """Try primary CSS/ref selector fast; auto-escalate to role/text fallback on SPA mismatches."""
-        raw = str(selector or "").strip()
-        if not raw:
-            return None, "", "click requires a non-empty selector or ref handle (e.g. 'e12')"
-        # Tier 1: direct ref / CSS / text= locator
-        norm = self._normalize_selector(raw)
-        is_ref = bool(_REF_RE.match(raw))
-        base = page.get_by_text(norm[5:], exact=False) if norm.startswith("text=") else page.locator(norm)
-        vis = base.filter(visible=True)
-        try:
-            vis_count = await vis.count()
-        except Exception:
-            vis_count = 0
-        # For :has-text(...) CSS selectors matching nested wrappers (e.g. `div:has-text('Account')`),
-        # pick the INNERMOST (smallest-area) visible match so we never click a full-page container!
-        if not is_ref and vis_count > 1 and ":has-text(" in norm and ":nth-" not in norm:
-            try:
-                best_idx = await vis.evaluate_all(
-                    """(els) => {
-                      let best = 0;
-                      let bestArea = Infinity;
-                      for (let i = 0; i < els.length; i++) {
-                        const r = els[i].getBoundingClientRect();
-                        if (r.width < 8 || r.height < 8) continue;
-                        const area = r.width * r.height;
-                        if (area < bestArea) { bestArea = area; best = i; }
-                      }
-                      return best;
-                    }"""
-                )
-                picked = vis.nth(int(best_idx or 0))
-                await picked.wait_for(state="visible", timeout=min(primary_timeout_ms, 5000))
-                return picked, "dom_innermost", ""
-            except Exception:
-                pass
-        loc = vis.first if vis_count > 0 else base.first
-        try:
-            if await loc.count() > 0:
-                await loc.wait_for(state="visible", timeout=min(primary_timeout_ms, 5000))
-                return loc, "ref" if is_ref else "dom", ""
-        except Exception:
-            pass
+            found, seen = await self._found(page, raw)
+            if not seen and not is_ref:                                    # a page still building itself
+                await pages.quiet(page, 1.5)
+                found, seen = await self._found(page, raw)
+        except Exception as exc:  # noqa: BLE001 - not a selector at all: then they are words
+            if is_ref or "selector" not in str(exc).lower():
+                raise
+            found, seen = None, 0
+        if seen == 1 or is_ref and found is not None and await found.count():
+            return found.first, "ref" if is_ref else "dom", {}
         if is_ref:
-            return None, "ref", f"Element ref {raw!r} is no longer on the page — call browser_get_dom_snapshot to refresh refs."
-        # Tier 2: extract human text from :has-text('...') or plain label and try role/text locators
-        m = _HAS_TEXT_RE.search(raw)
-        hint_text = (m.group(2) if m else (raw[5:] if raw.startswith("text=") else raw)).strip()
-        chunks: list[str] = []
-        if hint_text and not any(ch in hint_text for ch in ("#", ".", "[", ">", "=")):
-            chunks.append(hint_text)
-        elif m and m.group(2).strip():
-            chunks.append(m.group(2).strip())
-        for part in re.split(r"[•·|\n]+", hint_text):
-            p = part.strip()
-            if len(p) >= 3 and p not in chunks:
-                chunks.append(p)
-        for chunk in chunks[:4]:
-            for role in ("button", "link", "tab"):
-                try:
-                    rloc = page.get_by_role(role, name=re.compile(re.escape(chunk), re.IGNORECASE)).filter(visible=True).first
-                    if await rloc.count() > 0:
-                        return rloc, f"accessibility_fallback({role})", ""
-                except Exception:
-                    pass
-            try:
-                tloc = page.get_by_text(chunk, exact=False).filter(visible=True).first
-                if await tloc.count() > 0:
-                    return tloc, "text_fallback", ""
-            except Exception:
-                pass
-        return None, "dom", f"Could not find visible clickable element for {raw!r}"
+            return None, "ref", {"error": self._gone(raw)}
+        if seen > 1:
+            # The words also stand in every box around the element: the smallest is the one that is meant.
+            at = int(await found.evaluate_all("""els => { let best = 0, least = Infinity; els.forEach((e, i) => { const r = e.getBoundingClientRect(), a = r.width * r.height; if (r.width >= 8 && r.height >= 8 && a < least) { least = a; best = i; } }); return best; }""")
+                     or 0) if ":has-text(" in raw and ":nth-" not in raw else 0
+            return found.nth(at), "dom_innermost" if ":has-text(" in raw else "dom", {"matched": seen, "note": f"{seen} elements match this selector; the {'innermost' if ':has-text(' in raw else 'first'} was taken. If it was the wrong one, use its ref."}
+        inner = pages.HAS_TEXT.search(raw)
+        words = (inner[2] if inner else raw[5:] if raw.startswith("text=") else raw).strip()
+        if inner or raw.startswith("text=") or not re.search(r"[#.\[\]>=:]", raw):
+            for frame in await pages.frames(page):
+                for how, base in [*((f"accessibility_fallback({r})", frame.get_by_role(r, name=re.compile(re.escape(words), re.IGNORECASE))) for r in ("button", "link", "tab", "menuitem")),
+                                  ("text_fallback", frame.get_by_text(words, exact=False))]:
+                    if await base.filter(visible=True).count() == 1:
+                        return base.filter(visible=True).first, how, {}
+        near = pages.nearest(await pages.elements(tab), words, 8)
+        return None, "dom", {"error": f"Nothing that can be seen on the page matches {raw!r}.",
+                             **({"candidates": pages.lines(near), "hint": "These come closest. Click one of them by its ref (e.g. 'e12')."} if near else {})}
 
-    async def _audit_run(
-        self,
-        action: str,
-        coro_fn,
-        *,
-        agent_id: str = "",
-        task_id: str = "",
-        tab_id: str = "",
-        method: str = "dom",
-    ) -> dict[str, Any]:
-        op_id, t0 = self.manager.audit.start(
-            action=action, agent_id=agent_id, task_id=task_id, tab_id=tab_id, method=method
-        )
+    # ------------------------------------------------------------------ Doing a step and seeing what it did
+    async def _audit_run(self, action: str, coro_fn, *, agent_id: str = "", task_id: str = "", tab_id: str = "", method: str = "dom") -> dict[str, Any]:
+        op_id, t0 = self.manager.audit.start(action=action, agent_id=agent_id, task_id=task_id, tab_id=tab_id, method=method)
+        box: dict[str, Any] = {}
+        token = _BOX.set(box)
         try:
-            result = await coro_fn()
-            ok = bool(result.get("ok"))
-            self.manager.audit.finish(
-                op_id,
-                t0,
-                ok=ok,
-                tab_id=str(result.get("tab_id") or tab_id),
-                method=str(result.get("method") or method),
-                verified=result.get("verified"),
-                failure_reason="" if ok else str(result.get("error") or ""),
-                recovery_attempts=int(result.get("recovery_attempts") or 0),
-            )
-            return result
+            step = asyncio.create_task(coro_fn())
+        finally:
+            _BOX.reset(token)
+        try:
+            # A page that asks yes or no stands still, and the step that made it ask with it: that is told at once, and the step goes on when the question is answered.
+            while not step.done():
+                await asyncio.wait({step}, timeout=0.15)
+                tab = box.get("tab")
+                if not step.done() and tab is not None and tab.question is not None and tab.waiting is None:
+                    tab.waiting = step
+                    step.add_done_callback(lambda t: t.cancelled() or t.exception())
+                    out = {"ok": True, "tab_id": tab.tab_id, "page_asks": dict(tab.question), "note": "The page asks this and waits. Answer with browser_answer_dialog (accept true or false, text for a prompt)."}
+                    self.manager.audit.finish(op_id, t0, ok=True, tab_id=tab.tab_id, method=method)
+                    return out
+            result = step.result()
+        except asyncio.CancelledError:
+            step.cancel()
+            self.manager.audit.finish(op_id, t0, ok=False, tab_id=tab_id, method=method, failure_reason="cancelled")
+            raise
         except Exception as exc:  # noqa: BLE001
-            out = self._err(exc)
-            self.manager.audit.finish(
-                op_id, t0, ok=False, tab_id=tab_id, method=method, failure_reason=out["error"]
-            )
-            return out
+            result = self._err(exc)
+        tab = box.get("tab")
+        if tab is not None and tab.said:
+            result["page_said"], tab.said = tab.said, []   # a notice the page put up; it was closed
+        self.manager.audit.finish(
+            op_id, t0, ok=bool(result.get("ok")), tab_id=str(result.get("tab_id") or tab_id), method=str(result.get("method") or method),
+            verified=result.get("verified"), failure_reason="" if result.get("ok") else str(result.get("error") or ""), recovery_attempts=int(result.get("recovery_attempts") or 0),
+        )
+        return result
+
+    async def _doing(self, tab: ManagedTab, agent_id: str, step: Any, most: float = 1.0) -> dict[str, Any]:
+        """Do a step and tell what it changed. The answer to a click often comes a moment later: it is waited for up to a second, and not at all once something changed."""
+        page, loop = tab.page, asyncio.get_running_loop()
+        before, open_, loads = await capture_page_state(page), list(self.manager.context.pages), len(tab.downloads)
+        await step()
+        until = loop.time() + most
+        while True:
+            after = None if page.is_closed() else await capture_page_state(page)
+            changes = after.changed_from(before) if after and before else {}
+            new = [p for p in self.manager.context.pages if p not in open_]
+            moved = any(v for k, v in changes.items() if k != "focus_changed")
+            if moved or new or len(tab.downloads) > loads or page.is_closed() or loop.time() >= until:
+                break
+            await asyncio.sleep(0.08)
+        out: dict[str, Any] = {}
+        if not page.is_closed() and (after is None or changes.get("url_changed")):
+            await pages.quiet(page, was=before)
+            after = await capture_page_state(page)
+            changes = after.changed_from(before) if after and before else changes
+        for p in new:
+            try:
+                if await p.opener() != page:
+                    continue
+                opened = self._own(p, agent_id)
+                await p.wait_for_load_state("domcontentloaded", timeout=8_000)
+                await pages.quiet(p)
+                out["new_tab"] = {"tab_id": opened.tab_id, "url": p.url, "title": await p.title(), "note": "It opened in a new tab, which is yours now; the next step without a tab_id works there."}
+            except Exception as exc:  # noqa: BLE001
+                out["new_tab"] = {"url": p.url, "error": f"{type(exc).__name__}: {exc}"}
+        if len(tab.downloads) > loads:
+            entry = tab.downloads[-1]
+            for _ in range(50):
+                if entry["status"] != "in_progress":
+                    break
+                await asyncio.sleep(0.1)
+            out["download"] = entry
+        if page.is_closed():
+            return {**out, "tab_closed": True, "verified": True, "changes": {}}
+        into_field = bool(after and changes.get("focus_changed") and after.takes_text)
+        verified = bool(moved or out or any(v for k, v in changes.items() if k != "focus_changed") or into_field)
+        url = str(page.url or "")
+        seen = self.manager.record_url(agent_id, url) if changes.get("url_changed") else {}
+        modals = await detect_modals(page) if verified else []
+        return {"url": url, "verified": verified, "changes": {k: v for k, v in changes.items() if v}, **out,
+                **({} if verified else {"note": "Nothing on the page changed within a second. Look at the page before you do it again."}),
+                **({"already_read_in_task": True} if seen.get("already_read") else {}), **({"modals": modals} if modals else {})}
 
     async def _check_user_input_needed(self, page: Any) -> str | None:
         try:
-            info = await page.evaluate(
-                """() => ({
-                  title: document.title || '',
-                  url: location.href || '',
-                  hasPwd: !!document.querySelector('input[type="password"]'),
-                  sample: (document.body ? document.body.innerText : '').slice(0, 1200)
-                })"""
-            )
-            if not isinstance(info, dict):
-                return None
-            return detect_user_input_needed(
-                title=str(info.get("title") or ""),
-                url=str(info.get("url") or ""),
-                visible_text=str(info.get("sample") or ""),
-                has_password_field=bool(info.get("hasPwd")),
-            )
-        except Exception:
+            info = await page.evaluate("""() => ({title: document.title || '', url: location.href || '', hasPwd: !!document.querySelector('input[type="password"]'), sample: document.body ? document.body.innerText : ''})""")
+            return detect_user_input_needed(title=str(info.get("title") or ""), url=str(info.get("url") or ""), visible_text=str(info.get("sample") or ""), has_password_field=bool(info.get("hasPwd")))
+        except Exception:  # noqa: BLE001
             return None
 
     # ------------------------------------------------------------------ Navigation
@@ -270,99 +274,88 @@ class AIBrowserOperations:
         ok, err = is_allowed_url(url)
         if not ok:
             return {"ok": False, "error": err}
-        norm = url.strip() if url.strip().startswith(("http://", "https://", "about:")) else f"https://{url.strip()}"
+        target = address(url)
         mode = wait_until if wait_until in {"load", "domcontentloaded", "networkidle", "commit"} else "domcontentloaded"
 
         async def _go() -> dict[str, Any]:
-            tab = await self._tab(tab_id, agent_id, mutate=True)
+            tab = await self._tab(tab_id, agent_id, mutate=True, fresh=True)
             async with tab.lock:
-                cur_url = str(tab.page.url or "")
-                cur_norm = cur_url.split("#", 1)[0].rstrip("/")
-                tgt_norm = norm.split("#", 1)[0].rstrip("/")
-                if cur_norm and cur_norm == tgt_norm and not cur_norm.startswith("about:"):
-                    seen = self.manager.record_url(agent_id, cur_url)
-                    return {
-                        "ok": True,
-                        "tab_id": tab.tab_id,
-                        "url": cur_url,
-                        "title": await tab.page.title(),
-                        "already_on_url": True,
-                        "skipped_reload": True,
-                        "verified": True,
-                        **({"already_read_in_task": True} if seen["already_read"] else {}),
-                    }
-                before = await capture_page_state(tab.page)
-                resp = await tab.page.goto(norm, wait_until=mode, timeout=self.manager.config.nav_timeout_ms)
-                after = await capture_page_state(tab.page)
+                page, here = tab.page, str(tab.page.url or "")
+                if not here.startswith("about:") and _same(here, target):
+                    seen = self.manager.record_url(agent_id, here)
+                    return {"ok": True, "tab_id": tab.tab_id, "url": here, "title": await page.title(), "already_on_url": True, "skipped_reload": True, "verified": True,
+                            **({"already_read_in_task": True} if seen["already_read"] else {})}
+                inside = "#" in target and here.split("#")[0].rstrip("/") == target.split("#")[0].rstrip("/")
+                was = await capture_page_state(page) if inside else None
+                resp = await pages.goto(page, target, wait_until=mode, timeout=self.manager.config.nav_timeout_ms)
+                await pages.quiet(page, was=was)
                 self.manager.save_tabs()
-                final_url = str(tab.page.url or norm)
-                seen = self.manager.record_url(agent_id, final_url)
-                changed = after.changed_from(before) if (before and after) else {}
-                user_needed = await self._check_user_input_needed(tab.page)
+                final, status = str(page.url or target), getattr(resp, "status", None) if resp is not None else None
+                seen = self.manager.record_url(agent_id, final)
+                needed = await self._check_user_input_needed(page)
                 return {
-                    "ok": True,
-                    "tab_id": tab.tab_id,
-                    "url": final_url,
-                    "title": await tab.page.title(),
-                    "status": getattr(resp, "status", None) if resp is not None else None,
-                    "verified": bool(after and after.url),
-                    "changes": changed,
+                    "ok": True, "tab_id": tab.tab_id, "url": final, "title": await page.title(), "status": status,
+                    "verified": status is None or status < 400,
+                    **({"note": f"The site answered with the error {status}: this is not the page that was asked for."} if status and status >= 400 else {}),
                     **({"already_visited_in_task": True} if seen["already_visited"] else {}),
                     **({"already_read_in_task": True} if seen["already_read"] else {}),
-                    **({"user_input_needed": user_needed} if user_needed else {}),
+                    **({"user_input_needed": needed} if needed else {}),
                 }
 
         return await self._audit_run("navigate", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
 
-    async def go_back(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def open_for_person(self, url: str) -> dict[str, Any]:
+        """A page the person wants to see: in front, in a tab of its own that stays when the job is over. When it is open already it only comes to the front."""
+        ok, err = is_allowed_url(url)
+        if not ok:
+            return {"ok": False, "error": err}
+
+        async def _go() -> dict[str, Any]:
+            await self.manager.ensure_started()
+            self.manager.sync_tabs()
+            free = [t for t in self.manager.tabs.all() if t.owner_agent_id in FREE]
+            tab = next((t for t in free if _same(str(t.page.url or ""), address(url))), None)
+            there = tab is not None
+            tab = tab or self.manager.tabs.at_hand("", empty=True) or self._own(await self.manager.context.new_page(), PERSON)
+            tab.owner_agent_id = PERSON
+            self.manager.tabs._set_active(tab.tab_id)
+            await tab.page.bring_to_front()
+            if not there:
+                async with tab.lock:
+                    await pages.goto(tab.page, address(url), wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                self.manager.save_tabs()
+            return {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "title": await tab.page.title(), "verified": True, **({"already_open": True} if there else {})}
+
+        return await self._audit_run("open_for_person", _go, agent_id=PERSON, method="playwright")
+
+    async def _history(self, way: str, tab_id: str, agent_id: str) -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                before = await capture_page_state(tab.page)
-                await tab.page.go_back(wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
-                after = await capture_page_state(tab.page)
+                before = str(tab.page.url or "")
+                await getattr(tab.page, way)(wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                await pages.quiet(tab.page)
                 self.manager.save_tabs()
-                return {
-                    "ok": True,
-                    "tab_id": tab.tab_id,
-                    "url": str(tab.page.url or ""),
-                    "title": await tab.page.title(),
-                    "verified": bool(before and after and after.url != before.url),
-                }
+                now = str(tab.page.url or "")
+                return {"ok": True, "tab_id": tab.tab_id, "url": now, "title": await tab.page.title(), "verified": now != before,
+                        **({} if now != before else {"note": "The address is the same as before: there may be no page to go to in that direction."})}
 
-        return await self._audit_run("go_back", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
+        return await self._audit_run(way, _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
+
+    async def go_back(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        return await self._history("go_back", tab_id, agent_id)
 
     async def go_forward(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        async def _go() -> dict[str, Any]:
-            tab = await self._tab(tab_id, agent_id, mutate=True)
-            async with tab.lock:
-                before = await capture_page_state(tab.page)
-                await tab.page.go_forward(wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
-                after = await capture_page_state(tab.page)
-                self.manager.save_tabs()
-                return {
-                    "ok": True,
-                    "tab_id": tab.tab_id,
-                    "url": str(tab.page.url or ""),
-                    "title": await tab.page.title(),
-                    "verified": bool(before and after and after.url != before.url),
-                }
-
-        return await self._audit_run("go_forward", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
+        return await self._history("go_forward", tab_id, agent_id)
 
     async def reload(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 resp = await tab.page.reload(wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
-                return {
-                    "ok": True,
-                    "tab_id": tab.tab_id,
-                    "url": str(tab.page.url or ""),
-                    "title": await tab.page.title(),
-                    "status": getattr(resp, "status", None) if resp is not None else None,
-                    "verified": True,
-                }
+                await pages.quiet(tab.page)
+                return {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "title": await tab.page.title(),
+                        "status": getattr(resp, "status", None) if resp is not None else None, "verified": True}
 
         return await self._audit_run("reload", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
 
@@ -374,6 +367,38 @@ class AIBrowserOperations:
                 return {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "stopped": True}
 
         return await self._audit_run("stop_loading", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
+
+    async def wait_for(self, text: str = "", selector: str = "", url_contains: str = "", gone: bool = False, timeout_seconds: float = 15.0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        if not (text or selector or url_contains):
+            return {"ok": False, "error": "say what to wait for: text, selector or url_contains"}
+
+        async def _go() -> dict[str, Any]:
+            tab = await self._tab(tab_id, agent_id, mutate=False)
+            loop = asyncio.get_running_loop()
+            t0 = loop.time()
+            while True:
+                try:
+                    there = ((not text or text.lower() in (await pages.text(tab.page)).lower()) and (not selector or (await self._found(tab.page, selector))[1] > 0)
+                             and (not url_contains or url_contains.lower() in str(tab.page.url or "").lower()))
+                except Exception:  # noqa: BLE001 - the page is changing
+                    there = gone
+                if there != gone:
+                    return {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "waited_seconds": round(loop.time() - t0, 1)}
+                if loop.time() - t0 >= timeout_seconds:
+                    return {"ok": False, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "error": f"After {timeout_seconds:g} seconds it is {'still there' if gone else 'not there yet'}."}
+                await asyncio.sleep(0.2)
+
+        return await self._audit_run("wait_for", _go, agent_id=agent_id, tab_id=tab_id)
+
+    # ------------------------------------------------------------------ Tab Management
+    async def get_tabs(self) -> dict[str, Any]:
+        try:
+            await self.manager.ensure_started()
+            self.manager.sync_tabs()
+            tabs = self.manager.tabs.list_tabs()
+            return {"ok": True, "count": len(tabs), "tabs": tabs}
+        except Exception as exc:  # noqa: BLE001
+            return self._err(exc)
 
     async def get_url(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         try:
@@ -389,23 +414,9 @@ class AIBrowserOperations:
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
-    # ------------------------------------------------------------------ Tab Management
-    async def get_tabs(self) -> dict[str, Any]:
-        try:
-            await self.manager.ensure_started()
-            self.manager.sync_tabs()
-            tabs = self.manager.tabs.list_tabs()
-            return {"ok": True, "count": len(tabs), "tabs": tabs}
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
-
     async def get_active_tab(self, agent_id: str = "") -> dict[str, Any]:
         try:
-            await self.manager.ensure_started()
-            self.manager.sync_tabs()
-            tab = self.manager.tabs.get("", agent_id=agent_id)
-            if tab is None:
-                return {"ok": False, "error": "No active tab is open."}
+            tab = await self._tab("", agent_id, mutate=False)
             return {"ok": True, "tab": tab.meta(active_tab_id=self.manager.tabs.active_tab_id)}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
@@ -418,15 +429,19 @@ class AIBrowserOperations:
 
         async def _go() -> dict[str, Any]:
             await self.manager.ensure_started()
-            page = await self.manager.context.new_page()
-            tab = self.manager.tabs.register(page, owner_agent_id=agent_id or "shared", make_active=True)
-            self.manager._attach_page_listeners(tab)
+            tab = self._own(await self.manager.context.new_page(), agent_id)
+            out: dict[str, Any] = {"ok": True, "tab_id": tab.tab_id, "owner_agent_id": tab.owner_agent_id}
             if url and url != "about:blank":
-                norm = url.strip() if url.strip().startswith(("http://", "https://")) else f"https://{url.strip()}"
                 async with tab.lock:
-                    await page.goto(norm, wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                    try:
+                        resp = await pages.goto(tab.page, address(url), wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                    except Exception as exc:  # noqa: BLE001 - the tab is there all the same, and is told
+                        return {**out, **self._err(exc)}
+                    await pages.quiet(tab.page)
+                    self.manager.record_url(agent_id, str(tab.page.url or ""))
+                    out.update(title=await tab.page.title(), status=getattr(resp, "status", None) if resp is not None else None)
             self.manager.save_tabs()
-            return {"ok": True, "tab_id": tab.tab_id, "owner_agent_id": tab.owner_agent_id, "url": str(page.url or "")}
+            return {**out, "url": str(tab.page.url or "")}
 
         return await self._audit_run("new_tab", _go, agent_id=agent_id, method="playwright")
 
@@ -437,7 +452,7 @@ class AIBrowserOperations:
             tab = self.manager.tabs.switch(tab_id, agent_id=agent_id)
             try:
                 await tab.page.bring_to_front()
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
             return {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or "")}
 
@@ -446,12 +461,11 @@ class AIBrowserOperations:
     async def close_tab(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
-            closed_id = tab.tab_id
             async with tab.lock:
                 await tab.page.close()
-            self.manager.tabs.remove(closed_id)
+            self.manager.tabs.remove(tab.tab_id)
             self.manager.save_tabs()
-            return {"ok": True, "closed_tab_id": closed_id, "tab_id": closed_id}
+            return {"ok": True, "closed_tab_id": tab.tab_id, "tab_id": tab.tab_id}
 
         return await self._audit_run("close_tab", _go, agent_id=agent_id, tab_id=tab_id, method="playwright")
 
@@ -462,119 +476,118 @@ class AIBrowserOperations:
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
-    # ------------------------------------------------------------------ Page Interaction (DOM + Smooth Human-like + Verify)
-    async def click(
-        self,
-        selector: str,
-        tab_id: str = "",
-        agent_id: str = "",
-        confirm_sensitive: bool = False,
-        human_like: bool = False,
-    ) -> dict[str, Any]:
+    # ------------------------------------------------------------------ Page Interaction
+    def _to_confirm(self, tab: ManagedTab, label: str) -> dict[str, Any] | None:
+        """A step that pays, sends, deletes or the like is not done before somebody has looked at it. The gate of the platform sees to that; a model cannot say yes to itself."""
+        reason = requires_confirmation(label)
+        return {"ok": False, "requires_confirmation": True, "tab_id": tab.tab_id, "what": label, "url": str(tab.page.url or ""), "error": reason} if reason else None
+
+    async def _label(self, loc: Any) -> str:
+        """The words on what is about to be clicked, or "" for a whole card or the title of an article: there they say what it is about, not what the click does."""
+        try:
+            said = " ".join(str(await loc.evaluate("el => { const t = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '').trim(); return el.tagName === 'A' && /^https?:/.test(el.href) && t.length > 30 ? '' : t; }", timeout=1500) or "").split())
+        except Exception:  # noqa: BLE001
+            return ""
+        return said if len(said) <= 80 else ""
+
+    async def click(self, selector: str, tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False, human_like: bool = False, clicks: int = 1) -> dict[str, Any]:
         sel = str(selector or "").strip()
         if not sel:
             return {"ok": False, "error": "click requires a non-empty selector or ref handle (e.g. 'e12')"}
-        if not confirm_sensitive:
-            reason = requires_confirmation(sel)
-            if reason:
-                return {"ok": False, "requires_confirmation": True, "error": reason}
 
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                primary_ms = min(self.manager.config.action_timeout_ms, 5000)
-                loc, resolved_method, miss_err = await self._resolve_click_target(tab.page, sel, primary_timeout_ms=primary_ms)
+                loc, method, more = await self._resolve_click_target(tab, sel)
                 if loc is None:
-                    cands = await self._find_click_candidates(tab.page, sel, limit=5)
-                    return {
-                        "ok": False,
-                        "tab_id": tab.tab_id,
-                        "selector": sel,
-                        "error": miss_err,
-                        **({"candidates": cands, "hint": "Retry browser_click using one of the returned ref handles (e.g. 'e12')."} if cands else {}),
-                    }
-                if not confirm_sensitive:
-                    try:
-                        txt = (await loc.inner_text(timeout=1500)) or ""
-                        reason = requires_confirmation(txt)
-                        if reason:
-                            return {"ok": False, "requires_confirmation": True, "tab_id": tab.tab_id, "error": reason}
-                    except Exception:
-                        pass
-                before = await capture_page_state(tab.page)
-                if human_like:
-                    meta = await smooth_click_element(tab.page, loc, timeout_ms=primary_ms)
-                    method = f"{resolved_method}+{meta.get('method') or 'smooth_mouse'}"
-                else:
-                    await loc.click(timeout=primary_ms)
-                    method = resolved_method
-                after = await capture_page_state(tab.page)
-                changes = after.changed_from(before) if (before and after) else {}
-                final_url = str(tab.page.url or "")
-                seen = self.manager.record_url(agent_id, final_url) if changes.get("url_changed") else {"already_visited": False, "already_read": False}
-                modals = await detect_modals(tab.page) if not any(changes.values()) else []
-                return {
-                    "ok": True,
-                    "tab_id": tab.tab_id,
-                    "selector": sel,
-                    "method": method,
-                    "url": final_url,
-                    "verified": any(changes.values()) if changes else None,
-                    "changes": changes,
-                    **({"already_visited_in_task": True} if seen["already_visited"] else {}),
-                    **({"already_read_in_task": True} if seen["already_read"] else {}),
-                    **({"modals": modals} if modals else {}),
-                }
+                    return {"ok": False, "tab_id": tab.tab_id, "selector": sel, **more}
+                label = await self._label(loc)
+                if not confirm_sensitive and (ask := self._to_confirm(tab, label)):
+                    return ask
+                primary = min(self.manager.config.action_timeout_ms, 5000)
 
-        return await self._audit_run("click", _go, agent_id=agent_id, tab_id=tab_id, method="dom+smooth_mouse" if human_like else "dom")
+                async def step() -> None:
+                    nonlocal method
+                    if clicks == 2:
+                        await loc.dblclick(timeout=primary)
+                    elif human_like:
+                        method = f"{method}+{(await smooth_click_element(tab.page, loc, timeout_ms=primary)).get('method') or 'smooth_mouse'}"
+                    else:
+                        await loc.click(timeout=primary)
 
-    async def click_at(self, x: float, y: float, button: str = "left", click_count: int = 1, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+                try:
+                    did = await self._doing(tab, agent_id, step)
+                except Exception as exc:  # noqa: BLE001
+                    modals = await detect_modals(tab.page)
+                    return {"tab_id": tab.tab_id, "selector": sel, **self._err(exc), **({"modals": modals} if modals else {})}
+                return {"ok": True, "tab_id": tab.tab_id, "selector": sel, **({"clicked": label} if label else {}), "method": method, **more, **did, **({"note": more["note"]} if more.get("note") else {})}
+
+        return await self._audit_run("double_click" if clicks == 2 else "click", _go, agent_id=agent_id, tab_id=tab_id, method="dom+smooth_mouse" if human_like else "dom")
+
+    async def double_click(self, selector: str, tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
+        return await self.click(selector, tab_id, agent_id, confirm_sensitive, clicks=2)
+
+    async def click_at(self, x: float, y: float, button: str = "left", click_count: int = 1, tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                before = await capture_page_state(tab.page)
-                meta = await click_coordinates(tab.page, x, y, button=button, click_count=click_count)
-                after = await capture_page_state(tab.page)
-                changes = after.changed_from(before) if (before and after) else {}
-                return {"ok": True, "tab_id": tab.tab_id, **meta, "verified": any(changes.values()) if changes else None, "changes": changes}
+                label = str(await tab.page.evaluate("([x, y]) => { let e = document.elementFromPoint(x, y); while (e && !(e.innerText || e.value || '').trim()) e = e.parentElement; return e ? (e.innerText || e.value || '') : ''; }", [float(x), float(y)]) or "")
+                label = " ".join(label.split())
+                if not confirm_sensitive and len(label) <= 80 and (ask := self._to_confirm(tab, label)):
+                    return ask
+                meta: dict[str, Any] = {}
+
+                async def step() -> None:
+                    meta.update(await click_coordinates(tab.page, x, y, button=button, click_count=click_count))
+
+                did = await self._doing(tab, agent_id, step)
+                return {"ok": True, "tab_id": tab.tab_id, **({"clicked": label} if label and len(label) <= 80 else {}), **meta, **did}
 
         return await self._audit_run("click_at", _go, agent_id=agent_id, tab_id=tab_id, method="coordinates")
-
-    async def double_click(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        async def _go() -> dict[str, Any]:
-            tab = await self._tab(tab_id, agent_id, mutate=True)
-            async with tab.lock:
-                await (await self._locate_best(tab.page, selector)).dblclick(timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
-
-        return await self._audit_run("double_click", _go, agent_id=agent_id, tab_id=tab_id)
 
     async def drag_and_drop(self, source_selector: str, target_selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                src = await self._locate_best(tab.page, source_selector)
-                dst = await self._locate_best(tab.page, target_selector)
-                before = await capture_page_state(tab.page)
-                meta = await smooth_drag_and_drop(tab.page, src, dst, timeout_ms=self.manager.config.action_timeout_ms)
-                after = await capture_page_state(tab.page)
-                changes = after.changed_from(before) if (before and after) else {}
-                return {"ok": True, "tab_id": tab.tab_id, **meta, "verified": any(changes.values()) if changes else None, "changes": changes}
+                src, dst = await self._locate_best(tab.page, source_selector), await self._locate_best(tab.page, target_selector)
+                meta: dict[str, Any] = {}
+
+                async def step() -> None:
+                    meta.update(await smooth_drag_and_drop(tab.page, src, dst, timeout_ms=self.manager.config.action_timeout_ms))
+
+                did = await self._doing(tab, agent_id, step)
+                return {"ok": True, "tab_id": tab.tab_id, **meta, **did}
 
         return await self._audit_run("drag_and_drop", _go, agent_id=agent_id, tab_id=tab_id, method="smooth_drag")
+
+    async def _field(self, page: Any, selector: str) -> Any:
+        """The field itself, also when the handle is that of the box round it."""
+        loc = await self._locate_best(page, selector)
+        if not await loc.evaluate("el => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable", timeout=self.manager.config.action_timeout_ms):
+            inside = loc.locator("input:not([type=hidden]), textarea, [contenteditable=''], [contenteditable=true]")
+            if await inside.count() == 1:
+                return inside.first
+        return loc
+
+    @staticmethod
+    async def _stands(loc: Any) -> tuple[str, bool]:
+        """(what stands in a field now, whether it is a secret one)"""
+        got = await loc.evaluate("el => [el.isContentEditable ? el.innerText : (el.value ?? ''), el.type === 'password' || /password|^cc-|one-time-code/.test(el.getAttribute('autocomplete') || '')]", timeout=1500)
+        return str(got[0]), bool(got[1])
 
     async def fill(self, selector: str, value: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                loc = await self._locate_best(tab.page, selector)
+                loc = await self._field(tab.page, selector)
                 await loc.fill(value, timeout=self.manager.config.action_timeout_ms)
-                verified = False
                 try:
-                    verified = (await loc.input_value(timeout=1500)) == value
-                except Exception:
-                    pass
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": verified}
+                    now, secret = await self._stands(loc)
+                except Exception:  # noqa: BLE001 - the page went on by itself
+                    return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": None}
+                same = now.strip() == str(value).strip()
+                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": same,
+                        **({} if same else {"note": "The field holds something else than was filled in: the page changed it."} if secret else {"stands_there_now": now})}
 
         return await self._audit_run("fill", _go, agent_id=agent_id, tab_id=tab_id)
 
@@ -582,23 +595,36 @@ class AIBrowserOperations:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                loc = await self._locate_best(tab.page, selector)
-                await loc.press_sequentially(
-                    text, delay=max(0, min(int(delay_ms or 0), 250)), timeout=self.manager.config.action_timeout_ms
-                )
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
+                loc = await self._field(tab.page, selector)
+                delay = max(0, min(int(delay_ms or 0), 250))
+                await loc.press_sequentially(text, delay=delay, timeout=self.manager.config.action_timeout_ms + len(text) * (delay + 20))
+                try:
+                    now, secret = await self._stands(loc)
+                except Exception:  # noqa: BLE001
+                    return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": None}
+                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "verified": text.strip() in now, **({} if secret or text.strip() in now else {"stands_there_now": now})}
 
         return await self._audit_run("type", _go, agent_id=agent_id, tab_id=tab_id)
 
-    async def press_key(self, key: str, selector: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def press_key(self, key: str, selector: str = "", tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                if selector:
-                    await (await self._locate_best(tab.page, selector)).press(key, timeout=self.manager.config.action_timeout_ms)
-                else:
-                    await tab.page.keyboard.press(key)
-                return {"ok": True, "tab_id": tab.tab_id, "key": key}
+                loc = await self._locate_best(tab.page, selector) if selector else None
+                if key.lower().endswith("enter") and not confirm_sensitive:
+                    # Enter in a box for messages sends what stands in it; in a search field it only searches.
+                    js = "el => { while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement; return el && (el.isContentEditable || el.tagName === 'TEXTAREA') ? (el.isContentEditable ? el.innerText : el.value) : ''; }"
+                    typed = str(await (loc.evaluate(js, timeout=1500) if loc is not None else tab.page.evaluate(f"() => ({js})(document.activeElement)")) or "").strip()
+                    if typed:
+                        return {"ok": False, "requires_confirmation": True, "tab_id": tab.tab_id, "what": f"Enter in a text box, which may send: {typed}", "url": str(tab.page.url or ""), "error": "Enter may send what stands in this box."}
+
+                async def step() -> None:
+                    await (loc.press(key, timeout=self.manager.config.action_timeout_ms) if loc is not None else tab.page.keyboard.press(key))
+
+                did = await self._doing(tab, agent_id, step)
+                if not did["verified"]:
+                    did["note"] = "Nothing on the page changed within a second."
+                return {"ok": True, "tab_id": tab.tab_id, "key": key, **did}
 
         return await self._audit_run("press_key", _go, agent_id=agent_id, tab_id=tab_id)
 
@@ -606,636 +632,449 @@ class AIBrowserOperations:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                chosen = await (await self._locate_best(tab.page, selector)).select_option(value, timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "selected": chosen, "verified": bool(chosen)}
+                loc = await self._locate_best(tab.page, selector)
+                options = await loc.evaluate("el => el.tagName === 'SELECT' ? Array.from(el.options).map(o => [o.value, o.text.replace(/\\s+/g, ' ').trim()]) : null", timeout=self.manager.config.action_timeout_ms)
+                if options is None:
+                    return {"ok": False, "tab_id": tab.tab_id, "error": "This is not a list of the browser's own. Click it to open it, look at the page, and click the entry."}
+                wanted = str(value).strip().lower()
+                fits = [o for o in options if str(value) in o] or [o for o in options if wanted in (o[0].lower(), o[1].lower())] or [o for o in options if wanted and wanted in o[1].lower()]
+                if len(fits) != 1 and not (fits and str(value) in fits[0]):
+                    return {"ok": False, "tab_id": tab.tab_id, "error": f"{len(fits) or 'None'} of the entries fit{'' if fits else 's'} {value!r}.", "options": [o[1] or o[0] for o in fits or options]}
+                chosen = await loc.select_option(value=fits[0][0], timeout=self.manager.config.action_timeout_ms)
+                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "selected": chosen, "label": fits[0][1], "verified": chosen == [fits[0][0]]}
 
         return await self._audit_run("select_option", _go, agent_id=agent_id, tab_id=tab_id)
 
-    async def check(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def _tick(self, selector: str, on: bool, tab_id: str, agent_id: str) -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 loc = await self._locate_best(tab.page, selector)
-                await loc.check(timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "checked": True, "verified": await loc.is_checked()}
+                try:
+                    await loc.set_checked(on, timeout=min(self.manager.config.action_timeout_ms, 4000))
+                except Exception:  # noqa: BLE001 - often the box is drawn by its label, which lies over it
+                    label = await loc.evaluate_handle("el => (el.labels && el.labels[0]) || el.closest('label') || el")
+                    if await loc.is_checked() != on:
+                        await label.as_element().click(timeout=4000)
+                now = await loc.is_checked()
+                return {"ok": now == on, "tab_id": tab.tab_id, "selector": selector, "checked": now, "verified": now == on, **({} if now == on else {"error": "It did not change."})}
 
-        return await self._audit_run("check", _go, agent_id=agent_id, tab_id=tab_id)
+        return await self._audit_run("check" if on else "uncheck", _go, agent_id=agent_id, tab_id=tab_id)
+
+    async def check(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        return await self._tick(selector, True, tab_id, agent_id)
 
     async def uncheck(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        async def _go() -> dict[str, Any]:
-            tab = await self._tab(tab_id, agent_id, mutate=True)
-            async with tab.lock:
-                loc = await self._locate_best(tab.page, selector)
-                await loc.uncheck(timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "checked": False, "verified": not await loc.is_checked()}
-
-        return await self._audit_run("uncheck", _go, agent_id=agent_id, tab_id=tab_id)
+        return await self._tick(selector, False, tab_id, agent_id)
 
     async def hover(self, selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await (await self._locate_best(tab.page, selector)).hover(timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
+                loc = await self._locate_best(tab.page, selector)
+                did = await self._doing(tab, agent_id, lambda: loc.hover(timeout=self.manager.config.action_timeout_ms), most=0.4)
+                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "changes": did.get("changes")}
 
         return await self._audit_run("hover", _go, agent_id=agent_id, tab_id=tab_id)
 
+    async def answer_dialog(self, accept: bool, text: str = "", tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
+        await self.manager.ensure_started()
+        tabs = self.manager.tabs
+        tab = tabs.get(tab_id, agent_id=agent_id) if tab_id else tabs.at_hand(agent_id)
+        if tab is None or tab.question is None:
+            return {"ok": False, "error": "No question of a page is open."}
+        try:
+            tabs.require_tab(tab.tab_id, agent_id=agent_id, mutate=True)
+        except Exception as exc:  # noqa: BLE001
+            return self._err(exc)
+        asked, step = tab.question, tab.waiting
+        if accept and not confirm_sensitive:
+            return {"ok": False, "requires_confirmation": True, "tab_id": tab.tab_id, "what": f"Yes to the question of the page: {asked['message']}", "url": str(tab.page.url or ""), "error": "The page asks for a yes."}
+        tab.question = tab.waiting = None
+        try:
+            await (tab.answer_to.accept(text) if accept and text else tab.answer_to.accept() if accept else tab.answer_to.dismiss())
+        except Exception as exc:  # noqa: BLE001 - it was answered in the window meanwhile
+            return {"ok": False, "tab_id": tab.tab_id, "error": f"It could not be answered; it may have been answered in the window already. {type(exc).__name__}"}
+        out: dict[str, Any] = {"ok": True, "tab_id": tab.tab_id, "answered": "yes" if accept else "no", "asked": asked["message"]}
+        if step is not None:
+            await asyncio.wait({step}, timeout=8)
+            if step.done() and not step.cancelled() and step.exception() is None and isinstance(step.result(), dict):
+                out["the_step_before"] = step.result()
+        return out
+
     async def scroll(self, direction: str = "down", amount: int = 600, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        amt = max(50, min(int(amount or 600), 5000))
+        amt = max(1, int(amount or 600))
         d = str(direction or "down").strip().lower()
-        dx, dy = (0, amt)
-        if d == "up":
-            dx, dy = (0, -amt)
-        elif d == "left":
-            dx, dy = (-amt, 0)
-        elif d == "right":
-            dx, dy = (amt, 0)
+        dx, dy = {"up": (0, -amt), "left": (-amt, 0), "right": (amt, 0)}.get(d, (0, amt))
 
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 await tab.page.mouse.wheel(dx, dy)
-                return {"ok": True, "tab_id": tab.tab_id, "direction": d, "amount": amt}
+                await asyncio.sleep(0.15)
+                return {"ok": True, "tab_id": tab.tab_id, "direction": d, "amount": amt, "scroll_info": await get_scroll_info(tab.page)}
 
         return await self._audit_run("scroll", _go, agent_id=agent_id, tab_id=tab_id)
 
-    async def scroll_to_load(
-        self,
-        max_scrolls: int = 15,
-        pause_seconds: float = 0.5,
-        max_seconds: float = 20.0,
-        stop_when_regex: str = "",
-        stop_when_selector: str = "",
-        target_count: int = 0,
-        item_selector: str = "",
-        container_selector: str = "",
-        tab_id: str = "",
-        agent_id: str = "",
-    ) -> dict[str, Any]:
+    async def scroll_to_load(self, max_scrolls: int = 0, pause_seconds: float = 0.5, max_seconds: float = 60.0, stop_when_regex: str = "", stop_when_selector: str = "",
+                             target_count: int = 0, item_selector: str = "", container_selector: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                info = await lazy_scroll_to_load(
-                    tab.page,
-                    max_scrolls=max_scrolls,
-                    pause_seconds=pause_seconds,
-                    max_seconds=max_seconds,
-                    stop_when_regex=stop_when_regex,
-                    stop_when_selector=stop_when_selector,
-                    target_count=target_count,
-                    item_selector=item_selector,
-                    container_selector=container_selector,
-                )
-                if info.get("ok") is False:
-                    return {"tab_id": tab.tab_id, **info}
-                return {"ok": True, "tab_id": tab.tab_id, **info}
+                info = await lazy_scroll_to_load(tab.page, max_scrolls=max_scrolls, pause_seconds=pause_seconds, max_seconds=max_seconds, stop_when_regex=stop_when_regex,
+                                                 stop_when_selector=stop_when_selector, target_count=target_count, item_selector=item_selector, container_selector=container_selector)
+                return {"ok": info.get("ok") is not False, "tab_id": tab.tab_id, **info}
 
         return await self._audit_run("scroll_to_load", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
 
-    # ------------------------------------------------------------------ Batched Deterministic Sequence Runner
-    async def run_steps(self, steps: list[dict[str, Any]], tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Execute a deterministic sequence of browser ops in ONE tool call (avoids AI -> click -> AI -> type roundtrips).
+    # ------------------------------------------------------------------ Several steps in one call
+    STEPS = {"goto": "navigate", "type": "type_text", **{n: n for n in (
+        "navigate", "go_back", "go_forward", "reload", "new_tab", "switch_tab", "close_tab", "click", "double_click", "click_at", "fill", "press_key", "select_option", "check", "uncheck", "hover", "scroll",
+        "scroll_to_load", "scroll_into_view", "drag_and_drop", "wait_for", "answer_dialog", "get_visible_text", "get_dom_snapshot", "get_accessibility_tree", "get_links", "get_forms", "collect_items", "screenshot")}}
+    _ALSO = {"selector": ("target", "ref", "selector_or_ref"), "value": ("text",), "text": ("value",)}
 
-        Accepts both flat step objects (``{"op": "click", "selector": "e12"}``) and nested ``params``/``args``/``arguments`` dicts.
-        Stops immediately on failure (returning classified failure + recovery candidates).
-        """
+    async def _step(self, raw: dict[str, Any], tab_id: str, agent_id: str) -> dict[str, Any]:
+        op = str(raw.get("op") or raw.get("action") or "").strip().lower().removeprefix("browser_")
+        if op == "wait" and not any(raw.get(k) for k in ("text", "selector", "url_contains")):
+            seconds = max(0.0, float(raw["seconds"] if raw.get("seconds") is not None else 0.5))
+            await asyncio.sleep(seconds)
+            return {"ok": True, "seconds": seconds, "tab_id": tab_id}
+        name = self.STEPS.get("wait_for" if op == "wait" else op)
+        if name is None:
+            return {"ok": False, "error": f"Unsupported step op: {op!r}. There are: wait, {', '.join(sorted(self.STEPS))}"}
+        does = getattr(self, name)
+        takes = inspect.signature(does).parameters
+        args: dict[str, Any] = {}
+        for key, param in takes.items():
+            given = next((raw[k] for k in (key, *self._ALSO.get(key, ())) if raw.get(k) is not None and not (k == "text" and key == "value" and "value" in raw)), None)
+            if key in {"tab_id", "agent_id"} or given is None:
+                continue
+            args[key] = str(given) if param.annotation == "str" else given
+        missing = [k for k, p in takes.items() if p.default is inspect.Parameter.empty and k not in args and k not in {"tab_id", "agent_id"}]
+        if missing:
+            return {"ok": False, "error": f"The step {op!r} needs {' and '.join(missing)}."}
+        if "tab_id" in takes:
+            args["tab_id"] = str(raw.get("tab_id") or tab_id)
+        return await does(**args, **({"agent_id": agent_id} if "agent_id" in takes else {}))
+
+    async def run_steps(self, steps: list[dict[str, Any]], tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """A sequence of steps in ONE call. A step is flat (``{"op": "click", "selector": "e12"}``) or has its arguments under ``params``/``args``. It stops at the first that does not work."""
         if not isinstance(steps, list) or not steps:
             return {"ok": False, "error": "steps must be a non-empty list"}
         op_id, t0 = self.manager.audit.start(action="run_steps", agent_id=agent_id, tab_id=tab_id, method="batch_dom")
         results: list[dict[str, Any]] = []
-        active_tid = tab_id
-        all_ok = True
-        fail_reason = ""
-        for idx, raw_in in enumerate(steps[:25]):
-            if not isinstance(raw_in, dict):
-                results.append({"step": idx + 1, "ok": False, "error": "step must be an object"})
-                all_ok, fail_reason = False, "step must be an object"
-                break
-            nested = raw_in.get("params") or raw_in.get("args") or raw_in.get("arguments")
-            raw = {**nested, **raw_in} if isinstance(nested, dict) else dict(raw_in)
-            op = str(raw.get("op") or raw.get("action") or "").strip().lower()
-            try:
-                if op in {"navigate", "goto"}:
-                    r = await self.navigate(str(raw.get("url") or ""), tab_id=active_tid, agent_id=agent_id)
-                elif op == "new_tab":
-                    r = await self.new_tab(str(raw.get("url") or "about:blank"), agent_id=agent_id)
-                elif op == "click":
-                    sel = str(raw.get("selector") or raw.get("target") or raw.get("ref") or "").strip()
-                    if not sel:
-                        r = {"ok": False, "error": "click step requires a non-empty selector/target/ref"}
-                    else:
-                        r = await self.click(
-                            sel,
-                            tab_id=active_tid,
-                            agent_id=agent_id,
-                            confirm_sensitive=bool(raw.get("confirm_sensitive", False)),
-                            human_like=bool(raw.get("human_like", False)),
-                        )
-                elif op == "click_at":
-                    r = await self.click_at(float(raw.get("x") or 0), float(raw.get("y") or 0), tab_id=active_tid, agent_id=agent_id)
-                elif op == "fill":
-                    r = await self.fill(str(raw.get("selector") or raw.get("target") or raw.get("ref") or ""), str(raw.get("value") or raw.get("text") or ""), tab_id=active_tid, agent_id=agent_id)
-                elif op == "type":
-                    r = await self.type_text(str(raw.get("selector") or raw.get("target") or raw.get("ref") or ""), str(raw.get("text") or raw.get("value") or ""), delay_ms=int(raw.get("delay_ms") or 0), tab_id=active_tid, agent_id=agent_id)
-                elif op == "press_key":
-                    r = await self.press_key(str(raw.get("key") or "Enter"), selector=str(raw.get("selector") or raw.get("ref") or ""), tab_id=active_tid, agent_id=agent_id)
-                elif op == "select_option":
-                    r = await self.select_option(str(raw.get("selector") or raw.get("ref") or ""), str(raw.get("value") or ""), tab_id=active_tid, agent_id=agent_id)
-                elif op == "check":
-                    r = await self.check(str(raw.get("selector") or raw.get("ref") or ""), tab_id=active_tid, agent_id=agent_id)
-                elif op == "uncheck":
-                    r = await self.uncheck(str(raw.get("selector") or raw.get("ref") or ""), tab_id=active_tid, agent_id=agent_id)
-                elif op == "hover":
-                    r = await self.hover(str(raw.get("selector") or raw.get("ref") or ""), tab_id=active_tid, agent_id=agent_id)
-                elif op == "scroll":
-                    r = await self.scroll(str(raw.get("direction") or "down"), int(raw.get("amount") or 600), tab_id=active_tid, agent_id=agent_id)
-                elif op == "scroll_to_load":
-                    r = await self.scroll_to_load(
-                        max_scrolls=int(raw.get("max_scrolls") or 15),
-                        pause_seconds=float(raw.get("pause_seconds") or 0.5),
-                        max_seconds=float(raw.get("max_seconds") or 20.0),
-                        stop_when_regex=str(raw.get("stop_when_regex") or ""),
-                        stop_when_selector=str(raw.get("stop_when_selector") or ""),
-                        target_count=int(raw.get("target_count") or 0),
-                        item_selector=str(raw.get("item_selector") or ""),
-                        container_selector=str(raw.get("container_selector") or ""),
-                        tab_id=active_tid,
-                        agent_id=agent_id,
-                    )
-                elif op == "scroll_into_view":
-                    r = await self.scroll_into_view(str(raw.get("selector") or ""), tab_id=active_tid, agent_id=agent_id)
-                elif op == "drag_and_drop":
-                    r = await self.drag_and_drop(str(raw.get("source_selector") or ""), str(raw.get("target_selector") or ""), tab_id=active_tid, agent_id=agent_id)
-                elif op == "wait":
-                    secs = max(0.05, min(float(raw.get("seconds") or 0.5), 10.0))
-                    await asyncio.sleep(secs)
-                    r = {"ok": True, "seconds": secs, "tab_id": active_tid}
-                elif op == "get_visible_text":
-                    r = await self.get_visible_text(max_chars=int(raw.get("max_chars") or 0), tab_id=active_tid, agent_id=agent_id)
-                elif op == "get_dom_snapshot":
-                    r = await self.get_dom_snapshot(max_nodes=int(raw.get("max_nodes") or 120), tab_id=active_tid, agent_id=agent_id)
-                elif op == "get_accessibility_tree":
-                    r = await self.get_accessibility_tree(selector=str(raw.get("selector") or "body"), tab_id=active_tid, agent_id=agent_id)
-                elif op == "screenshot":
-                    r = await self.screenshot(full_page=bool(raw.get("full_page", False)), tab_id=active_tid, agent_id=agent_id)
-                else:
-                    r = {"ok": False, "error": f"Unsupported step op: {op}"}
-            except Exception as exc:  # noqa: BLE001
-                r = self._err(exc)
-            if r.get("tab_id"):
-                active_tid = str(r["tab_id"])
-            results.append({"step": idx + 1, "op": op, **r})
+        active, fail = tab_id, ""
+        for at, given in enumerate(steps, start=1):
+            if not isinstance(given, dict):
+                r: dict[str, Any] = {"ok": False, "error": "step must be an object"}
+                raw: dict[str, Any] = {}
+            else:
+                nested = given.get("params") or given.get("args") or given.get("arguments")
+                raw = {**nested, **given} if isinstance(nested, dict) else given
+                try:
+                    r = await self._step(raw, active, agent_id)
+                except Exception as exc:  # noqa: BLE001
+                    r = self._err(exc)
+            active = str((r.get("new_tab") or {}).get("tab_id") or r.get("tab_id") or active)
+            if r.get("closed_tab_id"):
+                active = ""
+            results.append({"step": at, "op": str(raw.get("op") or raw.get("action") or ""), **{k: v for k, v in r.items() if k not in {"untrusted_content", "security_note"}}})
             if not r.get("ok"):
-                all_ok = False
-                fail_reason = str(r.get("error") or "")
+                fail = str(r.get("error") or "it did not work")
                 break
-        self.manager.audit.finish(op_id, t0, ok=all_ok, tab_id=active_tid, method="batch_dom", verified=all_ok, failure_reason=fail_reason)
-        return {
-            "ok": all_ok,
-            "tab_id": active_tid,
-            "completed_steps": sum(1 for x in results if x.get("ok")),
-            "total_steps": len(steps[:25]),
-            "steps": results,
-        }
+        self.manager.audit.finish(op_id, t0, ok=not fail, tab_id=active, method="batch_dom", verified=not fail, failure_reason=fail)
+        done = sum(1 for x in results if x.get("ok"))
+        return untrusted_payload({"ok": not fail, "tab_id": active, "completed_steps": done, "total_steps": len(steps),
+                                  **({"error": f"Step {len(results)} did not work: {fail}" + (f" The {len(steps) - len(results)} after it were not done." if len(steps) > len(results) else "")} if fail else {}), "steps": results})
 
-    # ------------------------------------------------------------------ Page Understanding & Data-Plane Extraction
-    async def get_dom_snapshot(self, max_nodes: int = 200, save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        cap = max(10, min(int(max_nodes or 200), 600))
-        js = """(maxNodes) => {
-          document.querySelectorAll('[data-ab-ref]').forEach(el => el.removeAttribute('data-ab-ref'));
-          const sel = 'a,button,input:not([type="hidden"]),select,textarea,h1,h2,h3,[role="button"],[role="link"],[role="tab"],[role="textbox"],[onclick],div,li,article';
-          const out = [];
-          const seen = new Set();
-          let totalFound = 0;
-          let refIdx = 0;
-          for (const el of document.querySelectorAll(sel)) {
-            if (seen.has(el)) continue;
-            const tag = el.tagName.toLowerCase();
-            const isStd = tag === 'a' || tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea' ||
-                          tag === 'h1' || tag === 'h2' || tag === 'h3' ||
-                          el.hasAttribute('role') || el.hasAttribute('onclick');
-            const r = el.getBoundingClientRect();
-            const st = getComputedStyle(el);
-            if (r.width === 0 || r.height === 0 || st.display === 'none' || st.visibility === 'hidden') continue;
-            if (!isStd) {
-              if (el === document.body || el === document.documentElement || st.cursor !== 'pointer' || r.height > 420) continue;
-              if (el.children.length === 1 && getComputedStyle(el.children[0]).cursor === 'pointer') continue;
-            }
-            const txt = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
-            if (!isStd && !txt) continue;
-            seen.add(el);
-            totalFound += 1;
-            if (out.length >= maxNodes) continue;
-            refIdx += 1;
-            const ref = 'e' + refIdx;
-            el.setAttribute('data-ab-ref', ref);
-            const node = { ref, tag };
-            const role = el.getAttribute('role');
-            if (role) node.role = role;
-            if (el.id) node.id = el.id;
-            const name = el.getAttribute('name');
-            if (name) node.name = name;
-            const typ = el.getAttribute('type');
-            if (typ) node.type = typ;
-            if (txt) node.text = txt;
-            if (tag === 'a') {
-              const href = el.getAttribute('href');
-              if (href) node.href = href;
-            }
-            out.push(node);
-          }
-          return { url: location.href, title: document.title, nodes: out, total_found: totalFound, truncated: totalFound > out.length };
-        }"""
-
+    # ------------------------------------------------------------------ Page Understanding
+    async def get_dom_snapshot(self, max_nodes: int = SHOWN, find: str = "", save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
-            data = await tab.page.evaluate(js, cap)
-            modals = await detect_modals(tab.page)
-            scroll_info = await get_scroll_info(tab.page)
-            payload: dict[str, Any] = {
-                "ok": True,
-                "tab_id": tab.tab_id,
-                **(data or {}),
-                "scroll_info": scroll_info,
-                **({"modals": modals} if modals else {}),
-            }
+            nodes = await pages.elements(tab)
+            words = find.lower().split()
+            wanted = [n for n in nodes if all(w in pages.line(n).lower() or w in str(n.get("text") or "").lower() for w in words)] if words else nodes
+            shown = wanted[:max(1, int(max_nodes or SHOWN))]
+            title, scroll, modals = await tab.page.title(), await get_scroll_info(tab.page), await detect_modals(tab.page)
+            out: dict[str, Any] = {"ok": True, "tab_id": tab.tab_id, "url": str(tab.page.url or ""), "title": title, "elements": pages.lines(shown), "shown": len(shown), "total_found": len(nodes),
+                                   **({"matching": len(wanted)} if words else {}), "truncated": len(shown) < len(wanted), "scroll_info": scroll, **({"modals": modals} if modals else {})}
+            if len(shown) < len(wanted):
+                out["note"] = f"{len(wanted) - len(shown)} more are not shown: ask with find (words that stand on the element) or a larger max_nodes, or read data_path. Every ref works."
             if save_to_file:
-                payload["data_path"] = self._write_data_file("dom", payload)
-                payload["data_schema"] = "dict: {url, title, nodes: [{ref, tag, role?, id?, name?, type?, text?, href?}], total_found, truncated, scroll_info}"
-            return untrusted_payload(payload)
+                out["data_path"] = self._write_data_file("dom", {"url": out["url"], "title": title, "nodes": nodes, "scroll_info": scroll})
+                out["data_schema"] = "dict: {url, title, nodes: [{ref, tag, role?, id?, name?, type?, text?, value?, options?, checked?, href?, frame?}], scroll_info}; nothing is cut there"
+            return untrusted_payload(out)
 
         return await self._audit_run("get_dom_snapshot", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
 
-    async def get_accessibility_tree(self, selector: str = "body", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    def _whole(self, kind: str, key: str, value: str, most: int, more: dict[str, Any], save: bool = True) -> dict[str, Any]:
+        """A long text: its beginning here, the whole in a file, and both said."""
+        out = {**more, key: value[:most], "truncated": len(value) > most, "total_chars": len(value)}
+        if save and value:
+            out["data_path"] = self._write_data_file(kind, {**more, "total_chars": len(value), key: value})
+            out["data_schema"] = f"dict: {{{', '.join([*more, 'total_chars', key])}}}"
+        return out
+
+    def _most(self, max_chars: int) -> int:
+        return int(max_chars) if max_chars and int(max_chars) > 0 else self.manager.config.max_text_chars
+
+    async def get_accessibility_tree(self, selector: str = "body", tab_id: str = "", agent_id: str = "", max_chars: int = 0) -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
-            aria = await self._locate(tab.page, selector or "body").aria_snapshot()
-            cap = self.manager.config.max_text_chars
-            scroll_info = await get_scroll_info(tab.page)
-            return untrusted_payload({
-                "ok": True,
-                "tab_id": tab.tab_id,
-                "url": str(tab.page.url or ""),
-                "accessibility_tree": str(aria or "")[:cap],
-                "truncated": len(str(aria or "")) > cap,
-                "scroll_info": scroll_info,
-            })
+            aria = str(await (await self._locate_best(tab.page, selector or "body")).aria_snapshot() or "")
+            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, **self._whole("tree", "accessibility_tree", aria, self._most(max_chars), {"url": str(tab.page.url or ""), "scroll_info": await get_scroll_info(tab.page)})})
 
         return await self._audit_run("get_accessibility_tree", _go, agent_id=agent_id, tab_id=tab_id, method="accessibility")
 
     async def get_visible_text(self, max_chars: int = 0, save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        cap = min(int(max_chars or self.manager.config.max_text_chars), 100000)
-
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
-            txt = await tab.page.evaluate("() => (document.body ? document.body.innerText : '')")
-            s = str(txt or "")
-            url = str(tab.page.url or "")
+            said, url = await pages.text(tab.page), str(tab.page.url or "")
             self.manager.record_url(agent_id, url, read=True)
-            scroll_info = await get_scroll_info(tab.page)
-            out: dict[str, Any] = {
-                "ok": True,
-                "tab_id": tab.tab_id,
-                "url": url,
-                "text": s[:cap],
-                "truncated": len(s) > cap,
-                "total_chars": len(s),
-                "scroll_info": scroll_info,
-            }
-            if save_to_file and s:
-                out["data_path"] = self._write_data_file("text", {
-                    "url": url,
-                    "title": await tab.page.title(),
-                    "total_chars": len(s),
-                    "scroll_info": scroll_info,
-                    "text": s,
-                })
-                out["data_schema"] = "dict: {url, title, total_chars, scroll_info, text}"
-            return untrusted_payload(out)
+            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, **self._whole("text", "text", said, self._most(max_chars), {"url": url, "title": await tab.page.title(), "scroll_info": await get_scroll_info(tab.page)}, save_to_file)})
 
         return await self._audit_run("get_visible_text", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
 
-    async def collect_items(
-        self,
-        refs: list[str] | None = None,
-        item_selector: str = "",
-        mode: str = "detail",
-        max_items: int = 30,
-        max_seconds: float = 60.0,
-        wait_ms: int = 500,
-        tab_id: str = "",
-        agent_id: str = "",
-    ) -> dict[str, Any]:
-        """Generic master->detail list collector (site-agnostic ETL primitive).
+    # ------------------------------------------------------------------ A list and what is behind each of its entries
+    _ITEMS = r"""([css, refs]) => {
+      const clean = s => (s || '').trim(), out = [];
+      const all = refs ? refs.map(r => document.querySelector(`[data-ab-ref="${r}"]`)) : Array.from(document.querySelectorAll(css));
+      const same = new Map();
+      for (const el of all) {
+        if (!el) { out.push(null); continue; }
+        const r = el.getBoundingClientRect();
+        if (!refs && (r.width < 1 || r.height < 1 || getComputedStyle(el).visibility !== 'visible')) continue;
+        const links = new Set(Array.from(el.querySelectorAll('a[href]')).map(a => a.href)), up = el.closest('a[href]');
+        const href = el.tagName === 'A' ? el.href : up ? up.href : links.size === 1 ? [...links][0] : '';
+        const text = clean(el.innerText || el.getAttribute('aria-label')), tag = el.tagName.toLowerCase(), k = tag + '\n' + text, nth = same.get(k) || 0;
+        same.set(k, nth + 1);
+        out.push({text, tag, href, nth, plain: !/^(button|a|input)$/.test(tag) && el.getAttribute('role') !== 'button'});
+      }
+      return out;
+    }"""
+    _AGAIN = r"""([css, tag, text, nth]) => {
+      const mine = Array.from(document.querySelectorAll(css || tag)).filter(e => e.tagName.toLowerCase() === tag && (e.innerText || e.getAttribute('aria-label') || '').trim() === text);
+      const el = mine[nth] || null;
+      document.querySelectorAll('[data-ab-item]').forEach(e => e.removeAttribute('data-ab-item'));
+      if (el) el.setAttribute('data-ab-item', '1');
+      return !!el;
+    }"""
 
-        Pass `refs` (e.g. `["e12", "e18"]` from `get_dom_snapshot`) OR `item_selector` (CSS matching repeated cards/rows).
-        - `mode="summary"`: collects every matching item's text/href without clicking.
-        - `mode="detail"`: deterministically clicks each item in ONE call, captures full rendered detail text
-          (handles both full-page navigation via `go_back()` and modal/drawer overlays via `Escape`),
-          skips destructive/payment controls safely, and saves EVERY full record to `data_path`.
-        """
-        use_mode = str(mode or "detail").strip().lower()
-        if use_mode not in {"summary", "detail"}:
+    async def collect_items(self, refs: list[str] | None = None, item_selector: str = "", mode: str = "detail", max_items: int = 0, start: int = 1, max_seconds: float = 120.0,
+                            wait_ms: int = 300, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Every entry of a list (`refs` from get_dom_snapshot, or `item_selector`), and with mode="detail" the whole text behind each: a link is opened beside the list, three at a time,
+        anything else is clicked, read and closed again. What could not be read is said, entry by entry."""
+        use = str(mode or "detail").strip().lower()
+        if use not in {"summary", "detail"}:
             return {"ok": False, "error": f"Unsupported mode {mode!r}; use 'detail' or 'summary'"}
-        ref_list = [str(r).strip() for r in (refs or []) if str(r).strip()]
-        sel = str(item_selector or "").strip()
-        if not ref_list and not sel:
+        asked = [m[1].lower() if (m := pages.REF.match(str(r).strip())) else str(r).strip() for r in refs or [] if str(r).strip()]
+        css = str(item_selector or "").strip()
+        if not asked and not css:
             return {"ok": False, "error": "collect_items requires either refs (e.g. ['e12', 'e18']) or item_selector"}
-        cap_items = max(1, min(int(max_items or 30), 100))
-        budget_s = max(2.0, min(float(max_seconds or 60.0), 180.0))
-        settle_s = max(0.1, min(int(wait_ms or 500) / 1000.0, 5.0))
 
         async def _go() -> dict[str, Any]:
-            tab = await self._tab(tab_id, agent_id, mutate=(use_mode == "detail"))
+            tab = await self._tab(tab_id, agent_id, mutate=use == "detail")
             async with tab.lock:
-                page = tab.page
-                list_url = str(page.url or "")
-                t0 = time.perf_counter()
-                records: list[dict[str, Any]] = []
-                stop_reason = "completed"
-
-                # Build stable handle list (if CSS selector given, stamp data-ab-collect handles once so navigation back stays aligned)
-                if ref_list:
-                    targets = [(r, self._normalize_selector(r)) for r in ref_list[:cap_items]]
+                page, list_url, t0 = tab.page, str(tab.page.url or ""), time.perf_counter()
+                items = await pages.ask(page, self._ITEMS, [css, asked or None])
+                first = max(1, int(start or 1))
+                chosen = list(enumerate(items, start=1))[first - 1:]
+                chosen = chosen[:int(max_items)] if max_items and int(max_items) > 0 else chosen
+                if not chosen:
+                    return {"ok": False, "tab_id": tab.tab_id, "matched": len(items), "error": f"The list has {len(items)} entries; none from number {first} on." if items else "No visible items matched refs/item_selector"}
+                records: dict[int, dict[str, Any]] = {}
+                by_link: list[tuple[int, dict[str, Any]]] = []
+                by_click: list[tuple[int, dict[str, Any]]] = []
+                for at, it in chosen:
+                    if it is None:
+                        records[at] = {"index": at, "ref": asked[at - 1], "ok": False, "error": self._gone(asked[at - 1])}
+                        continue
+                    records[at] = {"index": at, **({"ref": asked[at - 1]} if asked else {}), "ok": use == "summary", "summary_text": it["text"], **({"href": it["href"]} if it["href"] else {})}
+                    if use == "detail":
+                        page_of_its_own = it["href"].startswith(("http://", "https://")) and it["href"].split("#")[0] != list_url.split("#")[0]
+                        (by_link if page_of_its_own else by_click).append((at, it))
+                in_time = lambda: time.perf_counter() - t0 < max(2.0, float(max_seconds or 120.0))  # noqa: E731
+                await self._read_links(tab, agent_id, by_link, records, in_time, max(0.0, wait_ms / 1000))
+                await self._read_clicks(tab, agent_id, by_click, records, css, list_url, in_time, max(0.05, wait_ms / 1000))
+                for r in records.values():
+                    if not r["ok"] and not r.get("error"):
+                        r["error"] = "not reached in the time given"
+                left = [at for at, r in records.items() if r.get("error") == "not reached in the time given"]
+                done, good = [records[at] for at in sorted(records)], sum(1 for r in records.values() if r["ok"])
+                more = {"list_url": list_url, "mode": use, "matched": len(items), "count": len(done), "succeeded": good, "failed": len(done) - good}
+                out: dict[str, Any] = {"ok": good > 0, "tab_id": tab.tab_id, **more, "stop_reason": "max_seconds" if left else "completed", "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+                                       "data_path": self._write_data_file("collected", {**more, "items": done}),
+                                       "data_schema": "dict: {list_url, mode, matched, count, succeeded, failed, items: [{index, ref?, ok, summary_text, href?, detail_mode?, detail_url?, detail_text?, error?}]}; nothing is cut there"}
+                if left:
+                    out["go_on_with"] = {"start": min(left), "note": f"{len(left)} entries were not reached in time: call again with start={min(left)}."}
+                if first + len(done) - 1 < len(items):
+                    out["not_asked_for"] = len(items) - (first + len(done) - 1)
+                if bad := [{"index": r["index"], "error": r["error"]} for r in done if not r["ok"] and r["index"] not in left]:
+                    out["not_read"] = bad
+                if len(json.dumps(done, ensure_ascii=False)) <= INLINE:
+                    out["items"] = done
                 else:
-                    stamped = await page.evaluate(
-                        """(args) => {
-                          const { sel, cap } = args;
-                          document.querySelectorAll('[data-ab-collect]').forEach(el => el.removeAttribute('data-ab-collect'));
-                          const out = [];
-                          const els = Array.from(document.querySelectorAll(sel));
-                          for (const el of els) {
-                            if (out.length >= cap) break;
-                            const r = el.getBoundingClientRect();
-                            const st = getComputedStyle(el);
-                            if (r.width === 0 || r.height === 0 || st.display === 'none' || st.visibility === 'hidden') continue;
-                            const id = 'c' + (out.length + 1);
-                            el.setAttribute('data-ab-collect', id);
-                            out.push(id);
-                          }
-                          return out;
-                        }""",
-                        {"sel": sel, "cap": cap_items},
-                    )
-                    targets = [(cid, f'[data-ab-collect="{cid}"]') for cid in (stamped or [])]
-
-                if not targets:
-                    return {"ok": False, "tab_id": tab.tab_id, "error": "No visible items matched refs/item_selector"}
-
-                for idx, (label, css) in enumerate(targets, start=1):
-                    if (time.perf_counter() - t0) >= budget_s:
-                        stop_reason = "max_seconds"
-                        break
-                    # Ensure we're back on the list page before reading/clicking the next item
-                    if use_mode == "detail" and str(page.url or "") != list_url:
-                        try:
-                            await page.goto(list_url, wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
-                            await asyncio.sleep(settle_s)
-                        except Exception:
-                            pass
-
-                    loc = page.locator(css).first
-                    try:
-                        cnt = await loc.count()
-                    except Exception:
-                        cnt = 0
-                    if cnt == 0 and sel and not ref_list:
-                        # SPA re-render after go_back() may clear data-ab-collect attributes — fall back to nth visible match
-                        loc = page.locator(sel).filter(visible=True).nth(idx - 1)
-                        try:
-                            cnt = await loc.count()
-                        except Exception:
-                            cnt = 0
-                    if cnt == 0:
-                        records.append({"index": idx, "ref": label, "ok": False, "error": "item no longer in DOM"})
-                        continue
-
-                    try:
-                        await loc.scroll_into_view_if_needed(timeout=4000)
-                        summary_txt = ((await loc.inner_text(timeout=2000)) or "").strip()
-                        href = ""
-                        try:
-                            href = str(await loc.get_attribute("href") or "")
-                        except Exception:
-                            pass
-                    except Exception as exc:
-                        records.append({"index": idx, "ref": label, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
-                        continue
-
-                    if use_mode == "summary":
-                        rec: dict[str, Any] = {"index": idx, "ref": label, "ok": True, "summary_text": summary_txt}
-                        if href:
-                            rec["href"] = href
-                        records.append(rec)
-                        continue
-
-                    # Safety floor: never click destructive/payment controls automatically
-                    blocked_reason = requires_confirmation(summary_txt)
-                    if blocked_reason:
-                        records.append({
-                            "index": idx, "ref": label, "ok": False,
-                            "summary_text": summary_txt, "skipped_sensitive": True, "error": blocked_reason,
-                        })
-                        continue
-
-                    before_url = str(page.url or "")
-                    before_len = int(await page.evaluate("() => document.body ? document.body.innerText.length : 0") or 0)
-                    before_modals = len(await detect_modals(page))
-                    try:
-                        await loc.click(timeout=min(self.manager.config.action_timeout_ms, 5000))
-                        # Wait until URL changes, a modal opens, or body text length changes noticeably
-                        deadline = time.perf_counter() + max(1.5, settle_s + 1.5)
-                        navigated = False
-                        opened_modal = False
-                        while time.perf_counter() < deadline:
-                            await asyncio.sleep(0.12)
-                            cur_url = str(page.url or "")
-                            if cur_url != before_url:
-                                navigated = True
-                                try:
-                                    await page.wait_for_load_state("domcontentloaded", timeout=4000)
-                                except Exception:
-                                    pass
-                                await asyncio.sleep(settle_s)
-                                break
-                            cur_modals = await detect_modals(page)
-                            if len(cur_modals) > before_modals:
-                                opened_modal = True
-                                await asyncio.sleep(min(settle_s, 0.3))
-                                break
-                            cur_len = int(await page.evaluate("() => document.body ? document.body.innerText.length : 0") or 0)
-                            if abs(cur_len - before_len) > 40:
-                                await asyncio.sleep(min(settle_s, 0.3))
-                                break
-
-                        detail_url = str(page.url or "")
-                        self.manager.record_url(agent_id, detail_url, read=True)
-                        if opened_modal:
-                            detail_txt = str(await page.evaluate(
-                                """() => {
-                                  const m = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]'))
-                                    .find(el => { const r = el.getBoundingClientRect(); return r.width >= 80 && r.height >= 60; });
-                                  return m ? (m.innerText || '') : (document.body ? document.body.innerText : '');
-                                }"""
-                            ) or "").strip()
-                            detail_mode = "modal"
-                        else:
-                            detail_txt = str(await page.evaluate("() => document.body ? document.body.innerText : ''") or "").strip()
-                            detail_mode = "page" if navigated else "inline"
-
-                        records.append({
-                            "index": idx,
-                            "ref": label,
-                            "ok": True,
-                            "summary_text": summary_txt,
-                            "detail_mode": detail_mode,
-                            "detail_url": detail_url,
-                            "detail_text": detail_txt,
-                        })
-
-                        # Return cleanly to the list state
-                        if navigated:
-                            try:
-                                await page.go_back(wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
-                                await asyncio.sleep(settle_s)
-                            except Exception:
-                                pass
-                        elif opened_modal:
-                            try:
-                                await page.keyboard.press("Escape")
-                                await asyncio.sleep(0.2)
-                            except Exception:
-                                pass
-                    except Exception as exc:
-                        records.append({
-                            "index": idx, "ref": label, "ok": False,
-                            "summary_text": summary_txt, "error": f"{type(exc).__name__}: {exc}",
-                        })
-
-                elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
-                succeeded = sum(1 for r in records if r.get("ok"))
-                data_path = self._write_data_file("collected", {
-                    "list_url": list_url,
-                    "mode": use_mode,
-                    "count": len(records),
-                    "succeeded": succeeded,
-                    "failed": len(records) - succeeded,
-                    "stop_reason": stop_reason,
-                    "items": records,
-                })
-                sample = [
-                    {
-                        "index": r["index"],
-                        "ref": r["ref"],
-                        "ok": r.get("ok"),
-                        "summary_text": str(r.get("summary_text") or "")[:160],
-                        **({"detail_mode": r["detail_mode"], "detail_preview": str(r.get("detail_text") or "")[:240]} if r.get("detail_text") else {}),
-                    }
-                    for r in records[:2]
-                ]
-                return untrusted_payload({
-                    "ok": succeeded > 0,
-                    "tab_id": tab.tab_id,
-                    "mode": use_mode,
-                    "count": len(records),
-                    "succeeded": succeeded,
-                    "failed": len(records) - succeeded,
-                    "stop_reason": stop_reason,
-                    "elapsed_ms": elapsed_ms,
-                    "data_path": data_path,
-                    "data_schema": "dict: {list_url, mode, count, succeeded, failed, stop_reason, items: [{index, ref, ok, summary_text, detail_mode?, detail_url?, detail_text?}]}",
-                    "sample": sample,
-                })
+                    out["sample"] = [{**{k: v for k, v in r.items() if k != "detail_text"}, **({"detail_preview": r["detail_text"][:240] + "…"} if r.get("detail_text") else {})} for r in done[:2]]
+                    out["note"] = "Only the first two are told here, shortened; all of them stand whole in data_path."
+                return untrusted_payload(out)
 
         return await self._audit_run("collect_items", _go, agent_id=agent_id, tab_id=tab_id, method="batch_dom")
 
-    async def get_page_html(self, max_chars: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        cap = min(int(max_chars or self.manager.config.max_text_chars), 200000)
+    async def _read_links(self, tab: ManagedTab, agent_id: str, todo: list[tuple[int, dict[str, Any]]], records: dict[int, dict[str, Any]], in_time: Any, settle: float) -> None:
+        """Entries that are links: each opened in a tab beside the list, which stays as it is."""
+        line = iter(todo)
 
+        async def reader() -> None:
+            beside = self.manager.tabs.register(await self.manager.context.new_page(), owner_agent_id=agent_id or "shared")
+            self.manager._attach_page_listeners(beside)
+            try:
+                for at, it in line:
+                    if not in_time():
+                        return
+                    try:
+                        resp = await pages.goto(beside.page, it["href"], wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                        await pages.quiet(beside.page)
+                        await asyncio.sleep(settle)
+                        said, url = (await pages.text(beside.page)).strip(), str(beside.page.url or "")
+                        status = getattr(resp, "status", None) if resp is not None else None
+                        self.manager.record_url(agent_id, it["href"], read=True)
+                        self.manager.record_url(agent_id, url, read=True)
+                        records[at].update(ok=not (status and status >= 400), detail_mode="page", detail_url=url, detail_text=said, **({"error": f"the site answered with the error {status}"} if status and status >= 400 else {}))
+                    except Exception as exc:  # noqa: BLE001
+                        records[at]["error"] = f"{type(exc).__name__}: {exc}"
+            finally:
+                try:
+                    await beside.page.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.manager.tabs.remove(beside.tab_id)
+
+        await asyncio.gather(*(reader() for _ in range(min(3, len(todo)))))
+
+    async def _read_clicks(self, tab: ManagedTab, agent_id: str, todo: list[tuple[int, dict[str, Any]]], records: dict[int, dict[str, Any]], css: str, list_url: str, in_time: Any, settle: float) -> None:
+        """Entries without an address: each is clicked, what comes up is read, and the list is brought back. An entry is found again by its own words, never by its place."""
+        page = tab.page
+        for at, it in todo:
+            if not in_time():
+                return
+            rec = records[at]
+            try:
+                if not _same(str(page.url or ""), list_url):
+                    await pages.goto(page, list_url, wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                    await pages.quiet(page)
+                if not await pages.ask(page, self._AGAIN, [css, it["tag"], it["text"], it["nth"]]):
+                    await pages.quiet(page)
+                    if not await pages.ask(page, self._AGAIN, [css, it["tag"], it["text"], it["nth"]]):
+                        rec["error"] = "it is not in the list any more after the entry before it was opened"
+                        continue
+                if (not it["plain"] or len(it["text"]) <= 80) and (reason := requires_confirmation(it["text"])):
+                    rec.update(skipped_sensitive=True, error=reason)
+                    continue
+                before = (await pages.text(page)).strip()
+                loc = page.locator('[data-ab-item="1"]').first
+                await loc.scroll_into_view_if_needed(timeout=4000)
+                boxes = len(await detect_modals(page))
+                did = await self._doing(tab, agent_id, lambda: loc.click(timeout=min(self.manager.config.action_timeout_ms, 5000)), most=2.0 + settle)
+                await asyncio.sleep(settle)
+                if did.get("new_tab", {}).get("tab_id"):
+                    other = self.manager.tabs.get(did["new_tab"]["tab_id"])
+                    rec.update(ok=True, detail_mode="new_tab", detail_url=str(other.page.url or ""), detail_text=(await pages.text(other.page)).strip())
+                    await other.page.close()
+                    self.manager.tabs.remove(other.tab_id)
+                    self.manager.tabs._set_active(tab.tab_id, agent_id)
+                    continue
+                now = (await pages.text(page)).strip()
+                if not did["verified"] or now == before and not did["changes"].get("url_changed"):
+                    rec["error"] = "clicking it changed nothing on the page"
+                    continue
+                if len(await detect_modals(page)) > boxes:
+                    said = str(await page.evaluate("""() => { const m = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]')).filter(e => { const r = e.getBoundingClientRect(); return r.width >= 80 && r.height >= 60; }).pop(); return m ? m.innerText : ''; }""") or "").strip()
+                    rec.update(ok=True, detail_mode="modal", detail_url=str(page.url or ""), detail_text=said or now)
+                    await page.keyboard.press("Escape")
+                    await asyncio.sleep(0.2)
+                    if len(await detect_modals(page)) > boxes:                  # it does not go away with Escape: the list is loaded anew
+                        await pages.goto(page, list_url, wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                        await pages.quiet(page)
+                    continue
+                moved = bool(did["changes"].get("url_changed"))
+                url = str(page.url or "")
+                self.manager.record_url(agent_id, url, read=True)
+                rec.update(ok=True, detail_mode="page" if moved else "inline", detail_url=url, detail_text=now)
+                if moved:
+                    await page.go_back(wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+                    await pages.quiet(page)
+            except Exception as exc:  # noqa: BLE001
+                rec["error"] = f"{type(exc).__name__}: {exc}"
+
+    async def get_page_html(self, max_chars: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=False)
-            html = str(await tab.page.content() or "")
-            return untrusted_payload({
-                "ok": True,
-                "tab_id": tab.tab_id,
-                "url": str(tab.page.url or ""),
-                "html": html[:cap],
-                "truncated": len(html) > cap,
-                "total_chars": len(html),
-            })
+            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, **self._whole("html", "html", str(await tab.page.content() or ""), self._most(max_chars), {"url": str(tab.page.url or "")})})
 
         return await self._audit_run("get_page_html", _go, agent_id=agent_id, tab_id=tab_id, method="dom")
 
-    async def get_links(self, limit: int = 100, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        cap = max(1, min(int(limit or 100), 500))
-        js = """(cap) => Array.from(document.querySelectorAll('a[href]')).slice(0, cap).map(a => ({
-          text: (a.innerText || a.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 120),
-          href: a.href
-        }))"""
+    async def read_page(self, url: str, picture: bool = False, max_seconds: float = 25.0) -> dict[str, Any]:
+        """For the platform itself: a page read once, in a tab of its own that is gone afterwards: opened, scrolled to its end, its whole source, and a picture of its beginning if asked for."""
+        ok, err = is_allowed_url(url)
+        if not ok:
+            return {"ok": False, "error": err}
+        mine = f"read_page:{uuid.uuid4().hex[:8]}"
+        self.manager.acquire_job(mine)
+
+        async def _go() -> dict[str, Any]:
+            await self.manager.ensure_started()
+            tab = self.manager.tabs.register(await self.manager.context.new_page(), owner_agent_id=mine)
+            self.manager._attach_page_listeners(tab)
+            page = tab.page
+            resp = await pages.goto(page, address(url), wait_until="domcontentloaded", timeout=self.manager.config.nav_timeout_ms)
+            await pages.quiet(page)
+            shot = base64.b64encode(await page.screenshot(type="png")).decode("ascii") if picture else ""
+            scrolled = await lazy_scroll_to_load(page, pause_seconds=0.25, max_seconds=max_seconds)
+            return {"ok": True, "url": str(page.url or ""), "title": await page.title(), "status": getattr(resp, "status", None) if resp is not None else None, "html": await page.content(),
+                    "to_its_end": not scrolled.get("has_more_possible"), **({"picture": shot} if shot else {})}
+
+        try:
+            return await self._audit_run("read_page", _go, agent_id=mine, method="playwright")
+        finally:
+            await self.manager.release_job(mine)
+
+    async def _all(self, kind: str, script: str, limit: int, tab_id: str, agent_id: str) -> dict[str, Any]:
         try:
             tab = await self._tab(tab_id, agent_id, mutate=False)
-            links = await tab.page.evaluate(js, cap)
-            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, "count": len(links or []), "links": links or []})
+            found = await pages.ask(tab.page, script) or []
+            shown = found[:int(limit)] if limit and int(limit) > 0 else found
+            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, "count": len(shown), "total": len(found), kind: shown,
+                                      **({"note": f"{len(found) - len(shown)} more: ask with a larger limit, or read data_path.", "data_path": self._write_data_file(kind, {"url": str(tab.page.url or ""), kind: found})} if len(shown) < len(found) else {})})
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
-    async def get_buttons(self, limit: int = 100, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        cap = max(1, min(int(limit or 100), 300))
-        js = """(cap) => Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"]')).slice(0, cap).map(b => ({
-          text: (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 120),
-          id: b.id || '',
-          name: b.getAttribute('name') || '',
-          disabled: !!b.disabled
-        }))"""
-        try:
-            tab = await self._tab(tab_id, agent_id, mutate=False)
-            buttons = await tab.page.evaluate(js, cap)
-            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, "count": len(buttons or []), "buttons": buttons or []})
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+    async def get_links(self, limit: int = 200, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        js = """() => { const seen = new Set(), out = []; for (const a of document.querySelectorAll('a[href]')) { const text = (a.innerText || a.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim(), k = text + '\\n' + a.href; if (seen.has(k)) continue; seen.add(k); out.push({text, href: a.href}); } return out; }"""
+        return await self._all("links", js, limit, tab_id, agent_id)
+
+    async def get_buttons(self, limit: int = 200, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        js = """() => Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"]')).filter(b => { const r = b.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; }).map(b => ({
+          text: (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim(), id: b.id || '', name: b.getAttribute('name') || '', disabled: !!b.disabled}))"""
+        return await self._all("buttons", js, limit, tab_id, agent_id)
 
     async def get_forms(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        js = """() => Array.from(document.querySelectorAll('form')).slice(0, 30).map((f, i) => ({
-          index: i,
-          id: f.id || '',
-          action: f.getAttribute('action') || '',
-          method: (f.getAttribute('method') || 'get').toUpperCase(),
-          fields: Array.from(f.querySelectorAll('input, select, textarea')).slice(0, 50).map(el => ({
-            tag: el.tagName.toLowerCase(),
-            type: el.getAttribute('type') || '',
-            name: el.getAttribute('name') || '',
-            id: el.id || '',
-            placeholder: el.getAttribute('placeholder') || '',
-            required: !!el.required
-          }))
-        }))"""
-        try:
-            tab = await self._tab(tab_id, agent_id, mutate=False)
-            forms = await tab.page.evaluate(js)
-            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, "count": len(forms or []), "forms": forms or []})
-        except Exception as exc:  # noqa: BLE001
-            return self._err(exc)
+        js = """() => Array.from(document.querySelectorAll('form')).map((f, i) => ({
+          index: i, id: f.id || '', action: f.getAttribute('action') || '', method: (f.getAttribute('method') || 'get').toUpperCase(),
+          fields: Array.from(f.querySelectorAll('input, select, textarea')).map(el => ({
+            tag: el.tagName.toLowerCase(), type: el.getAttribute('type') || '', name: el.getAttribute('name') || '', id: el.id || '',
+            label: el.labels && el.labels.length ? el.labels[0].innerText.replace(/\\s+/g, ' ').trim() : '', placeholder: el.getAttribute('placeholder') || '', required: !!el.required}))}))"""
+        return await self._all("forms", js, 0, tab_id, agent_id)
 
     async def get_page_metadata(self, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         js = """() => {
           const meta = {};
-          for (const m of document.querySelectorAll('meta[name], meta[property]')) {
-            const k = m.getAttribute('name') || m.getAttribute('property');
-            if (k && Object.keys(meta).length < 60) meta[k] = (m.getAttribute('content') || '').slice(0, 300);
-          }
+          for (const m of document.querySelectorAll('meta[name], meta[property]')) { const k = m.getAttribute('name') || m.getAttribute('property'); if (k) meta[k] = m.getAttribute('content') || ''; }
           const canonical = document.querySelector('link[rel="canonical"]');
-          return {
-            url: location.href,
-            title: document.title,
-            lang: document.documentElement.lang || '',
-            canonical: canonical ? canonical.href : '',
-            meta
-          };
+          return {url: location.href, title: document.title, lang: document.documentElement.lang || '', canonical: canonical ? canonical.href : '', meta};
         }"""
         try:
             tab = await self._tab(tab_id, agent_id, mutate=False)
-            info = await tab.page.evaluate(js)
-            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, **(info or {})})
+            return untrusted_payload({"ok": True, "tab_id": tab.tab_id, **(await pages.ask(tab.page, js) or {})})
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
@@ -1271,6 +1110,29 @@ class AIBrowserOperations:
             tab = await self._tab(tab_id, agent_id, mutate=False)
             dims = await tab.page.evaluate("() => ({width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio, scrollX: window.scrollX, scrollY: window.scrollY})")
             return {"ok": True, "tab_id": tab.tab_id, **(dims or {})}
+        except Exception as exc:  # noqa: BLE001
+            return self._err(exc)
+
+    async def set_viewport(self, width: int = 0, height: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """The page as it looks on a screen of this size; without a size it has that of its window again."""
+        try:
+            tab = await self._tab(tab_id, agent_id, mutate=True)
+            async with tab.lock:
+                if tab.cdp is None:
+                    tab.cdp = await tab.page.context.new_cdp_session(tab.page)       # the size lasts as long as this stands
+                if width and height:
+                    await tab.cdp.send("Emulation.setDeviceMetricsOverride", {"width": int(width), "height": int(height), "deviceScaleFactor": 0, "mobile": False})
+                else:
+                    await tab.cdp.send("Emulation.clearDeviceMetricsOverride")
+            return await self.get_viewport(tab_id=tab.tab_id, agent_id=agent_id)
+        except Exception as exc:  # noqa: BLE001
+            return self._err(exc)
+
+    async def get_console(self, only_errors: bool = False, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        try:
+            tab = await self._tab(tab_id, agent_id, mutate=False)
+            said = [m for m in tab.telemetry.messages if not only_errors or m["type"] in {"error", "page error", "not loaded"}]
+            return {"ok": True, "tab_id": tab.tab_id, "count": len(said), "messages": said}
         except Exception as exc:  # noqa: BLE001
             return self._err(exc)
 
@@ -1329,8 +1191,10 @@ class AIBrowserOperations:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await self._locate(tab.page, selector).set_input_files(str(path), timeout=self.manager.config.action_timeout_ms)
-                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "file": str(path), "verified": True}
+                loc = await self._locate_best(tab.page, selector)
+                await loc.set_input_files(str(path), timeout=self.manager.config.action_timeout_ms)
+                there = await loc.evaluate("el => Array.from(el.files || []).map(f => f.name)")
+                return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "file": str(path), "verified": path.name in there}
 
         return await self._audit_run("upload_file", _go, agent_id=agent_id, tab_id=tab_id)
 
@@ -1339,13 +1203,21 @@ class AIBrowserOperations:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             self.manager.config.ensure_dirs()
             async with tab.lock:
-                async with tab.page.expect_download(timeout=self.manager.config.nav_timeout_ms) as dl_info:
-                    await (await self._locate_best(tab.page, selector)).click(timeout=self.manager.config.action_timeout_ms)
-                dl = await dl_info.value
-                entry = self.manager.downloads.register(getattr(dl, "suggested_filename", "download"), getattr(dl, "url", ""))
-                await dl.save_as(entry["path"])
-                self.manager.downloads.mark_complete(entry)
-                return {"ok": True, "tab_id": tab.tab_id, "download": entry, "verified": True}
+                loc, had = await self._locate_best(tab.page, selector), len(tab.downloads)
+                await loc.click(timeout=self.manager.config.action_timeout_ms)
+                loop = asyncio.get_running_loop()
+                begin = loop.time() + self.manager.config.nav_timeout_ms / 1000
+                while len(tab.downloads) == had and loop.time() < begin:                 # the listener of the tab saves it, once
+                    await asyncio.sleep(0.05)
+                if len(tab.downloads) == had:
+                    return {"ok": False, "tab_id": tab.tab_id, "error": "The click started no download."}
+                entry, until = tab.downloads[-1], loop.time() + 120
+                while entry["status"] == "in_progress" and loop.time() < until:
+                    await asyncio.sleep(0.05)
+                if entry["status"] == "in_progress":
+                    return {"ok": True, "tab_id": tab.tab_id, "download": entry, "verified": False, "note": "It is still coming in; browser_get_downloads tells when it is there."}
+                done = entry["status"] == "completed"
+                return {"ok": done, "tab_id": tab.tab_id, "download": entry, "verified": done, **({} if done else {"error": str(entry.get("error") or "The download did not come to its end.")})}
 
         return await self._audit_run("download_file", _go, agent_id=agent_id, tab_id=tab_id)
 
@@ -1385,10 +1257,10 @@ class AIBrowserOperations:
           return {
             origin: location.origin,
             local_storage_count: localStorage.length,
-            local_storage_keys: ls_keys.slice(0, 100),
+            local_storage_keys: ls_keys,
             session_storage_count: sessionStorage.length,
-            session_storage_keys: ss_keys.slice(0, 100),
-            indexed_db_databases: idb_names.slice(0, 50),
+            session_storage_keys: ss_keys,
+            indexed_db_databases: idb_names,
           };
         }"""
         try:
@@ -1477,7 +1349,7 @@ class AIBrowserOperations:
                 # Username / email / phone input
                 user_sel = username_selector or 'input[autocomplete="username"], input[type="email"], input[name*="email" i], input[name*="user" i], input[type="tel"]'
                 try:
-                    uloc = await self._locate_best(tab.page, user_sel, prefer_visible=True)
+                    uloc = await self._locate_best(tab.page, user_sel)
                     if await uloc.count() > 0:
                         await uloc.fill(cred.username, timeout=4000)
                         filled_user = True
@@ -1486,7 +1358,7 @@ class AIBrowserOperations:
                 # Password input
                 pass_sel = password_selector or 'input[type="password"]'
                 try:
-                    ploc = await self._locate_best(tab.page, pass_sel, prefer_visible=True)
+                    ploc = await self._locate_best(tab.page, pass_sel)
                     if await ploc.count() > 0:
                         await ploc.fill(cred.password, timeout=4000)
                         filled_pass = True
@@ -1496,7 +1368,7 @@ class AIBrowserOperations:
                 if cred.totp_secret:
                     t_sel = totp_selector or 'input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="totp" i], input[name*="2fa" i]'
                     try:
-                        tloc = await self._locate_best(tab.page, t_sel, prefer_visible=True)
+                        tloc = await self._locate_best(tab.page, t_sel)
                         if await tloc.count() > 0:
                             await tloc.fill(generate_totp(cred.totp_secret), timeout=4000)
                             filled_totp = True

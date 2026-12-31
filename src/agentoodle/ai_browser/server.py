@@ -1,6 +1,7 @@
-"""Dedicated FastMCP server exposing all 45 AI Browser tools over stdio or streamable HTTP."""
+"""Dedicated FastMCP server exposing the AI Browser tools over stdio or streamable HTTP."""
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from agentoodle.ai_browser.manager import BrowserManager, get_browser_manager
@@ -13,6 +14,9 @@ TOOL_ALIASES: dict[str, str] = {
     "browser.go_forward": "browser_go_forward",
     "browser.reload": "browser_reload",
     "browser.stop_loading": "browser_stop_loading",
+    "browser.wait_for": "browser_wait_for",
+    "browser.answer_dialog": "browser_answer_dialog",
+    "browser.read_page": "browser_read_page",
     "browser.get_url": "browser_get_url",
     "browser.get_title": "browser_get_title",
     "browser.get_tabs": "browser_get_tabs",
@@ -47,6 +51,8 @@ TOOL_ALIASES: dict[str, str] = {
     "browser.screenshot": "browser_screenshot",
     "browser.screenshot_element": "browser_screenshot_element",
     "browser.get_viewport": "browser_get_viewport",
+    "browser.set_viewport": "browser_set_viewport",
+    "browser.get_console": "browser_get_console",
     "browser.scroll_into_view": "browser_scroll_into_view",
     "browser.monitor_requests": "browser_monitor_requests",
     "browser.monitor_responses": "browser_monitor_responses",
@@ -69,6 +75,14 @@ TOOL_ALIASES: dict[str, str] = {
 }
 
 
+def pictured(told: dict[str, Any], picture: str) -> Any:
+    """An answer with its picture as a picture. Told only as a path on this computer, nobody could look at it (2026-12-31)."""
+    from mcp.types import CallToolResult, ImageContent, TextContent
+
+    said: list[Any] = [TextContent(type="text", text=json.dumps(told, ensure_ascii=False))]
+    return CallToolResult(content=[*said, *([ImageContent(type="image", data=picture, mimeType="image/png")] if picture else [])], structuredContent=told)
+
+
 def build_server(manager: BrowserManager | None = None):
     from mcp.server.fastmcp import FastMCP
 
@@ -79,7 +93,7 @@ def build_server(manager: BrowserManager | None = None):
     # Navigation
     @mcp.tool()
     async def browser_navigate(url: str, tab_id: str = "", agent_id: str = "", wait_until: str = "domcontentloaded") -> dict[str, Any]:
-        """Navigate a tab in the persistent Google Chrome Stable AI Browser to ``url`` (http/https)."""
+        """Open ``url`` in your tab of the AI Browser (one is opened for you when you have none) and wait until the page stands."""
         return await ops.navigate(url, tab_id=tab_id, agent_id=agent_id, wait_until=wait_until)
 
     @mcp.tool()
@@ -101,6 +115,22 @@ def build_server(manager: BrowserManager | None = None):
     async def browser_stop_loading(tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """Stop loading the current tab (window.stop())."""
         return await ops.stop_loading(tab_id=tab_id, agent_id=agent_id)
+
+    @mcp.tool()
+    async def browser_wait_for(text: str = "", selector: str = "", url_contains: str = "", gone: bool = False, timeout_seconds: float = 15.0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Wait until words, an element or a part of the address are there, or with ``gone=true`` until they are gone. Steps already wait for the page by themselves: only for what takes longer (a result, a payment page, an upload)."""
+        return await ops.wait_for(text=text, selector=selector, url_contains=url_contains, gone=gone, timeout_seconds=timeout_seconds, tab_id=tab_id, agent_id=agent_id)
+
+    @mcp.tool()
+    async def browser_answer_dialog(accept: bool, text: str = "", tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
+        """Answer the yes-or-no question (or the prompt, with ``text``) that a page put up and waits for. Told as ``page_asks`` by the step that caused it."""
+        return await ops.answer_dialog(accept, text=text, tab_id=tab_id, agent_id=agent_id, confirm_sensitive=confirm_sensitive)
+
+    @mcp.tool()
+    async def browser_read_page(url: str, picture: bool = False) -> Any:
+        """For the platform itself: one page opened in a tab of its own, scrolled to its end, its source told, the tab closed."""
+        got = await ops.read_page(url, picture=picture)
+        return pictured(got, got.pop("picture", ""))
 
     @mcp.tool()
     async def browser_get_url(tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -149,18 +179,18 @@ def build_server(manager: BrowserManager | None = None):
     # Page interaction
     @mcp.tool()
     async def browser_click(selector: str = "", ref: str = "", selector_or_ref: str = "", tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False, human_like: bool = False) -> dict[str, Any]:
-        """Click an element matching ``selector`` or snapshot ``ref`` handle (e.g. ``ref="e12"`` or ``selector="e12"``). Prefers innermost visible match and verifies state change. Set ``human_like=true`` for smooth eased mouse movement."""
+        """Click an element by its ``ref`` from the snapshot (e.g. ``ref="e12"``, surest) or a CSS ``selector``. Tells what the click changed: another address, a new tab, a download, a question of the page, or nothing. Set ``human_like=true`` for smooth eased mouse movement. ``confirm_sensitive`` is set by the platform, never by you."""
         return await ops.click(_target(selector, ref, selector_or_ref), tab_id=tab_id, agent_id=agent_id, confirm_sensitive=confirm_sensitive, human_like=human_like)
 
     @mcp.tool()
-    async def browser_click_at(x: float, y: float, button: str = "left", click_count: int = 1, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def browser_click_at(x: float, y: float, button: str = "left", click_count: int = 1, tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
         """Move smoothly and click explicit viewport coordinates (x, y)."""
-        return await ops.click_at(x, y, button=button, click_count=click_count, tab_id=tab_id, agent_id=agent_id)
+        return await ops.click_at(x, y, button=button, click_count=click_count, tab_id=tab_id, agent_id=agent_id, confirm_sensitive=confirm_sensitive)
 
     @mcp.tool()
-    async def browser_double_click(selector: str = "", ref: str = "", selector_or_ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def browser_double_click(selector: str = "", ref: str = "", selector_or_ref: str = "", tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
         """Double-click an element matching ``selector`` or snapshot ``ref``."""
-        return await ops.double_click(_target(selector, ref, selector_or_ref), tab_id=tab_id, agent_id=agent_id)
+        return await ops.double_click(_target(selector, ref, selector_or_ref), tab_id=tab_id, agent_id=agent_id, confirm_sensitive=confirm_sensitive)
 
     @mcp.tool()
     async def browser_drag_and_drop(source_selector: str, target_selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -178,9 +208,9 @@ def build_server(manager: BrowserManager | None = None):
         return await ops.type_text(_target(selector, ref, selector_or_ref), text, delay_ms=delay_ms, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_press_key(key: str, selector: str = "", ref: str = "", selector_or_ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def browser_press_key(key: str, selector: str = "", ref: str = "", selector_or_ref: str = "", tab_id: str = "", agent_id: str = "", confirm_sensitive: bool = False) -> dict[str, Any]:
         """Press a keyboard key (e.g. ``Enter``, ``Escape``, ``Tab``)."""
-        return await ops.press_key(key, selector=_target(selector, ref, selector_or_ref), tab_id=tab_id, agent_id=agent_id)
+        return await ops.press_key(key, selector=_target(selector, ref, selector_or_ref), tab_id=tab_id, agent_id=agent_id, confirm_sensitive=confirm_sensitive)
 
     @mcp.tool()
     async def browser_select_option(selector: str = "", value: str = "", ref: str = "", selector_or_ref: str = "", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -209,9 +239,9 @@ def build_server(manager: BrowserManager | None = None):
 
     @mcp.tool()
     async def browser_scroll_to_load(
-        max_scrolls: int = 15,
+        max_scrolls: int = 0,
         pause_seconds: float = 0.5,
-        max_seconds: float = 20.0,
+        max_seconds: float = 60.0,
         stop_when_regex: str = "",
         stop_when_selector: str = "",
         target_count: int = 0,
@@ -220,7 +250,7 @@ def build_server(manager: BrowserManager | None = None):
         tab_id: str = "",
         agent_id: str = "",
     ) -> dict[str, Any]:
-        """Incrementally scroll window and scrollable inner containers to trigger lazy-loaded content. Stops automatically at bottom/plateau or budget cap, or optionally on caller-supplied ``stop_when_regex``, ``stop_when_selector``, or ``target_count`` (with ``item_selector``). Always returns ``stop_reason``, ``at_bottom``, and ``has_more_possible``."""
+        """Incrementally scroll window and scrollable inner containers to trigger lazy-loaded content. Goes on until nothing new comes, or optionally until caller-supplied ``stop_when_regex``, ``stop_when_selector``, or ``target_count`` (with ``item_selector``). ``has_more_possible`` says that the time was over first: call it again to go on."""
         return await ops.scroll_to_load(
             max_scrolls=max_scrolls,
             pause_seconds=pause_seconds,
@@ -236,7 +266,7 @@ def build_server(manager: BrowserManager | None = None):
 
     @mcp.tool()
     async def browser_run_steps(steps: list[dict[str, Any]], tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Execute a deterministic multi-step browser sequence in ONE tool call. Each step uses flat fields like ``{"op": "click", "selector": "e12"}`` or ``{"op": "scroll_to_load", "max_scrolls": 12}`` (nested ``params`` dicts and ``action`` key are also accepted). Stops on failure with classification and recovery candidates."""
+        """Several steps in ONE call, which saves a turn for each: every other tool here is a step by its name without ``browser_`` (navigate, click, fill, select_option, press_key, wait_for, scroll_to_load, get_visible_text, get_dom_snapshot, collect_items ...), like ``{"op": "click", "selector": "e12"}`` or ``{"op": "fill", "selector": "#q", "value": "tea"}``. Stops at the first step that does not work and tells why."""
         return await ops.run_steps(steps, tab_id=tab_id, agent_id=agent_id)
 
     # Page understanding
@@ -246,18 +276,20 @@ def build_server(manager: BrowserManager | None = None):
         item_selector: str = "",
         selector: str = "",
         mode: str = "detail",
-        max_items: int = 30,
-        max_seconds: float = 60.0,
-        wait_ms: int = 500,
+        max_items: int = 0,
+        start: int = 1,
+        max_seconds: float = 120.0,
+        wait_ms: int = 300,
         tab_id: str = "",
         agent_id: str = "",
     ) -> dict[str, Any]:
-        """Generic master->detail list collector. Pass ``refs`` (from ``browser_get_dom_snapshot``) or ``item_selector`` (alias: ``selector``). In ``mode="detail"``, clicks each item in ONE call, captures full rendered detail text (page navigation via ``go_back`` or modal via ``Escape``), skips destructive/payment controls, and saves EVERY full record directly to ``data_path`` (JSON inside workspace ``_browser_data/``). In ``mode="summary"``, collects item summaries without clicking."""
+        """Every entry of a list and what is behind it, in ONE call: orders, results, messages, products. Pass ``refs`` from ``browser_get_dom_snapshot`` or ``item_selector`` (alias: ``selector``). ``mode="detail"`` opens each entry (a link beside the list, three at a time; anything else is clicked, read and closed again) and tells its whole text; ``mode="summary"`` tells only what the list shows. ``matched`` is how many there are, ``not_read`` what could not be read, ``go_on_with`` where to start the next call when the time was over. Everything stands whole in ``data_path``."""
         return await ops.collect_items(
             refs=refs,
             item_selector=(item_selector or selector or "").strip(),
             mode=mode,
             max_items=max_items,
+            start=start,
             max_seconds=max_seconds,
             wait_ms=wait_ms,
             tab_id=tab_id,
@@ -265,14 +297,14 @@ def build_server(manager: BrowserManager | None = None):
         )
 
     @mcp.tool()
-    async def browser_get_dom_snapshot(max_nodes: int = 200, save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Extract a compact snapshot of visible interactive elements AND clickable SPA cards, assigning short ``ref`` handles (e.g. ``e12``) that ``browser_click``/``browser_fill`` target reliably in ~20 ms. Includes ``scroll_info`` (``at_bottom``), ``truncated``, and ``data_path`` (full JSON saved directly to workspace ``_browser_data/``)."""
-        return await ops.get_dom_snapshot(max_nodes=max_nodes, save_to_file=save_to_file, tab_id=tab_id, agent_id=agent_id)
+    async def browser_get_dom_snapshot(find: str = "", max_nodes: int = 300, save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """What can be used on the page, one line each: a ``ref`` (e.g. ``e12``) that stays with its element, what it is, its words, value and state (checked, disabled, open), also inside frames. ``find="invoice"`` tells only the elements with these words. All of them, uncut, stand in ``data_path``."""
+        return await ops.get_dom_snapshot(max_nodes=max_nodes, find=find, save_to_file=save_to_file, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_get_accessibility_tree(selector: str = "body", tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def browser_get_accessibility_tree(selector: str = "body", max_chars: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """Extract the ARIA accessibility tree of the page or subtree."""
-        return await ops.get_accessibility_tree(selector=selector, tab_id=tab_id, agent_id=agent_id)
+        return await ops.get_accessibility_tree(selector=selector, max_chars=max_chars, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
     async def browser_get_visible_text(max_chars: int = 0, save_to_file: bool = True, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
@@ -281,16 +313,16 @@ def build_server(manager: BrowserManager | None = None):
 
     @mcp.tool()
     async def browser_get_page_html(max_chars: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Read page HTML (capped; prefer DOM snapshot or visible text when possible)."""
+        """The source of the page; the whole stands in ``data_path``. Prefer the snapshot or the visible text."""
         return await ops.get_page_html(max_chars=max_chars, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_get_links(limit: int = 100, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def browser_get_links(limit: int = 200, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """List hyperlinks (text + href) on the page."""
         return await ops.get_links(limit=limit, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
-    async def browser_get_buttons(limit: int = 100, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+    async def browser_get_buttons(limit: int = 200, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """List visible buttons and interactive triggers."""
         return await ops.get_buttons(limit=limit, tab_id=tab_id, agent_id=agent_id)
 
@@ -306,19 +338,31 @@ def build_server(manager: BrowserManager | None = None):
 
     # Visual capabilities
     @mcp.tool()
-    async def browser_screenshot(full_page: bool = False, return_base64: bool = False, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Capture a PNG screenshot of the tab to disk (and optionally base64)."""
-        return await ops.screenshot(full_page=full_page, return_base64=return_base64, tab_id=tab_id, agent_id=agent_id)
+    async def browser_screenshot(full_page: bool = False, tab_id: str = "", agent_id: str = "") -> Any:
+        """A picture of the page as it is seen."""
+        got = await ops.screenshot(full_page=full_page, return_base64=True, tab_id=tab_id, agent_id=agent_id)
+        return pictured(got, got.pop("base64_png", ""))
 
     @mcp.tool()
-    async def browser_screenshot_element(selector: str, return_base64: bool = False, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
-        """Capture a PNG screenshot of a single element."""
-        return await ops.screenshot_element(selector, return_base64=return_base64, tab_id=tab_id, agent_id=agent_id)
+    async def browser_screenshot_element(selector: str, tab_id: str = "", agent_id: str = "") -> Any:
+        """A picture of one element (``selector`` or ``ref``)."""
+        got = await ops.screenshot_element(selector, return_base64=True, tab_id=tab_id, agent_id=agent_id)
+        return pictured(got, got.pop("base64_png", ""))
 
     @mcp.tool()
     async def browser_get_viewport(tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """Return viewport dimensions, DPR, and scroll position."""
         return await ops.get_viewport(tab_id=tab_id, agent_id=agent_id)
+
+    @mcp.tool()
+    async def browser_set_viewport(width: int = 0, height: int = 0, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """Show the page as on a screen of this size, like 375 by 812 for a phone, to test how it adapts. Without a size it has that of its window again."""
+        return await ops.set_viewport(width, height, tab_id=tab_id, agent_id=agent_id)
+
+    @mcp.tool()
+    async def browser_get_console(only_errors: bool = False, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
+        """What the page wrote to its console, its script errors, and what it could not load: to find out why a page misbehaves."""
+        return await ops.get_console(only_errors, tab_id=tab_id, agent_id=agent_id)
 
     @mcp.tool()
     async def browser_scroll_into_view(selector: str, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:

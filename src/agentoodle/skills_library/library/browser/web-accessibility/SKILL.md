@@ -5,7 +5,7 @@ domain: browser
 title: Semantic page interaction (accessibility)
 description: Use roles, labels and headings to interact with pages robustly, and check basic accessibility.
 capabilities: []
-preferred_tools: [mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_find]
+preferred_tools: [mcp__ai_browser__browser_get_dom_snapshot, mcp__ai_browser__browser_click]
 fallback_tools: [web]
 triggers: [accessibility, a11y, aria, screen reader, wcag]
 ---
@@ -21,7 +21,7 @@ Use roles, labels and headings to interact with pages robustly, and check basic 
 - Full WCAG audits — say it is a basic check.
 
 ## Tools and dependencies
-- Preferred: `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_click`, `mcp__playwright__browser_find`
+- Preferred: `mcp__ai_browser__browser_get_dom_snapshot`, `mcp__ai_browser__browser_click`
 - Fallback: `web`
 
 ## Steps

@@ -175,7 +175,7 @@ def test_a_program_on_the_persons_file_is_judged_as_it_was_written(world, monkey
     calls, answers = world
     seen = []
 
-    async def review(goal, tool, arguments, profile="", made=None, think=False, there=None, known="", copies=None, new=None, born=None):
+    async def review(goal, tool, arguments, profile="", made=None, think=False, there=None, known="", copies=None, new=None, born=None, done_steps=None):
         seen.append((tool, arguments, known, supervisor._facts(*(there or ([], [])), copies, new, born)))
         return True, "asked for"
 
@@ -381,7 +381,7 @@ def test_the_gate_blocks_what_is_suspicious_and_builds_no_way_round(world, monke
 
     calls, _ = world
 
-    async def no(goal, tool, arguments, profile="", made=None):
+    async def no(goal, tool, arguments, profile="", made=None, done_steps=None):
         return False, "secrets. it reads passwords"
 
     monkeypatch.setattr(supervisor, "judged", no)
@@ -504,7 +504,7 @@ def test_memory_is_written_rewritten_found_and_in_front_of_the_next_job(world):
     older = lambda name, args: _answer({"ok": True, "results": [name]})  # noqa: E731
     run = lambda **a: asyncio.run(memory.run(a, older))  # noqa: E731
     assert run(action="add", name="owner.md", text="Likes short answers.")["ok"]
-    assert run(action="add", name="owner", text="Vegetarian.")["text"] == "Likes short answers.\n\nVegetarian.\n"
+    assert run(action="add", name="owner", text="Vegetarian.")["text"] == "Likes short answers.\n\nVegetarian."
     assert run(action="write", name="work/invoices.md", text="# Invoices are due on the 5th\n\nSend them as PDF.")["ok"]
     found = run(action="search", query="invoices pdf")
     assert found["files"][0]["file"] == "work/invoices.md" and found["old_chats"]["results"] == ["history_search"]
@@ -513,7 +513,10 @@ def test_memory_is_written_rewritten_found_and_in_front_of_the_next_job(world):
     first = model.told[0][0]["content"]
     assert "Vegetarian." in first and "work/invoices.md: Invoices are due on the 5th" in first and "Send them as PDF" not in first
     assert run(action="forget", name="work/invoices.md")["ok"] and not run(action="open", name="work/invoices.md")["ok"]
-    assert any("Send them as PDF" in p.read_text() for p in (memory.root() / memory.OLD).iterdir())           # the earlier version is kept
+    from agentoodle.evomind.storage import EvoAssertion
+
+    with SessionLocal() as db:
+        assert any("Send them as PDF" in str(v) for v in db.scalars(select(EvoAssertion.value_json)))         # the earlier version is kept
     for bad in ("../secrets.md", "/etc/passwd", ".earlier/x", "a/../../b", ""):
         assert not run(action="write", name=bad, text="x")["ok"], bad
     assert not asyncio.run(memory.run({"action": "add", "name": "x", "text": "y"}, older, may_write=False))["ok"]

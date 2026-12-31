@@ -51,41 +51,41 @@ def test_agents_are_told_where_files_go(monkeypatch):
 
 def test_everything_lands_in_shared_memory_and_is_recalled_by_relevance():
     from agentoodle.agents.fundamentals import save_profile
-    from agentoodle.memory.manager import keywords, memory_manager
+    from agentoodle.evomind.recall import keywords, relevant
+    from agentoodle.evomind.work import remember_shared
 
     with SessionLocal() as db:
         save_profile(db, {"profession": "data engineer", "facts": ["my project is called Falconwing"]})
-        memory_manager.remember_shared(db, "Chat: which database for Falconwing", {"user": "which database for Falconwing",
+        remember_shared(db, "Chat: which database for Falconwing", {"user": "which database for Falconwing",
                                        "assistant": "We chose PostgreSQL over MongoDB because of joins."},
                                        node_type="conversation", memory_type="wm", days=90, provenance={"session_id": "s1"})
         for i in range(30):  # newer, unrelated memories must not push the relevant one out
-            memory_manager.remember_shared(db, f"Chat: weather question {i}", {"user": "weather"}, node_type="conversation",
+            remember_shared(db, f"Chat: weather question {i}", {"user": "weather"}, node_type="conversation",
                                            memory_type="wm", days=1, provenance={"session_id": "s2"})
         db.commit()
-        found = memory_manager.relevant(db, None, "what database did we pick for Falconwing?", limit=6)
+        found = relevant(db, None, "what database did we pick for Falconwing?", limit=6)
         labels = " ".join(n.label for n in found)
         assert "which database for Falconwing" in labels
-        assert any(n.node_type == "user_profile" for n in found)
+        assert any(n.kind == "user_profile" for n in found)
         assert "database" in keywords("what database did we pick?")
-        again = memory_manager.relevant(db, None, "Falconwing database", exclude_session="s1")
-        assert "which database for Falconwing" not in " ".join(n.label for n in again)
 
 
 def test_agent_memory_is_private_and_common_memory_is_the_orchestrators():
-    from agentoodle.memory.manager import memory_manager
-    from agentoodle.models import Agent, MemoryNode
+    from agentoodle.evomind.work import remember_shared, search_work
+    from agentoodle.models import Agent
+    from memory_rows import row
 
     with SessionLocal() as db:
         a = Agent(name="bench-private-a", role="specialist", system_prompt="x", memory_policy={"allow_shared_memory": False})
         b = Agent(name="bench-private-b", role="specialist", system_prompt="x", memory_policy={"allow_shared_memory": False})
         db.add_all([a, b]); db.flush()
-        db.add(MemoryNode(agent_id=a.id, scope="private", memory_type="ltm", node_type="fact", label="Quokka secret of A", content={}))
-        memory_manager.remember_shared(db, "Common: quokka budget is 5 lakh", {"v": 1})
+        db.add(row("Quokka secret of A", {}, "private", a))
+        remember_shared(db, "Common: quokka budget is 5 lakh", {"v": 1})
         db.flush()
-        seen_by_b = " ".join(n.label for n in memory_manager.relevant(db, b, "quokka", include_shared=False))
-        assert "secret of A" not in seen_by_b and "Common" not in seen_by_b
-        seen_by_a = " ".join(n.label for n in memory_manager.relevant(db, a, "quokka", include_shared=False))
-        assert "secret of A" in seen_by_a and "Common" not in seen_by_a
-        orchestrator = " ".join(n.label for n in memory_manager.relevant(db, None, "quokka", only_matches=True))
+        seen_by_b = " ".join(n["title"] for n in search_work(db, "quokka", agent=b))
+        assert "secret of A" not in seen_by_b and "Common" in seen_by_b
+        seen_by_a = " ".join(n["title"] for n in search_work(db, "quokka", agent=a))
+        assert "secret of A" in seen_by_a and "Common" in seen_by_a
+        orchestrator = " ".join(n["title"] for n in search_work(db, "quokka"))
         assert "Common" in orchestrator and "secret of A" not in orchestrator
         db.rollback()

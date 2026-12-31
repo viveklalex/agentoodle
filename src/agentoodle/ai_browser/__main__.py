@@ -28,6 +28,9 @@ def main() -> None:
     if args.launch:
         asyncio.run(_launch_only())
         return
+    from agentoodle.mcp_servers import own_input
+
+    own_input.keep()
     build_server().run()
 
 

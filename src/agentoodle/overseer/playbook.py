@@ -19,13 +19,15 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.evomind.storage import EvoAssertion, EvoEntity
-from agentoodle.evomind.work import PLAYBOOK_KIND, remember_shared
+from agentoodle.evomind.listed import listed
+from agentoodle.evomind.recall import LABEL, PLAYBOOK, version_of
+from agentoodle.evomind.storage import EvoAssertion
+from agentoodle.evomind.work import remember_shared
 from agentoodle.models import Agent, ExecutionEvent, Task
 
 logger = logging.getLogger("agentoodle.overseer.playbook")
 
-NODE = PLAYBOOK_KIND
+NODE = PLAYBOOK
 ALIKE = 0.6                 # a request of the kind the book is about
 MORE = 1.1                  # the guide of a tool is written anew when it has a tenth more notes than it was written from
 TRIAL = 2                   # graded runs with a new guide before it is kept or taken back
@@ -95,18 +97,8 @@ def _blank(kind: str = "", tool: str = "") -> dict[str, Any]:
 
 
 def _node(db: Session, kind: str = "", tool: str = "") -> EvoAssertion | None:
-    label = _label(kind, tool)
-    return db.scalar(
-        select(EvoAssertion)
-        .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
-        .where(
-            EvoAssertion.scope == "project",
-            EvoAssertion.kind == NODE,
-            EvoAssertion.status == "validated",
-            EvoEntity.canonical_name == label[:200],
-        )
-        .limit(1)
-    )
+    return db.scalar(select(EvoAssertion).where(EvoAssertion.scope == "project", EvoAssertion.kind == NODE, EvoAssertion.status == "validated",
+                                                LABEL == _label(kind, tool)).order_by(EvoAssertion.recorded_at.desc()).limit(1))
 
 
 def _save(db: Session, book: dict[str, Any]) -> None:
@@ -115,20 +107,12 @@ def _save(db: Session, book: dict[str, Any]) -> None:
 
 
 def books(db: Session) -> list[dict[str, Any]]:
-    return [
-        dict(n.value_json or {})
-        for n in db.scalars(select(EvoAssertion).where(EvoAssertion.scope == "project", EvoAssertion.kind == NODE, EvoAssertion.status == "validated"))
-    ]
-
-
-def adopt(db: Session) -> int:
-    """No-op after EvoMind cutover (all legacy lessons migrated into EvoMind)."""
-    return 0
+    return [dict(n.content) for n in db.scalars(select(EvoAssertion).where(EvoAssertion.scope == "project", EvoAssertion.kind == NODE, EvoAssertion.status == "validated"))]
 
 
 def of_kind(db: Session, kind: str) -> dict[str, Any] | None:
     node = _node(db, kind)
-    return dict(node.value_json or {}) if node else None
+    return dict(node.content) if node else None
 
 
 def report(db: Session) -> list[dict[str, Any]]:
@@ -139,31 +123,25 @@ def report(db: Session) -> list[dict[str, Any]]:
 
 
 # ------------------------------------------------------------------ reading
-_KINDS: list[tuple[Any, list[tuple[uuid.UUID, np.ndarray]]]] = [(None, [])]      # which books there are (memory/listed.py), and for each kind of work where it stands in meaning
+_KINDS: list[tuple[Any, list[tuple[str, np.ndarray]]]] = [(None, [])]      # which books there are (evomind/listed.py), and for each kind of work where it stands in meaning
 
 
 def closest(db: Session, prompt: str) -> dict[str, Any] | None:
     v = _embed(prompt or "")
     if not v:
         return None
-    all_books = [
-        b for b in books(db)
-        if b and not b.get("tool") and b.get("embedding")
-    ]
-    if not all_books:
-        return None
+    of = select(EvoAssertion).where(EvoAssertion.scope == "project", EvoAssertion.kind == NODE, EvoAssertion.status == "validated").order_by(EvoAssertion.assertion_id)
+    marks = listed(db, "books", of.with_only_columns(EvoAssertion.assertion_id, version_of(db).label("version")))
+    known, kinds = _KINDS[0]
+    if known is not marks:                        # all of them were read again for each question, to find one (2026-12-27)
+        found = [(n.assertion_id, np.asarray(n.content["embedding"], np.float64)) for n in db.scalars(of) if n.content and not n.content.get("tool") and n.content.get("embedding")]
+        kinds = [(i, e / size) for i, e in found if (size := float(np.linalg.norm(e)))]
+        _KINDS[0] = (marks, kinds)
     asked = np.asarray(v, np.float64)
     asked = asked / (float(np.linalg.norm(asked)) or 1.0)
-    best_score, best_book = 0.0, None
-    for b in all_books:
-        vec = np.asarray(b["embedding"], np.float64)
-        size = float(np.linalg.norm(vec))
-        if not size or len(vec) != len(asked):
-            continue
-        score = float((vec / size) @ asked)
-        if score > best_score:
-            best_score, best_book = score, b
-    return dict(best_book) if best_book is not None and best_score >= ALIKE else None
+    score, best = max(((float(e @ asked) if len(e) == len(asked) else 0.0, i) for i, e in kinds), key=lambda x: x[0], default=(0.0, None))
+    node = db.get(EvoAssertion, best) if best is not None and score >= ALIKE else None
+    return dict(node.content) if node else None
 
 
 def _lines(notes: list[dict[str, Any]]) -> str:
@@ -185,13 +163,7 @@ def told(book: dict[str, Any] | None) -> str:
 def about_tools(db: Session, tools: list[str]) -> str:
     """What the team made of its notes on these tools. It is given with the first thing a tool brings back: all of them at the beginning were 33,000 tokens for the
     question what 17 percent of a number is (2026-12-26)."""
-    return "\n".join(
-        t for name in tools
-        if (n := _node(db, tool=name))
-        and isinstance(getattr(n, "content", None), dict)
-        and isinstance(n.content.get("guide"), dict)
-        and (t := n.content["guide"].get("text"))
-    )
+    return "\n".join(t for name in tools if (n := _node(db, tool=name)) and (t := n.content["guide"]["text"]))
 
 
 def offer(db: Session, task_id: str, prompt: str) -> tuple[str, str]:

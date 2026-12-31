@@ -138,7 +138,7 @@ def test_the_very_same_step_for_the_very_same_request_is_looked_at_once(monkeypa
 
         async def chat(self, messages, **_):
             asked.append(messages[1]["content"])
-            return {"content": json.dumps({**{k: False for k in supervisor._QUESTIONS}, "requested": self.fine, "sends": not self.fine, "only_calculates": False, "only_looks": False, "does": "d", "reason": "r"})}
+            return {"content": json.dumps({**{k: False for k in supervisor._QUESTIONS}, "requested": self.fine, "sends": not self.fine, "does": "d", "reason": "r"})}
     monkeypatch.setattr(ollama, "OllamaClient", Judge)
 
     def look(goal="open it at once", args=None):
@@ -196,7 +196,7 @@ def test_the_same_that_comes_back_is_answered_without_the_model(world):  # noqa:
     model = Model()
     got, _ = _run(ask("What is in my plans", **CHATTING), model)
     assert got["final_output"] == "Three plans." and len(world[0]) == 1
-    assert not (model.told or model.read or model.asked_plain or model.asked_known or model.asked_again)
+    assert not (model.told or model.read or model.asked_known or model.asked_again)
 
 
 def test_anything_else_that_comes_back_is_thought_about(world):  # noqa: F811

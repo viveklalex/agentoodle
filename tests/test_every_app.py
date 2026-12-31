@@ -10,7 +10,8 @@ from agentoodle.db import SessionLocal
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.integrations.platform import apps
 from agentoodle.llm import judge
-from agentoodle.models import IntegrationConnection, IntegrationItem, MemoryNamespace, PluginInstall
+from agentoodle.evomind.storage import EvoNamespace
+from agentoodle.models import IntegrationConnection, IntegrationItem, PluginInstall
 from agentoodle.overseer import watch
 from agentoodle.plugins import service as plugins
 from agentoodle.timeutil import now
@@ -57,8 +58,10 @@ class Model:
         system, user = messages[0]["content"], messages[-1]["content"]
         props = k["response_format"]["properties"]
         if "entry" in props:
-            tool = user.split("TOOL: ")[1].split(":")[0]
-            return {"content": json.dumps({"entry": tool.split("_")[1].rstrip("s"), "many": not tool.startswith("open")})}
+            raise AssertionError("all tools are asked about at once")
+        if "0" in props and "entry" in props["0"].get("properties", {}):
+            tools = {line.split(": ")[0]: line.split(": ")[1] for line in user.splitlines()[1:] if line.split(": ")[0] in props}
+            return {"content": json.dumps({n: {"entry": t.split("_")[1].rstrip("s"), "many": not t.startswith("open")} for n, t in tools.items()})}
         if "What a person finds" in system:
             kind = {"house": "place", "room": "place", "note": "content", "meeting": "content", "draft": "unfinished"}
             return {"content": json.dumps({p.split(": ")[0]: kind[p.split(": ")[1]] for p in user.split("\n\n")})}
@@ -87,7 +90,7 @@ def room(monkeypatch):
         db.add(PluginInstall(name=NAME, title="Team Room", source="custom", config={"transport": "stdio", "command": "x"}, secret_env=plugins.encrypt_env({"KEY": "k"})))
         db.commit()
         yield db, app
-        for table, name in ((IntegrationItem, IntegrationItem.namespace), (MemoryNamespace, MemoryNamespace.name), (IntegrationConnection, IntegrationConnection.namespace), (PluginInstall, PluginInstall.name)):
+        for table, name in ((IntegrationItem, IntegrationItem.namespace), (EvoNamespace, EvoNamespace.name), (IntegrationConnection, IntegrationConnection.namespace), (PluginInstall, PluginInstall.name)):
             db.execute(delete(table).where(name == NAME))
         db.commit()
 

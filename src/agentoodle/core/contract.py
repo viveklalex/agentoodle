@@ -6,7 +6,7 @@ Checks only objective, mechanically verifiable claims against real execution rec
   - links_grounded: every URL in the final answer appeared in retrieved tool outputs or prompt
   - numbers_grounded: substantive numbers (currency, %, decimals, comma-grouped, >=100) trace to evidence
   - files_verified: claimed output files appear in real write/undo receipts or successful tool outputs
-  - no_silent_side_effects: no external mutating call ran without an approved ApprovalRequest
+  - no_silent_side_effects: every call that reaches others was approved by the owner or looked at by the supervisor; work in a browser or on the screen is not judged from here
 
 Anything that cannot be proved deterministically is honestly labeled "needs_eyes" — never "proved".
 """
@@ -19,9 +19,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.models import ApprovalRequest, Task
+from agentoodle.models import ApprovalRequest, ExecutionEvent, Task
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>\\\)\]}]+")
+BY_HAND = ("mcp__ai_browser__", "mcp__cua__", "browser", "screen_")          # tools that press things for the person; what a press did is not known here
 _TRAILING_PUNCT = ".,;:!?\"'*)>]}"
 _NUM_TOKEN_RE = re.compile(
     r"(?:[$€£₹]\s?\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s?%|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b\d+\.\d+\b|\b\d{3,}\b)"
@@ -82,27 +83,30 @@ def verify_task(
     steps: list[dict[str, Any]],
     changes: list[dict[str, Any]],
     lasting: list[dict[str, Any]],
+    whole: Any = None,
 ) -> dict[str, Any]:
-    """Run deterministic checks and return an honest Contract summary."""
+    """Run deterministic checks and return an honest Contract summary. "whole" gives the full text that came back in a step (by its number): the step itself carries only its beginning,
+    and a figure from further down was called unproved (2026-12-31)."""
     answer = ""
     if isinstance(task.result, dict):
         answer = str(task.result.get("final_output") or task.result.get("summary") or "")
-    evidence_blobs: list[str] = [str(task.prompt or "")]
+    evidence_blobs: list[str] = []
     for s in steps:
         if s.get("ok"):
-            evidence_blobs.append(str(s.get("came_back") or ""))
+            evidence_blobs.append(str((whole(s) if whole else None) or s.get("came_back") or ""))
             evidence_blobs.append(json.dumps(s.get("with") or {}, ensure_ascii=False, default=str))
-    evidence_text = "\n".join(evidence_blobs)
+    done_text = "\n".join(evidence_blobs)
+    evidence_text = f"{task.prompt or ''}\n{done_text}"
     evidence_urls = {_norm_url(u) for u in _URL_RE.findall(evidence_text)}
     evidence_nums = {_norm_num(n) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", evidence_text)}
-    evidence_lower = evidence_text.lower()
+    done_lower = done_text.lower()                       # a file the person only asked for is not one that was made
 
     clauses: list[dict[str, Any]] = []
 
     # 1. Tool reliability (unresolved failed steps)
     if steps:
-        succeeded_tools = {str(s.get("tool") or "") for s in steps if s.get("ok")}
-        unresolved = [s for s in steps if not s.get("ok") and str(s.get("tool") or "") not in succeeded_tools]
+        last_ok = {str(s.get("tool") or ""): n for n, s in enumerate(steps) if s.get("ok")}
+        unresolved = [s for n, s in enumerate(steps) if not s.get("ok") and last_ok.get(str(s.get("tool") or ""), -1) < n]      # one that worked before the failure put nothing right
         failed_total = sum(1 for s in steps if not s.get("ok"))
         if not unresolved:
             detail = f"All {len(steps)} step{'s' if len(steps) != 1 else ''} succeeded" + (
@@ -165,8 +169,8 @@ def verify_task(
                 clauses.append({
                     "id": "numbers_grounded",
                     "label": "Numbers grounded in sources",
-                    "status": "gap",
-                    "detail": f"{len(missing_nums)} of {len(nums)} figure{'s' if len(nums) != 1 else ''} not matched verbatim in tool output",
+                    "status": "needs_eyes",
+                    "detail": f"{len(missing_nums)} of {len(nums)} figure{'s' if len(nums) != 1 else ''} not found word for word in what came back: worked out, rounded or not from a source",
                     "items": missing_nums[:6],
                 })
 
@@ -176,7 +180,7 @@ def verify_task(
     if claimed_files or changes:
         unverified_files = [
             fp for fp in claimed_files
-            if _basename(fp) not in recorded_names and _basename(fp) not in evidence_lower
+            if _basename(fp) not in recorded_names and _basename(fp) not in done_lower
         ]
         if not unverified_files:
             n_files = len(set(recorded_names) | {_basename(fp) for fp in claimed_files})
@@ -196,33 +200,37 @@ def verify_task(
                 "items": unverified_files[:5],
             })
 
-    # 5. No silent external side effects without approval
+    # 5. No silent external side effects without somebody having looked at them
     if lasting:
-        approved = db.scalars(
-            select(ApprovalRequest).where(ApprovalRequest.task_id == task.id, ApprovalRequest.status == "approved")
-        ).all()
-        if len(approved) >= len(lasting):
-            clauses.append({
-                "id": "no_silent_side_effects",
-                "label": "External actions approved",
-                "status": "proved",
-                "detail": f"{len(lasting)} external action{'s' if len(lasting) != 1 else ''} matched approval record",
-                "items": [],
-            })
-        else:
-            clauses.append({
-                "id": "no_silent_side_effects",
-                "label": "External actions approved",
-                "status": "gap",
-                "detail": f"{len(lasting)} external mutating action{'s' if len(lasting) != 1 else ''} with {len(approved)} approval record{'s' if len(approved) != 1 else ''}",
-                "items": [str(x.get("what") or x.get("tool") or "action") for x in lasting[:5]],
-            })
+        looked: dict[str, int] = {}
+        for resource in db.scalars(select(ApprovalRequest.resource_name).where(ApprovalRequest.task_id == task.id, ApprovalRequest.status == "approved")):
+            looked[str(resource)] = looked.get(str(resource), 0) + 1
+        for d in db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == "tool.supervised")):
+            if (d or {}).get("allowed") is True:
+                looked[str(d.get("tool"))] = looked.get(str(d.get("tool")), 0) + 1
+        unseen = []
+        for x in lasting:
+            tool = str(x.get("tool") or "")
+            if looked.get(tool, 0) > 0:
+                looked[tool] -= 1
+            else:
+                unseen.append(x)
+        plural = "s" if len(lasting) != 1 else ""
+        clauses.append({
+            "id": "no_silent_side_effects",
+            "label": "External actions looked at",
+            "status": "needs_eyes" if unseen else "proved",
+            "detail": f"{len(unseen)} of {len(lasting)} external action{plural} ran without a question, as your settings allow" if unseen
+                      else f"{len(lasting)} external action{plural} approved by you or looked at by the supervisor",
+            "items": [str(x.get("what") or x.get("tool") or "action") for x in unseen],
+        })
     elif steps:
+        by_hand = [s for s in steps if s.get("ok") and str(s.get("tool") or "").startswith(BY_HAND)]
         clauses.append({
             "id": "no_silent_side_effects",
             "label": "No silent external actions",
-            "status": "proved",
-            "detail": "No unrequested send, post, delete, or payment calls executed",
+            "status": "needs_eyes" if by_hand else "proved",
+            "detail": "No connected app was told to send, post, delete or pay" + ("; what was pressed in the browser or on the screen stands in the steps" if by_hand else ""),
             "items": [],
         })
 

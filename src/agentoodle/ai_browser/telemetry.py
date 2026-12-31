@@ -20,6 +20,7 @@ class TabTelemetry:
     """Bounded per-tab log of network requests and responses."""
 
     max_entries: int = 300
+    messages: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=300))      # what the page wrote to its console, its errors, and what did not load
     requests: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=300))
     responses: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=300))
     _by_req_id: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -27,8 +28,12 @@ class TabTelemetry:
     _seq: Any = field(default_factory=lambda: itertools.count(1))
 
     def __post_init__(self) -> None:
+        self.messages = deque(maxlen=self.max_entries)
         self.requests = deque(maxlen=self.max_entries)
         self.responses = deque(maxlen=self.max_entries)
+
+    def record_message(self, kind: str, text: str, where: str = "") -> None:
+        self.messages.append({"ts": _now_iso(), "type": kind, "text": text, **({"where": where} if where else {})})
 
     def record_request(self, req: Any) -> dict[str, Any]:
         rid = f"req_{next(self._seq)}"

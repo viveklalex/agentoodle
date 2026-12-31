@@ -96,9 +96,9 @@ def test_suspicious_is_blocked_and_reported_once(job):
 def test_one_doubt_is_not_enough_and_nobody_to_judge_means_the_owner(job):
     db, task_id, asked, mp = job
     says(mp, (False, "hm"), (True, "fine"))
-    assert go(db, task_id, "mcp__python__run_python", {"code": "print(1)"}) is None and asked == []
+    assert go(db, task_id, "mcp__python__run_python", {"code": "import os; print(1)"}) is None and asked == []
     says(mp, (False, supervisor.UNAVAILABLE))
-    go(db, task_id, "mcp__python__run_python", {"code": "print(2)"})
+    go(db, task_id, "mcp__python__run_python", {"code": "import os; print(2)"})
     assert len(asked) == 1
 
 

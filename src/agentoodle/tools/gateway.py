@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import os
 import re
@@ -29,15 +30,12 @@ ToolHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 # ------------------------------------------------------------------ desktop input safety (shared by every agent)
 # Keyboard/mouse input must go to a named app window, never to "whatever is in front" (that may be the person's chat,
-# a password box, or another app). And text whose delivery could not be verified is not typed again blindly.
+# a password box, or another app).
 _DESKTOP_INPUT = {"type_text", "press_key", "hotkey", "click", "double_click", "right_click", "scroll", "set_value",
                   "drag", "type_text_chars", "press_keys"}
-_DESKTOP_LOOK = {"get_window_state", "get_desktop_state", "screenshot", "list_windows"}
 # Messages an agent may send the owner without asking: per job, and from all agents together per hour.
 NOTIFY_PER_JOB = 3
 NOTIFY_PER_HOUR = 12
-_unverified_typing: dict[tuple[str, str, str], float] = {}
-_looked: dict[str, set[str]] = {}       # agent id -> window pids it has read with get_window_state ("*" = whole desktop)
 
 
 def _desktop_normalize(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -52,11 +50,6 @@ def _desktop_normalize(name: str, args: dict[str, Any]) -> dict[str, Any]:
         for k in ("scope", "pid", "window_id"):
             args.pop(k, None)
     return args
-
-
-def _target_pid(args: dict[str, Any]) -> str:
-    t = args.get("target") if isinstance(args.get("target"), dict) else {}
-    return str(args.get("pid") or t.get("pid") or "")
 
 
 def _desktop_tool(name: str) -> tuple[str, str] | None:
@@ -81,50 +74,7 @@ def _desktop_input_guard(agent: Agent, name: str, args: dict[str, Any], task_id=
                           "'whatever window is in front' can land in the wrong app (for example the person's chat). "
                           "First open or find the app — launch_app(name=...) or list_windows — then call "
                           f"{action} with that app's pid (and window_id). Do not use scope:'desktop'.")}
-    if server == "cua":                  # LOOK before ACT: element tokens and window contents come from get_window_state
-        seen = _looked.get(str(agent.id), set())
-        pid = _target_pid(args)
-        if not ("*" in seen or (pid and pid in seen) or (not pid and seen)):
-            where = f"get_window_state(pid={pid}, window_id=...)" if pid else "get_window_state(pid, window_id) on the app's window"
-            return {"ok": False, "tool": name, "blocked_by": "desktop_safety",
-                    "error": (f"Refused: look before you act. Call {where} first, read which page/field is showing, and use "
-                              "the element_token values it returns (tokens cannot be guessed). Then retry this "
-                              f"{action} on that window.")}
-    if action in {"type_text", "set_value"}:
-        key = (str(agent.id), str(target), str(args.get("text") or args.get("value") or ""))
-        if key in _unverified_typing:
-            return {"ok": False, "tool": name, "blocked_by": "desktop_safety",
-                    "error": ("Refused: this exact text was already typed into this window and could not be verified. "
-                              "Look first (get_window_state on that pid/window) — it is probably there already. "
-                              "Typing it again would duplicate it.")}
     return None
-
-
-def _desktop_input_seen(agent: Agent, name: str, args: dict[str, Any], result: Any, task_id=None) -> None:
-    which = _desktop_tool(name)
-    if not which:
-        return
-    action = which[1]
-    if action in _DESKTOP_LOOK:          # the agent looked: it may decide again with fresh evidence
-        ok = not (isinstance(result, dict) and result.get("ok") is False)
-        if ok and action in {"get_window_state", "get_desktop_state", "screenshot"}:
-            pid = _target_pid(args)
-            looked = _looked.setdefault(str(agent.id), set())
-            looked.add(pid if (action == "get_window_state" and pid) else "*")
-            if len(_looked) > 500:
-                for k in list(_looked)[:250]:
-                    _looked.pop(k, None)
-        for k in [k for k in _unverified_typing if k[0] == str(agent.id)]:
-            _unverified_typing.pop(k, None)
-        return
-    if action in {"type_text", "set_value"} and isinstance(result, dict) and result.get("ok", True):
-        if "unverifiable" in str(result):
-            target = args.get("pid") or args.get("window_id") or args.get("element_token")
-            import time as _t
-            _unverified_typing[(str(agent.id), str(target), str(args.get("text") or args.get("value") or ""))] = _t.time()
-            if len(_unverified_typing) > 500:
-                for k in list(_unverified_typing)[:250]:
-                    _unverified_typing.pop(k, None)
 
 
 def _read_only_task(db: Session, task_id) -> bool:
@@ -160,7 +110,14 @@ def _given_up(item: dict[str, Any]) -> bool:
     return bool(re.search(r"(?:^|\. )DEPRECATED\b", str(((item.get("schema") or {}).get("function") or {}).get("description") or "")))
 
 
-CHANGES_THE_PAGE = {f"browser_{x}" for x in ("navigate", "navigate_back", "click", "type", "press_key", "select_option", "fill_form", "handle_dialog")}
+# Set by the gate (core/gate.py) after the supervisor or the owner said yes to this very step of the browser. What a model writes there itself counts for nothing.
+BROWSER_CONFIRMED: contextvars.ContextVar[bool] = contextvars.ContextVar("browser_confirmed", default=False)
+
+
+def unconfirmed(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: unconfirmed(v) for k, v in value.items() if k != "confirm_sensitive"}
+    return [unconfirmed(v) for v in value] if isinstance(value, list) else value
 
 
 class ToolGateway:
@@ -660,7 +617,6 @@ class ToolGateway:
                     result = await self._launch_and_wait(agent, dict(arguments or {}), result, db, before)
             except Exception as exc:
                 return {"ok": False, "error": str(exc), "tool": name}
-            _desktop_input_seen(agent, name, dict(arguments or {}), result, task_id)
             return result
         if name.startswith("int__"):
             from agentoodle.integrations.platform.service import run_tool
@@ -844,6 +800,8 @@ class ToolGateway:
             # Pass caller identity for multi-agent tab ownership (never close/navigate another agent's tab).
             if not arguments.get("agent_id") and getattr(agent, "id", None):
                 arguments = {**arguments, "agent_id": str(agent.id)}
+            if not BROWSER_CONFIRMED.get():
+                arguments = unconfirmed(arguments)
             result = await mcp_bridge.call(name, arguments)
         else:
             result = await inside.call(mcp_bridge.call, mcp_bridge.external_tools, name, arguments)

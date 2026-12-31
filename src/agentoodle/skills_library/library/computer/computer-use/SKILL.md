@@ -5,8 +5,8 @@ domain: computer
 title: Computer use (visual desktop control)
 description: Operate desktop apps the way a person does: find the window, look, act on that window, verify the change.
 capabilities: [inspect_windows, find_ui_elements, interact_with_controls, verify_result]
-preferred_tools: [mcp__cua__list_apps, mcp__cua__list_windows, mcp__cua__get_window_state, mcp__cua__launch_app, mcp__cua__click, mcp__cua__type_text, mcp__cua__press_key, mcp__cua__hotkey, mcp__cua__set_value, mcp__cua__verify_state, mcp__cua__get_desktop_state, mcp__cua__kill_app]
-fallback_tools: [mcp__cua__get_accessibility_tree, mcp__cua__parse_visual_regions, mcp__cua__zoom]
+preferred_tools: [mcp__cua__list_apps, mcp__cua__list_windows, mcp__cua__get_window_state, mcp__cua__launch_app, mcp__cua__click, mcp__cua__type_text, mcp__cua__press_key, mcp__cua__hotkey, mcp__cua__set_value, mcp__cua__get_desktop_state, mcp__cua__kill_app]
+fallback_tools: [mcp__cua__get_ui_tree, mcp__cua__screenshot, mcp__cua__zoom]
 triggers: [desktop, app, window, click, type, open, notion, notepad, screen]
 adapted_from: agentic-awesome-skills/computer-use-agents (rewritten for the CUA Driver and Agentoodle's input guard)
 ---
@@ -25,14 +25,14 @@ Operate desktop apps the way a person does: find the window, look, act on that w
 - Anything involving passwords, payments or security settings — hand those to the person.
 
 ## Tools and dependencies
-- Preferred: `mcp__cua__list_apps`, `mcp__cua__list_windows`, `mcp__cua__get_window_state`, `mcp__cua__launch_app`, `mcp__cua__click`, `mcp__cua__type_text`, `mcp__cua__press_key`, `mcp__cua__hotkey`, `mcp__cua__set_value`, `mcp__cua__verify_state`, `mcp__cua__get_desktop_state`, `mcp__cua__kill_app`
-- Fallback: `mcp__cua__get_accessibility_tree`, `mcp__cua__parse_visual_regions`, `mcp__cua__zoom`
+- Preferred: `mcp__cua__list_apps`, `mcp__cua__list_windows`, `mcp__cua__get_window_state`, `mcp__cua__launch_app`, `mcp__cua__click`, `mcp__cua__type_text`, `mcp__cua__press_key`, `mcp__cua__hotkey`, `mcp__cua__set_value`, `mcp__cua__get_desktop_state`, `mcp__cua__kill_app`
+- Fallback: `mcp__cua__get_ui_tree`, `mcp__cua__screenshot`, `mcp__cua__zoom`
 
 ## Steps
 1. FIND: list_windows(app=...) if the app may be running; else launch_app(name=...). launch_app waits until the window exists and returns its pid and window_id.
 2. LOOK: get_window_state(pid, window_id) — read the controls and their element tokens before acting.
 3. ACT on that pid/window_id only: prefer element_token clicks and set_value; use type_text for free text, press_key/hotkey for keys. If background delivery is unavailable, retry that one action with delivery_mode:'foreground'.
-4. VERIFY: get_window_state again (or verify_state) and confirm the text/state is there before the next step.
+4. VERIFY: get_window_state again and confirm the text/state is there before the next step.
 5. CLOSE only what you opened: kill_app(pid) for an app launched in this job; leave the person's own windows alone.
 6. REPORT what was verified and what was not, with the window title you worked in.
 

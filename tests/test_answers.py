@@ -156,11 +156,11 @@ def test_a_credential_in_a_report_is_not_kept():
 
 
 def test_no_memory_holds_a_credential():
-    from agentoodle.memory.manager import memory_manager
+    from agentoodle.evomind.work import remember_shared
 
     fake = "cd34" * 8
     with SessionLocal() as db:
-        node = memory_manager.remember_shared(db, "credential check", {"answer": [f"API_KEY = '{fake}'"]})
+        node = remember_shared(db, "credential check", {"answer": [f"API_KEY = '{fake}'"]})
         db.commit()
         db.refresh(node)
         assert fake not in str(node.content) and "[REDACTED]" in str(node.content)

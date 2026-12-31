@@ -5,7 +5,7 @@ domain: browser
 title: Filling web forms
 description: Fill forms from the person's data, then stop for approval before submitting.
 capabilities: []
-preferred_tools: [mcp__playwright__browser_snapshot, mcp__playwright__browser_fill_form, mcp__playwright__browser_type, mcp__playwright__browser_select_option, mcp__playwright__browser_click]
+preferred_tools: [mcp__ai_browser__browser_get_dom_snapshot, mcp__ai_browser__browser_fill, mcp__ai_browser__browser_run_steps, mcp__ai_browser__browser_select_option, mcp__ai_browser__browser_click]
 fallback_tools: [web]
 triggers: [form, fill in, apply, register, submit]
 ---
@@ -21,7 +21,7 @@ Fill forms from the person's data, then stop for approval before submitting.
 - Fields need passwords, card numbers, bank or government IDs — the person fills those.
 
 ## Tools and dependencies
-- Preferred: `mcp__playwright__browser_snapshot`, `mcp__playwright__browser_fill_form`, `mcp__playwright__browser_type`, `mcp__playwright__browser_select_option`, `mcp__playwright__browser_click`
+- Preferred: `mcp__ai_browser__browser_get_dom_snapshot`, `mcp__ai_browser__browser_fill`, `mcp__ai_browser__browser_run_steps`, `mcp__ai_browser__browser_select_option`, `mcp__ai_browser__browser_click`
 - Fallback: `web`
 
 ## Steps

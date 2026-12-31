@@ -1,0 +1,184 @@
+"""The AI Browser on pages that are not easy: handles that stay, frames and shadow parts, apps that live behind a #, slow answers, questions a page asks, lists."""
+from __future__ import annotations
+
+import asyncio
+import http.server
+import json
+import re
+import threading
+from pathlib import Path
+
+import pytest
+
+from agentoodle.ai_browser.config import AIBrowserConfig
+from agentoodle.ai_browser.manager import BrowserManager
+from agentoodle.ai_browser.operations import AIBrowserOperations, address
+from test_ai_browser import _chrome_stable_present
+
+SHOP = """<!doctype html><title>Shop</title><h1>Shop</h1>
+<div id=list></div><button id=late onclick="setTimeout(()=>out.textContent='LATE',500)">Slow</button><button id=dead>Dead</button><p id=out></p>
+<button onclick="out.textContent=confirm('Really do it?')?'YES':'NO'">Ask me</button>
+<button onclick="alert('Wrong password')">Notice</button>
+<button onclick="out.textContent='PAID'">Pay now</button>
+<label>Mail <input id=mail type=email value="a@b.c"></label><input id=pw type=password value="hunter2" aria-label="Password">
+<label><input id=tick type=checkbox style="position:absolute;opacity:0;width:1px;height:1px"><span style="cursor:pointer">I agree</span></label>
+<select id=land aria-label=Country><option value=in>India</option><option value=np>Nepal</option></select>
+<div contenteditable=true role=textbox aria-label="Message" id=msg style="min-height:20px;border:1px solid"></div>
+<a href="/two" target=_blank>In a new tab</a><button disabled>Not now</button><x-box></x-box>
+<iframe src="/frame" width=400 height=120></iframe>
+<script>
+customElements.define('x-box', class extends HTMLElement { connectedCallback() { this.attachShadow({mode:'open'}).innerHTML = '<button onclick="document.getElementById(`out`).textContent=`SHADOW`">In the shadow</button><p>Shadow words</p>'; } });
+let n = 0; for (const w of ['Tea', 'Coffee', 'Milk']) { const d = document.createElement('div'); d.className='card'; d.style.cursor='pointer'; d.textContent = w; d.onclick = () => { location.hash = '#/item/' + w; }; list.append(d); }
+const out = document.getElementById('out');
+const show = () => { if (location.hash.startsWith('#/item/')) { const w = location.hash.slice(7); setTimeout(() => { list.innerHTML = ''; out.textContent = 'Detail of ' + w; }, 150); } else if (!list.children.length) location.reload(); };
+addEventListener('hashchange', show); if (location.hash) show();
+</script>"""
+LIST = "<!doctype html><title>Orders</title>" + "".join(f'<div class=row><a href="/order/{i}">Order {i}</a></div>' for i in range(1, 41)) + '<a class=row href="/gone">Order lost</a>'
+
+
+class Pages(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        path = self.path.split("?")[0]
+        body = {"/": SHOP, "/list": LIST, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page"}.get(path)
+        if m := re.fullmatch(r"/order/(\d+)", path):
+            body = f"<title>Order {m[1]}</title><h1>Order {m[1]}</h1><p>Total ₹{int(m[1]) * 10}</p>"
+        self.send_response(200 if body else 404)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write((body or "not here").encode())
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+def ref(look: dict, words: str) -> str:
+    return next(line for line in look["elements"].splitlines() if words in line).split()[0]
+
+
+def test_an_address_without_a_scheme():
+    assert address("localhost:8001/x") == "http://localhost:8001/x" and address("192.168.1.5") == "http://192.168.1.5" and address("blinkit.com") == "https://blinkit.com"
+
+
+@pytest.mark.skipif(not _chrome_stable_present(), reason="Google Chrome Stable not installed")
+def test_pages_that_are_not_easy(tmp_path: Path):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    home = f"http://127.0.0.1:{server.server_address[1]}"
+
+    async def run() -> None:
+        mgr = BrowserManager(AIBrowserConfig(profile_dir=tmp_path / "p", download_dir=tmp_path / "d", workspace_dir=tmp_path / "w"))
+        ops = AIBrowserOperations(mgr)
+        me = {"agent_id": "me"}
+        try:
+            assert (await ops.navigate(home, **me))["ok"]
+            look = await ops.get_dom_snapshot(**me)
+            text = look["elements"]
+            for line in ('button "Slow"', 'input email "Mail" = "a@b.c"', 'input password "Password" (filled)', 'select "Country" = "India" [India | Nepal]', 'button "Not now" (disabled)',
+                         'button "In the shadow"', 'button "Inside the frame"', 'clickable "Tea"', 'link "In a new tab" → /two', "(not checked)"):
+                assert line in text, (line, text)
+            assert "hunter2" not in json.dumps(look) and len(re.findall(r"^e\d+ ", text, re.M)) == len(set(re.findall(r"^e\d+ ", text, re.M)))
+            # a handle stays with its element, also when others come before it
+            coffee = ref(look, "Coffee")
+            await mgr.tabs.at_hand("me").page.evaluate("() => { const b = document.createElement('button'); b.textContent = 'New first'; document.body.prepend(b); }")
+            again = await ops.get_dom_snapshot(**me)
+            assert ref(again, "Coffee") == coffee and ref(again, "New first") not in text
+            assert (await ops.get_dom_snapshot(find="coffee", **me))["shown"] == 1
+            # what a click did
+            late = await ops.click("#late", **me)
+            assert late["verified"] and "LATE" in (await ops.get_visible_text(**me))["text"]
+            dead = await ops.click("#dead", **me)
+            assert dead["ok"] and dead["verified"] is False and "Nothing on the page changed" in dead["note"]
+            assert (await ops.click(ref(look, "In the shadow"), **me))["verified"] and "SHADOW" in (await ops.get_visible_text(**me))["text"]
+            assert (await ops.click(ref(look, "Inside the frame"), **me))["ok"] and "FRAMED" in (await ops.get_visible_text(**me))["text"]
+            # a page that asks, and one that only says something
+            asks = await ops.click("text=Ask me", **me)
+            assert asks["page_asks"]["message"] == "Really do it?"
+            stuck = await ops.get_visible_text(**me)
+            assert not stuck["ok"] and "browser_answer_dialog" in stuck["error"]
+            assert (await ops.answer_dialog(True, **me))["requires_confirmation"]
+            assert (await ops.answer_dialog(False, **me))["the_step_before"]["ok"] and "NO" in (await ops.get_visible_text(**me))["text"]
+            assert (await ops.click("text=Notice", **me))["page_said"] == ["Wrong password"]
+            # paying and sending wait for a look
+            pay = await ops.click("text=Pay now", **me)
+            assert pay["requires_confirmation"] and pay["what"] == "Pay now" and "PAID" not in (await ops.get_visible_text(**me))["text"]
+            assert (await ops.click("text=Pay now", confirm_sensitive=True, **me))["ok"]
+            assert (await ops.fill("#msg", "hello", **me))["verified"] and (await ops.press_key("Enter", "#msg", **me))["requires_confirmation"]
+            # fields
+            assert (await ops.check("#tick", **me))["checked"] is True
+            assert (await ops.select_option("#land", "nepal", **me))["selected"] == ["np"]
+            assert (await ops.select_option("#land", "Chile", **me))["options"] == ["India", "Nepal"]
+            gone = await ops.fill("e9999", "x", **me)
+            assert not gone["ok"] and "no longer on the page" in gone["error"]
+            # a page behind a #, and a new tab
+            there = await ops.navigate(home + "/#/item/Milk", **me)
+            assert not there.get("skipped_reload") and "Detail of Milk" in (await ops.get_visible_text(**me))["text"]
+            assert (await ops.navigate(home + "/", **me))["ok"]
+            await ops.reload(**me)
+            opened = await ops.click("text=In a new tab", **me)
+            assert opened["new_tab"]["title"] == "Two" and (await ops.get_title(**me))["title"] == "Two"
+            await ops.close_tab(**me)
+            # steps in one call: nothing left out, a 0 is a 0
+            many = await ops.run_steps([{"op": "fill", "selector": "#mail", "value": 0}, *[{"op": "wait", "seconds": 0}] * 30, {"op": "get_visible_text"}], **me)
+            assert many["ok"] and many["completed_steps"] == 32 and await mgr.tabs.at_hand("me").page.input_value("#mail") == "0"
+            broke = await ops.run_steps([{"op": "click", "selector": "text=Dead"}, {"op": "nonsense"}, {"op": "click", "selector": "text=Slow"}], **me)
+            assert not broke["ok"] and "The 1 after it were not done" in broke["error"]
+            # a list in one call: links beside it, cards of an app by a click, each with its own words
+            cards = await ops.collect_items(item_selector=".card", **me)
+            assert [i["detail_text"].count(f"Detail of {w}") for i, w in zip(cards["items"], ("Tea", "Coffee", "Milk"))] == [1, 1, 1], cards
+            await ops.navigate(home + "/list", **me)
+            got = await ops.collect_items(item_selector=".row", **me)
+            whole = json.loads((tmp_path / "w" / got["data_path"]).read_text(encoding="utf-8"))["items"]
+            assert (got["matched"], got["succeeded"], got["failed"]) == (41, 40, 1) and all(f"Total ₹{i * 10}" in whole[i - 1]["detail_text"] for i in range(1, 41))
+            assert "404" in got["not_read"][0]["error"] and (await ops.get_url(**me))["url"].endswith("/list")
+            refs = re.findall(r"^(e\d+) link", (await ops.get_dom_snapshot(**me))["elements"], re.M)[3:6]
+            assert [i["summary_text"] for i in (await ops.collect_items(refs=refs, **me))["items"]] == ["Order 4", "Order 5", "Order 6"]
+            # why a page misbehaves, and how it looks on a phone
+            await mgr.tabs.at_hand("me").page.evaluate("() => { console.log('all well'); setTimeout(() => { throw new Error('broken here'); }); }")
+            await ops.reload(**me)
+            said = (await ops.get_console(**me))["messages"]
+            assert any(m["text"] == "all well" for m in said) and any(m["type"] == "page error" and "broken here" in m["text"] for m in said)
+            assert not any(m["text"] == "all well" for m in (await ops.get_console(only_errors=True, **me))["messages"])
+            window = (await ops.get_viewport(**me))["width"]
+            assert (await ops.set_viewport(375, 812, **me))["width"] == 375 and (await ops.set_viewport(**me))["width"] == window
+            # nobody works in the tab of another
+            assert "browser_navigate" in (await ops.get_visible_text(agent_id="other"))["error"]
+            assert (await ops.navigate(home + "/two", agent_id="other"))["tab_id"] != (await ops.get_url(**me))["tab_id"]
+            # what was opened for the person stays, and a page read by the platform leaves nothing behind
+            await ops.open_for_person(home + "/two")
+            read = await ops.read_page(home + "/list", picture=True)
+            assert "Order 40" in read["html"] and read["to_its_end"] and read["picture"]
+            mgr.acquire_job("me")
+            assert (await mgr.release_job("me"))["browser_closed"] is False and [t["owner_agent_id"] for t in mgr.tabs.list_tabs()].count("open_app") == 1
+        finally:
+            await mgr.shutdown()
+
+    try:
+        asyncio.run(run())
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_page_the_starting_browser_gave_up_is_opened_once_more():
+    from agentoodle.ai_browser import page as pages
+
+    class Page:
+        def __init__(self, *errors):
+            self.errors, self.asked = list(errors), 0
+
+        async def goto(self, url, **_):
+            self.asked += 1
+            if self.errors:
+                raise RuntimeError(self.errors.pop(0))
+            return url
+
+        async def wait_for_load_state(self, *_, **__):
+            return None
+
+    page = Page("Page.goto: net::ERR_ABORTED at https://a.example/")
+    assert asyncio.run(pages.goto(page, "https://a.example/")) == "https://a.example/" and page.asked == 2
+    for errors in (["net::ERR_ABORTED", "net::ERR_ABORTED"], ["net::ERR_NAME_NOT_RESOLVED"], ["Download is starting net::ERR_ABORTED"]):
+        page = Page(*errors)
+        with pytest.raises(RuntimeError):
+            asyncio.run(pages.goto(page, "https://a.example/"))
+        assert page.asked == len(errors)

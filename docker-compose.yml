@@ -2,6 +2,7 @@ name: agentoodle
 
 services:
   db:
+    # Another image can sort text differently, and every text index is then wrong: REINDEX DATABASE agentoodle and owner_vault right after a change.
     image: pgvector/pgvector:pg16
     container_name: agentoodle-db
     environment:

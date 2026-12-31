@@ -5,7 +5,7 @@ domain: computer
 title: Windows desktop automation
 description: Drive Windows apps (Win32, UWP/Store, Electron) through the CUA Driver: launch, focus, menus, dialogs.
 capabilities: [manage_applications, interact_with_controls, handle_dialogs]
-preferred_tools: [mcp__cua__list_apps, mcp__cua__list_windows, mcp__cua__get_window_state, mcp__cua__launch_app, mcp__cua__invoke_menu, mcp__cua__click, mcp__cua__type_text, mcp__cua__press_key, mcp__cua__hotkey, mcp__cua__set_value, mcp__cua__set_window_frame, mcp__cua__kill_app]
+preferred_tools: [mcp__cua__list_apps, mcp__cua__list_windows, mcp__cua__get_window_state, mcp__cua__launch_app, mcp__cua__click, mcp__cua__type_text, mcp__cua__press_key, mcp__cua__hotkey, mcp__cua__set_value, mcp__cua__set_window_frame, mcp__cua__kill_app]
 fallback_tools: [mcp__terminal__run_command]
 triggers: [windows, explorer, settings app, notepad, word, excel, outlook, teams]
 ---
@@ -18,18 +18,18 @@ Drive Windows apps (Win32, UWP/Store, Electron) through the CUA Driver: launch, 
 - A task inside a Windows application (Notepad, Office, Notion, Teams, Explorer windows).
 
 ## When not to use
-- The host is macOS or Linux (check health_report / shell_info first).
+- The host is macOS or Linux (check get_backend_info / shell_info first).
 - A PowerShell command does it more reliably without UI (use powershell-operations).
 
 ## Tools and dependencies
-- Preferred: `mcp__cua__list_apps`, `mcp__cua__list_windows`, `mcp__cua__get_window_state`, `mcp__cua__launch_app`, `mcp__cua__invoke_menu`, `mcp__cua__click`, `mcp__cua__type_text`, `mcp__cua__press_key`, `mcp__cua__hotkey`, `mcp__cua__set_value`, `mcp__cua__set_window_frame`, `mcp__cua__kill_app`
+- Preferred: `mcp__cua__list_apps`, `mcp__cua__list_windows`, `mcp__cua__get_window_state`, `mcp__cua__launch_app`, `mcp__cua__click`, `mcp__cua__type_text`, `mcp__cua__press_key`, `mcp__cua__hotkey`, `mcp__cua__set_value`, `mcp__cua__set_window_frame`, `mcp__cua__kill_app`
 - Fallback: `mcp__terminal__run_command`
 
 ## Steps
 1. Identify the app: list_apps shows running and installed apps with launch_path and kind (desktop/uwp).
 2. Store apps (Notepad, Calculator, Paint on Win11) need the AUMID: launch_app(aumid=...) or bundle_id with '!'; desktop apps launch by name or path.
 3. Electron apps (Notion, Slack, Teams, VS Code) draw their window in a child process: use the window pid that launch_app/list_windows reports, not the launcher pid.
-4. Use invoke_menu for menu commands instead of keyboard guessing; use element tokens from get_window_state for buttons.
+4. Open menus by clicking them instead of keyboard guessing; use element tokens from get_window_state for buttons.
 5. Dialogs (Save As, confirmations) are separate windows: list_windows(pid) after an action that may open one.
 6. Verify with get_window_state; close only windows/apps this job opened.
 

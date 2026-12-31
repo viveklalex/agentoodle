@@ -67,58 +67,6 @@ def rescue_xychart(text: str) -> tuple[str, list[dict[str, Any]]]:
     return cleaned, cards
 
 
-_CHART_INTENT_RE = re.compile(r"(?i)\b(line\s+(?:graph|chart)|bar\s+(?:graph|chart)|pie\s+chart|scatter\s+(?:plot|chart)|interactive\s+chart|line\s+plot|chart|graph|plot)\b")
-_SEP_ROW_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$")
-
-
-def _parse_num(cell: str) -> int | float | str | None:
-    s = cell.strip()
-    if s in ("", "-", "—", "N/A", "n/a", "null"):
-        return None
-    cleaned = re.sub(r"[,°%$€£\s]+$", "", s).lstrip("$€£").replace(",", "").strip()
-    try:
-        v = float(cleaned)
-        return int(v) if v.is_integer() and "." not in cleaned else v
-    except ValueError:
-        return s
-
-
-def rescue_table_chart(goal: str, answer: str) -> dict[str, Any] | None:
-    """When the user explicitly asked for a chart/graph and the answer has a numeric GFM table, build a real `show` card."""
-    m = _CHART_INTENT_RE.search(goal or "")
-    if not m or not answer or "|" not in answer:
-        return None
-    intent = m.group(1).lower()
-    kind = "bar" if "bar" in intent else "pie" if "pie" in intent else "scatter" if "scatter" in intent else "line"
-    lines = answer.splitlines()
-    for i in range(len(lines) - 2):
-        if "|" not in lines[i] or not _SEP_ROW_RE.match(lines[i + 1]):
-            continue
-        def _split(line: str) -> list[str]:
-            t = line.strip()
-            if t.startswith("|"):
-                t = t[1:]
-            if t.endswith("|"):
-                t = t[:-1]
-            return [c.strip() for c in t.split("|")]
-        cols = _split(lines[i])
-        if len(cols) < 2:
-            continue
-        rows: list[list[Any]] = []
-        j = i + 2
-        while j < len(lines) and "|" in lines[j] and lines[j].strip():
-            vals = _split(lines[j])
-            if len(vals) != len(cols):
-                break
-            rows.append([vals[0], *[_parse_num(v) for v in vals[1:]]])
-            j += 1
-        if len(rows) >= 2:
-            title = _clean_title(goal)[:90]
-            card, err = make({"kind": kind, "title": title, "columns": cols, "rows": rows})
-            if card is not None and not err:
-                return card
-    return None
-
 CHARTS = ("bar", "line", "pie", "scatter", "network")
 SPEC = {"type": "function", "function": {
     "name": "show",

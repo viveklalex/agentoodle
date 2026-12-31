@@ -214,6 +214,9 @@ def main() -> None:
     parser.add_argument("--sandbox", default=os.environ.get("PYTHON_SANDBOX_DIR", "./.python-sandbox"))
     parser.add_argument("--packages", default=os.environ.get("PYTHON_SANDBOX_PACKAGES", DEFAULT_PACKAGES))
     args = parser.parse_args()
+    from agentoodle.mcp_servers import own_input
+
+    own_input.keep()
     build_server(Path(args.workspace), Path(args.sandbox), args.packages).run("stdio")
 
 

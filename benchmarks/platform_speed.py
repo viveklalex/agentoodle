@@ -45,7 +45,7 @@ def with_db(work):
 took("database: one question", with_db(lambda db: db.execute(text("select 1"))), 9)
 n = iter(range(10**6))
 took("one text to a vector", lambda: embeddings.embed_many([f"laptop price {time.time()} {next(n)}"]) or 1 / 0)
-from agentoodle.memory.work_graph import search_work
+from agentoodle.evomind.work import search_work
 from agentoodle.cognition import memory, histories
 took("search in earlier work", with_db(lambda db: search_work(db, "laptop price comparison")))
 took("search in the person's world", with_db(lambda db: memory.recall(db, "resume")))

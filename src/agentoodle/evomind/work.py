@@ -1,54 +1,36 @@
-"""EvoMind-native work graph, shared facts, namespace permissions, edge links, and lifecycle helpers.
+"""The work memory: every job has an anchor, every agent's findings, decisions, artifacts and results are tied to it (``part_of``) and to each other
+(``builds_on``). Any agent can search it, so later jobs and other agents build on earlier work instead of starting from scratch.
 
-Single authoritative engine replacing legacy `memory/service.py`, `memory/work_graph.py`,
-`memory/manager.py`, `memory/warm.py`, and `memory/access.py`.
+Who may read and change what: evomind/access.py. How something is found: evomind/recall.py. Kept in PostgreSQL (evomind_assertions / evomind_edges).
 """
 from __future__ import annotations
 
 import json
-import re
-from collections import deque
-from datetime import datetime, timedelta, timezone
+import logging
+import threading
+import time
+import uuid
+from datetime import timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import delete, exists, or_, select
 from sqlalchemy.orm import Session
 
-from agentoodle.evomind.contracts import EvoEvent, Scope, TaintLevel, new_id, utcnow
-from agentoodle.evomind.storage import (
-    EvoAssertion,
-    EvoEdge,
-    EvoEntity,
-    EvoEvidence,
-    EvoNamespace,
-    EvoNamespacePermission,
-    emit_event,
-    ensure_schema,
-)
-from agentoodle.evomind.utils import scrub_secrets
+from agentoodle.evomind import access, recall
+from agentoodle.evomind.contracts import EvoEvent, Scope, new_id, utcnow
+from agentoodle.evomind.recall import PLAYBOOK as PLAYBOOK_KIND
+from agentoodle.evomind.storage import EvoAssertion, EvoEdge, EvoEntity, EvoEvidence, EvoNamespace, EvoVector, emit_event, ensure_schema
+from agentoodle.evomind.utils import scrub_everything, scrub_secrets
+from agentoodle.models import Agent, Task
 
+logger = logging.getLogger("agentoodle.memory")
 WORK_KINDS = ("finding", "decision", "artifact", "result", "dataset", "note", "file")
-PLAYBOOK_KIND = "playbook"
-_STOP = frozenset(
-    """a an and are as at be been but by can could did do does for from had has have he her his how i if in into is it its
-    me my of on or our please she so tell than that the their them then there these they this to was we were what when where which
-    who why will with would you your yours about again also any just like make more most much need now only over same some such
-    want what's whats give show find get let know think ask asked before previous previously remember current currently""".split()
-)
+THIS_JOB = "this job"
 
 
-def keywords(text: str, limit: int = 8) -> list[str]:
-    words = [w for w in re.findall(r"[a-z0-9][a-z0-9+#._-]{2,}", (text or "").lower()) if w not in _STOP]
-    return sorted(dict.fromkeys(words), key=len, reverse=True)[:limit]
-
-
-def warm_begin(*, after_a_job: bool = False) -> None:  # noqa: ARG001
-    """Ensure EvoMind schema is initialized on worker boot."""
-    try:
-        ensure_schema()
-    except Exception:
-        pass
+def _title(text: Any) -> str:
+    return scrub_secrets(str(text or "")).strip()[:240]
 
 
 def _get_or_create_entity(
@@ -83,18 +65,6 @@ def _get_or_create_entity(
     db.add(ent)
     db.flush()
     return ent
-
-
-def _scrub_obj(val: Any, *, max_str: int = 4000, depth: int = 0) -> Any:
-    if depth > 6:
-        return scrub_secrets(str(val))[:max_str]
-    if isinstance(val, str):
-        return scrub_secrets(val)[:max_str]
-    if isinstance(val, dict):
-        return {str(k)[:120]: _scrub_obj(v, max_str=max_str, depth=depth + 1) for k, v in list(val.items())[:80]}
-    if isinstance(val, list):
-        return [_scrub_obj(v, max_str=max_str, depth=depth + 1) for v in val[:80]]
-    return val
 
 
 def link_edge(
@@ -144,7 +114,7 @@ def _job_anchor(db: Session, task: Any, *, cell_id: str = "default") -> EvoAsser
     )
     if existing is not None:
         return existing
-    label = f"Job: {str(getattr(task, 'prompt', '') or '')[:190]}"
+    label = _title(f"Job: {str(getattr(task, 'prompt', '') or '')[:200]}")
     ent = _get_or_create_entity(db, name=label, entity_type="job", scope="project", cell_id=cell_id)
     ev = EvoEvidence(
         evidence_id=new_id(),
@@ -165,7 +135,7 @@ def _job_anchor(db: Session, task: Any, *, cell_id: str = "default") -> EvoAsser
         taint="internal",
         entity_id=ent.entity_id,
         predicate="work:job",
-        value_json={"prompt": scrub_secrets(str(getattr(task, "prompt", "") or ""))[:2000]},
+        value_json={"prompt": scrub_secrets(str(getattr(task, "prompt", "") or ""))},
         source_id=f"work_graph:job:{tid}",
         evidence_ids_json=[ev.evidence_id],
         confidence=1.0,
@@ -195,9 +165,9 @@ def record_work(
     *,
     cell_id: str = "default",
 ) -> EvoAssertion:
-    """Write a work finding/result/decision directly into EvoMind WEM with optional `part_of` & `builds_on` edges."""
+    """One finding, decision or result, whole as it was given, tied to its job and to what it builds on."""
     clean_kind = kind if kind in WORK_KINDS else "note"
-    label = scrub_secrets(str(title or "Untitled work")).strip()[:200] or "Untitled work"
+    label = _title(title) or "Untitled work"
     aid = str(agent.id) if agent is not None and getattr(agent, "id", None) is not None else None
     aname = str(getattr(agent, "name", "") or "Agentoodle")
     tid = str(task.id) if task is not None and getattr(task, "id", None) is not None else None
@@ -221,7 +191,7 @@ def record_work(
         taint="internal",
         entity_id=ent.entity_id,
         predicate=f"work:{clean_kind}",
-        value_json={"summary": scrub_secrets(str(summary or ""))[:4000], "data": _scrub_obj(data or {})},
+        value_json=scrub_everything({"summary": str(summary or ""), "data": data or {}}),
         source_id=f"work_graph:{new_id()[:12]}",
         evidence_ids_json=[ev.evidence_id],
         confidence=0.9,
@@ -232,7 +202,7 @@ def record_work(
         namespace="general",
         kind=clean_kind,
         memory_tier="work",
-        metadata_json={"source": source, "agent_name": aname, "label": label},
+        metadata_json={"source": source, "agent_id": aid, "agent_name": aname, "label": label},
     )
     db.add(row)
     db.flush()
@@ -241,7 +211,7 @@ def record_work(
         link_edge(db, row.assertion_id, anchor.assertion_id, "part_of", {"agent": aname}, cell_id=cell_id)
     for raw in related_to or []:
         tgt = db.get(EvoAssertion, str(raw))
-        if tgt is not None and tgt.scope in {"project", "collective"}:
+        if tgt is not None and tgt.scope in access.SHARED:
             link_edge(db, row.assertion_id, tgt.assertion_id, "builds_on", {"agent": aname}, cell_id=cell_id)
     emit_event(
         db,
@@ -258,124 +228,159 @@ def record_work(
     return row
 
 
-def done(used: list[dict[str, Any]] | Any) -> str:
-    """Short human-readable summary of tools invoked during a job (compatible with loop result metadata)."""
-    if not isinstance(used, list) or not used:
-        return "nothing: no tool was used, this is only what was written"
-    names = [str(u.get("name") or "") for u in used if isinstance(u, dict) and u.get("name")]
-    uniq = list(dict.fromkeys(names))
-    return f"{len(used)} tool call(s): {', '.join(uniq[:8])}" if uniq else f"{len(used)} tool call(s)"
+def done(used: list[dict[str, Any]]) -> list[str] | str:
+    """What was really done, from the record of the tools and not from what was written about it: a plan to move files was told later as files moved (2026-12-25).
+    Of a long text that was handed to a tool its beginning stands here; the job itself, opened by its id, has all of it."""
+    def short(args: Any) -> str:
+        return ", ".join(f"{k}={str(v)[:160]}{'…' if len(str(v)) > 160 else ''}" for k, v in args.items() if not str(k).startswith("_")) if isinstance(args, dict) else str(args or "")[:160]
+
+    lines = []
+    for u in used:
+        got = u.get("result")
+        failed = isinstance(got, dict) and got.get("ok") is False or u.get("ok") is False
+        lines.append(f"{str(u.get('name') or u.get('tool')).split('__')[-1]}({short(u.get('arguments'))}){' FAILED' if failed else ''}")
+    return list(dict.fromkeys(lines)) or "nothing: no tool was used, this is only what was written"
 
 
-def _format_row(a: EvoAssertion, ent_name: str, full: bool = False) -> dict[str, Any]:
-    val = a.value_json if isinstance(a.value_json, dict) else {"text": str(a.value_json or "")}
-    text = str(val.get("summary") or val.get("fact") or val.get("value") or val.get("text") or val.get("prompt") or "")
-    meta = a.metadata_json or {}
-    return {
-        "id": a.assertion_id,
-        "title": meta.get("label") or ent_name,
-        "kind": a.kind,
-        "summary": text if full else text[:500],
-        "scope": a.scope,
-        "taint": a.taint,
-        "confidence": a.confidence,
-        "agent_name": meta.get("agent_name"),
-        "task_id": a.task_id,
-        "created_at": a.recorded_at.isoformat() if a.recorded_at else None,
-        **({"data": val.get("data")} if full and val.get("data") else {}),
-    }
+def titles(db: Session, tz: str | None = None, newest: int = 200, but: uuid.UUID | str | None = None) -> str:
+    """What the memory holds, by title and day: that something is there, not what it says. Like the index of a book, always open; the rest is found by searching."""
+    from agentoodle.llm.facts import local_now
+    from agentoodle.models import ChatMessage, ChatSession
+
+    apart = select(ChatMessage.session_id).where(ChatMessage.remembered().is_(False))
+    zone = local_now(tz).tzinfo
+    kind = Task.trigger_json["type"].as_string()
+    rows = [(t.created_at, "job", str((t.plan_json or {}).get("summary") or t.prompt), t.status) for t in db.scalars(
+        select(Task).where(Task.retain_memory.is_not(False), or_(kind.is_(None), kind.not_in(("overseer", "subjob")))).order_by(Task.created_at.desc()).limit(newest * 3))]
+    rows += [(s.updated_at, "chat", s.title, "") for s in db.scalars(select(ChatSession).where(ChatSession.archived.is_(False), ChatSession.id.not_in(apart)).order_by(ChatSession.updated_at.desc()).limit(newest * 3)) if str(s.id) != str(but)]
+    seen: dict[tuple[str, str], str] = {}
+    for at, what, title, state in sorted(rows, key=lambda r: r[0].replace(tzinfo=r[0].tzinfo or timezone.utc), reverse=True):
+        title = " ".join(title.split())[:160]
+        seen.setdefault((what, title.lower()), f"- {(at.replace(tzinfo=at.tzinfo or timezone.utc)).astimezone(zone):%d %b %Y} {what}{f' ({state})' if state not in ('', 'completed') else ''}: {title}")
+    lines = list(seen.values())
+    return "\n".join(lines[:newest]) + (f"\n({len(lines) - newest} older ones: search)" if len(lines) > newest else "")
 
 
-def search_work(
-    db: Session,
-    query: str,
-    limit: int = 8,
-    task_id: Any = None,  # noqa: ARG001
-    agent: Any = None,
-    start: int = 0,
-    everything: bool = False,
-    *,
-    cell_id: str = "default",
-) -> list[dict[str, Any]]:
-    """Lexical search over EvoMind work & shared assertions."""
-    lim = min(max(int(limit or 8), 1), 30)
-    off = max(0, int(start or 0))
-    now_dt = utcnow()
-    stmt = (
-        select(EvoAssertion, EvoEntity.canonical_name)
-        .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
-        .where(
-            EvoAssertion.cell_id == cell_id,
-            EvoAssertion.status == "validated",
-            or_(EvoAssertion.valid_to.is_(None), EvoAssertion.valid_to > now_dt),
-        )
-    )
-    if not everything:
-        allowed = ["project", "collective", "owner_private"]
-        stmt = stmt.where(
-            or_(
-                EvoAssertion.scope.in_(allowed),
-                EvoAssertion.agent_id == (str(agent.id) if agent is not None and getattr(agent, "id", None) else "__none__"),
-            )
-        )
-    kws = keywords(query, limit=6)
-    if kws:
-        clauses = [
-            or_(
-                EvoEntity.canonical_name.ilike(f"%{kw}%"),
-                EvoAssertion.predicate.ilike(f"%{kw}%"),
-                cast(EvoAssertion.value_json, String).ilike(f"%{kw}%"),
-            )
-            for kw in kws
-        ]
-        stmt = stmt.where(or_(*clauses))
-    rows = db.execute(stmt.order_by(EvoAssertion.recorded_at.desc()).offset(off).limit(lim)).all()
-    return [_format_row(a, name) for a, name in rows]
+def jobs_of(db: Session, task_id: uuid.UUID | str | None) -> tuple[set[str], set[str]]:
+    """(the tasks of this job, with those it started; the tasks that were earlier runs of the same request)."""
+    from agentoodle.taint import _family
+
+    top, family = _family(db, task_id)
+    if top is None:
+        return set(), set()
+    mine = {str(t.id) for t in family}
+    same = Task.prompt == top.prompt if top.schedule_id is None else or_(Task.prompt == top.prompt, Task.schedule_id == top.schedule_id)
+    runs = [i for i in db.scalars(select(Task.id).where(same).order_by(Task.created_at.desc()).limit(200)) if str(i) not in mine]
+    below = db.scalars(select(Task.id).where(Task.trigger_json["parent_task_id"].as_string().in_([str(r) for r in runs]))) if runs else []
+    return mine, {str(r) for r in [*runs, *below]}
 
 
-def open_memory(
-    db: Session,
-    memory_id: str,
-    agent: Any = None,  # noqa: ARG001
-    task_id: Any = None,  # noqa: ARG001
-) -> dict[str, Any]:
-    row = db.get(EvoAssertion, str(memory_id))
-    if row is None or row.status == "revoked":
-        return {"ok": False, "error": f"No active memory with id {memory_id}."}
-    ent = db.get(EvoEntity, row.entity_id)
-    return {"ok": True, **_format_row(row, ent.canonical_name if ent else "memory", full=True)}
+def where_from(node: EvoAssertion, mine: set[str], runs: set[str]) -> str:
+    """Which job a remembered thing is from. A new run took the two jobs and resumes of yesterday's run for its own and reported them as today's (2026-12-23)."""
+    if node.task_id and node.task_id in mine:
+        return THIS_JOB
+    day = f" of {node.created_at:%d %b %Y}" if node.created_at else ""
+    return f"{'an earlier run of this same request' if node.task_id in runs else 'an earlier job'}{day}: what it found, chose or saved is NOT a result of this job, and what failed or was blocked there may work now"
 
 
-def change_memory(
-    db: Session,
-    memory_id: str,
-    agent: Any,  # noqa: ARG001
-    task_id: Any,  # noqa: ARG001
-    title: str = "",
-    summary: str = "",
-    forget: bool = False,
-    why: str = "",
-) -> dict[str, Any]:
-    row = db.get(EvoAssertion, str(memory_id))
-    if row is None:
-        return {"ok": False, "error": f"No memory with id {memory_id}."}
-    now_dt = utcnow()
-    if forget:
-        row.status = "revoked"
-        row.valid_to = now_dt
-        row.metadata_json = {**(row.metadata_json or {}), "revoked_why": why[:200]}
-        db.flush()
-        return {"ok": True, "id": row.assertion_id, "status": "revoked"}
-    new_val = dict(row.value_json) if isinstance(row.value_json, dict) else {"summary": str(row.value_json or "")}
-    if summary.strip():
-        new_val["summary"] = scrub_secrets(summary.strip())[:4000]
-    row.value_json = new_val
-    row.recorded_at = now_dt
-    row.version = int(row.version or 1) + 1
-    if title.strip():
-        row.metadata_json = {**(row.metadata_json or {}), "label": scrub_secrets(title.strip())[:200]}
+def _told(node: EvoAssertion, room: int | None, task_id: Any) -> str:
+    from agentoodle.orchestration import shelf
+
+    c = node.content
+    text = str(c["summary"]) if c.get("summary") and not any(v for k, v in c.items() if k != "summary") else json.dumps(c, ensure_ascii=False, default=str)
+    return text if room is None or task_id is None else shelf.shown(text, room, str(task_id))
+
+
+def _about(node: EvoAssertion, mine: set[str], runs: set[str]) -> dict[str, Any]:
+    meta = node.metadata_json or {}
+    return {"id": node.assertion_id, **({"from": where_from(node, mine, runs)} if mine else {}), "kind": node.kind, "title": node.label,
+            "by_agent": meta.get("agent_name"), "job_id": node.task_id, "created_at": node.created_at.isoformat() if node.created_at else None}
+
+
+def _links(db: Session, ids: list[str]) -> list[tuple[str, str, str]]:
+    """(one, the other, how) for every tie of these memories, from either end."""
+    edges = list(db.scalars(select(EvoEdge).where(or_(EvoEdge.source_id.in_(ids), EvoEdge.target_id.in_(ids)))))
+    return ([(e.source_id, e.target_id, e.relationship) for e in edges if e.source_id in ids]
+            + [(e.target_id, e.source_id, f"{e.relationship} (from the other)") for e in edges if e.target_id in ids])
+
+
+def _by_words(db: Session, all_of_it: Any, words: list[str], have: set[str], enough: int, mine: set[str]) -> list[EvoAssertion]:
+    """Those with the most of these words first, then the newest; as many as the page can need. The words are looked for in memory, and only what is shown is read whole:
+    the database read the text of every memory again for each question, a fifth of a second (2026-12-26)."""
+    rows = {(i, mark): task for i, mark, task in db.execute(all_of_it.with_only_columns(EvoAssertion.assertion_id, recall.version_of(db), EvoAssertion.task_id)) if i not in have}
+    found = recall._SAID.points(list(rows), [(w, 1.0) for w in words], lambda missing: [(m, f"{label}\n{raw}") for m, (label, raw) in recall._read(db, missing).items()])
+    best = sorted(found, key=lambda k: (bool(mine) and str(rows[k]) not in mine, -found[k]))[:enough]
+    whole = {n.assertion_id: n for n in db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_([i for i, _ in best])))} if best else {}
+    return [whole[i] for i, _ in best if i in whole]
+
+
+def search_work(db: Session, query: str = "", limit: int = 8, task_id: uuid.UUID | str | None = None, agent: Agent | None = None, start: int = 0,
+                everything: bool = False) -> list[dict[str, Any]]:
+    """Memories by meaning and by words, in what they say and not only in their title (2026-12-25: an agent that asked with other words than the title's found
+    nothing, asked again, and was stopped for repeating itself). Without a query the newest."""
+    all_of_it = select(EvoAssertion).where(access.alive(), access.readable(db, agent, task_id, everything=everything), EvoAssertion.kind != PLAYBOOK_KIND).order_by(EvoAssertion.created_at.desc())
+    limit, start = max(1, min(int(limit or 8), 30)), max(0, int(start or 0))
+    mine, runs = jobs_of(db, task_id)
+    words = list(dict.fromkeys(w for w in query.lower().split() if len(w) > 2))
+    if words:
+        rows = recall.relevant(db, agent, query, limit=start + limit + 1, task_id=task_id, everything=everything)
+        have = {n.assertion_id for n in rows}
+        # When what is near in meaning fills the page already, the rest can only add what this job itself found, which comes first.
+        full = len(rows) >= start + limit
+        if mine or not full:
+            rows += _by_words(db, all_of_it.where(EvoAssertion.task_id.in_(mine)) if full else all_of_it, words, have, start + limit, mine)
+    else:
+        rows = list(db.scalars(all_of_it.limit(start + limit)))
+    if mine:                                            # what this job itself found comes first
+        rows.sort(key=lambda n: n.task_id not in mine)
+    page = rows[start:start + limit]
+    ties: dict[str, int] = {}
+    for one, _, _ in _links(db, [n.assertion_id for n in page]) if page else []:
+        ties[one] = ties.get(one, 0) + 1
+    return [{**_about(n, mine, runs), "summary": _told(n, 1500, task_id), "linked": ties.get(n.assertion_id, 0)} for n in page]
+
+
+def open_memory(db: Session, memory_id: str, agent: Agent | None = None, task_id: uuid.UUID | str | None = None, everything: bool = False) -> dict[str, Any]:
+    """One memory whole, and what it is tied to: from there the agent goes on. The number of a job opens the job as it went."""
+    may = (access.alive(), access.readable(db, agent, task_id, everything=everything))
+    node = db.scalar(select(EvoAssertion).where(EvoAssertion.assertion_id == str(memory_id), *may))
+    mine, runs = jobs_of(db, task_id)
+    if node is None:
+        try:
+            job = db.get(Task, uuid.UUID(str(memory_id)))
+        except ValueError:
+            job = None
+        if job is not None and (everything or access.knows_all(agent) or str(job.id) in mine | runs):
+            from agentoodle.overseer.playbook import run_of
+
+            return {"ok": True, "id": str(job.id), "kind": "job", "title": job.prompt, "status": job.status, "content": run_of(db, job)[0],
+                    "result": (job.result or {}).get("final_output") or job.error if isinstance(job.result, dict) else job.error}
+        return {"ok": False, "error": "There is no memory with this id that you may read. Ids stand in what a search returned."}
+    ties = _links(db, [node.assertion_id])
+    seen = {n.assertion_id: n for n in db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_([other for _, other, _ in ties]), *may))}
+    linked = [{"id": other, "how": how, "kind": seen[other].kind, "title": seen[other].label} for _, other, how in ties if other in seen]
+    return {"ok": True, **_about(node, mine, runs), "content": _told(node, None, None), "linked": linked}
+
+
+def change_memory(db: Session, memory_id: str, agent: Agent, task_id: uuid.UUID | str | None = None, title: str = "", text: str = "", forget: bool = False, why: str = "") -> dict[str, Any]:
+    """An agent puts right what is wrong in memory, or lets go of it."""
+    from agentoodle.services.audit import record_audit
+
+    mine, runs = jobs_of(db, task_id)
+    node = db.get(EvoAssertion, str(memory_id))
+    allowed = node is not None and access.may_change(agent, node, mine | runs)              # also one that was forgotten: it can be brought back
+    if node is None or not allowed and db.scalar(select(EvoAssertion.assertion_id).where(EvoAssertion.assertion_id == str(memory_id), access.alive(), access.readable(db, agent, task_id))) is None:
+        return {"ok": False, "error": "There is no memory with this id that you may read. Ids stand in what a search returned."}
+    if node.kind == PLAYBOOK_KIND:
+        return {"ok": False, "error": "This is a guide the agents write from what their runs taught them; it changes with the next run."}
+    if not allowed:
+        return {"ok": False, "error": "Another job wrote this. Record what you found instead and name this id in related_to."}
+    if not forget and not title.strip() and not text.strip():
+        return {"ok": False, "error": "Give the new title or summary, or forget=true."}
+    access.forget(node, agent, why) if forget else access.change(node, agent, title, text, why)
+    record_audit(db, "memory.forgotten" if forget else "memory.changed", "memory_node", node.assertion_id, {"title": node.label, "why": why, "task_id": str(task_id or "")}, actor_type="agent", actor_id=str(agent.id))
     db.flush()
-    return {"ok": True, "id": row.assertion_id, "version": row.version}
+    return {"ok": True, "id": node.assertion_id, "title": node.label, "done": "forgotten; it can be brought back for 30 days" if forget else "changed; what stood there before is kept with it"}
 
 
 def remember_shared(
@@ -389,8 +394,8 @@ def remember_shared(
     *,
     cell_id: str = "default",
 ) -> EvoAssertion:
-    """Upsert a shared EvoMind assertion (used for playbooks, profile facts, etc.)."""
-    clean_label = scrub_secrets(str(label or "note")).strip()[:200] or "note"
+    """One memory every agent and the chat can read (playbooks, the profile of the person). The same label and kind is updated in place, whole."""
+    clean_label = _title(label) or "note"
     ent = _get_or_create_entity(db, name=clean_label, entity_type=node_type, scope="project", cell_id=cell_id)
     now_dt = utcnow()
     expires = now_dt + timedelta(days=days) if days else None
@@ -402,7 +407,7 @@ def remember_shared(
             EvoAssertion.status == "validated",
         ).limit(1)
     )
-    clean_val = _scrub_obj(content, max_str=6000)
+    clean_val = scrub_everything(content)
     if existing is not None:
         existing.value_json = clean_val
         existing.valid_to = expires
@@ -459,7 +464,7 @@ def create_assertion_node(
 ) -> dict[str, Any]:
     """Create an EvoMind assertion backing the `/agents/{id}/memory` and `/memory/shared` APIs."""
     evo_scope: Scope = "project" if scope == "shared" else "agent_private"
-    label = scrub_secrets(str(getattr(payload, "label", "") or "memory")).strip()[:200] or "memory"
+    label = _title(getattr(payload, "label", "")) or "memory"
     kind = str(getattr(payload, "node_type", "") or "note")[:64]
     mt = "work" if scope == "shared" else str(getattr(payload, "memory_type", "") or "wem")[:24]
     ent = _get_or_create_entity(db, name=label, entity_type=kind, scope=evo_scope, cell_id=cell_id)
@@ -482,7 +487,7 @@ def create_assertion_node(
         taint="internal",
         entity_id=ent.entity_id,
         predicate=f"{mt}:{kind}"[:120],
-        value_json=_scrub_obj(getattr(payload, "content", {}) or {}),
+        value_json=scrub_everything(getattr(payload, "content", {}) or {}),
         source_id=str((provenance or {}).get("source") or "api")[:160],
         evidence_ids_json=[ev.evidence_id],
         confidence=max(0.0, min(1.0, float(getattr(payload, "confidence", 0.8) or 0.8))),
@@ -514,30 +519,24 @@ def create_assertion_node(
     }
 
 
-def traverse_graph(db: Session, start_id: str, depth: int = 2) -> dict[str, Any]:
-    depth = max(1, min(depth, 5))
-    start = db.get(EvoAssertion, str(start_id))
-    if start is None:
-        return {"nodes": [], "edges": []}
-    seen = {start.assertion_id}
-    edges_out: list[dict[str, Any]] = []
-    q = deque([(start.assertion_id, 0)])
-    while q:
-        cur, d = q.popleft()
-        if d >= depth:
-            continue
-        for e in db.scalars(select(EvoEdge).where(or_(EvoEdge.source_id == cur, EvoEdge.target_id == cur))):
-            edges_out.append({"id": e.edge_id, "from": e.source_id, "to": e.target_id, "relationship": e.relationship})
-            nxt = e.target_id if e.source_id == cur else e.source_id
-            if nxt not in seen:
-                seen.add(nxt)
-                q.append((nxt, d + 1))
-    nodes = list(db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_(seen))))
-    ents = {e.entity_id: e.canonical_name for e in db.scalars(select(EvoEntity).where(EvoEntity.entity_id.in_([n.entity_id for n in nodes])))} if nodes else {}
-    return {
-        "nodes": [_format_row(n, ents.get(n.entity_id, "memory")) for n in nodes],
-        "edges": edges_out,
-    }
+def traverse_graph(db: Session, start_id: str, depth: int = 2, agent: Agent | None = None) -> dict[str, Any]:
+    """What a memory is tied to, step by step. For an agent only over memories it may read; {} when it may not read the first."""
+    may = [access.alive(), *([access.readable(db, agent)] if agent is not None else [])]
+
+    def read(ids: set[str]) -> dict[str, EvoAssertion]:
+        return {n.assertion_id: n for n in db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_(ids), *may))} if ids else {}
+
+    nodes = read({str(start_id)})
+    edges: dict[str, EvoEdge] = {}
+    level = set(nodes)
+    for _ in range(max(1, min(depth, 5))):
+        ties = list(db.scalars(select(EvoEdge).where(or_(EvoEdge.source_id.in_(level), EvoEdge.target_id.in_(level))))) if level else []
+        new = read({i for e in ties for i in (e.source_id, e.target_id)} - set(nodes))
+        nodes.update(new)
+        edges.update({e.edge_id: e for e in ties if e.source_id in nodes and e.target_id in nodes})
+        level = set(new)
+    return {"nodes": [{**_about(n, set(), set()), "scope": n.scope, "content": n.content, "confidence": n.confidence} for n in nodes.values()],
+            "edges": [{"id": e.edge_id, "from": e.source_id, "to": e.target_id, "relationship": e.relationship} for e in edges.values()]}
 
 
 def ensure_namespace(
@@ -564,15 +563,72 @@ def ensure_namespace(
     return ns
 
 
+def remove(db: Session, ids: list[str]) -> None:
+    """These memories are gone, with their ties, their vectors and what nothing else refers to."""
+    rows = list(db.execute(select(EvoAssertion.entity_id, EvoAssertion.evidence_ids_json).where(EvoAssertion.assertion_id.in_(ids))))
+    db.execute(delete(EvoEdge).where(or_(EvoEdge.source_id.in_(ids), EvoEdge.target_id.in_(ids))))
+    db.execute(delete(EvoVector).where(EvoVector.assertion_id.in_(ids)))
+    db.execute(delete(EvoAssertion).where(EvoAssertion.assertion_id.in_(ids)))
+    db.execute(delete(EvoEvidence).where(EvoEvidence.evidence_id.in_([e for _, proofs in rows for e in proofs or []])))
+    db.execute(delete(EvoEntity).where(EvoEntity.entity_id.in_({e for e, _ in rows}), ~exists().where(EvoAssertion.entity_id == EvoEntity.entity_id)))
+
+
 def purge_expired(db: Session, *, cell_id: str = "default") -> int:
-    """Run EvoMind consolidation sweep (expires stale assertions/patches & archives cold rows)."""
+    """Memories whose time is over and those an agent let go of 30 days ago are deleted, so that the tables and every search stay fast; then EvoMind's own consolidation.
+    The history of a fact about the world (kind "assertion") stays: that it was true once is what it is kept for."""
     from agentoodle.evomind import consolidate
 
     ensure_schema(db.get_bind())
-    res = consolidate.run_consolidation(db, cell_id=cell_id)
-    return int(res.get("expired_assertions") or 0) + int(res.get("expired_patches") or 0)
+    ids = list(db.scalars(select(EvoAssertion.assertion_id).where(EvoAssertion.cell_id == cell_id, EvoAssertion.kind != "assertion", EvoAssertion.valid_to < utcnow(),
+                                                                  EvoAssertion.status.in_(("validated", access.FORGOTTEN))).limit(5000)))
+    if ids:
+        remove(db, ids)
+    return len(ids) + int(consolidate.run_consolidation(db, cell_id=cell_id).get("expired_patches") or 0)
 
 
-def version_of(db: Session):
-    """Cheap fingerprint column expression for `listed()` over EvoMind assertions."""
-    return func.coalesce(cast(EvoAssertion.recorded_at, String), "")
+# ------------------------------------------------------------------ read ahead
+# The first search after a start read every stored vector from the database while somebody waited (5 to 20 seconds, 2026-12-26). The worker reads them once by itself, beside its
+# work, and makes the vectors of what a job wrote down as soon as the job is over. Everything is read here; what an agent may see is decided at its own search.
+_one_at_a_time = threading.Lock()
+
+
+def read_ahead(after_a_job: bool = False) -> None:
+    if not _one_at_a_time.acquire(blocking=not after_a_job):
+        return
+    try:
+        from agentoodle.cognition import histories, memory
+        from agentoodle.db import SessionLocal
+
+        began, made = time.monotonic(), 0
+        try:
+            while True:
+                with SessionLocal() as db:
+                    if not (n := recall.fill(db)):
+                        break
+                    made += n
+        except Exception as exc:  # noqa: BLE001 - then the searches make them, some at a time
+            logger.warning("vectors of memories were not made: %s: %s", type(exc).__name__, str(exc)[:200])
+        searches = [lambda db: search_work(db, "earlier work", 1, everything=True)]
+        if not after_a_job:
+            searches += [lambda db: memory.recall(db, "earlier work"), lambda db: histories.search(db, "earlier work")]
+        for search in searches:
+            try:
+                with SessionLocal() as db:
+                    search(db)
+            except Exception as exc:  # noqa: BLE001 - then the first search reads them
+                logger.warning("memory was not read ahead: %s: %s", type(exc).__name__, str(exc)[:200])
+        logger.info("memory read ahead in %.1f s, %d new vectors", time.monotonic() - began, made)
+    finally:
+        _one_at_a_time.release()
+
+
+def warm_begin(*, after_a_job: bool = False) -> None:
+    from agentoodle.db import engine
+
+    if not after_a_job:
+        try:
+            ensure_schema()
+        except Exception as exc:  # noqa: BLE001 - said, and the first write tries again
+            logger.warning("the tables of the memory could not be looked at: %s", str(exc)[:200])
+    if engine.dialect.name == "postgresql":
+        threading.Thread(target=read_ahead, args=(after_a_job,), daemon=True, name="memory-ahead").start()

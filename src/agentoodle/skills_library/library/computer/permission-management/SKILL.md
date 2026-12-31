@@ -5,7 +5,7 @@ domain: computer
 title: OS permission checks
 description: Check what the automation is allowed to do (accessibility, screen capture, folders) and explain gaps.
 capabilities: []
-preferred_tools: [mcp__cua__check_permissions, mcp__cua__health_report, mcp__computer_files__files]
+preferred_tools: [mcp__cua__get_backend_info, mcp__computer_files__files]
 fallback_tools: []
 triggers: [permission, allowed, access denied, accessibility permission]
 ---
@@ -21,10 +21,10 @@ Check what the automation is allowed to do (accessibility, screen capture, folde
 - Granting permissions — only the person can.
 
 ## Tools and dependencies
-- Preferred: `mcp__cua__check_permissions`, `mcp__cua__health_report`, `mcp__computer_files__files`
+- Preferred: `mcp__cua__get_backend_info`, `mcp__computer_files__files`
 
 ## Steps
-1. check_permissions / health_report; list what is granted and missing.
+1. get_backend_info; list what is granted and missing.
 2. Explain exactly which setting the person must change and why; stop until they do.
 
 ## Examples

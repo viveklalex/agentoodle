@@ -16,6 +16,7 @@ class PageState:
     text_len: int
     active_tag: str
     active_val_hash: str
+    takes_text: bool = False                               # the element with the focus is one to write into
 
     def changed_from(self, other: "PageState") -> dict[str, bool]:
         return {
@@ -30,18 +31,27 @@ class PageState:
 
 
 async def capture_page_state(page: Any) -> PageState | None:
-    """Capture a tiny deterministic page snapshot (zero vision calls, ~2 ms)."""
+    """How the page is now, as a short fingerprint: all its words, its frames' addresses, and what is ticked, chosen, opened or filled in. A change below the first 4,000 characters,
+    a ticked box or an opened menu went by unseen before, and a click that had worked was told as one that had not (2026-12-31)."""
     js = """() => {
       const txt = document.body ? (document.body.innerText || '') : '';
-      const act = document.activeElement;
-      const val = act && ('value' in act) ? String(act.value || '') : '';
+      let act = document.activeElement;
+      while (act && act.shadowRoot && act.shadowRoot.activeElement) act = act.shadowRoot.activeElement;
+      let hash = 5381;
+      const add = s => { for (let i = 0; i < s.length; i++) hash = (hash * 33 ^ s.charCodeAt(i)) | 0; };
+      add(txt);
+      for (const el of document.querySelectorAll('input,select,textarea,details,[aria-expanded],[aria-checked],[aria-selected],[aria-pressed],[role="dialog"],[role="menu"],[role="listbox"],dialog,iframe')) {
+        const seen = el.offsetWidth > 0 || el.offsetHeight > 0;
+        add([seen, el.type === 'password' ? (el.value || '').length : el.value, el.checked, el.open, el.getAttribute('aria-expanded'), el.getAttribute('aria-checked'), el.getAttribute('aria-selected'), el.getAttribute('aria-pressed'), el.tagName === 'IFRAME' ? el.src : ''].join('|'));
+      }
       return {
         url: location.href || '',
         title: document.title || '',
-        text_sample: txt.slice(0, 4000),
+        text_sample: String(hash),
         text_len: txt.length,
-        active_tag: act ? act.tagName.toLowerCase() : '',
-        active_val: val.slice(0, 500),
+        active_tag: act ? act.tagName.toLowerCase() + '#' + (act.id || '') + (act.getAttribute('data-ab-ref') || '') : '',
+        active_val: '',
+        takes_text: !!act && (act.isContentEditable || /^(TEXTAREA|SELECT)$/.test(act.tagName) || act.tagName === 'INPUT' && !/^(button|submit|reset|checkbox|radio|file|image)$/.test(act.type)),
       };
     }"""
     try:
@@ -55,6 +65,7 @@ async def capture_page_state(page: Any) -> PageState | None:
             text_len=int(data.get("text_len") or 0),
             active_tag=str(data.get("active_tag") or ""),
             active_val_hash=hashlib.sha256(str(data.get("active_val") or "").encode("utf-8", errors="ignore")).hexdigest()[:12],
+            takes_text=bool(data.get("takes_text")),
         )
     except Exception:
         return None

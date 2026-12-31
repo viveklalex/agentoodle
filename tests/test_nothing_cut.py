@@ -71,7 +71,7 @@ def test_the_reason_of_a_refusal_reaches_the_agent_whole(monkeypatch):
 
     class Client:
         async def chat(self, *a, **k):
-            return {"content": json.dumps({"requested": True, "needed_step": True, "sends": True, "reason": reason})}
+            return {"content": json.dumps({"requested": True, "sends": True, "reason": reason})}
 
     monkeypatch.setattr("agentoodle.llm.ollama.OllamaClient", Client)
     allowed, why = asyncio.run(supervisor.review("goal", "tool", {}))

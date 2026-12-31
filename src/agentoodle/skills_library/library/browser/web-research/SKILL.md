@@ -6,7 +6,7 @@ title: Web research
 description: Search, open and read several sources, then answer with citations.
 capabilities: []
 preferred_tools: [web]
-fallback_tools: [mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, web]
+fallback_tools: [mcp__ai_browser__browser_navigate, mcp__ai_browser__browser_get_dom_snapshot, web]
 triggers: [research, find out, search, look up, latest, news]
 adapted_from: agentic-awesome-skills/efficient-web-research (layered fetch + evidence rules kept)
 ---
@@ -23,7 +23,7 @@ Search, open and read several sources, then answer with citations.
 
 ## Tools and dependencies
 - Preferred: `web`
-- Fallback: `mcp__playwright__browser_navigate`, `mcp__playwright__browser_snapshot`, `web`
+- Fallback: `mcp__ai_browser__browser_navigate`, `mcp__ai_browser__browser_get_dom_snapshot`, `web`
 
 ## Steps
 1. Write 2–4 focused queries (different wordings, include year for current topics).

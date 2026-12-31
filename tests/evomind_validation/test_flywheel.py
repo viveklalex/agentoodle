@@ -22,9 +22,8 @@ def _db():
     return sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)()
 
 
-def test_flywheel_failure_mints_rule_and_recovery_mints_patch():
+def test_flywheel_failure_mints_rule_and_no_advice_out_of_tool_names():
     db = _db()
-    # 1. Task fails with HTTP 429 -> records outcome + mints candidate rule + avoid patch
     r_fail = flywheel.capture_task_outcome(
         db,
         task_id="t-fail-1",
@@ -36,7 +35,6 @@ def test_flywheel_failure_mints_rule_and_recovery_mints_patch():
         os_family="windows",
     )
     assert r_fail["ok"] and r_fail["rule_minted"] == "http_429_rate_limit"
-    assert r_fail["patch_id"] is not None
     # Candidate rule MUST stay candidate (never silently auto-activated!)
     rule_row = db.scalar(select(EvoRule).where(EvoRule.name == "http_429_rate_limit"))
     assert rule_row is not None and rule_row.status == "candidate"
@@ -47,25 +45,19 @@ def test_flywheel_failure_mints_rule_and_recovery_mints_patch():
     )
     assert r_dup.get("skipped") == "already_captured"
 
-    # 2. Task fails a tool, then self-corrects and succeeds -> compiles recovery patch
     r_rec = flywheel.capture_task_outcome(
         db,
         task_id="t-rec-1",
         goal="Export quarterly sales report",
         succeeded=True,
         verifier="delta",
-        tools_used=[
-            {"name": "sql_query", "ok": False, "error": "UndefinedColumn: rev"},
-            {"name": "sql_schema", "ok": True},
-            {"name": "sql_query", "ok": True},
-        ],
+        tools_used=[{"name": "sql_query", "ok": False, "error": "UndefinedColumn: rev"}, {"name": "sql_schema", "ok": True}, {"name": "sql_query", "ok": True}],
         error_text="UndefinedColumn: rev",
         os_family="windows",
     )
     assert r_rec["ok"] and r_rec["rule_minted"] == "schema_mismatch"
-    rec_patch = db.get(EvoDecisionPatch, r_rec["patch_id"])
-    assert "sql_schema" in rec_patch.intervention
     assert len(db.scalars(select(EvoOutcome)).all()) == 2
+    assert db.scalars(select(EvoDecisionPatch)).all() == []    # "Verified workflow tools: web" is no lesson
 
 
 def test_flywheel_user_rating_promotes_and_corrects_and_context_injects_rules():

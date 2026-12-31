@@ -82,7 +82,7 @@ def test_a_written_skill_is_found_by_meaning(monkeypatch):
     key = out["skill"]
     vec = lambda t: [1.0, 0.0] if "resume" in t and ("Shortlist" in t or t.startswith("find")) else [0.0, 1.0]  # noqa: E731
     monkeypatch.setattr(embeddings, "model", lambda: "test")
-    monkeypatch.setattr(embeddings, "embed_many", lambda texts: [vec(t) for t in texts])
+    monkeypatch.setattr(embeddings, "embed_many", lambda texts, **_: [vec(t) for t in texts])
     sel._vectors.cache_clear(), sel._vector.cache_clear()
     try:
         found = sel.shortlist("find openings for my resume", 40)

@@ -160,12 +160,13 @@ def of(db: Session, task: Task) -> dict[str, Any]:
     changes = undo.changes_of(db, task.id)
     last = {e.event_type: e for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type.in_({"answer.read_over", "answer.put_right", "answer.proof", RATED}))
                                                 .order_by(ExecutionEvent.created_at))}
-    rows, looked, lasting = [], {}, []
+    rows, looked, lasting, kept = [], {}, [], {}
     for n, e in enumerate(steps, 1):
         d = e.details or {}
         name, args = str(d.get("tool") or ""), d.get("arguments") if isinstance(d.get("arguments"), dict) else {}
         ok = e.event_type == "tool.completed"
         rows.append({"n": n, "tool": name, "what": doing("tool.started", "", d), "ok": ok, "with": args, "came_back": str(d.get("result_preview") or ""), "at": e.created_at})
+        kept[n] = d
         if ok:
             looked.update(dict.fromkeys(_addresses(args)))
             if name.startswith("int__") and _changes_things(name, args):
@@ -178,7 +179,7 @@ def of(db: Session, task: Task) -> dict[str, Any]:
     cur_seconds = round((task.finished_at - task.started_at).total_seconds(), 1) if task.finished_at and task.started_at else None
     helpers = _helpers(db, task)
     compounding = _compounding(db, task, cur_tokens, cur_seconds)
-    contract = outcome_contract.verify_task(db, task, rows, changes, lasting) if task.status in {"completed", "failed"} else None
+    contract = outcome_contract.verify_task(db, task, rows, changes, lasting, whole=lambda s: _text(db, task.id, kept[s["n"]])) if task.status in {"completed", "failed"} else None
     return {"task_id": str(task.id), "status": task.status, "steps": rows, "failed": sum(not r["ok"] for r in rows), "pages": list(looked), "changes": changes, "lasting": lasting,
             "can_undo": any(c["can_undo"] for c in changes),
             "checked": {"fine": not (read.details or {}).get("found"), "found": (read.details or {}).get("found") or "", "put_right": "answer.put_right" in last} if read is not None else None,

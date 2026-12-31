@@ -118,15 +118,21 @@ def test_loop_marks_cached_window_foreground_after_bring_to_front():
     from agentoodle.core import loop as core_loop
 
     agent = core_loop.Loop.__new__(core_loop.Loop)
-    agent.screen_win_cache = {"window_id": 77, "pid": 15, "title": "Chat", "is_foreground": False, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}
+    window = {"window_id": 77, "pid": 15, "title": "Chat", "is_foreground": False, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}
+    agent.screen_win_cache = {}
     agent.screen_dirty = False
     agent.screen_last_win = (0, 0)
     calls = []
 
+    front = {"yes": False}
+
     async def fake_small(name, args):
         calls.append(name)
         if name.endswith("bring_to_front"):
+            front["yes"] = True
             return {"ok": True}
+        if name.endswith("list_windows"):                     # the window is looked up for each action: it may have moved, closed or gone behind since
+            return {"ok": True, "structured_content": {"windows": [{**window, "is_foreground": front["yes"]}]}}
         return {"ok": True, "structured_content": {"ok": True, "completed": 1}}
 
     agent._small = fake_small

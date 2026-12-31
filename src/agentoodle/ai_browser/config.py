@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Any
 
 
+# What people call a browser. A web address goes to the one browser of the platform, whichever of these names stands beside it.
+BROWSER_NAMES = frozenset({"", "browser", "web browser", "edge", "msedge", "microsoft edge", "chrome", "google chrome", "chromium", "firefox", "mozilla firefox", "safari", "webkit",
+                           "brave", "brave browser", "opera", "opera browser", "opera gx", "vivaldi"})
+
+
 def default_profile_dir() -> Path:
     """Dedicated persistent Chrome Stable profile path (never the user's personal profile)."""
     env_override = (os.environ.get("AI_BROWSER_PROFILE_DIR") or "").strip()

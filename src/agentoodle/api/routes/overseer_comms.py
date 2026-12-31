@@ -119,13 +119,14 @@ ACTIONABLE_DAYS = 7
 
 
 def prune_old_messages(db: Session, days: int = 30) -> int:
-    """Delete ONLY already-read passive messages (job-updates, digest, n-*) older than `days` (min 7)."""
+    """The owner's own button: already-read passive messages (job-updates, digest, n-*) older than `days` (min 7). A talk in which the owner wrote stays."""
     days = max(7, min(365, int(days)))
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     res = db.execute(
         delete(OverseerMessage).where(
             OverseerMessage.read.is_(True),
             OverseerMessage.created_at < cutoff,
+            OverseerMessage.thread.not_in(select(OverseerMessage.thread).where(OverseerMessage.role == "owner").distinct()),
             or_(OverseerMessage.thread.in_(PASSIVE_THREADS), OverseerMessage.thread.like("n-%")),
         )
     )
