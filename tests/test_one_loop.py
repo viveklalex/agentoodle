@@ -832,6 +832,37 @@ def test_somebody_else_reads_the_answer_over_and_the_agent_decides(world):
     assert go(ask(), model)["final_output"] == "It stands."
 
 
+def test_in_a_chat_work_that_left_a_file_is_read_before_the_answer_goes_out(world):
+    """Afterwards only its words could be changed: "the sheet now includes the missing item", and the file was as before (2027-01-01)."""
+    _, answers = world
+    with SessionLocal() as db:
+        chat = ChatSession(title="t")
+        db.add(chat)
+        db.flush()
+        row = ChatMessage(session_id=chat.id, role="user", content="write the list")
+        db.add(row)
+        db.commit()
+        trigger = {"type": "chat", "session_id": str(chat.id), "message_id": str(row.id)}
+    answers[tools.FILES] = lambda args: {"ok": True, "path_on_computer": args["path"], "content": ["done"]}
+    write = lambda path, what: [("files", {"action": "write", "path": path, "content": what})]  # noqa: E731
+    model = Model(write("C:/a.csv", "one"), "Both are in it.", "Both are in it.", write("C:/a.csv", "one, two"), "Now both are in it.")       # the second time after it was told to look at what it made
+    says = iter(["SURE: 40\nFAULTS: two is missing.", "SURE: 95\nFAULTS: none"])
+    chat_ = model.chat
+
+    async def reading(messages, **kw):
+        if messages[0]["content"].startswith(loop.READER):
+            model.reader = next(says)
+        return await chat_(messages, **kw)
+    model.chat = reading
+    job = ask("write the list", trigger_json=trigger)
+    assert go(job, model)["final_output"] == "Now both are in it." and len(model.read) == 2 and "two is missing" in model.told[3][-1]["content"]
+    with SessionLocal() as db:
+        seen = [e.event_type for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == job).order_by(ExecutionEvent.created_at))]
+    assert seen.index("answer.read_over") < seen.index("task.completed") and "answer.put_right" not in seen
+    model = Model([("files", {"action": "copy", "path": "C:/shot.png"})], "Here it is.", "Here it is.")               # a picture the person sees themself: nobody waits for a reader
+    assert go(ask("a picture", trigger_json=trigger), model)["final_output"] == "Here it is." and len(model.read) == 0
+
+
 def test_what_was_put_right_is_read_again_as_long_as_it_gets_better(world):
     look = [("files", {"action": "read", "path": "C:/a"})]
     model = Model(look, "One.", "Two.", "Three.")

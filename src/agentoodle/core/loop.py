@@ -95,6 +95,7 @@ WAITS = ("Not run yet. A call like this waits until the person has said yes, and
          "runs tests, programs and shell commands beside their computer, and gets the files and folders you name by path. If it has to be this call, or they asked for exactly this, make it again: then they are asked.")
 NOTHING_NEW = "Your last steps brought nothing you did not have already. Take a really different way, or write your answer from what you have and say what is missing."
 ENOUGH = "Nothing new has come for a long time. Write your answer now, from what stands above: what you found or made, and plainly what could not be done and why."
+_SEEN = {".png", ".jpg", ".jpeg", ".gif", ".webp"}      # what the person sees for themself, and no reader of the record can judge
 _PICTURE = re.compile(r"!\[[^\]]*\]\(<?((?:file:/+)?[A-Za-z]:[\\/][^>\r\n]*?\.(?:png|jpe?g|gif|webp|svg))>?\)", re.I)       # ![...](a place on the person's computer)
 LOOK_EVERY = 2          # seconds after which somebody who waits for the model looks whether the job is still wanted
 TOLD = 2                # times an agent that only repeats itself is told so. Work that brings anything new has no limit
@@ -489,7 +490,7 @@ class Loop:
                     self.named_missing = True
                     self.messages += [{"role": "assistant", "content": text, **thought}, {"role": "user", "content": NOT_THERE.format(what="; ".join(missing))}]
                     continue
-                elif text and self.job.used and not self.helper and not self.read_over and not self.job.waits:
+                elif text and self.job.used and not self.helper and not self.read_over and self._read_first():
                     before = self.sure
                     said, self.sure = await self._second_reader(text)
                     self.read_over = not said or before >= self.sure                 # what was put right is read again, as long as that makes the answer better
@@ -671,6 +672,11 @@ class Loop:
             raise Failed(f"The answer was not let out ({said.status})" + (f": {said.reason}" if said.reason else ""))
         return text, ""
 
+    def _read_first(self) -> bool:
+        """Is the answer read over before it goes out? In a chat it goes out at once and is read afterwards, when nothing but its words can still be changed. For work that leaves files that is too late:
+        the reader found one of 37 goods missing in a table, and the answer was changed to "now included" while the file stayed as it was (2027-01-01). So those are read first, with the tools at hand."""
+        return not self.job.waits or any(not p.startswith("_browser_data/") and Path(p).suffix.lower() not in _SEEN for p in self.job.made)
+
     async def _second_reader(self, text: str) -> tuple[str, int]:
         """What somebody finds who reads the answer beside the record of the steps, without the thoughts of whoever did the work. Whoever wrote it reads over its own slips: a trip whose second night was missing from the sum had been read again
         twice and called right, and one said it had searched where a search had not finished (2026-12-26). The agent decides what is right. How sure the reader is, is written down and later held
@@ -678,7 +684,7 @@ class Loop:
         stopped(self.job.task_id)
         told = "\n\n".join(f"{m['role'].upper()}: {m.get('content') or ''}" for m in self.asked)
         did = "\n".join(line for m in self.messages[1 + len(self.asked):] for line in ([f"CALLED {json.dumps(c.get('function') or {}, ensure_ascii=False)}" for c in m["tool_calls"]] if m.get("tool_calls") else [f"CAME BACK: {m.get('content') or ''}"] if m["role"] == "tool" else []))
-        if not self.job.waits:
+        if self._read_first():
             self._event("answer.drafted", f"{self.name} has an answer; it is read over before it goes out",
                         {"text": text} if len(text) <= 1200 else {"text": text[:1200], "text_ref": shelf.keep(text, str(self.job.task_id))})      # who waits can read along
         try:
@@ -1798,6 +1804,8 @@ async def _afterwards(main: Loop, answer: str, elsewhere: bool) -> None:
                 await known.learn(main.job.client, main.job.model, main.job.goal, main.steps)
         except Exception:  # noqa: BLE001 - then it is thought about again the next time
             logger.exception("a first step was not kept")
+    if main.read_over:                                     # before it went out, because it left files
+        return
     try:
         with llm_priority("low"):                          # whoever waits for an answer comes first
             better = await main.read_after(answer)
