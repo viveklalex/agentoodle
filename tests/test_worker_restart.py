@@ -132,3 +132,16 @@ def test_a_job_that_nobody_works_on_any_more_does_not_stand_as_running():
         db.commit()
     TaskWorker().claim_one()
     assert _get(gone).status == "failed" and "Nobody works on it" in _get(gone).error and _get(alive).status == "running"
+
+
+def test_a_job_that_failed_does_not_go_on_standing_as_running():
+    """The platform's own "Still working on" was taken for a sign of life (2026-12-31)."""
+    now = datetime.now(timezone.utc)
+    failed, told, tries = (_task(status="running", created_at=now - timedelta(hours=h)) for h in (0.2, 2, 0.2))
+    with SessionLocal() as db:
+        for job, kind, ago in ((failed, "tool.completed", 10), (failed, "task.failed", 5), (failed, "job.update", 1), (told, "tool.completed", 90), (told, "job.update", 1),
+                               (tries, "task.failed", 5), (tries, "task.started", 4)):
+            db.add(ExecutionEvent(task_id=job, event_type=kind, message="", created_at=now - timedelta(minutes=ago)))
+        db.commit()
+    TaskWorker().claim_one()
+    assert [_get(t).status for t in (failed, told, tries)] == ["failed", "failed", "running"]
