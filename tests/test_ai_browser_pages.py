@@ -215,6 +215,34 @@ def test_pages_that_are_not_easy(tmp_path: Path):
         server.server_close()
 
 
+@pytest.mark.skipif(not _chrome_stable_present(), reason="Google Chrome Stable not installed")
+def test_a_list_that_became_shorter_is_loaded_on_again(tmp_path: Path):
+    """Twenty orders were read, the page went back to its first ten, "the list has 10 entries" was the answer to start=21: the agent took every order for listed twice (2026-12-31)."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    async def run() -> None:
+        mgr = BrowserManager(AIBrowserConfig(profile_dir=tmp_path / "p", download_dir=tmp_path / "d", workspace_dir=tmp_path / "w"))
+        ops, me = AIBrowserOperations(mgr), {"agent_id": "me", "item_selector": ".entry"}
+        try:
+            await ops.navigate(f"http://127.0.0.1:{server.server_address[1]}/lazy", agent_id="me")
+            await ops.scroll_to_load(agent_id="me")
+            whole = await ops.collect_items(max_items=1, **me)
+            assert whole["matched"] == 30 and whole["list_now"]["entries"] == 10, whole
+            on = await ops.collect_items(start=21, max_items=2, **me)
+            assert [(x["index"], x["detail_text"].split()[1]) for x in on["items"]] == [(21, "21"), (22, "22")], on
+            assert "ends with its entry 30" in (await ops.collect_items(start=31, **me))["error"]
+            short = await ops.collect_items(mode="summary", **me)
+            assert short["ok"] and "list_now" not in short
+        finally:
+            await mgr.shutdown()
+
+    try:
+        asyncio.run(run())
+    finally:
+        server.shutdown()
+
+
 def test_a_page_the_starting_browser_gave_up_is_opened_once_more():
     from agentoodle.ai_browser import page as pages
 

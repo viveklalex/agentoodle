@@ -901,6 +901,14 @@ class AIBrowserOperations:
         return why + (" These repeat on the page; call again with the item_selector that stands for one entry: " + json.dumps(there, ensure_ascii=False) if there else
                       " Nothing repeats on the page yet: it may still be loading (wait_for), or the list is further down (scroll_to_load).")
 
+    async def _loaded_to(self, page: Any, css: str, items: list[Any], number: int, in_time: Any) -> tuple[list[Any], bool]:
+        """The entries of a list that loads as one scrolls, scrolled on until entry `number` is there; and whether it went to the end of the list."""
+        more = True
+        while len(items) < number and more and in_time():
+            more = bool((await lazy_scroll_to_load(page, max_scrolls=4, pause_seconds=0.4, max_seconds=10)).get("has_more_possible"))
+            items = await self._entries(page, self._ITEMS, css, None)
+        return items, not more
+
     async def collect_items(self, refs: list[str] | None = None, item_selector: str = "", mode: str = "detail", max_items: int = 0, start: int = 1, max_seconds: float = 120.0,
                             wait_ms: int = 300, tab_id: str = "", agent_id: str = "") -> dict[str, Any]:
         """Every entry of a list (`refs` from get_dom_snapshot, or `item_selector`), and with mode="detail" the whole text behind each: a link is opened beside the list, three at a time,
@@ -923,11 +931,15 @@ class AIBrowserOperations:
                     if "selector" not in str(exc).lower() and "token" not in str(exc).lower():
                         raise
                     return untrusted_payload({"ok": False, "tab_id": tab.tab_id, "matched": 0, "error": await self._no_entries(page, f"{css!r} is no selector the browser understands.")})
-                first = max(1, int(start or 1))
+                first, ended = max(1, int(start or 1)), False
+                in_time = lambda: time.perf_counter() - t0 < max(2.0, float(max_seconds or 120.0))  # noqa: E731
+                if items and not asked and first > 1:       # the list stands at its beginning again once entries of it were opened: it is loaded on to the ones asked for
+                    items, ended = await self._loaded_to(page, css, items, first - 1 + max(1, int(max_items or 0)), in_time)
                 chosen = list(enumerate(items, start=1))[first - 1:]
                 chosen = chosen[:int(max_items)] if max_items and int(max_items) > 0 else chosen
                 if not chosen:
-                    return untrusted_payload({"ok": False, "tab_id": tab.tab_id, "matched": len(items), "error": f"The list has {len(items)} entries; none from number {first} on." if items else
+                    return untrusted_payload({"ok": False, "tab_id": tab.tab_id, "matched": len(items), "error": (f"The list ends with its entry {len(items)}; there is none from number {first} on." if ended else
+                                              f"{len(items)} entries of the list are loaded and number {first} is not among them; it may have more.") if items else
                                               await self._no_entries(page, "No visible items matched item_selector.")})
                 records: dict[int, dict[str, Any]] = {}
                 by_link: list[tuple[int, dict[str, Any]]] = []
@@ -940,7 +952,6 @@ class AIBrowserOperations:
                     if use == "detail":
                         page_of_its_own = it["href"].startswith(("http://", "https://")) and it["href"].split("#")[0] != list_url.split("#")[0]
                         (by_link if page_of_its_own else by_click).append((at, it))
-                in_time = lambda: time.perf_counter() - t0 < max(2.0, float(max_seconds or 120.0))  # noqa: E731
                 await self._read_links(tab, agent_id, by_link, records, in_time, max(0.0, wait_ms / 1000))
                 await self._read_clicks(tab, agent_id, by_click, records, css, list_url, in_time, max(0.05, wait_ms / 1000))
                 for r in records.values():
@@ -957,6 +968,9 @@ class AIBrowserOperations:
                                                                     " (max_items for how many).", "entries": [{"index": at, "summary_text": records[at].get("summary_text", "")} for at in left]}
                 if first + len(done) - 1 < len(items):
                     out["not_asked_for"] = len(items) - (first + len(done) - 1)
+                if by_click and not asked and _same(str(page.url or ""), list_url) and (now := len(await self._entries(page, self._ITEMS, css, None))) < len(items):
+                    out["list_now"] = {"entries": now, "note": f"Opening the entries brought the page back to the beginning of its list: {now} of the {len(items)} stand there now. Every entry counted once and keeps its number;"
+                                                               " with start= the list is loaded on again by itself."}
                 if bad := [{"index": r["index"], "error": r["error"]} for r in done if not r["ok"] and r["index"] not in left]:
                     out["not_read"] = bad
                 if len(json.dumps(done, ensure_ascii=False)) <= INLINE:
@@ -1014,7 +1028,7 @@ class AIBrowserOperations:
                     await pages.quiet(page)
                     there = await self._entries(page, self._AGAIN, css or it["tag"], again)
                 while not there and more and in_time():        # a list that loads as one scrolls begins from the top again when one comes back to it: down to where the entry was
-                    more = bool((await lazy_scroll_to_load(page, max_scrolls=2, pause_seconds=0.4, max_seconds=10)).get("has_more_possible"))
+                    more = bool((await lazy_scroll_to_load(page, max_scrolls=4, pause_seconds=0.4, max_seconds=10)).get("has_more_possible"))
                     there = await self._entries(page, self._AGAIN, css or it["tag"], again)
                 if not there:
                     rec["error"] = "not reached in the time given" if more else "it is not in the list any more after the entry before it was opened"
