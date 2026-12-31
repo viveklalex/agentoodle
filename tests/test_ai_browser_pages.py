@@ -62,10 +62,19 @@ addEventListener('scroll', () => setTimeout(fill, 30)); addEventListener('hashch
 </script>"""
 
 
+# Ten entries; the next ten are asked for when the end comes into view, and take three seconds. The last five only when it comes into view anew.
+LATE = """<title>Late</title><div id=l></div><div id=end style="height:40px">.</div><script>
+const l = document.getElementById('l'); let part = 0, busy = false;
+const add = n => { for (let i = 0; i < n; i++) l.insertAdjacentHTML('beforeend', `<div class=entry style="height:120px">Entry ${l.children.length + 1}</div>`); };
+add(10);
+new IntersectionObserver(async es => { if (!es[0].isIntersecting || busy || part > 1) return; busy = true; part++; if (part === 1) await fetch('/api/4'); add(part === 1 ? 10 : 5); setTimeout(() => busy = false, 100); }).observe(document.getElementById('end'));
+</script>"""
+
+
 class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?")[0]
-        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/keeps": KEEPS, "/shy": SHY, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page",
+        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/keeps": KEEPS, "/shy": SHY, "/late": LATE, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page",
                 "/pictures": "<h1>Pictures</h1><img alt='Our logo' src='/logo.svg'><img alt='Fold out' style='cursor:pointer' src='/logo.svg?2'><a href='/two'><img alt='Way on' src='/logo.svg?3'></a>",
                 "/logo.svg": "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'><rect width='80' height='40'/></svg>"}.get(path)
         if m := re.fullmatch(r"/order/(\d+)", path):
@@ -225,6 +234,10 @@ def test_a_list_that_became_shorter_is_loaded_on_again(tmp_path: Path):
         mgr = BrowserManager(AIBrowserConfig(profile_dir=tmp_path / "p", download_dir=tmp_path / "d", workspace_dir=tmp_path / "w"))
         ops, me = AIBrowserOperations(mgr), {"agent_id": "me", "item_selector": ".entry"}
         try:
+            await ops.navigate(f"http://127.0.0.1:{server.server_address[1]}/lazy", agent_id="me")
+            await ops.navigate(f"http://127.0.0.1:{server.server_address[1]}/late", agent_id="me")
+            late = await ops.scroll_to_load(**me)
+            assert late["item_count"] == 25 and late["stop_reason"] == "reached_bottom" and not late["has_more_possible"], late
             await ops.navigate(f"http://127.0.0.1:{server.server_address[1]}/lazy", agent_id="me")
             await ops.scroll_to_load(agent_id="me")
             whole = await ops.collect_items(max_items=1, **me)

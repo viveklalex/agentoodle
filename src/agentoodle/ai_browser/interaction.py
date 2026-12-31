@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import math
 import random
+from collections import Counter
 from typing import Any
 
 
@@ -164,6 +165,9 @@ async def get_scroll_info(page: Any, *, container_selector: str = "") -> dict[st
         return {"at_bottom": True}
 
 
+PATIENCE = 10.0                # seconds a page may still be asking for more at its end, before that is taken for something that never answers
+
+
 async def scroll_to_load(
     page: Any,
     *,
@@ -253,8 +257,8 @@ async def scroll_to_load(
         res = await page.evaluate(js, {"cSel": container_selector or "", "sSel": stop_when_selector or "", "iSel": item_selector or "", "re": stop_when_regex or ""})
         return res if isinstance(res, dict) else {"height": 0, "at_bottom": True, "chars": 0, "item_count": 0}
 
-    async def _step_scroll() -> str:
-        js = """(cSel) => {
+    async def _step_scroll(up: bool = False) -> str:
+        js = """({ cSel, up }) => {
           let c = null;
           if (cSel) {
             try { c = document.querySelector(cSel); } catch (e) {}
@@ -271,6 +275,11 @@ async def scroll_to_load(
             }
           }
           let scrolled = 'window';
+          if (up) {
+            if (c) c.scrollTop -= Math.max(300, c.clientHeight * 0.5);
+            window.scrollBy(0, -Math.max(300, (window.innerHeight || 720) * 0.5));
+            return scrolled;
+          }
           if (c && (c.scrollTop + c.clientHeight) < (c.scrollHeight - 24)) {
             c.scrollTop += Math.max(500, c.clientHeight * 0.85);
             scrolled = 'container';
@@ -278,7 +287,18 @@ async def scroll_to_load(
           window.scrollBy(0, Math.max(500, (window.innerHeight || 720) * 0.85));
           return scrolled;
         }"""
-        return str(await page.evaluate(js, container_selector or "") or "window")
+        return str(await page.evaluate(js, {"cSel": container_selector or "", "up": up}) or "window")
+
+    # What the page itself is asking for: ten of eighteen orders were "all there is" after 1.5 seconds, while the next ten were on their way (2026-12-31).
+    asked_for: Counter[tuple[str, str]] = Counter()
+
+    def _asks(r: Any) -> None:
+        if r.resource_type in {"xhr", "fetch"}:
+            asked_for[(r.method, r.url)] += 1
+
+    def _answered(r: Any) -> None:
+        if asked_for[(r.method, r.url)] > 0:
+            asked_for[(r.method, r.url)] -= 1
 
     t0 = time.perf_counter()
     initial = await _probe()
@@ -301,10 +321,12 @@ async def scroll_to_load(
         return None
 
     early = _hit_optional(cur)
-    if early:
-        stop_reason = early
-    else:
-        while not cap_scrolls or scrolls_done < cap_scrolls:
+    heard = (("request", _asks), ("requestfinished", _answered), ("requestfailed", _answered))
+    ends_at, again = 0.0, False                             # since when it looks like the end, and whether it was gone up from there and down once more
+    for name, does in heard:
+        page.on(name, does)
+    try:
+        while not early and (not cap_scrolls or scrolls_done < cap_scrolls or ends_at):
             if (time.perf_counter() - t0) >= budget_s:
                 stop_reason = "max_seconds"
                 break
@@ -322,11 +344,23 @@ async def scroll_to_load(
                 # Nothing new was loaded. While it still moves down there is page left to go through; at the end the next part may be a moment on its way.
                 stood, place = int(cur.get("place") or 0) == place, int(cur.get("place") or 0)
                 if stable_rounds >= 3 and (cur.get("at_bottom") or stood):
+                    ends_at = ends_at or time.perf_counter()
+                    if any(n > 0 for n in asked_for.values()) and time.perf_counter() - ends_at < PATIENCE:
+                        continue                            # the next part is on its way
+                    if not again:                           # some pages ask for more only when their end comes into view anew
+                        again, stable_rounds = True, 1
+                        await _step_scroll(up=True)
+                        await asyncio.sleep(pause)
+                        continue
                     stop_reason = "reached_bottom" if cur.get("at_bottom") else "content_stabilized"
                     break
             else:
-                stable_rounds = 0
+                stable_rounds, ends_at, again = 0, 0.0, False
                 prev_sig = sig
+    finally:
+        for name, does in heard:
+            page.remove_listener(name, does)
+    stop_reason = early or stop_reason
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     at_bottom = bool(cur.get("at_bottom"))
