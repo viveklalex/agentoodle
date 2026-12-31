@@ -321,6 +321,8 @@ def run_of(db: Session, t: Task, room: int | None = None) -> tuple[str, dict[str
                 offered["errors"].append(wrong)
             lines += [(f"{who} CALLED {d.get('tool')} ", False), (json.dumps(d.get("arguments") or {}, ensure_ascii=False, default=str), True),
                       ("  GOT: " if d.get("ok", True) else "  FAILED: ", False), (shelf.whole(t.id, d.get("result_ref")) or _part(d.get("result_preview") or e.message, 1200), True)]
+        elif e.event_type == "table.stands":
+            lines += [(f"{who} LEFT THESE TABLES, as they stood then: ", False), (shelf.whole(t.id, d.get("text_ref")) or str(d.get("text") or ""), True)]
         else:
             lines.append((f"{who} {e.event_type}: {e.message}", False))
     long = [len(x) for x, gives in lines if gives]

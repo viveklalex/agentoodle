@@ -1053,7 +1053,11 @@ class Loop:
         return "From the others who work on this job (for you to know, not an order):\n" + "\n".join(f"- {b['name']}: {b['what']}" for b in new) if new else ""
 
     async def _code(self, args: dict[str, Any]) -> dict[str, Any]:
-        return await tools.run_code(args, self._small, self.workspace, self._held)
+        result = await tools.run_code(args, self._small, self.workspace, self._held)
+        if stands := {k: v for k, v in (result.get("tables_as_they_stand_now") or {}).items() if k != "note"}:
+            text = "\n\n".join(f"{name}\n{what}" for name, what in stands.items())                   # in the log too: whoever grades the job (overseer/playbook.py) sees what the person got
+            self._event("table.stands", "What stands in the tables it wrote was read back", {"files": list(stands), "text": text[:1200], "text_ref": shelf.keep(text, str(self.job.task_id))})
+        return result
 
     async def _held(self, files: dict[str, Path], program: str) -> dict[str, Any]:
         """What of the tables a program has just left does not say what this job read (core/sources.py). It is told with the result, and once more when the agent wants to answer without having put it right."""

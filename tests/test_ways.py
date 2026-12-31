@@ -176,6 +176,14 @@ def test_two_answers_to_the_same_request_are_held_against_each_other(db, monkeyp
     assert ways.told(db, uuid.uuid4(), goal, me)[1] == str(few.id)
 
 
+def test_whoever_grades_a_job_sees_what_stands_in_its_tables(db):  # noqa: F811
+    """A file with pack sizes in place of the names was called right in the answer, and nothing in the log showed what was in it (2027-01-01)."""
+    t = _ran(db, _agent(db, "me"), f"write it down {uuid.uuid4().hex[:6]}", [("python", {"code": "x"}, True)])
+    add_execution_event(db, "table.stands", "", task_id=t.id, details={"text": "cut", "text_ref": shelf.keep("o.xlsx\n2: 1 ltr x 1 | 99", str(t.id))})
+    db.commit()
+    assert "LEFT THESE TABLES, as they stood then: \no.xlsx\n2: 1 ltr x 1 | 99" in playbook.run_of(db, t)[0]
+
+
 def test_the_guide_of_a_fitting_tool_is_told_before_it_is_chosen(db, monkeypatch):  # noqa: F811
     monkeypatch.setattr(embeddings, "embed_many", lambda texts, **k: [[1.0, 0.0] if "list" in t else [0.0, 1.0] for t in texts])
     for tool, text in (("collect", "Reads a whole list."), ("weather", "Tells the weather."), ("gone", "A list too, but nobody has it.")):
