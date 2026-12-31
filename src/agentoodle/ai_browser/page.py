@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from difflib import SequenceMatcher
 from typing import Any
 from urllib.parse import urlsplit
 from weakref import WeakKeyDictionary
@@ -183,15 +184,57 @@ async def text(page: Any) -> str:
 _KINDS = {"a": "link", "div": "clickable", "span": "clickable", "li": "clickable", "article": "clickable", "td": "clickable", "tr": "clickable", "svg": "clickable", "img": "clickable picture"}
 
 
-async def settled(page: Any, answers: float, pause: float = 0.3, most: float = 4.0) -> str:
-    """The words of a page once it is all there: the same in two looks, `pause` apart. An order was read when its goods stood there and its number and date were still being put below them (2026-12-31)."""
+# Go to the top, to the end, or one screen further down; false when there is nothing further. Only as far as the page reached at first: one that grows for ever has an end here too.
+_GO = r"""(where) => {
+  let c = null, best = 0;
+  for (const el of document.querySelectorAll('div,main,section,ul,article')) {
+    const more = el.scrollHeight - el.clientHeight;
+    if (more < 40 || el.clientHeight < 180 || el.clientWidth < 200 || !/(auto|scroll)/.test(getComputedStyle(el).overflowY)) continue;
+    if (el.clientHeight * Math.min(more, 4000) > best) { best = el.clientHeight * Math.min(more, 4000); c = el; }
+  }
+  const all = [document.scrollingElement || document.documentElement, c].filter(Boolean);
+  if (where === 'top') { window.__abEnds = all.map(e => e.scrollHeight); all.forEach(e => { e.scrollTop = 0; }); return true; }
+  let moved = false;
+  all.forEach((e, i) => {
+    const end = Math.min(e.scrollHeight, (window.__abEnds || [])[i] || e.scrollHeight), was = e.scrollTop;
+    if (was + e.clientHeight < end - 4) { e.scrollTop = where === 'end' ? end : was + e.clientHeight * 0.7; moved = moved || e.scrollTop > was; }
+  });
+  return moved;
+}"""
+
+
+def joined(first: str, then: str) -> str:
+    """Two looks at one page as one text: what stands in both once, what only one of them has at its place."""
+    a, b, out = first.split("\n"), then.split("\n"), []
+    for kind, a1, a2, b1, b2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        out += a[a1:a2] if kind == "equal" else [*a[a1:a2], *b[b1:b2]]
+    return "\n".join(out)
+
+
+async def settled(page: Any, answers: float, pause: float = 0.3, whole: bool = False) -> str:
+    """The words of a page once it stands still: the same in two looks, `pause` apart. `whole`: to its end, also where only what is in view is on the page at all. An order had come without its number,
+    which its site puts there when one scrolls to it; and the goods were gone by then (2026-12-31)."""
+    async def look(most: float) -> str:
+        said, until = (await text(page)).strip(), asyncio.get_running_loop().time() + most
+        while asyncio.get_running_loop().time() < until:
+            await asyncio.sleep(max(0.05, pause))
+            if (now := (await text(page)).strip()) == said:
+                break
+            said = now
+        return said
+
     await quiet(page, answers=answers)
-    said, until = (await text(page)).strip(), asyncio.get_running_loop().time() + most
-    while asyncio.get_running_loop().time() < until:
-        await asyncio.sleep(max(0.05, pause))
-        if (now := (await text(page)).strip()) == said:
-            break
-        said = now
+    said = await look(4.0)
+    if not whole:
+        return said
+    await page.evaluate(_GO, "top")
+    if not await page.evaluate(_GO, "end") or await look(1.5) == said:             # it is all there at once, as most pages are
+        return said
+    await page.evaluate(_GO, "top")
+    said = joined(await look(1.5), said)
+    while await page.evaluate(_GO, "on"):
+        await quiet(page, 1.0)
+        said = joined(said, await look(1.5))
     return said
 
 

@@ -2084,7 +2084,8 @@ Tests: `test_window.py`, `test_one_loop.py`, `test_web_pictures.py`, `test_ai_br
 
 **The page before** (`ai_browser/page.py quiet`, `watch`). Blinkit shows the order it showed last until its server has answered. `collect_items` saw a page that had changed and stood still, and read each order from the place before it: 18 orders of December on the site,
 13 in the table, each with the address of another one. A page that still asks its own server (fetch, XHR) does not stand still now, whatever it shows: up to 2.5 s for any step, up to 10 s for an entry of a list (`ARRIVES`). Addresses a page holds open for news (over 8 s) are left out of it.
-An entry is read once two looks in a row are the same (`page.settled`): one order had come without its number and date, which were still being put below the goods.
+An entry is read once two looks in a row are the same, and down to its end (`page.settled(whole=True)`, `joined`): Blinkit has only what is in view on the page, so a long order came without its number, and scrolled down it was without its goods.
+A picture of the full page shows such a page empty; one of the window is right.
 What the time was too short for is named with its words (`go_on_with.entries`): an agent had taken 16 of 18 for all.
 **Tables held against what was read** (`core/sources.py held`): a sheet in which nothing stands that was read (a summary with its own headings) is the agent's own work. Five notes about the heading "Total December Orders" had come while the real fault went unseen, and the answer spoke of them.
 **An answer put right** (`loop.READ_AFTER`): the total in a chat answer was made up (the table was right); the second reader found it 40 s later, but the new text spoke of the reviewer and called the table wrong. It is asked for the same answer now, with only what was wrong changed.

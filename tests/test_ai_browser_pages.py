@@ -52,11 +52,20 @@ const show = () => { const at = location.hash.slice(3);
 addEventListener('hashchange', show); show();
 </script>"""
 
+# An app that has on its page only what is in view: the goods are gone when the number of the order is there.
+SHY = """<!doctype html><title>Shy</title><style>body{margin:0}.part{height:900px}</style><div id=app></div><script>
+const show = () => { const at = location.hash.slice(3);
+  if (!at) { app.innerHTML = ''; for (let i = 1; i < 4; i++) { const d = document.createElement('div'); d.className = 'order'; d.textContent = `${i} Dec`; d.onclick = () => { location.hash = '#/o' + i; }; app.append(d); } return; }
+  app.innerHTML = ['Goods', 'Bill', 'Number'].map(w => `<div class=part data-w="${w} of ${at}"></div>`).join(''); scrollTo(0, 0); fill(); };
+const fill = () => document.querySelectorAll('.part').forEach(p => { const r = p.getBoundingClientRect(); p.textContent = r.top < innerHeight && r.bottom > 0 ? p.dataset.w : ''; });
+addEventListener('scroll', () => setTimeout(fill, 30)); addEventListener('hashchange', show); show();
+</script>"""
+
 
 class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?")[0]
-        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/keeps": KEEPS, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page",
+        body = {"/": SHOP, "/list": LIST, "/lazy": LAZY, "/keeps": KEEPS, "/shy": SHY, "/frame": "<button onclick=\"document.body.append('FRAMED')\">Inside the frame</button>", "/two": "<title>Two</title>Second page",
                 "/pictures": "<h1>Pictures</h1><img alt='Our logo' src='/logo.svg'><img alt='Fold out' style='cursor:pointer' src='/logo.svg?2'><a href='/two'><img alt='Way on' src='/logo.svg?3'></a>",
                 "/logo.svg": "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'><rect width='80' height='40'/></svg>"}.get(path)
         if m := re.fullmatch(r"/order/(\d+)", path):
@@ -166,6 +175,9 @@ def test_pages_that_are_not_easy(tmp_path: Path):
             await ops.navigate(home + "/keeps", **me)
             own = await ops.collect_items(item_selector=".order", **me)
             assert [x["detail_text"] for x in own["items"]] == [f"Details: Order {i} Total ₹{i * 10}" for i in range(1, 6)], own
+            await ops.navigate(home + "/shy", **me)
+            shy = await ops.collect_items(item_selector=".order", **me)
+            assert [x["detail_text"].split() for x in shy["items"]] == [f"Goods of {i} Bill of {i} Number of {i}".split() for i in range(1, 4)], shy
             # what the time was too short for is named with its words, so that whoever wanted it sees that it is missing
             await ops.navigate(home + "/keeps", **me)
             short = await ops.collect_items(item_selector=".order", max_seconds=2, **me)
