@@ -492,7 +492,7 @@ async def run_code(args: dict[str, Any], call, workspace: Path, held=None) -> di
             if left and (found := await held(left, str(args.get("program") or ""))):
                 result["held_against_what_you_read"] = found
             if stands := await asyncio.to_thread(sources.standing, left):
-                result["tables_as_they_stand_now"] = {**stands, "note": "Read back from the files after the program ran; you need not open them again to see it. Look whether each column holds what its heading says."}
+                result["tables_as_they_stand_now"] = {**stands, "note": "Read back from the files after the program ran; you need not open them again to see it. Look whether each column holds what its heading says, and whether all that belongs in it is there; what is not, put right now."}
         if script is False and result.get("missing_module"):
             result["how_to_fix"] = "Do it with another package that is there, or add this one with the tool skills, action capability_install (the person is asked)."
         return result
