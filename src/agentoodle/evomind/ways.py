@@ -5,6 +5,7 @@ stood in front of one that had worked, and the next one took the slow way again 
 were graded (overseer/playbook.py); nothing is a rule somebody wrote, and the agent decides whether it takes that way."""
 from __future__ import annotations
 
+import difflib
 import json
 import uuid
 from collections.abc import Iterable
@@ -18,6 +19,8 @@ from agentoodle.models import Agent, ExecutionEvent, Task
 
 HALF = 50                      # of 100: what is graded lower has half of it missing or wrong (overseer/playbook.py), and is no way to show to anybody
 SHORT = 600                    # characters of one step that stand there whole; of a longer one the beginning, and the way to all of it
+WHOLE = 40_000                 # characters of longer steps that worked and stand there whole, the last ones first: with them the work was brought to its end
+ALIKE = 0.6                    # from here on two programs are the same one, written anew
 
 
 def _ids(jobs: Iterable[Any]) -> list[uuid.UUID]:
@@ -97,15 +100,41 @@ def _short(text: str, job: Any) -> str:
     return f"{text[:SHORT]} … [{len(text)} characters. {shelf.how(ref)}]" if ref else text
 
 
+def _asked(d: dict[str, Any], of: Task) -> dict[str, Any]:
+    """The arguments of a call, whole: of a long one the log itself holds only the beginning."""
+    from agentoodle.orchestration import shelf
+
+    args = d.get("arguments") if isinstance(d.get("arguments"), dict) else {}
+    try:
+        all_ = json.loads(shelf.whole(str(of.id), d.get("arguments_ref")) or "null")
+    except ValueError:
+        all_ = None
+    return all_ if isinstance(all_, dict) else args
+
+
+def _anew(calls: list[tuple[str, bool]]) -> dict[int, int]:
+    """Which long calls were written anew later on, and in which one that worked. The beginnings of drafts with a mistake in them were copied by the next agent, twice, with the mistake, while the
+    version that had put it right stood further down (2027-01-01)."""
+    out: dict[int, int] = {}
+    long_ = [i for i, (c, _) in enumerate(calls) if len(c) > SHORT]
+    for n, i in enumerate(long_):
+        for j in reversed(long_[n + 1:]):
+            m = difflib.SequenceMatcher(None, calls[i][0], calls[j][0], autojunk=False)
+            if calls[j][1] and calls[i][0].split(" ", 1)[0] == calls[j][0].split(" ", 1)[0] and m.real_quick_ratio() >= ALIKE and m.quick_ratio() >= ALIKE and m.ratio() >= ALIKE:
+                out[i] = j
+                break
+    return out
+
+
 def steps(db: Session, of: Task, job: Any) -> list[str]:
-    """What it called, in order, whole; the same call one after the other stands once. `job`: who reads it, and keeps the long ones."""
-    out: list[str] = []
+    """What it called, in order; the same call one after the other stands once, and of a program that was written anew the last version that worked. `job`: who reads it, and keeps the long ones."""
+    did: list[tuple[str, bool, str]] = []
     last = ""
     for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == of.id, ExecutionEvent.event_type.in_(("tool.completed", "tool.failed"))).order_by(ExecutionEvent.created_at)):
         d = e.details or {}
         if "blocked_by" in d or '"blocked_by"' in str(d.get("result_preview") or ""):
             continue                                        # a refusal is meant: nobody is shown what was not allowed
-        args = d.get("arguments") if isinstance(d.get("arguments"), dict) else {}
+        args = _asked(d, of)
         args = scrub_everything({k: v for k, v in args.items() if not (isinstance(v, str) and v.startswith(str(of.id)))})          # what the platform put in itself
         call = f"{d.get('tool')} {json.dumps(args, ensure_ascii=False, default=str)}"
         failed = e.event_type == "tool.failed" or d.get("ok", True) is False
@@ -113,8 +142,14 @@ def steps(db: Session, of: Task, job: Any) -> list[str]:
             continue
         last = call + str(failed)
         wrong = " ".join(str(scrub_everything(d.get("error") or d.get("result_preview") or e.message or "")).split()) if failed else ""
-        out.append(f"{len(out) + 1}. {_short(call, job)}" + (f"\n   DID NOT WORK: {_short(wrong, job)}" if failed else ""))
-    return out
+        did.append((call, not failed, wrong))
+    drafts, whole, room = _anew([(c, ok) for c, ok, _ in did]), set(), WHOLE
+    for i in reversed([i for i, (c, ok, _) in enumerate(did) if ok and len(c) > SHORT and i not in drafts]):
+        if (room := room - len(did[i][0])) < 0:
+            break
+        whole.add(i)
+    return [f"{i + 1}. " + (f"{call.split(' ', 1)[0]}: a draft, written anew in step {drafts[i] + 1}, which is the version that counts" if i in drafts else call if i in whole else _short(call, job))
+            + ("" if ok else f"\n   DID NOT WORK: {_short(wrong, job)}") for i, (call, ok, wrong) in enumerate(did)]
 
 
 def best(db: Session, of: Task) -> Task | None:

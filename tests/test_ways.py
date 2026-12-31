@@ -1,5 +1,6 @@
 """What worked stands in front of what failed, and the next agent is told how it was done (evomind/ways.py; seen live 2026-12-31)."""
 import asyncio
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -8,6 +9,7 @@ from agentoodle.evomind import failures, package, ways
 from agentoodle.llm import embeddings
 from agentoodle.llm import judge as playbook_judge
 from agentoodle.models import Agent, ExecutionEvent, Task
+from agentoodle.orchestration import shelf
 from agentoodle.overseer import learning, playbook
 from agentoodle.overseer.models import OverseerCursor
 from agentoodle.services.execution_events import add_execution_event
@@ -66,7 +68,7 @@ def test_a_long_step_is_kept_whole_and_a_refused_one_is_not_told(monkeypatch):
     goal = f"add it all up {uuid.uuid4().hex[:6]}"
     with SessionLocal() as db:
         me = _agent(db, "me")
-        done = _ran(db, me, goal, [("python", {"code": "x = 1\n" * 900}, True)], 90, True)
+        done = _ran(db, me, goal, [("python", {"code": "x = 1\n" * 900}, False)], 90, True)
         add_execution_event(db, "tool.failed", "", task_id=done.id, details={"tool": "pay", "arguments": {}, "ok": False, "blocked_by": "owner"})
         now = Task(prompt=goal, status="running", agent_ids=[str(me.id)])
         db.add(now)
@@ -74,6 +76,23 @@ def test_a_long_step_is_kept_whole_and_a_refused_one_is_not_told(monkeypatch):
         text, of = ways.told(db, now.id, goal, me)
         assert of == str(done.id) and len(text) < 2500 and "result_read" in text and "pay" not in text
         assert ways.told(db, now.id, "something nobody ever asked for", me) == ("", "")
+
+
+def test_of_a_program_that_was_written_anew_the_version_that_worked_is_told_whole():
+    """The beginning of a draft with a mistake in it was copied, mistake and all (2027-01-01)."""
+    init_db()
+    goal = f"write the items down {uuid.uuid4().hex[:6]}"
+    lines = [f"value_{i} = read('{uuid.uuid4().hex}')" for i in range(120)]
+    draft, final = "\n".join([*lines, "name = line_before_the_price"]), "\n".join([*lines, "name = two_lines_before_the_price"])
+    with SessionLocal() as db:
+        me = _agent(db, "me")
+        done = _ran(db, me, goal, [("python", {"code": draft}, True), ("python", {"code": "print(1)"}, True), ("python", {"code": "\n".join(uuid.uuid4().hex for _ in range(40))}, True)], 90, True)
+        ref = shelf.keep(json.dumps({"code": final}), str(done.id))                            # the log holds only its beginning
+        add_execution_event(db, "tool.completed", "", task_id=done.id, details={"tool": "python", "arguments": {"code": final[:4000]}, "arguments_ref": ref, "ok": True})
+        db.commit()
+        text = ways.told(db, uuid.uuid4(), goal, me)[0]
+    assert "1. python: a draft, written anew in step 4" in text and "name = line_before_the_price" not in text and "name = two_lines_before_the_price" in text
+    assert "2. python {" in text and "3. python {" in text and "result_read" not in text
 
 
 def test_a_way_that_went_badly_is_not_shown_and_an_ungraded_one_comes_with_what_was_found_wrong():

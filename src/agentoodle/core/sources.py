@@ -25,6 +25,7 @@ from agentoodle.db import SessionLocal
 from agentoodle.models import ExecutionEvent
 from agentoodle.orchestration import shelf
 
+STANDS = 20_000                # characters of a table that are told with the program that wrote it
 TABLES = {".xlsx", ".xlsm", ".csv", ".tsv"}
 PROGRAMS = {"mcp__python__run_python", "mcp__node__run_javascript", "code"}
 _WORD = re.compile(r"\d[\d,]*(?:\.\d+)?|[^\W\d_]+")
@@ -93,6 +94,27 @@ def rows(path: Path) -> list[tuple[str, int, list[Any]]]:
         book.close()
 
 
+def standing(files: dict[str, Path], job: Any = None) -> dict[str, str]:
+    """file -> what stands in it now, sheet by sheet and row by row. A right table was made anew at the end, came out with pack sizes in place of the names, and was called right by its maker and by whoever
+    read the answer over: nobody had been shown what was in it (2027-01-01). Of a long table the beginning, the end and the way to all of it."""
+    out = {}
+    for name, path in files.items():
+        if path.suffix.lower() not in TABLES or path.name.startswith("~$") or not path.is_file():
+            continue
+        lines, last = [], None
+        try:
+            for sheet, n, cells in rows(path):
+                if sheet != last:
+                    lines += [f"[{sheet}]"] if sheet else []
+                    last = sheet
+                lines.append(f"{n}: " + " | ".join("" if c is None else str(c) for c in cells))
+        except Exception:  # noqa: BLE001 - a table that cannot be opened is told as that; it is there all the same
+            out[name] = "could not be opened as a table"
+            continue
+        out[name] = shelf.shown("\n".join(lines), STANDS, job)
+    return out
+
+
 def typed(program: str) -> set[str]:
     """The words that stand as values in a program. Names, comments and the program itself do not count."""
     try:
@@ -154,6 +176,28 @@ def came_back(job: str, asked: list[str], workspace: Path, programs: list[str]) 
     return [s for s in out if s]
 
 
+def _typed_in(cells: list[Any], own: set[str]) -> list[tuple[int, Any]]:
+    """(column, value) of what in this row was typed."""
+    return [(i, p) for i, c in enumerate(cells) if c not in (None, "") and not isinstance(c, bool) and not str(c).startswith("=") for p in _parts(c) if words(p) and words(p) <= own]
+
+
+def _headed(table: list[tuple[str, int, list[Any]]], own: set[str]) -> dict[str, int]:
+    """sheet -> its first column, where that holds the headings of the rows: typed, with something beside it that was not. "Total December Orders" beside a reckoned 18 was named as a value that no
+    source has; to please that note an agent made a right table anew from an old file, with every name in it wrong (2027-01-01)."""
+    count: dict[str, list[int]] = {}
+    first: dict[str, int] = {}
+    seen: set[str] = set()
+    for sheet, _, cells in table:
+        filled = [i for i, c in enumerate(cells) if c not in (None, "")]
+        if sheet not in seen:                                  # the names of the columns
+            seen.add(sheet)
+            first[sheet], count[sheet] = min(filled, default=0), [0, 0]
+        elif len(filled) > 1:
+            count[sheet][0] += 1
+            count[sheet][1] += {i for i, _ in _typed_in(cells, own)} == {first[sheet]}
+    return {s: first[s] for s, (all_, only) in count.items() if only * 2 > all_}
+
+
 def held(files: dict[str, Path], program: str, sources: list[set[str]]) -> dict[str, dict[str, Any]]:
     """file -> what in it was typed and does not stand so in the sources. A table that has nothing to do with them (no typed value of it stands there) is the agent's own work."""
     own, all_, found = typed(program), set().union(*sources, set()), {}
@@ -164,11 +208,13 @@ def held(files: dict[str, Path], program: str, sources: list[set[str]]) -> dict[
             continue
         nowhere, apart, heads, before = [], [], {}, None
         about: set[str] = set()                                # the sheets that say something of what was read; another one (a summary with its own headings) is the agent's own work
-        for sheet, n, cells in rows(path):
+        table = rows(path)
+        headed = _headed(table, own)
+        for sheet, n, cells in table:
             if sheet != before:                                # the first row of a sheet names its columns
                 before, heads = sheet, {i: str(c) for i, c in enumerate(cells) if c not in (None, "")}
                 continue
-            mine = [(i, p) for i, c in enumerate(cells) if c not in (None, "") and not isinstance(c, bool) and not str(c).startswith("=") for p in _parts(c) if words(p) and words(p) <= own]
+            mine = [(i, p) for i, p in _typed_in(cells, own) if i != headed.get(sheet)]
             there = [(i, p) for i, p in mine if any(_has(s, p) for s in sources)]
             if any(len(words(p)) > 1 or len(str(p)) > 3 for _, p in there):
                 about.add(sheet)

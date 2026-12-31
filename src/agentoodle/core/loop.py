@@ -77,7 +77,7 @@ LOOK = ("Before this goes out: you have not looked at the result since you last 
         "Then write your whole answer anew. The person sees neither what you wrote just now nor this note: give them the answer itself, without a word about checking.")
 NOT_THERE = ("Before this goes out: it names files that are not on the person's computer: {what}. If you say that they are there, that is not true yet: make them, or name the place where they really are, "
              "or leave them out. Then write your whole answer anew, without a word about this note.")
-READER = """You read an answer before the person gets it. You see what was asked, the record of what was really done (calls and what came back), and the answer. The files it names lie on the person's own computer.
+READER = """You read an answer before the person gets it. You see what was asked, the record of what was really done (calls and what came back), and the answer. The files it names lie on the person's own computer; what a table holds stands with the program that wrote it last.
 Read it as the person would who relies on it: work through everything in it that can be worked through (what is added up, what belongs together, what the request asks for), see whether it holds together, and whether what it says was done, looked at or found is what the record shows.
 A fault is what would lead the person wrong. What you cannot know from here is none; wording, layout and what one could also have done are none either.
 End with two lines. The first: SURE: a number from 0 to 100, out of a hundred answers like this one in how many everything would turn out right and complete. It is held against what really comes out.
@@ -913,8 +913,10 @@ class Loop:
         ok, bare = result.get("ok") is not False, {k: v for k, v in result.items() if k != "images"}
         text = json.dumps(bare, ensure_ascii=False, default=str)
         kept = shelf.keep(text, str(self.job.task_id)) if len(text) > 1200 else ""
+        asked = json.dumps(args, ensure_ascii=False, default=str)              # the log holds 4,000 characters of a program; who is shown how it was done needs all of it (2027-01-01)
         self._event("tool.completed" if ok else "tool.failed", f"Tool {'completed' if ok else 'failed'}: {name}",
-                    {"tool": name, "ok": ok, "arguments": args, "result_preview": text[:1200], **({"result_ref": kept} if kept else {})}, "info" if ok else "warning")
+                    {"tool": name, "ok": ok, "arguments": args, "result_preview": text[:1200], **({"result_ref": kept} if kept else {}),
+                     **({"arguments_ref": ref} if len(asked) > 3500 and (ref := shelf.keep(asked, str(self.job.task_id))) else {})}, "info" if ok else "warning")
         if ok and name != "find_tools":
             opened = _opened(bare)
             data_path = str(opened.get("data_path") or "").strip() if isinstance(opened, dict) else ""

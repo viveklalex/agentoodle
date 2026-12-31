@@ -20,7 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from agentoodle.chatcaps import images
-from agentoodle.core import agents, known, memory, opened, show
+from agentoodle.core import agents, known, memory, opened, show, sources
 from agentoodle.orchestration import desktop_loop, shelf
 from agentoodle.tools import inside, many, replaced, ten
 
@@ -491,6 +491,8 @@ async def run_code(args: dict[str, Any], call, workspace: Path, held=None) -> di
             left = {p: workspace / here[p] if p in here else Path(_moved(str(p).replace("\\", "/"), theirs, ours)) for p in [*(result.get("saved_on_your_computer") or []), *back] if isinstance(p, str)}
             if left and (found := await held(left, str(args.get("program") or ""))):
                 result["held_against_what_you_read"] = found
+            if stands := await asyncio.to_thread(sources.standing, left):
+                result["tables_as_they_stand_now"] = {**stands, "note": "Read back from the files after the program ran; you need not open them again to see it. Look whether each column holds what its heading says."}
         if script is False and result.get("missing_module"):
             result["how_to_fix"] = "Do it with another package that is there, or add this one with the tool skills, action capability_install (the person is asked)."
         return result

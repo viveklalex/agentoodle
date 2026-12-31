@@ -1,6 +1,7 @@
 """A table an agent made is held against what it read: what was typed from memory and stands nowhere, and what belongs to another entry (core/sources.py)."""
 import asyncio
 import json
+import uuid
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -79,3 +80,30 @@ def test_a_program_is_told_with_its_result_and_opens_what_the_browser_kept(tmp_p
 
     said = asyncio.run(tools.run_code({"program": "x = 1", "files": ["_browser_data/c.json"]}, call, tmp_path, held))
     assert said["held_against_what_you_read"] == {"o.csv": {"note": "look"}} and list(asked[0][0].values())[0].read_text(encoding="utf-8") == "a\nb"
+    assert said["tables_as_they_stand_now"][tools_folder() + "/o.csv"] == "1: a\n2: b"
+
+
+def test_what_stands_in_a_table_is_told_sheet_by_sheet(tmp_path):
+    book = Workbook()
+    book.active.append(["Item", "Quantity"])
+    book.active.append(["1 ltr x 1", None])
+    book.create_sheet("Sum").append(["Total", 7012])
+    book.save(tmp_path / "t.xlsx")
+    (tmp_path / "broken.xlsx").write_text("no workbook", encoding="utf-8")
+    assert sources.standing({"t": tmp_path / "t.xlsx", "b": tmp_path / "broken.xlsx", "x": tmp_path / "x.txt"}) == {
+        "t": "[Sheet]\n1: Item | Quantity\n2: 1 ltr x 1 | \n[Sum]\n1: Total | 7012", "b": "could not be opened as a table"}
+    (tmp_path / "long.csv").write_text("\n".join(f"row {i}" for i in range(9000)), encoding="utf-8")
+    text = sources.standing({"l": tmp_path / "long.csv"}, str(uuid.uuid4()))["l"]
+    assert "1: row 0" in text and "9000: row 8999" in text and len(text) < sources.STANDS + 1000
+
+
+
+def test_the_headings_of_rows_are_no_values_even_when_the_page_has_some_of_their_words(tmp_path):
+    """A right table was made anew from an old file, and came out wrong, only because of this note (2027-01-01)."""
+    read = _sources(tmp_path)
+    summary = [["Metric", "Value"], ["Total December Orders", 2], ["Order placed", "21 Dec 2026"], ["Orders with Missing Details", 7]]
+    program = "a = 'Total December Orders'; b = 'Order placed'; c = 'Orders with Missing Details'; d = len(rows)"
+    assert sources.held({"s.xlsx": _book(tmp_path / "s.xlsx", summary)}, program, read) == {}
+    typed = [["Item", "Price"], ["Grape Juice", 99], ["Nice Almonds", 145]]                 # the values beside them were typed too: then the first column is no heading
+    found = sources.held({"t.xlsx": _book(tmp_path / "t.xlsx", typed)}, f"rows = {typed!r}", read)["t.xlsx"]
+    assert [x["value"] for x in found["in_no_source"]] == ["Nice Almonds"]

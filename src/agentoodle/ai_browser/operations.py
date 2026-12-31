@@ -976,8 +976,8 @@ class AIBrowserOperations:
                 if len(json.dumps(done, ensure_ascii=False)) <= INLINE:
                     out["items"] = done
                 else:
-                    out["sample"] = [{**{k: v for k, v in r.items() if k != "detail_text"}, **({"detail_preview": r["detail_text"][:240] + "…"} if r.get("detail_text") else {})} for r in done[:2]]
-                    out["note"] = "Only the first two are told here, shortened; all of them stand whole in data_path."
+                    out["sample"] = done[:2]                   # whole: the first 240 characters of a page are its menu, and who takes the text apart has to see how it is laid out
+                    out["note"] = "Only the first two are told here, each as it stands in the file; all of them are in data_path."
                 return untrusted_payload(out)
 
         return await self._audit_run("collect_items", _go, agent_id=agent_id, tab_id=tab_id, method="batch_dom")
