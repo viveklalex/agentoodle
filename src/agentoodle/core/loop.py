@@ -30,7 +30,7 @@ from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
 from agentoodle.core import MODE, agents, begin, gate, known, memory, room, show, table, talk, tools
-from agentoodle.evomind.utils import normalize_os, normalize_scope
+from agentoodle.evomind.utils import normalize_os
 from agentoodle.db import LightSession, SessionLocal, released
 from agentoodle.hitl import controller as hitl
 from agentoodle.integrations.mcp_bridge import mcp_bridge
@@ -279,6 +279,7 @@ class Loop:
         self.hand: tools.Hand | None = None
         self.notes, self.notes_at = "", 0
         self.guided: set[str] = set()                      # tools it has been told about
+        self.told_wrong: set[str] = set()                  # what went wrong for others, and it has read already
         self.named_missing = False                         # told once that its answer names files that are not there
         self.unseen: list[str] = []                        # changed since it last looked
         self.reminded, self.idle = False, 0
@@ -370,13 +371,13 @@ class Loop:
         except Exception:  # noqa: BLE001 - the work goes on without it
             logger.exception("what was learned could not be given along")
         try:
-            from agentoodle.evomind import context as evomind_context
+            from agentoodle.evomind import failures
 
-            proc = evomind_context.assemble_safe(query=goal, os_family=self._detect_target_os())
-            if proc:
-                parts.append(proc)
-        except Exception:  # noqa: BLE001 - unified recall must never block execution
-            logger.exception("the rules and corrections could not be given along")
+            with SessionLocal() as db:
+                if wrong := failures.before(db, self.job.task_id, goal):
+                    parts.append(self.hand.called(wrong))
+        except Exception:  # noqa: BLE001 - the work goes on without it
+            logger.exception("what went wrong before could not be given along")
         return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
     # ------------------------------------------------------------------ the loop
@@ -909,7 +910,8 @@ class Loop:
             bare.update(saved_images=list(theirs.values()), **({"path": theirs[bare["path"]]} if bare.get("path") in theirs else {}))
         room = result_chars(self.job.model)
         text = json.dumps(table.told(bare), ensure_ascii=False, default=str)
-        self.messages.append({"role": "tool", "tool_name": called, "content": shelf.shown(text, room * 5 // 4) + await off_loop(self._about, called, name)})
+        self.messages.append({"role": "tool", "tool_name": called, "content": shelf.shown(text, room * 5 // 4) + await off_loop(self._about, called, name)
+                              + (await off_loop(self._wrong_before, name, str(bare.get("error") or text)) if result.get("ok") is False else "")})
         if images:
             await self._picture(name, images)
         if result.get("ok") is not False:
@@ -935,6 +937,17 @@ class Loop:
             logger.exception("what is known about a tool could not be given along")
             return ""
         return f"\n\n[From the platform, not from the result: what your team learned in earlier jobs about the tool {called}]\n{self.hand.called(text)}" if text else ""
+
+    def _wrong_before(self, name: str, error: str) -> str:
+        """The step failed: whoever met the same before says what worked then (evomind/failures.py)."""
+        from agentoodle.evomind import failures
+
+        try:
+            with SessionLocal() as db:
+                return self.hand.called(failures.at_error(db, self.job.task_id, name, error, self.told_wrong))
+        except Exception:  # noqa: BLE001 - the result is what counts
+            logger.exception("what is known about an error could not be given along")
+            return ""
 
     def _note_change(self, called: str, name: str, args: dict[str, Any], result: dict[str, Any]) -> None:
         group = "code" if name == "code" else tools._group({"function": {"name": name}})
@@ -1305,7 +1318,6 @@ class Loop:
         bounds = (win.get("bounds") or {}) if win else {}
         ox, oy = float(bounds.get("x") or 0), float(bounds.get("y") or 0)
         rel = bool(args.get("window_relative", bool(win))) if win else False
-        win_scope = normalize_scope(app=str((win or {}).get("app_name") or ""), title=str((win or {}).get("title") or "")) if win else "app:desktop"
         target_os = self._detect_target_os()
 
         if act == "clipboard_read":
@@ -1395,23 +1407,6 @@ class Loop:
                     f"Largest work area: x={bx}, y={by}, w={bw}, h={bh} (center={bx + bw // 2},{by + bh // 2}). "
                     "Leave margins inside the area when centering shapes/content; always click ribbon/toolbar/colour controls by their exact @cx,cy."
                 )
-            recalled = getattr(self, "recalled_scopes", set())
-            if win_scope not in recalled:
-                recalled.add(win_scope)
-                self.recalled_scopes = recalled
-                try:
-                    from agentoodle.evomind import context as evomind_context
-
-                    proc_hint = await off_loop(
-                        evomind_context.assemble_safe,
-                        query=str((win or {}).get("title") or win_scope),
-                        scope_key=win_scope,
-                        os_family=target_os,
-                    )
-                except Exception:
-                    proc_hint = ""
-                if proc_hint:
-                    out["procedural_memory"] = proc_hint
             if raw.get("images"):
                 out["images"] = raw["images"]
             if raw.get("saved_images"):

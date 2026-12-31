@@ -1,0 +1,136 @@
+"""What went wrong once and need not go wrong again (docs/evomind-unified-memory-plan.md, part 3 B and 10.3).
+
+One record has six parts: what was attempted, the error in its own words, why it failed, what worked in the end ("" = nothing yet), under which conditions that holds, and how often it held
+since. The model writes it when it reads a run that is over (overseer/playbook.py); nothing here knows any error by itself. It is given to an agent before it does such work, and at the moment
+the same thing goes wrong for it, whichever agent met it first. What came of using it counts for or against it: by jobs, not by how often one job tried."""
+from __future__ import annotations
+
+import logging
+import uuid
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from agentoodle.door import by_platform
+from agentoodle.evomind import recall
+from agentoodle.evomind.contracts import utcnow
+from agentoodle.evomind.storage import EvoAssertion
+
+logger = logging.getLogger("agentoodle.memory")
+KIND, MARK = "failure", "f-"
+ALIKE = 0.6                    # as near in meaning as a kind of work is to its book (overseer/playbook.py)
+FEW = 4                        # so many are laid before an agent by themselves; it finds all of them with a search
+PARTS = ("attempted", "error", "cause", "worked", "conditions", "tool")
+SHAPE = {"type": "array", "items": {"type": "object", "required": [*PARTS, "same_as"], "properties": {k: {"type": "string"} for k in (*PARTS, "same_as")}}}
+ASKED = """- failed: every attempt in this run that did not work, whether the job got there in the end or not. One entry each: "attempted" (what was to be reached and how), "error" (what came back, in
+its own words), "cause" (why, as far as the run shows it; else ""), "worked" (what worked in the end, so that somebody else can do it at once; "" when nothing did), "conditions" (when that holds:
+program, version, site, system, only what the run shows), "tool" (the exact name of the tool, else ""), "same_as" (the id of the entry of KNOWN FAILURES that is the same thing, else ""). Give one
+that is known again only when this run adds something: then with all that is now known. The other parts as in a note: nothing private, no names, nothing that belongs to this one request alone"""
+
+
+def _of() -> Any:
+    return select(EvoAssertion).where(EvoAssertion.kind == KIND, EvoAssertion.scope.in_(("project", "collective")), EvoAssertion.status == "validated")
+
+
+def ident(row: EvoAssertion) -> str:
+    return MARK + row.assertion_id.replace("-", "")[:8]
+
+
+@by_platform
+def near(db: Session, text: str, most: int = FEW, least: float = ALIKE) -> list[EvoAssertion]:
+    """Those that are about this, the closest first. Without an embedding model: those with most of its words."""
+    if not (text or "").strip() or db.scalar(_of().with_only_columns(EvoAssertion.assertion_id).limit(1)) is None:
+        return []
+    found = recall.by_meaning(db, _of(), text, "failures", most)
+    worth = {i: v for i, v in found[0].items() if v >= least} if found is not None else {i: v for i, v in recall.by_words(db, _of(), text, "failures", most).items() if v >= 0.5}
+    ids = sorted(worth, key=lambda i: -worth[i])[:most]
+    rows = {r.assertion_id: r for r in db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_(ids)))}
+    return [rows[i] for i in ids if i in rows]
+
+
+def line(row: EvoAssertion) -> str:
+    c, held, broke = row.content, int(row.helped or 0), int(row.hurt or 0)
+    parts = [f"- [{ident(row)}] {c.get('attempted')}", f"Error: {c.get('error')}" if c.get("error") else "", f"Why: {c.get('cause')}" if c.get("cause") else "",
+             f"What worked: {c['worked']}" if c.get("worked") else "Nothing that works is known yet.", f"This holds for: {c['conditions']}" if c.get("conditions") else "",
+             f"Used since in {held + broke} job(s): it held in {held}, in {broke} not." if held + broke else "Not used by anybody since."]
+    return " | ".join(p for p in parts if p)
+
+
+def _offered(db: Session, task_id: Any, rows: list[EvoAssertion], when: str) -> None:
+    from agentoodle.services.execution_events import add_execution_event
+
+    add_execution_event(db, "experience.offered", f"What went wrong before in such work was given along ({when})", task_id=uuid.UUID(str(task_id)), details={"failures": [r.assertion_id for r in rows], "when": when})
+    for r in rows:
+        r.last_used = utcnow()
+    db.commit()
+
+
+@by_platform
+def before(db: Session, task_id: Any, goal: str) -> str:
+    """For an agent that begins."""
+    if not (rows := near(db, goal)):
+        return ""
+    text = "WHAT WENT WRONG IN SUCH WORK BEFORE, and what worked. Your team's own experience; you look for yourself whether it fits here:\n" + "\n".join(line(r) for r in rows)
+    _offered(db, task_id, rows, "at the start")
+    return text
+
+
+@by_platform
+def at_error(db: Session, task_id: Any, tool: str, error: str, told: set[str]) -> str:
+    """For an agent whose step has just failed: who met the same. `told`: what this agent has read already."""
+    rows = [r for r in near(db, f"{tool}\n{error}") if r.assertion_id not in told and r.content.get("worked")]
+    if not rows:
+        return ""
+    told.update(r.assertion_id for r in rows)
+    text = "\n\n[From the platform, not from the result: this went wrong before, and this is what is known of it]\n" + "\n".join(line(r) for r in rows)
+    _offered(db, task_id, rows, "at an error")
+    return text
+
+
+@by_platform
+def known(db: Session, goal: str, errors: list[str], offered: list[str]) -> list[EvoAssertion]:
+    """For whoever reads a run that is over: what was offered to it, and what is known that may be the same."""
+    rows = {r.assertion_id: r for r in db.scalars(select(EvoAssertion).where(EvoAssertion.assertion_id.in_(offered)))} if offered else {}
+    for text in [goal, *errors]:
+        rows.update({r.assertion_id: r for r in near(db, text)})
+    return list(rows.values())
+
+
+@by_platform
+def learned(db: Session, task: Any, told: list[Any], rows: list[EvoAssertion], used: dict[str, str]) -> list[EvoAssertion]:
+    """Writes down what the run showed: new ones, more about known ones, and whether those that were offered held."""
+    from agentoodle.evomind.work import create_failure
+
+    by_id, job, touched = {ident(r): r for r in rows}, str(task.id), []
+    for i, row in by_id.items():
+        did = used.get(i)
+        jobs = dict((row.metadata_json or {}).get("jobs") or {})
+        if did not in {"helped", "harmed"} or job in jobs:             # one job counts once, however often it is read
+            continue
+        row.helped, row.hurt = int(row.helped or 0) + (did == "helped"), int(row.hurt or 0) + (did == "harmed")
+        row.metadata_json = {**(row.metadata_json or {}), "jobs": {**jobs, job: did}}
+        row.confidence = round((row.helped + 1) / (row.helped + row.hurt + 2), 2)
+        if row.helped >= 3 and row.helped >= 3 * row.hurt and "work.rules" not in (row.memory or []):
+            row.memory = [*(row.memory or []), "work.rules"]          # it held in three different jobs
+        if row.hurt >= 2 and row.hurt > row.helped:
+            row.status, row.by, row.why = "disputed", "learning", f"it held in {row.helped} job(s), in {row.hurt} it did not"
+        touched.append(row)
+    for f in told or []:
+        if not isinstance(f, dict):
+            continue
+        said = {k: " ".join(str(f.get(k) or "").split()) for k in PARTS}
+        if not said["attempted"] or not (said["error"] or said["cause"]):
+            continue
+        same = by_id.get(str(f.get("same_as") or "").strip("[] "))
+        if same is None:
+            touched.append(create_failure(db, task, said))
+            continue
+        was = same.content
+        if any(said[k] and said[k] != was.get(k) for k in PARTS):
+            same.metadata_json = {**(same.metadata_json or {}), "earlier": [*((same.metadata_json or {}).get("earlier") or []), {"content": was, "until": utcnow().isoformat(), "job": job}]}
+            same.value_json = {**was, **{k: v for k, v in said.items() if v}}
+            same.version, same.recorded_at = int(same.version or 1) + 1, utcnow()
+        touched.append(same)
+    db.flush()
+    return touched

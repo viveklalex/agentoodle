@@ -1,138 +1,22 @@
-"""EvoMind Closed-Loop Flywheel: Execution -> Verified Outcome -> Compiled Patch / Rule -> Next-Run Context.
+"""What came of a job is written down: by whoever could check it, never by what an agent says of itself; the person's own word is the highest.
 
-Closes the compounding intelligence loop while strictly enforcing anti-autophagy safety:
-- Only objective/trusted verifiers (`exit_code`, `delta`, `api_receipt`, `human_approval`, `eval_suite`) count.
-- LLM self-reports NEVER promote policies or rules.
-- External-taint suggestions NEVER auto-promote without explicit human approval.
-- Repeated failures automatically mint candidate `EvoDecisionPatch` / `EvoRule` interventions.
-- Real user ratings (`Right` / `Not right`) feed directly into `evomind_outcomes`, promoting wins or rolling back regressions.
-"""
+What went wrong and what worked then is learned by the model, which reads the whole run (overseer/playbook.py, evomind/failures.py). Before, four patterns of error texts stood here with
+ready-made rules, and the names of the tools were written down as advice (2026-12-31)."""
 from __future__ import annotations
 
-import hashlib
-import re
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.evomind import cdm, contradictions, ple, rules
+from agentoodle.evomind import contradictions, ple
 from agentoodle.evomind.contracts import VerifierKind
 from agentoodle.evomind.storage import (
     EvoAssertion,
-    EvoDecisionPatch,
     EvoOutcome,
-    EvoRule,
     ensure_schema,
 )
-from agentoodle.evomind.utils import normalize_os, scrub_secrets
-
-# Safe built-in deterministic error -> candidate If-Then rule templates (never destructive!)
-_ERROR_RULE_TEMPLATES: tuple[tuple[str, str, dict[str, Any], dict[str, Any], dict[str, Any]], ...] = (
-    (
-        "http_429_rate_limit",
-        r"429|rate.?limit|quota|too many requests",
-        {"all": [{"field": "error_class", "op": "==", "value": "http_429"}, {"field": "retries_left", "op": ">", "value": 0}]},
-        {"action": "exponential_backoff", "guidance": "Back off exponentially before retrying; respect retry budget."},
-        {"action": "escalate", "guidance": "Stop retrying and switch provider or notify owner."},
-    ),
-    (
-        "transient_timeout",
-        r"timed?\s*out|timeout|readtimeout|connecttimeout|503|overload",
-        {"all": [{"field": "error_class", "op": "==", "value": "timeout"}, {"field": "retries_left", "op": ">", "value": 0}]},
-        {"action": "retry_smaller_payload", "guidance": "Retry once with a narrower scope/timeout."},
-        {"action": "escalate", "guidance": "Report service timeout instead of looping."},
-    ),
-    (
-        "schema_mismatch",
-        r"undefinedcolumn|column .* does not exist|no such column|keyerror",
-        {"field": "error_class", "op": "==", "value": "schema_mismatch"},
-        {"action": "inspect_schema_first", "guidance": "Inspect actual table columns/keys before re-running the query."},
-        {"action": "escalate", "guidance": "Ask for the exact column mapping."},
-    ),
-    (
-        "missing_file_path",
-        r"filenotfounderror|no such file|cannot find the path",
-        {"field": "error_class", "op": "==", "value": "file_not_found"},
-        {"action": "search_path_first", "guidance": "List/search the directory to confirm the exact path before reading."},
-        {"action": "escalate", "guidance": "Ask the user where the file is located."},
-    ),
-)
-
-
-def classify_error_pattern(error_text: str) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]] | None:
-    low = str(error_text or "").lower()
-    if not low:
-        return None
-    for name, pat, conds, then_act, else_act in _ERROR_RULE_TEMPLATES:
-        if re.search(pat, low, re.I):
-            return name, conds, then_act, else_act
-    return None
-
-
-def _patch_source_key(scope_key: str, os_family: str, intervention: str) -> str:
-    h = hashlib.sha256(f"{scope_key}|{os_family}|{scrub_secrets(intervention).strip().lower()[:200]}".encode("utf-8")).hexdigest()[:16]
-    return f"flywheel:{h}"
-
-
-def _find_or_create_patch(
-    db: Session,
-    *,
-    situation: str,
-    intervention: str,
-    scope_key: str,
-    os_family: str,
-    cell_id: str = "default",
-    source_id: str = "",
-) -> EvoDecisionPatch:
-    src = source_id or _patch_source_key(scope_key, os_family, intervention)
-    existing = db.scalar(
-        select(EvoDecisionPatch).where(EvoDecisionPatch.cell_id == cell_id, EvoDecisionPatch.source_id == src).limit(1)
-    )
-    if existing is not None:
-        return existing
-    return cdm.propose_patch(
-        db,
-        situation=situation,
-        intervention=intervention,
-        scope_key=scope_key,
-        os_family=os_family,
-        source_id=src,
-        taint="internal",
-        cell_id=cell_id,
-        embedding=[],
-    )
-
-
-def _ensure_candidate_rule(
-    db: Session,
-    *,
-    name: str,
-    conditions: dict[str, Any],
-    then_action: dict[str, Any],
-    else_action: dict[str, Any],
-    environment: str = "any",
-    cell_id: str = "default",
-    source_id: str = "flywheel:auto",
-) -> EvoRule | None:
-    existing = db.scalar(
-        select(EvoRule).where(EvoRule.cell_id == cell_id, EvoRule.name == name, EvoRule.status.in_(["candidate", "active"])).limit(1)
-    )
-    if existing is not None:
-        return existing
-    return rules.create_rule(
-        db,
-        name=name,
-        conditions=conditions,
-        then_action=then_action,
-        else_action=else_action,
-        environment=environment,
-        priority=65,
-        requires_validation=True,
-        cell_id=cell_id,
-        source_id=source_id,
-    )
-
+from agentoodle.evomind.utils import scrub_secrets
 
 def capture_task_outcome(
     db: Session,
@@ -148,7 +32,7 @@ def capture_task_outcome(
     latency_ms: float = 0.0,
     cell_id: str = "default",
 ) -> dict[str, Any]:
-    """After a job: what came of it is written down, and an error that comes again becomes a candidate for a rule."""
+    """After a job: what came of it."""
     ensure_schema(db.get_bind())
     clean_err = scrub_secrets(str(error_text or "")).strip()[:300]
     used_list = [u for u in (tools_used or []) if isinstance(u, dict)]
@@ -166,26 +50,6 @@ def capture_task_outcome(
     if existing_out is not None:
         return {"ok": True, "skipped": "already_captured", "outcome_id": existing_out}
 
-    rule_minted: str | None = None
-    error_class = ""
-
-    # 1. Mint candidate rule on recognizable recurring error patterns (candidate only until validated!)
-    if clean_err:
-        matched = classify_error_pattern(clean_err)
-        if matched is not None:
-            r_name, r_cond, r_then, r_else = matched
-            error_class = r_name
-            r_obj = _ensure_candidate_rule(
-                db, name=r_name, conditions=r_cond, then_action=r_then, else_action=r_else,
-                environment="any", cell_id=cell_id, source_id=f"flywheel:task:{task_id[:16]}" if task_id else "flywheel:error",
-            )
-            if r_obj is not None:
-                rule_minted = r_obj.name
-
-    # What helped or failed in a job is told by whoever reads its steps (overseer/playbook.py). From the names of the tools alone nothing can be learned: "Verified workflow tools: web"
-    # had been written down 97 times, and stood before other jobs as advice (2026-12-31).
-
-    # 2. What came of it is written down
     out_res = ple.record_outcome(
         db,
         succeeded=succeeded,
@@ -195,7 +59,7 @@ def capture_task_outcome(
         agent_id=agent_id,
         task_id=str(task_id),
         latency_ms=latency_ms,
-        diagnosis=error_class or clean_err[:200],
+        diagnosis=clean_err[:200],
         cell_id=cell_id,
     )
 
@@ -203,7 +67,6 @@ def capture_task_outcome(
     return {
         "ok": True,
         "outcome_id": out_res["outcome_id"],
-        "rule_minted": rule_minted,
     }
 
 
@@ -232,17 +95,6 @@ def capture_user_rating(
         os_family=os_family,
         cell_id=cell_id,
     )
-    # If the user supplied an explicit correction with "Not right", store a corrective candidate patch!
-    if (not right) and clean_words:
-        corr = _find_or_create_patch(
-            db,
-            situation=scrub_secrets(goal)[:160],
-            intervention=f"Owner correction: {clean_words}",
-            scope_key="scope:owner_correction",
-            os_family=normalize_os(os_family),
-            cell_id=cell_id,
-        )
-        res["correction_patch_id"] = corr.patch_id
     db.flush()
     return res
 
@@ -254,7 +106,6 @@ def backfill_historical_outcomes(db: Session, *, limit: int = 80, cell_id: str =
     ensure_schema(db.get_bind())
     captured_tasks = 0
     captured_ratings = 0
-    rules_created: list[str] = []
 
     tasks = list(
         db.scalars(
@@ -283,8 +134,6 @@ def backfill_historical_outcomes(db: Session, *, limit: int = 80, cell_id: str =
         )
         if not res.get("skipped"):
             captured_tasks += 1
-        if res.get("rule_minted"):
-            rules_created.append(res["rule_minted"])
 
     ratings = list(
         db.execute(
@@ -315,7 +164,6 @@ def backfill_historical_outcomes(db: Session, *, limit: int = 80, cell_id: str =
         "ok": True,
         "tasks_captured": captured_tasks,
         "ratings_captured": captured_ratings,
-        "rules_referenced": sorted(set(rules_created)),
     }
 
 

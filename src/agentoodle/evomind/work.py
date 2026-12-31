@@ -482,6 +482,29 @@ def remember_shared(
     return row
 
 
+def create_failure(db: Session, task: Any, said: dict[str, Any], *, cell_id: str = "default") -> EvoAssertion:
+    """One thing that went wrong, tied to the job it went wrong in (evomind/failures.py)."""
+    label = _title(said["attempted"]) or "Something that failed"
+    ent = _get_or_create_entity(db, name=label, entity_type="failure", scope="project", cell_id=cell_id)
+    agents = [str(a) for a in getattr(task, "agent_ids", None) or []]
+    row = EvoAssertion(assertion_id=new_id(), cell_id=cell_id, scope="project", taint="internal", entity_id=ent.entity_id, predicate="work:failure", value_json=scrub_everything(said),
+                       source_id=f"work_graph:{new_id()[:12]}", evidence_ids_json=[], confidence=0.5, version=1, status="validated", agent_id=None, task_id=str(task.id), namespace="general",
+                       kind="failure", memory_tier="work", metadata_json={"source": "learning", "label": label, "by_agents": agents}, domain="work", memory=["work.failures"], cognitive_type="reflective",
+                       origin="experienced", told_by="learning")
+    db.add(row)
+    db.flush()
+    link_edge(db, row.assertion_id, _job_anchor(db, task, cell_id=cell_id).assertion_id, "part_of", {}, cell_id=cell_id)
+    return row
+
+
+@_named
+def complete_episode(db: Session, task: Any, about: dict[str, Any]) -> None:
+    """How the job went as a whole, with its node: who asked, what came of it and who checked it. The single steps stay in the event log and are found there by the number of the job."""
+    node = _job_anchor(db, task)
+    node.value_json = {**node.content, "episode": scrub_everything(about)}
+    node.recorded_at = utcnow()
+
+
 @_named
 def create_assertion_node(
     db: Session,

@@ -22,7 +22,7 @@ def _db():
     return sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)()
 
 
-def test_flywheel_failure_mints_rule_and_no_advice_out_of_tool_names():
+def test_an_outcome_is_written_down_once_and_no_rule_comes_out_of_a_pattern():
     db = _db()
     r_fail = flywheel.capture_task_outcome(
         db,
@@ -34,10 +34,7 @@ def test_flywheel_failure_mints_rule_and_no_advice_out_of_tool_names():
         error_text="HTTP 429 rate limit exceeded",
         os_family="windows",
     )
-    assert r_fail["ok"] and r_fail["rule_minted"] == "http_429_rate_limit"
-    # Candidate rule MUST stay candidate (never silently auto-activated!)
-    rule_row = db.scalar(select(EvoRule).where(EvoRule.name == "http_429_rate_limit"))
-    assert rule_row is not None and rule_row.status == "candidate"
+    assert r_fail["ok"] and db.scalars(select(EvoRule)).all() == []          # what an error teaches is read out of the run (tests/test_failures.py)
 
     # Duplicate capture is idempotent
     r_dup = flywheel.capture_task_outcome(
@@ -55,14 +52,13 @@ def test_flywheel_failure_mints_rule_and_no_advice_out_of_tool_names():
         error_text="UndefinedColumn: rev",
         os_family="windows",
     )
-    assert r_rec["ok"] and r_rec["rule_minted"] == "schema_mismatch"
+    assert r_rec["ok"]
     assert len(db.scalars(select(EvoOutcome)).all()) == 2
     assert db.scalars(select(EvoDecisionPatch)).all() == []    # "Verified workflow tools: web" is no lesson
 
 
-def test_flywheel_user_rating_promotes_and_corrects_and_context_injects_rules():
+def test_the_persons_word_is_written_down_and_context_injects_rules():
     db = _db()
-    # User marks answer Not right with correction -> mints owner correction patch
     r_bad = flywheel.capture_user_rating(
         db,
         task_id="t-rate-1",
@@ -72,9 +68,9 @@ def test_flywheel_user_rating_promotes_and_corrects_and_context_injects_rules():
         tools_used=[{"name": "sql_query", "ok": True}],
         os_family="windows",
     )
-    assert r_bad["ok"] and r_bad.get("correction_patch_id")
-    corr = db.get(EvoDecisionPatch, r_bad["correction_patch_id"])
-    assert "currency column" in corr.intervention
+    assert r_bad["ok"]
+    row = db.scalar(select(EvoOutcome))
+    assert row.verifier == "human_approval" and "currency column" in row.diagnosis
 
     # Activate an If-Then rule and verify ContextAssemblyEngine injects it straight into next-run prompt!
     rule = rules.create_rule(
