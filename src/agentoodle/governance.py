@@ -469,10 +469,10 @@ def over(db: Session, it: Any) -> None:
 
 def stopped_by_supervisor() -> None:
     """One round, called by the scheduler: away from everything that asks a model, so that nothing can hold it up."""
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
     try:
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             if out := supervise(db):
                 logger.info("supervisor: %s", json.dumps(out))
     except Exception:  # noqa: BLE001 - again in half a minute

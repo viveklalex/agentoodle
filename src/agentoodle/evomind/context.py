@@ -103,10 +103,10 @@ def assemble_safe(*, query: str, scope_key: str = "", os_family: str = "", cell_
     """What the platform has seen to work, or was told by the owner, for a job or a program like this. Only what was more often right than wrong: single failures and mere
     lists of tools stood before every job as if they were advice (2026-12-31). What is remembered stands in `core/memory.py`, seen by whom it may be seen."""
     try:
-        from agentoodle.db import SessionLocal
+        from agentoodle.db import PlatformSession
 
         ensure_schema()
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             bundle = assemble_context(db, query=query, scope_key=scope_key, os_family=os_family, cell_id=cell_id, char_budget=0, max_assertions=0, max_patches=50, max_experience=0)
     except Exception:  # noqa: BLE001 - the work goes on without it
         logger.exception("the rules and corrections could not be read")

@@ -7,6 +7,7 @@ os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "sqlite+pysqlit
 os.environ.setdefault("WORKSPACE_DIR", str(Path("/tmp/agentoodle-test-workspace")))
 os.environ["KNOWLEDGE_DIR"] = str(Path("/tmp/agentoodle-test-knowledge"))  # never the running platform's own store
 os.environ.setdefault("ENVIRONMENT", "test")
+os.environ["AGENTOODLE_MEMORY_STRICT"] = "1"  # a question to the memory without a name behind it fails (door.py)
 os.environ.setdefault("API_KEY", "")
 # Tests must not depend on the developer's .env (e.g. launching real MCP servers).
 os.environ.setdefault("MCP_SERVERS_JSON", "")
@@ -22,7 +23,10 @@ os.environ["LLAMACPP_URL"] = "http://127.0.0.1:9"
 os.environ["OLLAMA_FALLBACK_URLS"] = "http://127.0.0.1:9"  # nor look for the developer's own Ollama ...
 os.environ["OLLAMA_AUTO_PULL"] = "false"  # ... and download gigabytes into it, as happened on 2026-12-23
 
+import sys
+
 import pytest
+from sqlalchemy.orm import Session
 
 from agentoodle.db import Base, engine
 from agentoodle import models  # noqa: F401
@@ -31,6 +35,21 @@ from agentoodle.overseer import models as _overseer_models  # noqa: F401
 from agentoodle.jobs import service as _jobs  # noqa: F401
 from agentoodle.cognition import models as _cog_models  # noqa: F401
 from agentoodle.evomind import storage as _evomind  # noqa: F401
+
+
+_made = Session.__init__
+
+
+def _by_whom(self, *args, **kwargs):
+    """A session that a test opens for itself looks at everything; one the program opens has to say who asks."""
+    _made(self, *args, **kwargs)
+    if f"{os.sep}tests{os.sep}" in sys._getframe(2 if sys._getframe(1).f_code.co_filename.startswith(os.path.dirname(sys.modules["sqlalchemy"].__file__)) else 1).f_code.co_filename:
+        from agentoodle.door import PLATFORM
+
+        self.info.setdefault("who", PLATFORM)
+
+
+Session.__init__ = _by_whom
 
 
 @pytest.fixture(autouse=True)

@@ -32,8 +32,8 @@ def is_engaged(db: Session | None = None) -> bool:
     if flag_engaged():
         return True
     if db is None:
-        from agentoodle.db import SessionLocal
-        with SessionLocal() as s:
+        from agentoodle.db import PlatformSession
+        with PlatformSession() as s:
             return _db_engaged(s)
     return _db_engaged(db)
 

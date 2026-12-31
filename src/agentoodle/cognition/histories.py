@@ -1039,7 +1039,7 @@ def main() -> None:
     """Host-side sync (histories live in the person's home folder, which containers do not see)."""
     import argparse
 
-    from agentoodle.db import SessionLocal, init_db
+    from agentoodle.db import PlatformSession, init_db
 
     ap = argparse.ArgumentParser(description="Ingest coding-agent histories into Agentoodle memory")
     ap.add_argument("--agent", action="append")
@@ -1051,7 +1051,7 @@ def main() -> None:
         print(json.dumps(discover(), indent=2))
         return
     init_db()
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         print(json.dumps(sync(db, args.agent, args.budget, args.max_turns), indent=2))
         db.commit()
 

@@ -14,7 +14,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.db import SessionLocal
+from agentoodle.db import PlatformSession
 from agentoodle.overseer.events import emit
 from agentoodle.overseer.models import SensorStatus, WatchTopic, WorldItem
 
@@ -183,7 +183,7 @@ def _status(db: Session, name: str, ok: bool | None, detail: str) -> None:
 
 def poll_all() -> dict[str, int]:
     counts: dict[str, int] = {}
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         enabled = {r.name: r for r in db.scalars(select(SensorStatus))}
         on = lambda n: (enabled[n].enabled if n in enabled else n in DEFAULT_ON)  # noqa: E731
         topics = list(db.scalars(select(WatchTopic).where(WatchTopic.enabled.is_(True))))

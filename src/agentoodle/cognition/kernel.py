@@ -308,9 +308,9 @@ kernel = Kernel()
 
 
 def _tick_sync() -> dict[str, Any]:
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         return asyncio.run(kernel.step(db))
 
 

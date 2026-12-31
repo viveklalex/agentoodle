@@ -71,19 +71,19 @@ def _seen_before(name: str) -> dict[str, Any] | None:
     Only what was looked at and found right is taken over; a refusal is looked at anew."""
     from sqlalchemy import select
 
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
     from agentoodle.models import ExecutionEvent
 
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         said = db.scalar(select(ExecutionEvent.details).where(ExecutionEvent.event_type == REVIEWED, ExecutionEvent.message == name).order_by(ExecutionEvent.created_at.desc()).limit(1))
     return {"allowed": True, "rule": 0, "reason": str(said.get("reason") or ""), "checked": True, "again": True} if said else None
 
 
 def _write_down(name: str, verdict: dict[str, Any], task_id: Any) -> None:
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
     from agentoodle.services.execution_events import add_execution_event
 
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         add_execution_event(db, REVIEWED, name, task_id=task_id, details={"reason": verdict["reason"]})
         db.commit()
 

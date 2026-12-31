@@ -19,7 +19,7 @@ from agentoodle.models import Agent, DataSource, GeneratedApp
 from agentoodle.permissions import permission_engine
 import agentoodle.integrations.mcp_bridge as mcp_bridge_module
 from agentoodle.integrations.mcp_bridge import mcp_bridge
-from agentoodle.db import SessionLocal
+from agentoodle.db import PlatformSession, SessionLocal
 from agentoodle.tools import inside, replaced
 from agentoodle.tools.documents import KINDS, OFFICE
 from agentoodle import whereabouts
@@ -1081,7 +1081,7 @@ class ToolGateway:
         from agentoodle.cognition import memory as cog_memory
 
         def run() -> dict[str, Any]:
-            with SessionLocal() as db:
+            with PlatformSession() as db:                  # the event log and the graph belong to nobody alone; who may use this tool may ask them
                 return cog_memory.open_thing(db, str(args["id"])) if args.get("id") else {"ok": True, "items": cog_memory.recall(db, str(args.get("query") or ""), limit=10)}
 
         return await asyncio.to_thread(run)
@@ -1090,7 +1090,7 @@ class ToolGateway:
         from agentoodle.cognition import cass
 
         def run() -> dict[str, Any]:
-            with SessionLocal() as db:
+            with PlatformSession() as db:
                 out = cass.history_search(
                     db,
                     str(args.get("query") or ""),

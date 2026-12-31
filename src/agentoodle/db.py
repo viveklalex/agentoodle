@@ -1,4 +1,5 @@
 import logging
+import os
 import time
 from collections.abc import Coroutine, Generator
 from threading import Thread
@@ -10,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.elements import TextClause
 
 from agentoodle.config import get_settings
+from agentoodle.door import PLATFORM, lock, login
 
 logger = logging.getLogger("agentoodle.db")
 
@@ -28,6 +30,11 @@ if _settings.database_url.startswith("sqlite"):
 
 engine = create_engine(_settings.database_url, **_engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session)
+# The platform's own sessions: only these see the memories without an agent's name (door.py).
+PlatformSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session, info={"who": PLATFORM})
+# The administrator's login makes and changes tables. Only the program that has it (the API) does so; the others find them made.
+_admin_url = os.environ.get("DATABASE_ADMIN_URL", "").strip()
+admin_engine = create_engine(_admin_url, future=True, pool_size=1) if _admin_url.startswith("postgresql") and engine.dialect.name == "postgresql" else engine
 # For what is written down beside the work (events, where an agent is): the disk is written to a moment later, not waited for. That wait was 7 of the 8.5 ms of each such line, and an agent writes
 # thirty of them (2026-12-26). Only a power cut can take the last half second, nothing gets out of order, and the next ordinary commit makes everything before it certain too.
 light_engine = engine if engine.dialect.name != "postgresql" else create_engine(_settings.database_url, connect_args={"options": "-c synchronous_commit=off"}, **_engine_kwargs)
@@ -128,7 +135,7 @@ def _clean_text(session, _context, _instances) -> None:
 
 
 def get_db() -> Generator[Session, None, None]:
-    db = SessionLocal()
+    db = PlatformSession()             # what the person looks at: their own memories
     try:
         yield db
     finally:
@@ -153,20 +160,55 @@ def init_db() -> None:
     if engine.dialect.name == "postgresql":
         # The API, worker and scheduler start together; without a lock, concurrent
         # CREATE TABLE on a fresh database fails with a duplicate pg_type error.
-        with engine.connect() as connection:
+        with admin_engine.connect() as connection:
             connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _SCHEMA_LOCK_KEY})
             try:
                 Base.metadata.create_all(bind=connection)
                 connection.commit()
                 _ensure_compat_columns()
+                if admin_engine is not engine:
+                    from agentoodle.evomind.storage import ensure_schema
+
+                    ensure_schema()
+                    connection.execute(text("SET lock_timeout = '20s'"))
+                    login(connection, engine.url.username or "", engine.url.password or "")
+                    lock(connection)
+                    connection.commit()
+                    connection.execute(text("RESET lock_timeout"))
+                    connection.commit()
+                    _vault_login()
             finally:
                 connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _SCHEMA_LOCK_KEY})
                 connection.commit()
         # Not under that lock: an index waits for every open transaction, also for those of the programs that wait for the lock.
-        Thread(target=_ensure_indexes, daemon=True, name="indexes").start()
+        if admin_engine is not engine or not _admin_elsewhere():
+            Thread(target=_ensure_indexes, daemon=True, name="indexes").start()
         return
     Base.metadata.create_all(bind=engine)
     _ensure_compat_columns()
+
+
+def _vault_login() -> None:
+    """The vault is a database of its own; the same login works in it."""
+    url = admin_engine.url
+    with admin_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        if not connection.scalar(text("SELECT 1 FROM pg_database WHERE datname = 'owner_vault'")):
+            if url.database != "agentoodle":
+                return                                     # a throwaway database of a check
+            connection.execute(text("CREATE DATABASE owner_vault"))
+    if url.database != "agentoodle" and not os.environ.get("OWNER_VAULT_URL"):
+        return
+    vault = create_engine(url.set(database="owner_vault"), isolation_level="AUTOCOMMIT")
+    try:
+        with vault.connect() as connection:
+            login(connection, engine.url.username or "", engine.url.password or "")
+    finally:
+        vault.dispose()
+
+
+def _admin_elsewhere() -> bool:
+    with engine.connect() as connection:
+        return not connection.scalar(text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user"))
 
 
 _SCHEMA_LOCK_KEY = 7_406_211_001
@@ -194,7 +236,7 @@ _INDEXES = {
 
 def _ensure_indexes() -> None:
     """Indexes that came after the tables. Built beside the running work by one of the programs, so nobody waits for them; a half-built one is made again."""
-    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+    with admin_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
         if not connection.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": _SCHEMA_LOCK_KEY + 1}):
             return
         try:
@@ -243,7 +285,7 @@ def _ensure_compat_columns() -> None:
         "known_steps": {"answers": "JSON"},
         "fs_grants": {"mode": "VARCHAR(8) NOT NULL DEFAULT 'allow'", "agent_id": "UUID"},
     }
-    with engine.begin() as connection:
+    with admin_engine.begin() as connection:
         inspector = inspect(connection)
         tables = set(inspector.get_table_names())
         for table_name, columns in additions.items():

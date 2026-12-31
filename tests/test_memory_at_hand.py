@@ -31,20 +31,24 @@ def test_a_document_grows_is_found_and_goes_but_its_history_stays():
     assert _run(action="forget", name="notes.md")["ok"] and not _run(action="open", name="notes.md")["ok"] and "notes.md" not in memory.at_hand()
 
 
-def test_facts_from_the_vault_stand_there_only_as_long_as_the_vault_holds_them(monkeypatch):
-    import uuid
+def test_facts_from_the_vault_stand_there_only_as_long_as_the_vault_holds_them(monkeypatch, tmp_path):
+    from agentoodle.evomind.storage import EvoAssertion
+    from agentoodle.overseer.vault import service, store
 
-    from agentoodle.overseer.vault import service
-
-    kept, gone = uuid.uuid4(), uuid.uuid4()
-    with SessionLocal() as db:
-        for mid, said in ((kept, "Likes the sea."), (gone, "Dislikes the sea.")):
-            wem.assert_fact(db, entity_name=str(mid), predicate="explicit", value=said, entity_type="vault_category", source_id=f"{memory.OWNER_FACT}{mid}", embedding=[])
-        db.commit()
-    assert "- Likes the sea." in memory.at_hand() and "- Dislikes the sea." in memory.at_hand()
-
-    class Vault:
-        def execute(self, asked):
-            return [(kept, "active"), (gone, "revoked")]
-    assert service.copies_follow(Vault()) == 1
-    assert "- Likes the sea." in memory.at_hand() and "Dislikes" not in memory.at_hand()
+    monkeypatch.setenv("OWNER_VAULT_URL", f"sqlite:///{(tmp_path / 'vault.db').as_posix()}")
+    monkeypatch.setenv("OVERSEER_VAULT_KEK", "A" * 43)
+    store._sessionmaker.cache_clear()
+    try:
+        with store.vault_session() as vault:
+            kept, gone, quiet = (service.remember_explicit(vault, "preferences", said) for said in ("Likes the sea.", "Dislikes the sea.", "Collects stamps."))
+            kept.at_hand = gone.at_hand = True
+            vault.commit()
+            ids = gone.id
+        assert "- Likes the sea." in memory.at_hand() and "- Dislikes the sea." in memory.at_hand() and "stamps" not in memory.at_hand()
+        with store.vault_session() as vault:
+            service.forget(vault, ids)
+        assert "- Likes the sea." in memory.at_hand() and "Dislikes" not in memory.at_hand()
+        with SessionLocal() as db:                                      # nothing of it lies in the common memory
+            assert not [a for a in db.query(EvoAssertion).all() if "sea" in str(a.value_json)]
+    finally:
+        store._sessionmaker.cache_clear()

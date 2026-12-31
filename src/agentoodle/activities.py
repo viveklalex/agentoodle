@@ -567,9 +567,9 @@ def nobody_waits(db: Session) -> bool:
 
 
 def nobody_waits_now() -> bool:
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         return nobody_waits(db)
 
 

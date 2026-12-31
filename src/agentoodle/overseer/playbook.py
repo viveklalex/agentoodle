@@ -19,6 +19,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.door import by_platform
 from agentoodle.evomind.listed import listed
 from agentoodle.evomind.recall import LABEL, PLAYBOOK, version_of
 from agentoodle.evomind.storage import EvoAssertion
@@ -96,6 +97,7 @@ def _blank(kind: str = "", tool: str = "") -> dict[str, Any]:
     return {"kind": kind, "tool": tool, "notes": [], "guide": {"text": "", "version": 0, "grades": []}, "before": None, "worse": [], "embedding": None}
 
 
+@by_platform
 def _node(db: Session, kind: str = "", tool: str = "") -> EvoAssertion | None:
     return db.scalar(select(EvoAssertion).where(EvoAssertion.scope == "project", EvoAssertion.kind == NODE, EvoAssertion.status == "validated",
                                                 LABEL == _label(kind, tool)).order_by(EvoAssertion.recorded_at.desc()).limit(1))
@@ -106,6 +108,7 @@ def _save(db: Session, book: dict[str, Any]) -> None:
     db.flush()
 
 
+@by_platform
 def books(db: Session) -> list[dict[str, Any]]:
     return [dict(n.content) for n in db.scalars(select(EvoAssertion).where(EvoAssertion.scope == "project", EvoAssertion.kind == NODE, EvoAssertion.status == "validated"))]
 
@@ -126,6 +129,7 @@ def report(db: Session) -> list[dict[str, Any]]:
 _KINDS: list[tuple[Any, list[tuple[str, np.ndarray]]]] = [(None, [])]      # which books there are (evomind/listed.py), and for each kind of work where it stands in meaning
 
 
+@by_platform
 def closest(db: Session, prompt: str) -> dict[str, Any] | None:
     v = _embed(prompt or "")
     if not v:

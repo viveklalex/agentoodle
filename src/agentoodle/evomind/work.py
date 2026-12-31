@@ -10,13 +10,17 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import timedelta, timezone
+from functools import wraps
+from inspect import signature
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete, exists, or_, select
 from sqlalchemy.orm import Session
 
+from agentoodle import door
 from agentoodle.evomind import access, recall
 from agentoodle.evomind.contracts import EvoEvent, Scope, new_id, utcnow
 from agentoodle.evomind.recall import PLAYBOOK as PLAYBOOK_KIND
@@ -27,6 +31,26 @@ from agentoodle.models import Agent, Task
 logger = logging.getLogger("agentoodle.memory")
 WORK_KINDS = ("finding", "decision", "artifact", "result", "dataset", "note", "file")
 THIS_JOB = "this job"
+
+
+def _named(of: Callable[..., Any]) -> Callable[..., Any]:
+    """The database is told who asks, for as long as this runs: the agent, or the platform when `everything` is meant (door.py)."""
+    where = signature(of)
+
+    @wraps(of)
+    def run(db: Session, *args: Any, **kwargs: Any) -> Any:
+        given = where.bind(db, *args, **kwargs).arguments
+        if door.is_platform(db) and given.get("agent") is None or "everything" not in where.parameters and "agent" not in where.parameters:
+            with door.platform(db):
+                return of(db, *args, **kwargs)
+        if given.get("agent") is None and of.__name__ in ("record_work", "create_assertion_node"):         # written by the platform itself
+            with door.platform(db):
+                return of(db, *args, **kwargs)
+        task = given.get("task_id") or getattr(given.get("task"), "id", None)
+        with door.asking(db, given.get("agent"), task, everything=bool(given.get("everything"))):
+            return of(db, *args, **kwargs)
+
+    return run
 
 
 def _title(text: Any) -> str:
@@ -152,6 +176,7 @@ def _job_anchor(db: Session, task: Any, *, cell_id: str = "default") -> EvoAsser
     return anchor
 
 
+@_named
 def record_work(
     db: Session,
     agent: Any,
@@ -314,6 +339,7 @@ def _by_words(db: Session, all_of_it: Any, words: list[str], have: set[str], eno
     return [whole[i] for i, _ in best if i in whole]
 
 
+@_named
 def search_work(db: Session, query: str = "", limit: int = 8, task_id: uuid.UUID | str | None = None, agent: Agent | None = None, start: int = 0,
                 everything: bool = False) -> list[dict[str, Any]]:
     """Memories by meaning and by words, in what they say and not only in their title (2026-12-25: an agent that asked with other words than the title's found
@@ -340,6 +366,7 @@ def search_work(db: Session, query: str = "", limit: int = 8, task_id: uuid.UUID
     return [{**_about(n, mine, runs), "summary": _told(n, 1500, task_id), "linked": ties.get(n.assertion_id, 0)} for n in page]
 
 
+@_named
 def open_memory(db: Session, memory_id: str, agent: Agent | None = None, task_id: uuid.UUID | str | None = None, everything: bool = False) -> dict[str, Any]:
     """One memory whole, and what it is tied to: from there the agent goes on. The number of a job opens the job as it went."""
     may = (access.alive(), access.readable(db, agent, task_id, everything=everything))
@@ -362,6 +389,7 @@ def open_memory(db: Session, memory_id: str, agent: Agent | None = None, task_id
     return {"ok": True, **_about(node, mine, runs), "content": _told(node, None, None), "linked": linked}
 
 
+@_named
 def change_memory(db: Session, memory_id: str, agent: Agent, task_id: uuid.UUID | str | None = None, title: str = "", text: str = "", forget: bool = False, why: str = "") -> dict[str, Any]:
     """An agent puts right what is wrong in memory, or lets go of it."""
     from agentoodle.services.audit import record_audit
@@ -383,6 +411,7 @@ def change_memory(db: Session, memory_id: str, agent: Agent, task_id: uuid.UUID 
     return {"ok": True, "id": node.assertion_id, "title": node.label, "done": "forgotten; it can be brought back for 30 days" if forget else "changed; what stood there before is kept with it"}
 
 
+@_named
 def remember_shared(
     db: Session,
     label: str,
@@ -453,6 +482,7 @@ def remember_shared(
     return row
 
 
+@_named
 def create_assertion_node(
     db: Session,
     agent_id: UUID | None,
@@ -519,6 +549,7 @@ def create_assertion_node(
     }
 
 
+@_named
 def traverse_graph(db: Session, start_id: str, depth: int = 2, agent: Agent | None = None) -> dict[str, Any]:
     """What a memory is tied to, step by step. For an agent only over memories it may read; {} when it may not read the first."""
     may = [access.alive(), *([access.readable(db, agent)] if agent is not None else [])]
@@ -563,6 +594,7 @@ def ensure_namespace(
     return ns
 
 
+@_named
 def remove(db: Session, ids: list[str]) -> None:
     """These memories are gone, with their ties, their vectors and what nothing else refers to."""
     rows = list(db.execute(select(EvoAssertion.entity_id, EvoAssertion.evidence_ids_json).where(EvoAssertion.assertion_id.in_(ids))))
@@ -573,6 +605,7 @@ def remove(db: Session, ids: list[str]) -> None:
     db.execute(delete(EvoEntity).where(EvoEntity.entity_id.in_({e for e, _ in rows}), ~exists().where(EvoAssertion.entity_id == EvoEntity.entity_id)))
 
 
+@_named
 def purge_expired(db: Session, *, cell_id: str = "default") -> int:
     """Memories whose time is over and those an agent let go of 30 days ago are deleted, so that the tables and every search stay fast; then EvoMind's own consolidation.
     The history of a fact about the world (kind "assertion") stays: that it was true once is what it is kept for."""
@@ -597,12 +630,12 @@ def read_ahead(after_a_job: bool = False) -> None:
         return
     try:
         from agentoodle.cognition import histories, memory
-        from agentoodle.db import SessionLocal
+        from agentoodle.db import PlatformSession
 
         began, made = time.monotonic(), 0
         try:
             while True:
-                with SessionLocal() as db:
+                with PlatformSession() as db:
                     if not (n := recall.fill(db)):
                         break
                     made += n
@@ -613,7 +646,7 @@ def read_ahead(after_a_job: bool = False) -> None:
             searches += [lambda db: memory.recall(db, "earlier work"), lambda db: histories.search(db, "earlier work")]
         for search in searches:
             try:
-                with SessionLocal() as db:
+                with PlatformSession() as db:
                     search(db)
             except Exception as exc:  # noqa: BLE001 - then the first search reads them
                 logger.warning("memory was not read ahead: %s: %s", type(exc).__name__, str(exc)[:200])

@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from agentoodle.db import SessionLocal
+from agentoodle.db import PlatformSession
 from agentoodle.overseer.settings import get_overseer_settings, ingest_token
 
 
@@ -30,7 +30,7 @@ def propose(*, action: str, target: str = "", params: dict[str, Any] | None = No
         except Exception as exc:  # noqa: BLE001 - Guardian down ⇒ nothing happens (fail closed)
             return {"verdict": "DENY", "reasons": [f"Guardian unreachable: {exc}"], "proposal_id": None, "verdict_id": None}
     from agentoodle.overseer import guardian
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         p, v = guardian.propose(db, proposer=proposer, action=action, target=target, params=params or {}, reason=reason,
                                 decision_id=uuid.UUID(decision_id) if decision_id else None, devils_advocate=devils_advocate,
                                 correlation_id=correlation_id)
@@ -50,7 +50,7 @@ def execute(verdict_id: str) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             return {"status": "failed", "error": f"Gateway unreachable: {exc}"}
     from agentoodle.overseer import gateway
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         try:
             return gateway.execute(db, uuid.UUID(verdict_id))
         except gateway.GatewayRefused as exc:

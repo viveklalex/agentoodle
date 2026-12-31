@@ -11,14 +11,14 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from agentoodle.config import get_settings
-from agentoodle.db import SessionLocal
+from agentoodle.db import PlatformSession
 from agentoodle.models import ExecutionEvent
 
 router = APIRouter(prefix="/api/v1/events", tags=["events"])
 
 
 def _fetch(since: datetime, limit: int = 100) -> list[dict]:
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         rows = db.scalars(select(ExecutionEvent).where(ExecutionEvent.created_at > since)
                           .order_by(ExecutionEvent.created_at).limit(limit)).all()
         return [{"id": str(r.id), "task_id": str(r.task_id) if r.task_id else None,

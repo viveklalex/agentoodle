@@ -89,7 +89,7 @@ def _cass_info(db: Session) -> dict[str, Any]:
 
     def renew() -> None:
         try:
-            with _Session(bind) as own:
+            with _Session(bind, info=dict(db.info)) as own:
                 _look_at_cass(own)
                 own.commit()
         finally:
@@ -239,9 +239,9 @@ def start_index_thread() -> dict[str, Any]:
 
 def _live_step() -> dict[str, Any]:
     from agentoodle.cognition import histories
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         cfg = config(db)
         agents = enabled_connectors(db)
         out: dict[str, Any] = {}

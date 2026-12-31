@@ -21,7 +21,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from agentoodle.db import SessionLocal, init_db
+from agentoodle.db import PlatformSession, init_db
 from agentoodle.llm.ollama import OllamaClient
 from agentoodle.models import Agent, Task
 from agentoodle.overseer import clients, detectors, killswitch, playbooks, trust
@@ -429,7 +429,7 @@ class Brain:
 
     # ------------------------------------------------------------------ main loop
     async def tick(self) -> None:
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             if killswitch.is_engaged(db):
                 raise SystemExit(3)
             pull_agent_events(db)
@@ -468,7 +468,7 @@ class Brain:
 
     @staticmethod
     async def _alone(work: Any) -> None:
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             await work(db)
 
     def _aside(self, name: str, work: Any) -> None:
@@ -536,7 +536,7 @@ async def attend() -> None:
     for name, work in (("job updates", updates), ("looking at what is new in the apps", watch.look), ("learning what matters in the apps", watch.learn),
                        ("learning from the owner", owner_model.learn), ("clearing old copies of events", retention)):
         try:
-            with SessionLocal() as db:
+            with PlatformSession() as db:
                 await work(db)
         except Exception:  # noqa: BLE001
             logger.exception("%s failed", name)

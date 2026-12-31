@@ -17,7 +17,7 @@ from agentoodle.api.routes import cognition as cognition_routes
 from agentoodle.api.routes import model_registry as model_registry_routes
 from agentoodle.config import get_settings
 from agentoodle.security import OwnPageOnly
-from agentoodle.db import SessionLocal, init_db
+from agentoodle.db import PlatformSession, init_db
 from agentoodle.apps.service import repair_board_ids
 from agentoodle.services.agents import seed_default_agents
 from agentoodle.plugins.service import seed_skills
@@ -35,7 +35,7 @@ def _read_ahead() -> None:
 
     if engine.dialect.name != "postgresql":
         return
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         for read in (lambda: event_rows.since(db, None), capabilities_routes.statuses):
             try:
                 read()
@@ -55,7 +55,7 @@ async def lifespan(_: FastAPI):
         _ensure_evomind()
     except Exception:  # noqa: BLE001 - optional extension must never block API startup
         pass
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         seed_default_agents(db)
         repair_board_ids(db)
         seed_skills(db)
@@ -72,7 +72,7 @@ async def lifespan(_: FastAPI):
     try:  # make sure the computer-files server sees the saved scope (also after the helper restarted)
         from agentoodle.api.routes.desktop import files_scope, sync_files_scope
 
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             sync_files_scope(files_scope(db))
     except Exception:  # noqa: BLE001 — never block startup on this
         pass

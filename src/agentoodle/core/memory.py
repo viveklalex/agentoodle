@@ -18,7 +18,6 @@ from agentoodle.evomind.storage import EvoAssertion, EvoEntity, emit_event, ensu
 
 logger = logging.getLogger("agentoodle.memory")
 ALWAYS = ("owner.md", "memory.md")
-OWNER_FACT = "owner_fact:"          # the source of what was taken over from the person's vault, with the number it has there
 
 
 def _norm_name(name: Any) -> str | None:
@@ -77,19 +76,25 @@ def _documents(db) -> dict[str, str]:
     return {name: text for name, its in rows.items() if (text := _doc_text_from_rows(its))}
 
 
-def _owner_facts(db) -> list[str]:
-    return [str(v) for v in db.scalars(select(EvoAssertion.value_json).where(
-        EvoAssertion.cell_id == "default", EvoAssertion.scope == "owner_private", EvoAssertion.status == "validated", EvoAssertion.valid_to.is_(None),
-        EvoAssertion.source_id.like(f"{OWNER_FACT}%")).order_by(EvoAssertion.created_at, EvoAssertion.assertion_id)) if v]
+def _owner_facts() -> list[str]:
+    """From the vault itself, where they are encrypted. When it is locked or away the agents work without them."""
+    from agentoodle.overseer.vault import service, store
+
+    try:
+        with store.vault_session() as vault:
+            return service.at_hand(vault)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("the vault could not be read: %s: %s", type(exc).__name__, str(exc)[:200])
+        return []
 
 
 def at_hand() -> str:
     """What every agent has in front of it: the two standing documents and the facts about the person whole, and what the other documents are about."""
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
     try:
-        with SessionLocal() as db:
-            there, facts = _documents(db), _owner_facts(db)
+        with PlatformSession() as db:
+            there, facts = _documents(db), _owner_facts()
     except Exception as exc:  # noqa: BLE001 - an agent works without its memory rather than not at all, and it is said
         logger.warning("the standing memory could not be read: %s: %s", type(exc).__name__, str(exc)[:200])
         return ""
@@ -102,11 +107,11 @@ def at_hand() -> str:
 
 def _passages(query: str) -> list[dict[str, Any]]:
     """The passages of the documents, and the facts about the person, in which words of the question stand; those with the most of them first."""
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
     words = {w for w in re.findall(r"\w+", query.lower()) if len(w) > 2}
-    with SessionLocal() as db:
-        parts = [(name, part) for name, text in _documents(db).items() for part in re.split(r"\n\s*\n", text)] + [("about the person", f) for f in _owner_facts(db)]
+    with PlatformSession() as db:
+        parts = [(name, part) for name, text in _documents(db).items() for part in re.split(r"\n\s*\n", text)] + [("about the person", f) for f in _owner_facts()]
     found = [(len(words & set(re.findall(r"\w+", f"{name} {part}".lower()))), {"file": name, "text": part.strip()}) for name, part in parts]
     return [f for hits, f in sorted(found, key=lambda x: -x[0]) if hits]
 
@@ -171,9 +176,9 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
         return {"ok": False, "error": f"{name or 'an empty name'} is no name for a memory document. Use letters, digits and -, for example travel.md or work/invoices.md."}
     if action == "open":
         try:
-            from agentoodle.db import SessionLocal
+            from agentoodle.db import PlatformSession
 
-            with SessionLocal() as db:
+            with PlatformSession() as db:
                 _, rows = _evomind_doc_rows(db, rel_name)
                 if rows:
                     return {"ok": True, "file": rel_name, "store": "evomind", "text": _doc_text_from_rows(rows)}
@@ -184,10 +189,10 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
         return {"ok": False, "error": "This job is not to be remembered. Nothing was written."}
     if action == "forget":
         try:
-            from agentoodle.db import SessionLocal
+            from agentoodle.db import PlatformSession
 
             ensure_schema()
-            with SessionLocal() as db:
+            with PlatformSession() as db:
                 ent, rows = _evomind_doc_rows(db, rel_name)
                 revoked = 0
                 now_dt = utcnow()
@@ -215,12 +220,12 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
     if not text:
         return {"ok": False, "error": "text is missing."}
     try:
-        from agentoodle.db import SessionLocal
+        from agentoodle.db import PlatformSession
         from agentoodle.evomind import wem
 
         ensure_schema()
         note = f"{text}\n(written in a job that also read things from outside)" if foreign else text
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             _, rows = _evomind_doc_rows(db, rel_name)
             before = _doc_text_from_rows(rows)
             if action == "add" and note in before:

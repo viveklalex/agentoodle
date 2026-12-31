@@ -51,6 +51,7 @@ class OwnerMemory(VaultBase):
     superseded_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
     domain_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True, index=True)
+    at_hand: Mapped[bool] = mapped_column(Boolean, default=False)       # the person let it stand in front of every agent
 
 
 class OwnerMemoryEdge(VaultBase):
@@ -311,6 +312,9 @@ def _migrate(eng) -> None:
         typ = "UUID" if eng.dialect.name == "postgresql" else "CHAR(32)"
         with eng.begin() as con:
             con.execute(text(f"ALTER TABLE owner_memories ADD COLUMN domain_id {typ}"))
+    if "at_hand" not in cols:
+        with eng.begin() as con:
+            con.execute(text("ALTER TABLE owner_memories ADD COLUMN at_hand BOOLEAN NOT NULL DEFAULT FALSE"))
 
 
 def vault_session() -> Session:

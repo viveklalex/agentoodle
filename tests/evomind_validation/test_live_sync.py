@@ -12,6 +12,8 @@ from sqlalchemy.pool import StaticPool
 
 from agentoodle.core import memory as core_memory
 from agentoodle.evomind import cdm, utils, wem, work
+from agentoodle.db import Base
+from agentoodle.door import PLATFORM
 from agentoodle.evomind.storage import (
     EvoAssertion,
     EvoEdge,
@@ -24,7 +26,8 @@ from agentoodle.evomind.storage import (
 def _make_session():
     eng = create_engine("sqlite:///:memory:", future=True, poolclass=StaticPool, connect_args={"check_same_thread": False})
     ensure_schema(eng, enable_pgvector=False)
-    Session = sessionmaker(bind=eng, future=True)
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng, future=True, info={"who": PLATFORM})
     return Session, eng
 
 
@@ -60,6 +63,7 @@ def test_evomind_only_core_memory_roundtrip(monkeypatch):
     import agentoodle.evomind.storage as evo_storage
 
     monkeypatch.setattr(app_db, "SessionLocal", Session)
+    monkeypatch.setattr(app_db, "PlatformSession", Session)
     monkeypatch.setattr(app_db, "engine", eng)
     monkeypatch.setattr(evo_storage, "default_engine", eng)
 
@@ -104,6 +108,7 @@ def test_evomind_utils_and_cdm_record_episode(monkeypatch):
     import agentoodle.evomind.storage as evo_storage
 
     monkeypatch.setattr(app_db, "SessionLocal", Session)
+    monkeypatch.setattr(app_db, "PlatformSession", Session)
     monkeypatch.setattr(app_db, "engine", eng)
     monkeypatch.setattr(evo_storage, "default_engine", eng)
 
@@ -138,6 +143,7 @@ def test_open_excludes_revoked_entity_names(monkeypatch):
     import agentoodle.evomind.storage as evo_storage
 
     monkeypatch.setattr(app_db, "SessionLocal", Session)
+    monkeypatch.setattr(app_db, "PlatformSession", Session)
     monkeypatch.setattr(app_db, "engine", eng)
     monkeypatch.setattr(evo_storage, "default_engine", eng)
 

@@ -37,12 +37,12 @@ job.on_installed = lambda driver: register_driver(driver)
 def register_driver(driver: str) -> None:
     """Record the driver as MCP server "cua" and switch it on. Works from the installer thread (plain DB writes);
     the worker and the API pick it up through sync_installed."""
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
     from agentoodle.integrations.mcp_bridge import TOGGLES_KEY
     from agentoodle.models import PlatformSetting
 
     config = {"transport": "stdio", "command": driver, "args": ["mcp"]}
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         if "cua" not in mcp_bridge.env_servers:
             plugin = db.scalar(select(PluginInstall).where(PluginInstall.name == "cua"))
             if plugin is None:
@@ -91,12 +91,12 @@ def cua_enabled() -> bool:
 
 def register_omni_desktop() -> None:
     """Record the built-in Omni Desktop MCP server under 'cua' and switch it on."""
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
     from agentoodle.integrations.mcp_bridge import TOGGLES_KEY
     from agentoodle.models import PlatformSetting
 
     config = {"transport": "stdio", "command": "${PYTHON}", "args": ["-m", "agentoodle.mcp_servers.omni_desktop"]}
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         if "cua" not in mcp_bridge.env_servers:
             plugin = db.scalar(select(PluginInstall).where(PluginInstall.name == "cua"))
             if plugin is None:

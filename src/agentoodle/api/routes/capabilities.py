@@ -191,7 +191,7 @@ def auto_install_base() -> None:
     import hashlib
     import json
 
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
     if os.environ.get("CAPABILITIES_AUTO_BASE", "true").lower() in {"0", "false", "no"}:
         return
@@ -204,7 +204,7 @@ def auto_install_base() -> None:
     except (OSError, ValueError):
         pass
     try:
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             result = install_base(db)
         if any(isinstance(r, dict) and "unreachable" in r for r in result.get("results", [])):
             return  # the desktop helper is not up yet: try again at the next start

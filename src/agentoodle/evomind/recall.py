@@ -17,6 +17,7 @@ from sqlalchemy import Select, String, cast, func, literal_column, select
 from sqlalchemy import text as text_sql
 from sqlalchemy.orm import Session
 
+from agentoodle import door
 from agentoodle.evomind import access
 from agentoodle.evomind.listed import listed
 from agentoodle.evomind.storage import EvoAssertion, EvoVector
@@ -207,7 +208,7 @@ def save_vectors(db: Session, model: str, rows: dict[str, tuple[str, Any]]) -> b
     blocked synchronous insert froze the worker's event loop). Rows another agent is saving are skipped, never waited on."""
     bind = db.get_bind()
     new = [{"assertion_id": i, "model": model, "text_hash": h, "vector": np.asarray(v, np.float32).tobytes()} for i, (h, v) in rows.items()]
-    with Session(bind=bind) as s:
+    with Session(bind=bind, info={"who": door.PLATFORM}) as s:
         try:
             if bind.dialect.name == "postgresql":
                 from sqlalchemy.dialects.postgresql import insert

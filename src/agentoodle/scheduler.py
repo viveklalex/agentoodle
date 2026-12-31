@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from agentoodle.config import get_settings
 from agentoodle.core import MODE
-from agentoodle.db import SessionLocal, init_db
+from agentoodle.db import PlatformSession, init_db
 from agentoodle.models import AgentSchedule, Task
 from agentoodle.scheduling.natural_language import ONCE
 from agentoodle.services.execution_events import add_execution_event
@@ -39,7 +39,7 @@ def _advance(schedule: AgentSchedule) -> None:
 def poll_due_schedules() -> int:
     now = datetime.now(timezone.utc)
     created = 0
-    with SessionLocal.begin() as db:
+    with PlatformSession.begin() as db:
         stmt = (
             select(AgentSchedule)
             .where(AgentSchedule.enabled.is_(True), AgentSchedule.next_run_at <= now,
@@ -107,7 +107,7 @@ def poll_due_schedules() -> int:
             schedule.last_run_at = now
             record_audit(db, "schedule.triggered", "schedule", str(schedule.id))
             created += 1
-    with SessionLocal.begin() as db:
+    with PlatformSession.begin() as db:
         from agentoodle.jobs.service import poll_event_driven
 
         created += poll_event_driven(db)
@@ -122,7 +122,7 @@ def _purge_memory() -> None:
     from agentoodle.evomind.work import purge_expired
 
     try:
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             removed = purge_expired(db)
             db.commit()
         if removed:
@@ -133,7 +133,7 @@ def _purge_memory() -> None:
 
 def run() -> None:
     init_db()
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         seed_default_agents(db)
     settings = get_settings()
     scheduler = BlockingScheduler(timezone="UTC")
@@ -149,6 +149,9 @@ def run() -> None:
                       replace_existing=True, max_instances=1, coalesce=True)
     from agentoodle.governance import stopped_by_supervisor
 
+    from agentoodle.evomind.house import round_ as keep_the_memory
+
+    scheduler.add_job(keep_the_memory, trigger=IntervalTrigger(minutes=5), id="keep-the-memory", replace_existing=True, max_instances=1, coalesce=True)
     scheduler.add_job(stopped_by_supervisor, trigger=IntervalTrigger(seconds=30), id="supervise-background", replace_existing=True, max_instances=1, coalesce=True)
     logger.info("Scheduler started; PostgreSQL is the persistent schedule store")
     try:

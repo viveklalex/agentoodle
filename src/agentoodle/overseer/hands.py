@@ -50,17 +50,17 @@ async def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
 
 async def carry_out(text: str, thread: str, earlier: str = "") -> tuple[str, str]:
     """Gives the owner's words to the main assistant. (what it says, the job it started or "")"""
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
     from agentoodle.whereabouts import zone
 
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         row = db.get(PlatformSetting, SESSIONS)
         session = (row.value or {}).get(thread) if row else None
     body = {"prompt": text, "timezone": zone(), "wait": True, **({"session_id": session} if session else {}),
             **({"context": f"What you wrote to them before this message:\n{earlier}"} if earlier else {})}
     said = await _post("/api/v1/chat", body)
     if (here := str(said.get("session_id") or "")) and here != session:
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             row = db.get(PlatformSetting, SESSIONS, with_for_update=True)
             if row is None:
                 db.add(PlatformSetting(key=SESSIONS, value={thread: here}))
@@ -73,7 +73,7 @@ async def carry_out(text: str, thread: str, earlier: str = "") -> tuple[str, str
 def start(text: str, thread: str, earlier: str = "") -> None:
     """Planning takes a minute or more: the owner is not kept waiting for it."""
     def run() -> None:
-        from agentoodle.db import SessionLocal
+        from agentoodle.db import PlatformSession
         from agentoodle.overseer.models import OverseerMessage
 
         try:
@@ -81,7 +81,7 @@ def start(text: str, thread: str, earlier: str = "") -> None:
         except Exception as exc:  # noqa: BLE001 - the owner hears why
             logger.exception("an order of the owner could not be passed on")
             reply, task = f"I could not get this started: {str(exc)[:300]}", ""
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             db.add(OverseerMessage(thread=thread, role="overseer", text=reply, refs={"order": text, **({"task": task, "brought": True} if task else {})}))
             db.commit()
     threading.Thread(target=run, daemon=True).start()

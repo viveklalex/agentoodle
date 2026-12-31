@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from agentoodle.db import SessionLocal
+from agentoodle.db import PlatformSession
 from agentoodle.models import Task
 from agentoodle.overseer.vault import service
 from agentoodle.overseer.vault.store import vault_session
@@ -35,7 +35,7 @@ async def recommend(question: str = "What should I work on today?") -> dict[str,
     with vault_session() as vdb:
         mems = service.search(vdb, question, purpose="owner asked: " + question[:150], who="overseer",
                               categories=["goals", "projects", "decisions", "preferences", "productivity"], permission="analyse", limit=12)
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         jobs = [{"id": str(t.id)[:8], "status": t.status, "prompt": t.prompt}
                 for t in db.scalars(select(Task).where(Task.status.in_(["running", "queued", "blocked", "awaiting_approval"])).limit(20))]
     records = {"memories": mems, "agent_work": jobs}
@@ -53,6 +53,6 @@ def overcommitment() -> dict[str, Any]:
     with vault_session() as vdb:
         projects = [m for m in service.search(vdb, "active project", purpose="overcommitment check", categories=["projects"],
                                               permission="analyse", limit=50)]
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         active_jobs = len(list(db.scalars(select(Task.id).where(Task.status.in_(["running", "queued"])))))
     return {"active_projects": len(projects), "active_jobs": active_jobs, "overcommitted": len(projects) > 4}

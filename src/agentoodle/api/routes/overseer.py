@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle import net
 from agentoodle.config import get_settings
-from agentoodle.db import SessionLocal, get_db
+from agentoodle.db import PlatformSession, get_db
 from agentoodle.models import Agent, Task
 from agentoodle.overseer import audit as audit_mod
 from agentoodle.overseer import clients, constitution, guardian, killswitch, owner_auth, playbooks, trust
@@ -209,14 +209,14 @@ async def stream(request: Request, since_seq: int | None = None, last_event_id: 
     """Server-Sent Events. Replays from Last-Event-ID (or since_seq) so reconnects miss nothing."""
     start = int(last_event_id) if (last_event_id or "").isdigit() else since_seq
     if start is None:
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             start = max(0, (db.scalar(select(func.max(OverseerEvent.seq))) or 0) - 200)
 
     async def gen():
         cursor = start
         idle = 0
         while not await request.is_disconnected():
-            with SessionLocal() as db:
+            with PlatformSession() as db:
                 rows = list(db.scalars(select(OverseerEvent).where(OverseerEvent.seq > cursor).order_by(OverseerEvent.seq).limit(500)))
             for e in rows:
                 cursor = e.seq
@@ -546,11 +546,11 @@ async def world_digest_now(owner=Depends(require_owner), db: Session = Depends(g
     findings = research_findings(r.get("impacts") or [])
     if findings:   # serious impacts: the Brain researches them in the background (read-only; acting needs approval)
         import threading
-        from agentoodle.db import SessionLocal
+        from agentoodle.db import PlatformSession
         from agentoodle.overseer.brain import Brain
 
         def run() -> None:
-            with SessionLocal() as s2:
+            with PlatformSession() as s2:
                 for f in findings:
                     asyncio.run(Brain().handle(s2, f))
         threading.Thread(target=run, daemon=True).start()

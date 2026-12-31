@@ -24,7 +24,7 @@ from sqlalchemy import Boolean, Date, DateTime, Integer, String, Text, Uuid, fun
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from agentoodle.db import Base, SessionLocal
+from agentoodle.db import Base, PlatformSession
 from agentoodle.timeutil import aware, iso, now as _now
 
 logger = logging.getLogger("agentoodle.together")
@@ -184,7 +184,7 @@ def note(db: Session) -> None:
 
 def opened() -> None:
     """A page of the platform was opened."""
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         if on(db):
             here(db, _now(), "page")
         db.commit()
@@ -538,7 +538,7 @@ async def diary(db: Session, ask: Any = None, remember: Any = _remember) -> int:
 
 # ------------------------------------------------------------------------------------------------ the rounds, and the page
 async def _look() -> None:
-    from agentoodle.db import SessionLocal as session
+    from agentoodle.db import PlatformSession as session
 
     for work in (think, diary):
         try:
@@ -549,7 +549,7 @@ async def _look() -> None:
 
 
 def _note() -> None:
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         note(db)
 
 

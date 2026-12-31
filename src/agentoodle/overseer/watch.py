@@ -150,7 +150,7 @@ _LIES_AHEAD = ("An assistant wants to tell its owner about an entry that came da
 async def _say(conn: IntegrationConnection, about: str, owner: str, client: Any, old: bool = False) -> str | None:
     """The message to the owner, from the whole entry. "" when it could not be read or a number in it stands nowhere there: then the plain facts are told.
     None for an old entry that turns out to be over once it is read whole."""
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
     from agentoodle.integrations.platform import ask
     from agentoodle.llm.facts import clock_line
 
@@ -159,7 +159,7 @@ async def _say(conn: IntegrationConnection, about: str, owner: str, client: Any,
             from agentoodle.integrations.mcp_bridge import mcp_bridge
 
             await mcp_bridge.resume_server(conn.namespace)
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             looked, text = await ask.look(db, ask._tools(conn), [
                 {"role": "system", "content": _SAY.format(app=conn.name, clock=clock_line(None), owner=owner)}, {"role": "user", "content": f"THE ENTRY:\n{about}"}], client=client, most=4)
     except Exception as exc:  # noqa: BLE001 - the plain facts are told then

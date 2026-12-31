@@ -76,9 +76,9 @@ def _local(raw: str, write: bool = True) -> Path | None:
 def before_tool(_caller_db: Session | None, name: str, args: dict[str, Any], task_id=None) -> list[str]:
     """Snapshot what a file-changing tool call is about to change. Returns the snapshot ids (never raises).
     Uses its own session: the caller's transaction is never committed or rolled back from here."""
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         return _before_tool(db, name, args, task_id)
 
 
@@ -131,7 +131,7 @@ def before_code(name: str, args: dict[str, Any], task_id=None) -> tuple[list[str
     writing a file could be undone; a program's could not, so the guard had to fear the worst of a program that saved the very table it was asked for (2026-12-25)."""
     from agentoodle import folders
     from agentoodle.config import get_settings
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
     from agentoodle.fsguard import SANDBOX
 
     if not name.startswith(SANDBOX):
@@ -139,7 +139,7 @@ def before_code(name: str, args: dict[str, Any], task_id=None) -> tuple[list[str
     root, said = Path(get_settings().workspace_dir), "\n".join(str(v) for v in args.values())
     there = [p for p in (*root.glob("*"), *folders.files(root / "outputs")) if p.name in said and p.is_file()]
     kept, not_kept = [], []
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         for p in there:
             rel = p.relative_to(root).as_posix()
             try:
@@ -172,11 +172,11 @@ def _opened(result: Any) -> dict[str, Any]:
 
 
 def _note(task_id: Any, rows: list[tuple[str, str, dict[str, Any]]]) -> None:
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
     if not rows or not task_id:
         return
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         db.add_all(Undo(task_id=str(task_id), did=did, path=path, how=how) for did, path, how in rows)
         db.commit()
 
@@ -191,9 +191,9 @@ def after_files(args: dict[str, Any], result: Any, kept: str | None, snapshots: 
     if action not in CHANGING or not (told.get("ok") or pairs):
         return
     if snapshots:                                                  # files that lie here: the copy knows whether there was one
-        from agentoodle.db import SessionLocal
+        from agentoodle.db import PlatformSession
 
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             for s in (db.get(Snapshot, uuid.UUID(i)) for i in snapshots):
                 if s is not None:
                     rows.append(("changed" if s.stored_at else "made", s.path, {"snapshot": str(s.id)}))
@@ -228,11 +228,11 @@ def files_there() -> set[str]:
 def after_code(there: set[str], result: Any, task_id: Any) -> None:
     """The same for a program: what it made is set aside, what it wrote over comes back from the copy that was kept before it ran."""
     from agentoodle.config import get_settings
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
     root, rows = Path(get_settings().workspace_dir), []
     changed = [str(c).replace("\\", "/") for c in _opened(result).get("files_changed") or []]
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         for c in changed:
             if "/_work/" in f"/{c}":                               # copies beside the program: what became of them is noted where they are put back
                 continue

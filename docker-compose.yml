@@ -64,7 +64,9 @@ services:
       OVERSEER_GUARDIAN_URL: http://guardian:8010
       OVERSEER_GATEWAY_URL: http://gateway:8020
       OVERSEER_OPA_URL: http://opa:8181
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+      # A login without superuser rights: the database itself decides which memory it may see (src/agentoodle/door.py). The administrator's login only makes and repairs tables.
+      DATABASE_URL: postgresql+psycopg://agentoodle_app:${APP_DB_PASSWORD:-agentoodle_app_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+      DATABASE_ADMIN_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
       OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
       WORKSPACE_DIR: /app/workspace
       APP_MYSQL_HOST: app-mysql
@@ -106,7 +108,7 @@ services:
     env_file: .env
     environment:
       SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+      DATABASE_URL: postgresql+psycopg://agentoodle_app:${APP_DB_PASSWORD:-agentoodle_app_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
       OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
       WORKSPACE_DIR: /app/workspace
       APP_MYSQL_HOST: app-mysql
@@ -140,7 +142,7 @@ services:
     env_file: .env
     environment:
       SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+      DATABASE_URL: postgresql+psycopg://agentoodle_app:${APP_DB_PASSWORD:-agentoodle_app_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
     depends_on:
       api:
         condition: service_healthy
@@ -157,7 +159,7 @@ services:
     env_file: .env
     environment:
       SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+      DATABASE_URL: postgresql+psycopg://agentoodle_app:${APP_DB_PASSWORD:-agentoodle_app_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
       OVERSEER_ROLE: guardian
       OVERSEER_OPA_URL: ${OVERSEER_OPA_URL:-http://opa:8181}
       OVERSEER_OPA_DATA_DIR: /app/deploy/opa
@@ -183,7 +185,7 @@ services:
     env_file: .env
     environment:
       SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
+      DATABASE_URL: postgresql+psycopg://agentoodle_app:${APP_DB_PASSWORD:-agentoodle_app_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}
       OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
       WORKSPACE_DIR: /app/workspace
       OVERSEER_ROLE: gateway
@@ -213,7 +215,7 @@ services:
     environment:
       SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
       # Optional: a restricted DB role (deploy/overseer/roles.sql) so the Brain cannot write policy tables at all.
-      DATABASE_URL: ${OVERSEER_BRAIN_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-agentoodle}:${POSTGRES_PASSWORD:-agentoodle_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}}
+      DATABASE_URL: ${OVERSEER_BRAIN_DATABASE_URL:-postgresql+psycopg://agentoodle_app:${APP_DB_PASSWORD:-agentoodle_app_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}}
       OLLAMA_BASE_URL: ${CONTAINER_OLLAMA_URL:-http://ollama:11434}
       OVERSEER_ROLE: brain
       OVERSEER_GUARDIAN_URL: http://guardian:8010

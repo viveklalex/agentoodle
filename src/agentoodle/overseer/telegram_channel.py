@@ -379,7 +379,7 @@ async def step(db: Session, conn, client=None) -> dict[str, int]:
 async def run_forever(interval: float = 4.0) -> None:
     """Started by the Overseer: polls the owner channel(s) for as long as the Overseer lives."""
     from agentoodle.cognition import vitals
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
 
     failing: dict[str, int] = {}
     while True:
@@ -389,7 +389,7 @@ async def run_forever(interval: float = 4.0) -> None:
             if killswitch.is_engaged():                              # the owner stopped everything: stay silent
                 await asyncio.sleep(interval)
                 continue
-            with SessionLocal() as db:
+            with PlatformSession() as db:
                 for conn in enabled_connections(db):
                     try:
                         await step(db, conn)

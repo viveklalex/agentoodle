@@ -223,7 +223,7 @@ def record_episode(
 ) -> dict[str, Any]:
     """Record a verified or failed workflow episode directly into EvoMind CDM + PLE."""
     import hashlib
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
     from agentoodle.evomind import ple
     from agentoodle.evomind.storage import ensure_schema
 
@@ -240,7 +240,7 @@ def record_episode(
     src_id = f"cdm_episode:{rid}"
     intervention = clean_avoid if (not succeeded and clean_avoid) else clean_summary
     ensure_schema()
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         existing = db.scalar(
             select(EvoDecisionPatch).where(EvoDecisionPatch.cell_id == cell_id, EvoDecisionPatch.source_id == src_id).limit(1)
         )

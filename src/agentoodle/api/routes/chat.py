@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.db import SessionLocal, get_db, released
+from agentoodle.db import PlatformSession, get_db, released
 from agentoodle.models import Agent, ChatAttachment, ChatMessage, ChatSession, DataSource, GeneratedApp, Task
 from agentoodle.schemas import ChatRequest, ChatSessionUpdate
 from agentoodle.security import require_api_key
@@ -150,7 +150,7 @@ async def _outcome(task_id: UUID) -> dict:
     from agentoodle.core.talk import OVER
 
     while True:
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             task = db.get(Task, task_id)
             if task is None or task.status in OVER:
                 said = ((task.result or {}).get("final_output") or task.error or f"The job was {task.status}.") if task else "The job is gone."

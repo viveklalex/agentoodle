@@ -358,7 +358,7 @@ def _aside(work, db: Session):
         return lambda: work(db)
 
     def run():
-        with _Session(bind) as own:
+        with _Session(bind, info=dict(db.info)) as own:
             return work(own)
 
     pool = ThreadPoolExecutor(1, thread_name_prefix="own-history")

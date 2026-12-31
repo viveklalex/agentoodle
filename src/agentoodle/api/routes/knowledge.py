@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.db import SessionLocal, get_db
+from agentoodle.db import PlatformSession, get_db
 from agentoodle.knowledge import semantics, service
 from agentoodle.knowledge.connectors import category_of, run_sql, DuckStore
 from agentoodle.knowledge.planner import engine, serialize
@@ -168,7 +168,7 @@ async def ask(payload: AskIn, db: Session = Depends(get_db)):
 
 
 def _prepare_in_thread() -> None:
-    with SessionLocal() as db:
+    with PlatformSession() as db:
         prepare(db)
 
 

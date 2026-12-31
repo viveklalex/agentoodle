@@ -109,11 +109,11 @@ def _intel_records(db: Session) -> str:
 
 
 def _start_investigation(question: str) -> None:
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
     from agentoodle.overseer.brain import Brain
 
     def run() -> None:
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             f = Finding("owner_request", f"owner:{datetime.now(timezone.utc):%Y%m%d%H%M%S}", 2, question[:300])
             asyncio.run(Brain().handle(db, f))
     threading.Thread(target=run, daemon=True).start()

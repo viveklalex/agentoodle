@@ -12,10 +12,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, event, text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, event, inspect, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from agentoodle.db import Base, engine as default_engine
+from agentoodle.db import Base, admin_engine, engine as default_engine
 from agentoodle.evomind.contracts import EvoEvent, new_id, utcnow
 
 
@@ -86,6 +86,17 @@ class EvoAssertion(Base):
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The one form (docs/evomind-unified-memory-plan.md, 2). Empty = nobody has looked at it yet (evomind/catalogue.py).
+    domain: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)              # personal | work | world: which view shows it
+    memory: Mapped[list[str]] = mapped_column(JSON, default=list)                                  # rows of the catalogue: "work.failures"; more than one is allowed
+    cognitive_type: Mapped[str | None] = mapped_column(String(16), nullable=True)                  # episodic | semantic | procedural | prospective | reflective
+    origin: Mapped[str | None] = mapped_column(String(16), nullable=True)                          # known | experienced | told | inferred: never mixed
+    told_by: Mapped[str] = mapped_column(String(160), default="")                                  # owner, a person, an agent, a source
+    privacy: Mapped[str] = mapped_column(String(20), default="internal", index=True)               # public | internal | personal | confidential | highly_sensitive
+    shared_with: Mapped[list[str]] = mapped_column(JSON, default=list)                             # agents who may read this private one
+    last_used: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    helped: Mapped[int] = mapped_column(Integer, default=0)
+    hurt: Mapped[int] = mapped_column(Integer, default=0)
 
     @property
     def label(self) -> str:
@@ -111,6 +122,48 @@ def _no_credentials(mapper, connection, row: EvoAssertion) -> None:
         was = getattr(row, name)
         if (clean := scrub_everything(was)) != was:
             setattr(row, name, clean)
+
+
+class EvoCatalogue(Base):
+    """The memories there are: rows the person can change, not branches in the program. The model may propose one more (status "proposed")."""
+    __tablename__ = "evomind_catalogue"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)          # work.failures
+    domain: Mapped[str] = mapped_column(String(16), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    holds: Mapped[str] = mapped_column(Text, default="")                    # what belongs in it, in words: this is what the model reads
+    filled_from: Mapped[list[str]] = mapped_column(JSON, default=list)      # kinds of entries that belong here by what they are
+    status: Mapped[str] = mapped_column(String(16), default="on")           # on | off | proposed
+    proposed_by: Mapped[str] = mapped_column(String(120), default="")
+    place: Mapped[int] = mapped_column(Integer, default=100)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EvoLifecycle(Base):
+    """Each change of the state of a memory: when, by whom and why."""
+    __tablename__ = "evomind_lifecycle"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    assertion_id: Mapped[str] = mapped_column(String(64), index=True)
+    before: Mapped[str] = mapped_column(String(24), default="")
+    after: Mapped[str] = mapped_column(String(24), index=True)
+    by: Mapped[str] = mapped_column(String(160), default="platform")
+    why: Mapped[str] = mapped_column(Text, default="")
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+@event.listens_for(EvoAssertion, "after_insert")
+def _came(mapper, connection, row: EvoAssertion) -> None:
+    connection.execute(EvoLifecycle.__table__.insert().values(id=new_id(), assertion_id=row.assertion_id, before="", after=row.status or "validated", by=(row.told_by or row.agent_id or row.source_id or "platform")[:160], why="", at=utcnow()))
+
+
+@event.listens_for(EvoAssertion, "after_update")
+def _became(mapper, connection, row: EvoAssertion) -> None:
+    """Whoever changes the state of a memory, it is written down. `why` can be given with it: `row.why = …`."""
+    was = inspect(row).attrs.status.history
+    if was.has_changes():
+        connection.execute(EvoLifecycle.__table__.insert().values(id=new_id(), assertion_id=row.assertion_id, before=str((was.deleted or [""])[0] or ""), after=row.status, by=str(getattr(row, "by", "") or "platform")[:160],
+                                                                  why=str(getattr(row, "why", "") or ""), at=utcnow()))
 
 
 class EvoVector(Base):
@@ -318,7 +371,7 @@ _VERIFIED_BINDS: dict[str, bool] = {}
 
 
 def has_pgvector(bind: Any = None) -> bool:
-    eng = bind or default_engine
+    eng = admin_engine if bind is None or bind is default_engine else bind
     if getattr(eng, "dialect", None) is None or eng.dialect.name != "postgresql":
         return False
     try:
@@ -330,7 +383,7 @@ def has_pgvector(bind: Any = None) -> bool:
 
 
 def pgvector_installed(bind: Any = None) -> bool:
-    eng = bind or default_engine
+    eng = admin_engine if bind is None or bind is default_engine else bind
     if getattr(eng, "dialect", None) is None or eng.dialect.name != "postgresql":
         return False
     try:
@@ -344,7 +397,7 @@ def pgvector_installed(bind: Any = None) -> bool:
 def ensure_schema(bind: Any = None, *, enable_pgvector: bool = True) -> dict[str, Any]:
     """Create EvoMind tables & additive columns idempotently once per process (zero hot-path DDL locks)."""
     global _SCHEMA_READY
-    eng = bind or default_engine
+    eng = admin_engine if bind is None or bind is default_engine else bind
     dialect = getattr(eng.dialect, "name", "unknown") if getattr(eng, "dialect", None) is not None else "unknown"
     url_str = str(getattr(eng, "url", "") or "")
     cacheable = dialect == "postgresql" or (dialect == "sqlite" and ":memory:" not in url_str)
@@ -376,6 +429,8 @@ def ensure_schema(bind: Any = None, *, enable_pgvector: bool = True) -> dict[str
             EvoContradiction.__table__,
             EvoRule.__table__,
             EvoAssuranceRun.__table__,
+            EvoCatalogue.__table__,
+            EvoLifecycle.__table__,
         ],
     )
     if dialect == "postgresql":
@@ -392,6 +447,16 @@ def ensure_schema(bind: Any = None, *, enable_pgvector: bool = True) -> dict[str
                 "kind": "ALTER TABLE evomind_assertions ADD COLUMN kind VARCHAR(64) DEFAULT 'assertion'",
                 "memory_tier": "ALTER TABLE evomind_assertions ADD COLUMN memory_tier VARCHAR(24) DEFAULT 'wem'",
                 "metadata_json": "ALTER TABLE evomind_assertions ADD COLUMN metadata_json JSONB DEFAULT '{}'::jsonb",
+                "domain": "ALTER TABLE evomind_assertions ADD COLUMN domain VARCHAR(16)",
+                "memory": "ALTER TABLE evomind_assertions ADD COLUMN memory JSON DEFAULT '[]'",
+                "cognitive_type": "ALTER TABLE evomind_assertions ADD COLUMN cognitive_type VARCHAR(16)",
+                "origin": "ALTER TABLE evomind_assertions ADD COLUMN origin VARCHAR(16)",
+                "told_by": "ALTER TABLE evomind_assertions ADD COLUMN told_by VARCHAR(160) NOT NULL DEFAULT ''",
+                "privacy": "ALTER TABLE evomind_assertions ADD COLUMN privacy VARCHAR(20) NOT NULL DEFAULT 'internal'",
+                "shared_with": "ALTER TABLE evomind_assertions ADD COLUMN shared_with JSON DEFAULT '[]'",
+                "last_used": "ALTER TABLE evomind_assertions ADD COLUMN last_used TIMESTAMP WITH TIME ZONE",
+                "helped": "ALTER TABLE evomind_assertions ADD COLUMN helped INTEGER NOT NULL DEFAULT 0",
+                "hurt": "ALTER TABLE evomind_assertions ADD COLUMN hurt INTEGER NOT NULL DEFAULT 0",
             }
             added = False
             for col, ddl in col_ddl.items():
@@ -405,6 +470,8 @@ def ensure_schema(bind: Any = None, *, enable_pgvector: bool = True) -> dict[str
                     "CREATE INDEX IF NOT EXISTS ix_evomind_assertions_namespace ON evomind_assertions (namespace)",
                     "CREATE INDEX IF NOT EXISTS ix_evomind_assertions_kind ON evomind_assertions (kind)",
                     "CREATE INDEX IF NOT EXISTS ix_evomind_assertions_memory_tier ON evomind_assertions (memory_tier)",
+                    "CREATE INDEX IF NOT EXISTS ix_evomind_assertions_domain ON evomind_assertions (domain)",
+                    "CREATE INDEX IF NOT EXISTS ix_evomind_assertions_privacy ON evomind_assertions (privacy)",
                 ):
                     conn.execute(text(idx_ddl))
     if cacheable:

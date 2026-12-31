@@ -861,11 +861,11 @@ def connection_out(db: Session, conn: IntegrationConnection) -> dict[str, Any]:
 def _owner_channel(conn: IntegrationConnection) -> dict[str, Any] | None:
     if conn.provider != "telegram":
         return None
-    from agentoodle.db import SessionLocal
+    from agentoodle.db import PlatformSession
     from agentoodle.overseer.telegram_channel import known_chats, public
 
     out = public(conn)
     if out["enabled"] and not out["paired"]:
-        with SessionLocal() as db:
+        with PlatformSession() as db:
             out["known_chats"] = known_chats(db, conn)
     return out
