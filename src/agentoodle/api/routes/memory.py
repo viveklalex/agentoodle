@@ -1,7 +1,9 @@
 """The memory for the person: what is in it, whose it is, and taking things out of it."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.db import get_db
 from agentoodle.evomind import access, assurance
+from agentoodle.evomind.seal import STRICT_CLASSES
 from agentoodle.evomind.storage import (
     EvoAssertion,
     EvoContradiction,
@@ -89,6 +92,18 @@ def _node_dict(a: EvoAssertion, ent_name: str, agents: dict[str, Agent], tasks: 
     }
 
 
+def _matching(db: Session, stmt: Any, query: str, most: int) -> list[Any]:
+    """The newest memories in which this stands. What is locked in the database is opened and looked through here."""
+    newest, said = stmt.order_by(EvoAssertion.recorded_at.desc()), query.strip()
+    if not said:
+        return list(db.execute(newest.limit(most)).all())
+    pat = f"%{said}%"
+    locked = EvoAssertion.privacy.in_(STRICT_CLASSES)
+    found = list(db.execute(newest.where(~locked, or_(EvoEntity.canonical_name.ilike(pat), EvoAssertion.predicate.ilike(pat), cast(EvoAssertion.value_json, String).ilike(pat))).limit(most)).all())
+    found += [r for r in db.execute(newest.where(locked)).all() if said.lower() in f"{r[1]} {json.dumps(r[0].value_json, ensure_ascii=False, default=str)}".lower()]
+    return sorted(found, key=lambda r: r[0].recorded_at, reverse=True)[:most]
+
+
 def _agent(db: Session, agent_id: UUID) -> Agent:
     if agent := db.get(Agent, agent_id):
         return agent
@@ -114,10 +129,7 @@ def list_agent_memory(agent_id: UUID, query: str = "", limit: int = 30, db: Sess
     )
     if not agent.is_system:
         stmt = stmt.where(or_(EvoAssertion.agent_id == str(agent_id), EvoAssertion.scope.in_(["project", "collective"])))
-    if query.strip():
-        pat = f"%{query.strip()}%"
-        stmt = stmt.where(or_(EvoEntity.canonical_name.ilike(pat), cast(EvoAssertion.value_json, String).ilike(pat)))
-    rows = db.execute(stmt.order_by(EvoAssertion.recorded_at.desc()).limit(min(max(limit, 1), 100))).all()
+    rows = _matching(db, stmt, query, min(max(limit, 1), 100))
     return [_node_dict(a, n, {str(agent.id): agent}, {}) for a, n in rows]
 
 
@@ -158,10 +170,7 @@ def list_shared_memory(query: str = "", limit: int = 30, db: Session = Depends(g
         .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
         .where(EvoAssertion.scope == "project", EvoAssertion.status == "validated")
     )
-    if query.strip():
-        pat = f"%{query.strip()}%"
-        stmt = stmt.where(or_(EvoEntity.canonical_name.ilike(pat), cast(EvoAssertion.value_json, String).ilike(pat)))
-    rows = db.execute(stmt.order_by(EvoAssertion.recorded_at.desc()).limit(min(limit, 100))).all()
+    rows = _matching(db, stmt, query, min(limit, 100))
     return [_node_dict(a, n, {}, {}) for a, n in rows]
 
 
@@ -198,10 +207,7 @@ def list_all_memory_nodes(
         stmt = stmt.where(EvoAssertion.memory_tier == memory_type)
     if agent_id:
         stmt = stmt.where(EvoAssertion.agent_id == str(agent_id))
-    if query.strip():
-        pat = f"%{query.strip()}%"
-        stmt = stmt.where(or_(EvoEntity.canonical_name.ilike(pat), cast(EvoAssertion.value_json, String).ilike(pat)))
-    rows = db.execute(stmt.order_by(EvoAssertion.recorded_at.desc()).limit(min(max(limit, 1), 300))).all()
+    rows = _matching(db, stmt, query, min(max(limit, 1), 300))
     return [_node_dict(a, n, {}, {}) for a, n in rows]
 
 
@@ -277,10 +283,7 @@ def memory_explorer(
             stmt = stmt.where(EvoAssertion.agent_id == str(agent_id))
         if task_id:
             stmt = stmt.where(EvoAssertion.task_id == str(task_id))
-        if query.strip():
-            pat = f"%{query.strip()}%"
-            stmt = stmt.where(or_(EvoEntity.canonical_name.ilike(pat), EvoAssertion.predicate.ilike(pat), cast(EvoAssertion.value_json, String).ilike(pat)))
-        rows = db.execute(stmt.order_by(EvoAssertion.recorded_at.desc()).limit(min(max(limit, 1), 300))).all()
+        rows = _matching(db, stmt, query, min(max(limit, 1), 300))
         ids = {a.assertion_id for a, _ in rows}
         if ids:
             edges = list(db.scalars(select(EvoEdge).where(EvoEdge.source_id.in_(ids), EvoEdge.target_id.in_(ids))))

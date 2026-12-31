@@ -22,8 +22,9 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.evomind import personal
 from agentoodle.llm import judge
-from agentoodle.models import ApprovalRequest, ChatMessage, ExecutionEvent, PlatformSetting, Task
+from agentoodle.models import ApprovalRequest, ChatMessage, ExecutionEvent, Task
 from agentoodle.overseer.models import OverseerMessage
 from agentoodle.timeutil import now
 
@@ -57,17 +58,11 @@ _PAIR_SHAPE = {"type": "object", "required": ["why", "both", "same"], "propertie
 
 
 def learned(db: Session) -> dict[str, Any]:
-    row = db.get(PlatformSetting, KEY)
-    return dict(row.value or {}) if row else {}
+    return personal.read(KEY, db)
 
 
-def _locked(db: Session) -> PlatformSetting:
-    row = db.get(PlatformSetting, KEY, with_for_update=True, populate_existing=True)
-    if row is None:
-        row = PlatformSetting(key=KEY, value={})
-        db.add(row)
-        db.flush()
-    return row
+def _locked(db: Session) -> personal.Held:
+    return personal.held(db, KEY)
 
 
 def _struck_text(item: Any) -> str:

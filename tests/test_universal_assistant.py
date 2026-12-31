@@ -51,6 +51,7 @@ def test_agents_are_told_where_files_go(monkeypatch):
 
 def test_everything_lands_in_shared_memory_and_is_recalled_by_relevance():
     from agentoodle.agents.fundamentals import save_profile
+    from agentoodle.agents.owner_model import owner_text
     from agentoodle.evomind.recall import keywords, relevant
     from agentoodle.evomind.work import remember_shared
 
@@ -66,7 +67,7 @@ def test_everything_lands_in_shared_memory_and_is_recalled_by_relevance():
         found = relevant(db, None, "what database did we pick for Falconwing?", limit=6)
         labels = " ".join(n.label for n in found)
         assert "which database for Falconwing" in labels
-        assert any(n.kind == "user_profile" for n in found)
+        assert not any(n.kind == "user_profile" for n in found) and "Falconwing" in owner_text(db)      # the person's profile lies in the vault, and every agent is told it
         assert "database" in keywords("what database did we pick?")
 
 

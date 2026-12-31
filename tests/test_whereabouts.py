@@ -68,9 +68,6 @@ def computer(monkeypatch):
     monkeypatch.setattr(whereabouts, "_ask", ask)
     yield asked, says
     whereabouts.share(False)
-    with SessionLocal() as db:
-        db.delete(db.get(PlatformSetting, whereabouts.POSITION))
-        db.commit()
 
 
 def _offered():
@@ -100,8 +97,12 @@ def test_shared_agents_read_the_area_and_get_the_exact_place_when_they_ask(compu
 def test_switched_off_what_was_known_is_gone(computer):
     whereabouts.share(True)
     whereabouts.share(False)
-    with SessionLocal() as db:
-        assert db.get(PlatformSetting, whereabouts.POSITION).value == {"on": False}
+    from agentoodle.evomind import personal
+    from agentoodle.overseer.vault.store import vault_session
+
+    assert personal.get(whereabouts.POSITION) == {"on": False}
+    with vault_session() as vault:                        # nor in what stood there before
+        assert vault.query(personal.PersonalVersion).count() == 0
     assert not _offered() and "latitude" not in whereabouts.text({})
 
 

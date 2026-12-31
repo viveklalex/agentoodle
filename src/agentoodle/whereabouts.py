@@ -104,25 +104,22 @@ def zone() -> str:
 
 # ------------------------------------------------------------------------------------------------ the position, when the owner shares it
 def position(db: Session) -> dict[str, Any]:
-    from agentoodle.models import PlatformSetting
+    from agentoodle.evomind import personal
 
-    row = db.get(PlatformSetting, POSITION)
-    return {"on": False, **(row.value or {})} if row is not None else {"on": False}
+    return {"on": False, **personal.read(POSITION, db)}
 
 
 def _keep(value: dict[str, Any], only_when_on: bool = False) -> dict[str, Any]:
     from agentoodle.db import SessionLocal
-    from agentoodle.models import PlatformSetting
+    from agentoodle.evomind import personal
 
     with SessionLocal() as db:
-        row = db.get(PlatformSetting, POSITION, with_for_update=True)
-        if only_when_on and not (row is not None and (row.value or {}).get("on")):
+        row = personal.held(db, POSITION, "highly_sensitive")
+        if only_when_on and not (row.value or {}).get("on"):
             return {"on": False}                           # switched off while the computer was being asked: nothing is kept
-        if row is None:
-            db.add(PlatformSetting(key=POSITION, value=value))
-        else:
-            row.value = value
+        row.value = value
         db.commit()
+    personal.only_the_last(POSITION)                       # where they were before is not kept
     return value
 
 

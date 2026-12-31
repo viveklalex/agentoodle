@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from agentoodle.integrations.platform.telegram import TelegramClient, TelegramError, author_of, chat_name, message_of
 from agentoodle.messages import parts
 from agentoodle.evomind.contracts import new_id
+from agentoodle.evomind.seal import closed_name, secret
 from agentoodle.evomind.storage import EvoAssertion, EvoEdge, EvoEntity, EvoEvidence, EvoNamespace, EvoNamespacePermission
 from agentoodle.evomind.work import ensure_namespace, link_edge
 from agentoodle.models import ActivityEvent, Agent, IntegrationConnection, IntegrationCredential, IntegrationItem, IntegrationSyncState
@@ -329,7 +330,7 @@ def _node(db: Session, conn: IntegrationConnection, node_type: str, label: str, 
         .where(
             EvoAssertion.namespace == conn.namespace,
             EvoAssertion.kind == node_type[:64],
-            func.lower(EvoEntity.canonical_name) == label.lower(),
+            or_(EvoEntity.called(label), EvoAssertion.metadata_json["known_as"].as_string() == closed_name(label.lower())),      # however it is written
             EvoAssertion.status == "validated",
         )
         .limit(1)
@@ -347,14 +348,14 @@ def _node(db: Session, conn: IntegrationConnection, node_type: str, label: str, 
             EvoEntity.cell_id == "default",
             EvoEntity.scope == "owner_private",
             EvoEntity.entity_type == node_type[:64],
-            EvoEntity.canonical_name == label,
+            EvoEntity.called(label),
         )
     )
     if ent is None:
-        ent = EvoEntity(entity_id=new_id(), cell_id="default", scope="owner_private", entity_type=node_type[:64], canonical_name=label, aliases_json=[], attributes_json={})
+        ent = EvoEntity(entity_id=new_id(), cell_id="default", scope="owner_private", entity_type=node_type[:64], canonical_name=secret(label), aliases_json=[], attributes_json={})
         db.add(ent)
         db.flush()
-    ev = EvoEvidence(evidence_id=new_id(), cell_id="default", source_id=f"app:{conn.namespace}", source_kind=f"integration:{conn.provider}", verifier="api_receipt", reliability=0.8, taint="external", summary=label[:240])
+    ev = EvoEvidence(evidence_id=new_id(), cell_id="default", source_id=f"app:{conn.namespace}", source_kind=f"integration:{conn.provider}", verifier="api_receipt", reliability=0.8, taint="external", summary=secret(label[:240]))
     db.add(ev)
     db.flush()
     node = EvoAssertion(
@@ -362,8 +363,8 @@ def _node(db: Session, conn: IntegrationConnection, node_type: str, label: str, 
         entity_id=ent.entity_id, predicate=f"app:{node_type}"[:120], value_json=content,
         source_id=f"app:{conn.namespace}:{new_id()[:8]}", evidence_ids_json=[ev.evidence_id],
         confidence=0.8, version=1, status="validated", namespace=conn.namespace,
-        kind=node_type[:64], memory_tier="app",
-        metadata_json={"label": label, "connection_id": str(conn.id), "provider": conn.provider, **provenance, "mentions": len(provenance.get("source_items", []))},
+        kind=node_type[:64], memory_tier="app", privacy="confidential", origin="told", told_by=f"{conn.provider}"[:160],
+        metadata_json={"label": label, "known_as": closed_name(label.lower()), "connection_id": str(conn.id), "provider": conn.provider, **provenance, "mentions": len(provenance.get("source_items", []))},
     )
     db.add(node)
     db.flush()
@@ -511,11 +512,9 @@ def search(db: Session, conn: IntegrationConnection, query: str = "", chat: str 
                 EvoAssertion.namespace == conn.namespace,
                 EvoAssertion.kind == "entity",
                 EvoAssertion.status == "validated",
-                or_(*[EvoEntity.canonical_name.ilike(f"%{w}%") for w in words]),
             )
-            .limit(10)
         ).all()
-        for node, nlabel in rows:
+        for node, nlabel in [r for r in rows if any(w.lower() in r[1].lower() for w in words)][:10]:      # their names are locked in the database, so they are looked through here
             facts = []
             for edge in db.scalars(select(EvoEdge).where(EvoEdge.source_id == node.assertion_id, EvoEdge.relationship.not_in(["mentioned_in", "stated_in"])).limit(8)):
                 target = db.get(EvoAssertion, edge.target_id)

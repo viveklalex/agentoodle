@@ -1,7 +1,6 @@
-"""What every agent is told about the person, their folder and the other work going on. The profile is a platform setting: edited under Settings → Profile and learned from the chat."""
+"""What every agent is told about the person, their folder and the other work going on. The profile lies in the vault (evomind/personal.py): edited under Profile and learned from the chat."""
 from __future__ import annotations
 
-import logging
 import textwrap
 from typing import Any
 
@@ -11,47 +10,24 @@ PROFILE_FIELDS = ("name", "about", "profession", "organization", "goals", "skill
 
 
 def load_profile(db) -> dict[str, Any]:
-    from agentoodle.models import PlatformSetting
+    from agentoodle.evomind import personal
 
-    row = db.get(PlatformSetting, PROFILE_KEY)
-    return dict(row.value or {}) if row and row.value else {}
+    return personal.read(PROFILE_KEY, db)
 
 
 def save_profile(db, patch: dict[str, Any]) -> dict[str, Any]:
-    from sqlalchemy.orm.attributes import flag_modified
+    """Kept in the vault when `db` commits. Every agent is told it (`owner_text`); no copy of it lies in the common memory."""
+    from agentoodle.evomind import personal
 
-    from agentoodle.models import PlatformSetting
-
-    row = db.get(PlatformSetting, PROFILE_KEY)
-    current = dict(row.value or {}) if row and row.value else {}
+    row = personal.held(db, PROFILE_KEY)
+    current = dict(row.value or {})
     for key, value in patch.items():
         if key == "facts":
             facts = list(dict.fromkeys([*current.get("facts", []), *[str(f) for f in value]]))
             current["facts"] = facts
         elif key in PROFILE_FIELDS or key == "facts_replace":
             current[key if key != "facts_replace" else "facts"] = value
-    try:
-        from sqlalchemy import select
-
-        from agentoodle.evomind.storage import EvoAssertion
-        from agentoodle.evomind.work import remember_shared
-
-        said = [(f"User profile: {key}", {"value": current[key]}) for key in PROFILE_FIELDS if current.get(key)]
-        said += [(f"User said: {str(fact)[:200]}", {"fact": fact}) for fact in current.get("facts", [])]
-        stay = {remember_shared(db, label, content, node_type="user_profile", provenance={"source": "user_profile"}).assertion_id for label, content in said}
-        # What the owner cleared or took out of the profile is no longer told to anybody.
-        for a in db.scalars(select(EvoAssertion).where(EvoAssertion.kind == "user_profile", EvoAssertion.scope == "project", EvoAssertion.status == "validated")):
-            if a.assertion_id not in stay:
-                a.status = "superseded"
-        db.flush()
-    except Exception as exc:  # memory mirroring never blocks saving the profile
-        logging.getLogger("agentoodle.memory").warning("the profile was not written into the memory: %s: %s", type(exc).__name__, str(exc)[:200])
-    if row is None:
-        db.add(PlatformSetting(key=PROFILE_KEY, value=current))
-        db.flush()  # a second save before commit must find this row
-    else:
-        row.value = current
-        flag_modified(row, "value")
+    row.value = current
     return current
 
 

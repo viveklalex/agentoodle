@@ -72,7 +72,7 @@ def _get_or_create_entity(
             EvoEntity.cell_id == cell_id,
             EvoEntity.scope == scope,
             EvoEntity.entity_type == clean_type,
-            EvoEntity.canonical_name == clean_name,
+            EvoEntity.called(clean_name),
         )
     )
     if ent is not None:
@@ -596,7 +596,11 @@ def ensure_namespace(
 
 @_named
 def remove(db: Session, ids: list[str]) -> None:
-    """These memories are gone, with their ties, their vectors and what nothing else refers to."""
+    """These memories are gone, with their ties, their vectors, the note of them in the event log and what nothing else refers to."""
+    from agentoodle.cognition.memory import content_hash
+    from agentoodle.cognition.models import Episode
+
+    db.execute(delete(Episode).where(Episode.kind == "memory.recorded", Episode.content_hash.in_([content_hash("mem", i) for i in ids])))
     rows = list(db.execute(select(EvoAssertion.entity_id, EvoAssertion.evidence_ids_json).where(EvoAssertion.assertion_id.in_(ids))))
     db.execute(delete(EvoEdge).where(or_(EvoEdge.source_id.in_(ids), EvoEdge.target_id.in_(ids))))
     db.execute(delete(EvoVector).where(EvoVector.assertion_id.in_(ids)))

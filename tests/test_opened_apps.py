@@ -99,7 +99,7 @@ def test_what_the_person_wanted_open_or_has_not_saved_stays(pc2):
             await opened.note(task, agent, asked, before, {"ok": True, "ready_window": {"window_id": one}})
         pc2.keeps, pc2.stubborn = ("Calculator",), (3,)
         return await opened.put_away(task, pc2)
-    became = asyncio.run(run())
+    became = sorted(asyncio.run(run()), key=lambda b: b["title"] != "Calculator")               # two notes of the same moment come in any order
     assert not pc2.closed and [b["closed"] for b in became] == [False, False] and "not saved" in became[1]["why"]
 
 

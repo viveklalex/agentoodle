@@ -513,10 +513,11 @@ def test_memory_is_written_rewritten_found_and_in_front_of_the_next_job(world):
     first = model.told[0][0]["content"]
     assert "Vegetarian." in first and "work/invoices.md: Invoices are due on the 5th" in first and "Send them as PDF" not in first
     assert run(action="forget", name="work/invoices.md")["ok"] and not run(action="open", name="work/invoices.md")["ok"]
-    from agentoodle.evomind.storage import EvoAssertion
+    from agentoodle.evomind import personal, seal
+    from agentoodle.overseer.vault.store import vault_session
 
-    with SessionLocal() as db:
-        assert any("Send them as PDF" in str(v) for v in db.scalars(select(EvoAssertion.value_json)))         # the earlier version is kept
+    with vault_session() as vault:
+        assert "Send them as PDF" in seal.opened(vault.get(personal.PersonalRecord, "document:work/invoices.md").body)["text"]         # the earlier version is kept
     for bad in ("../secrets.md", "/etc/passwd", ".earlier/x", "a/../../b", ""):
         assert not run(action="write", name=bad, text="x")["ok"], bad
     assert not asyncio.run(memory.run({"action": "add", "name": "x", "text": "y"}, older, may_write=False))["ok"]

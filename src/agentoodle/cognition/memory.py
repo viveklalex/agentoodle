@@ -459,6 +459,7 @@ def _since(c: Cursor, days: int = 30) -> datetime:
 def sync(db: Session, limit: int = 200) -> dict[str, int]:
     """Mirror the platform's other stores into the episodic log and graph (incremental, idempotent by content hash).
     The owner vault is NOT mirrored: it stays behind its own encryption and consent."""
+    from agentoodle.evomind.seal import STRICT_CLASSES
     from agentoodle.evomind.storage import EvoAssertion, EvoEntity
     from agentoodle.models import ChatMessage, Task
 
@@ -508,31 +509,13 @@ def sync(db: Session, limit: int = 200) -> dict[str, int]:
         .where(EvoAssertion.recorded_at > since, EvoAssertion.status == "validated")
         .order_by(EvoAssertion.recorded_at).limit(limit)
     ).all():
-        record(db, "agent", "memory.recorded", f"{ent_name}: {json.dumps(a.value_json, ensure_ascii=False, default=str)[:600]}",
+        said = "A private memory was written" if a.privacy in STRICT_CLASSES else f"{ent_name}: {json.dumps(a.value_json, ensure_ascii=False, default=str)[:600]}"
+        record(db, "agent", "memory.recorded", said,
                {"assertion_id": a.assertion_id, "kind": a.kind}, chash=content_hash("mem", a.assertion_id), ts=_aware(a.recorded_at))
         last = max(last, _aware(a.recorded_at))
         counts["memories"] += 1
     c.position = last.isoformat()
 
-    try:
-        from agentoodle.agents.fundamentals import load_profile
-
-        profile = load_profile(db)
-        sig = content_hash("profile", profile)
-        c = _cursor(db, "sync.profile")
-        if profile and c.position != sig:
-            ep = record(db, "owner", "profile.updated", "Profile: " + json.dumps(profile, ensure_ascii=False)[:1500],
-                        entities=[owner], chash=sig)
-            for k, v in profile.items():
-                if k == "facts":
-                    for fact in (v or [])[-30:]:
-                        assert_fact(db, owner, "said", value=str(fact)[:300], source="profile", episode=ep, functional=False)
-                elif v:
-                    assert_fact(db, owner, k, value=v, source="profile", episode=ep, confidence=0.9)
-            c.position = sig
-            counts["profile"] = 1
-    except Exception:  # noqa: BLE001 — the profile is optional
-        pass
     db.flush()
     return counts
 

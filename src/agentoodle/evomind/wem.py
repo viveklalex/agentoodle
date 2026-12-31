@@ -48,7 +48,7 @@ def record_entity(
             EvoEntity.cell_id == cell_id,
             EvoEntity.scope == scope,
             EvoEntity.entity_type == clean_type,
-            EvoEntity.canonical_name == clean_name,
+            EvoEntity.called(clean_name),
         )
     )
     if existing is not None:
@@ -227,7 +227,7 @@ def state_at(
     scope: Scope | None = None,
 ) -> dict[str, Any]:
     """Bi-temporal time-travel: what was true at `at_time`, using only facts known by `known_at`."""
-    q = select(EvoEntity).where(EvoEntity.cell_id == cell_id, EvoEntity.canonical_name == entity_name)
+    q = select(EvoEntity).where(EvoEntity.cell_id == cell_id, EvoEntity.called(entity_name))
     if scope:
         q = q.where(EvoEntity.scope == scope)
     if entity_type:

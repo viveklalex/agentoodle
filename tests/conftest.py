@@ -1,4 +1,6 @@
 import os
+import shutil
+import tempfile
 from pathlib import Path
 
 # Never inherit DATABASE_URL: every test drops and recreates all tables, which would wipe a real database
@@ -8,6 +10,9 @@ os.environ.setdefault("WORKSPACE_DIR", str(Path("/tmp/agentoodle-test-workspace"
 os.environ["KNOWLEDGE_DIR"] = str(Path("/tmp/agentoodle-test-knowledge"))  # never the running platform's own store
 os.environ.setdefault("ENVIRONMENT", "test")
 os.environ["AGENTOODLE_MEMORY_STRICT"] = "1"  # a question to the memory without a name behind it fails (door.py)
+_VAULT = Path(tempfile.gettempdir(), f"agentoodle-test-vault-{os.getpid()}")
+os.environ["OWNER_VAULT_URL"] = f"sqlite:///{(_VAULT / 'vault.db').as_posix()}"  # never the person's own vault
+os.environ["OVERSEER_VAULT_KEK"] = "A" * 43
 os.environ.setdefault("API_KEY", "")
 # Tests must not depend on the developer's .env (e.g. launching real MCP servers).
 os.environ.setdefault("MCP_SERVERS_JSON", "")
@@ -52,9 +57,25 @@ def _by_whom(self, *args, **kwargs):
 Session.__init__ = _by_whom
 
 
+def pytest_sessionfinish():
+    from agentoodle.overseer.vault import store
+
+    if store._sessionmaker.cache_info().currsize:
+        store._sessionmaker().kw["bind"].dispose()
+    shutil.rmtree(_VAULT, ignore_errors=True)
+
+
 @pytest.fixture(autouse=True)
 def clean_database():
+    _VAULT.mkdir(parents=True, exist_ok=True)               # Windows puts empty folders away when the drive is nearly full
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     yield
     Base.metadata.drop_all(bind=engine)
+    from agentoodle.overseer.vault import store
+
+    if store._sessionmaker.cache_info().currsize:           # only what a test used is emptied
+        with store.vault_session() as vault:
+            for table in store.VaultBase.metadata.sorted_tables:
+                vault.execute(table.delete())
+            vault.commit()

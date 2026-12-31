@@ -11,9 +11,10 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from agentoodle.core import memory as core_memory
-from agentoodle.evomind import cdm, utils, wem, work
+from agentoodle.evomind import cdm, personal, utils, wem, work
 from agentoodle.db import Base
 from agentoodle.door import PLATFORM
+from agentoodle.overseer.vault.store import vault_session
 from agentoodle.evomind.storage import (
     EvoAssertion,
     EvoEdge,
@@ -71,13 +72,13 @@ def test_evomind_only_core_memory_roundtrip(monkeypatch):
         return {"ok": True, "items": []}
 
     r_add = asyncio.run(core_memory.run({"action": "add", "name": "prefs", "text": "Prefers concise Markdown tables."}, noop, may_write=True))
-    assert r_add["ok"] and r_add["store"] == "evomind"
+    assert r_add["ok"]
 
     r_dup = asyncio.run(core_memory.run({"action": "add", "name": "prefs", "text": "Prefers concise Markdown tables."}, noop, may_write=True))
     assert r_dup["ok"] and "already" in r_dup.get("note", "").lower()
 
     r_open = asyncio.run(core_memory.run({"action": "open", "name": "prefs"}, noop))
-    assert r_open["ok"] and r_open["store"] == "evomind" and "concise Markdown tables" in r_open["text"]
+    assert r_open["ok"] and "concise Markdown tables" in r_open["text"]
 
     standing = core_memory.at_hand()
     assert "prefs.md" in standing and "concise Markdown tables" in standing
@@ -89,17 +90,15 @@ def test_evomind_only_core_memory_roundtrip(monkeypatch):
     assert r_write["ok"] and r_write["version"] == 2
 
     r_forget = asyncio.run(core_memory.run({"action": "forget", "name": "prefs"}, noop, may_write=True))
-    assert r_forget["ok"] and r_forget["revoked"] == 1
+    assert r_forget["ok"]
     r_after = asyncio.run(core_memory.run({"action": "open", "name": "prefs"}, noop))
     assert not r_after["ok"]
     assert "prefs.md" not in r_after.get("there_are", [])
 
-    with Session() as db:
-        all_rows = db.scalars(select(EvoAssertion)).all()
-        assert len(all_rows) == 2
-        assert {r.status for r in all_rows} == {"superseded", "revoked"}
-        ev_types = [e.event_type for e in db.scalars(select(EvoOutboxEvent)).all()]
-        assert "world.assertion.revoked" in ev_types
+    with Session() as db:                                 # it is about the person: nothing of it lies in the common memory, and what stood there before stays in the vault
+        assert not db.scalars(select(EvoAssertion)).all()
+    with vault_session() as vault:
+        assert vault.query(personal.PersonalVersion).count() == 1 and vault.get(personal.PersonalRecord, "document:prefs.md").gone_at
 
 
 def test_evomind_utils_and_cdm_record_episode(monkeypatch):
@@ -147,16 +146,12 @@ def test_open_excludes_revoked_entity_names(monkeypatch):
     monkeypatch.setattr(app_db, "engine", eng)
     monkeypatch.setattr(evo_storage, "default_engine", eng)
 
-    with Session() as db:
-        wem.assert_fact(db, entity_name="live_doc.md", predicate="document", value="Active", entity_type="document", scope="owner_private")
-        rev = wem.assert_fact(db, entity_name="dead_doc.md", predicate="document", value="Gone", entity_type="document", scope="owner_private")
-        row = db.get(EvoAssertion, rev["assertion_id"])
-        row.status = "revoked"
-        row.valid_to = datetime.now(timezone.utc)
-        db.commit()
-
     async def noop(tool, args):
         return {"ok": True}
+
+    for name in ("live_doc.md", "dead_doc.md"):
+        assert asyncio.run(core_memory.run({"action": "write", "name": name, "text": "x"}, noop))["ok"]
+    assert asyncio.run(core_memory.run({"action": "forget", "name": "dead_doc.md"}, noop))["ok"]
 
     res = asyncio.run(core_memory.run({"action": "open", "name": "missing"}, noop))
     assert not res["ok"]

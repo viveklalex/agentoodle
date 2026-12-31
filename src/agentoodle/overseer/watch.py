@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.integrations.platform.apps import is_app
 from agentoodle.llm import judge
+from agentoodle.evomind import personal
 from agentoodle.models import IntegrationConnection, IntegrationItem, IntegrationSyncState, PlatformSetting
 from agentoodle.overseer.models import OverseerMessage
 from agentoodle.timeutil import now
@@ -64,12 +65,11 @@ def _row(db: Session, key: str, lock: bool = False) -> PlatformSetting:
 
 def taste(db: Session) -> dict[str, Any]:
     """{"own": the owner's words, "note": what was learned, "examples": [{"about", "useful"}], "learned_from": n}"""
-    row = db.get(PlatformSetting, TASTE)
-    return dict(row.value or {}) if row else {}
+    return dict(personal.read(TASTE, db))
 
 
 def set_taste(db: Session, **changes: Any) -> None:
-    row = _row(db, TASTE, lock=True)
+    row = personal.held(db, TASTE)
     row.value = {**(row.value or {}), **changes}
     db.flush()
 
@@ -380,7 +380,7 @@ def react(db: Session, message_id: uuid.UUID, useful: bool) -> str:
     watch = (message.refs or {}).get("watch") if message else None
     if not watch:
         return "That message no longer exists."
-    row = _row(db, TASTE, lock=True)
+    row = personal.held(db, TASTE)
     value = dict(row.value or {})
     kept = [e for e in value.get("examples") or [] if e.get("id") != str(message_id)]
     row.value = {**value, "examples": [*kept, {"id": str(message_id), "about": watch["about"], "useful": useful}][-EXAMPLES:],

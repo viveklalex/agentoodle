@@ -1,7 +1,7 @@
 """The memory tool: documents the agents write, rewrite and tidy themselves, and one search over them and over everything else the platform kept.
 
 owner.md (who the person is, what they like) and memory.md (lasting facts, and where the rest stands) are in front of every agent from the start, with what the person's
-own vault holds as true; any other document is opened when it is needed. They are facts of EvoMind (evomind/wem.py): the earlier version of a document stays in its
+own vault holds as true; any other document is opened when it is needed. They lie encrypted in the vault (evomind/personal.py): the earlier version of a document stays in its
 history when it is rewritten or removed, so nothing is lost by a wrong pen stroke.
 """
 from __future__ import annotations
@@ -11,10 +11,7 @@ import logging
 import re
 from typing import Any
 
-from sqlalchemy import select
-
-from agentoodle.evomind.contracts import EvoEvent, utcnow
-from agentoodle.evomind.storage import EvoAssertion, EvoEntity, emit_event, ensure_schema
+from agentoodle.evomind import personal
 
 logger = logging.getLogger("agentoodle.memory")
 ALWAYS = ("owner.md", "memory.md")
@@ -26,54 +23,9 @@ def _norm_name(name: Any) -> str | None:
     return clean if re.fullmatch(r"[\w-][\w .-]*(/[\w-][\w .-]*)*\.md", clean) and ".." not in clean else None
 
 
-def _evomind_doc_rows(db, rel_name: str):
-    ent = db.scalar(
-        select(EvoEntity).where(
-            EvoEntity.cell_id == "default",
-            EvoEntity.scope == "owner_private",
-            EvoEntity.entity_type == "document",
-            EvoEntity.canonical_name == rel_name,
-        )
-    )
-    if ent is None:
-        return None, []
-    rows = db.scalars(
-        select(EvoAssertion).where(
-            EvoAssertion.cell_id == "default",
-            EvoAssertion.entity_id == ent.entity_id,
-            EvoAssertion.status == "validated",
-            EvoAssertion.valid_to.is_(None),
-        )
-    ).all()
-    return ent, rows
-
-
-def _doc_text_from_rows(rows) -> str:
-    if not rows:
-        return ""
-    doc_row = next((r for r in rows if r.predicate == "document"), None)
-    if doc_row is not None:
-        return str(doc_row.value_json or "").strip()
-
-    def _sec_key(r) -> int:
-        m = re.search(r"(\d+)$", r.predicate or "")
-        return int(m.group(1)) if m else 9999
-
-    return "\n\n".join(str(r.value_json or "").strip() for r in sorted(rows, key=_sec_key) if str(r.value_json or "").strip())
-
-
-def _documents(db) -> dict[str, str]:
+def _documents() -> dict[str, str]:
     """All documents, whole, by name."""
-    rows: dict[str, list[EvoAssertion]] = {}
-    for row, name in db.execute(
-        select(EvoAssertion, EvoEntity.canonical_name)
-        .join(EvoEntity, EvoEntity.entity_id == EvoAssertion.entity_id)
-        .where(EvoEntity.cell_id == "default", EvoEntity.scope == "owner_private", EvoEntity.entity_type == "document",
-               EvoAssertion.status == "validated", EvoAssertion.valid_to.is_(None))
-        .order_by(EvoEntity.canonical_name, EvoAssertion.recorded_at)
-    ):
-        rows.setdefault(name, []).append(row)
-    return {name: text for name, its in rows.items() if (text := _doc_text_from_rows(its))}
+    return {name: text for name, d in personal.documents().items() if (text := str(d.get("text") or "").strip())}
 
 
 def _owner_facts() -> list[str]:
@@ -90,11 +42,8 @@ def _owner_facts() -> list[str]:
 
 def at_hand() -> str:
     """What every agent has in front of it: the two standing documents and the facts about the person whole, and what the other documents are about."""
-    from agentoodle.db import PlatformSession
-
     try:
-        with PlatformSession() as db:
-            there, facts = _documents(db), _owner_facts()
+        there, facts = _documents(), _owner_facts()
     except Exception as exc:  # noqa: BLE001 - an agent works without its memory rather than not at all, and it is said
         logger.warning("the standing memory could not be read: %s: %s", type(exc).__name__, str(exc)[:200])
         return ""
@@ -107,11 +56,8 @@ def at_hand() -> str:
 
 def _passages(query: str) -> list[dict[str, Any]]:
     """The passages of the documents, and the facts about the person, in which words of the question stand; those with the most of them first."""
-    from agentoodle.db import PlatformSession
-
     words = {w for w in re.findall(r"\w+", query.lower()) if len(w) > 2}
-    with PlatformSession() as db:
-        parts = [(name, part) for name, text in _documents(db).items() for part in re.split(r"\n\s*\n", text)] + [("about the person", f) for f in _owner_facts()]
+    parts = [(name, part) for name, text in _documents().items() for part in re.split(r"\n\s*\n", text)] + [("about the person", f) for f in _owner_facts()]
     found = [(len(words & set(re.findall(r"\w+", f"{name} {part}".lower()))), {"file": name, "text": part.strip()}) for name, part in parts]
     return [f for hits, f in sorted(found, key=lambda x: -x[0]) if hits]
 
@@ -174,83 +120,37 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
     rel_name = _norm_name(name)
     if rel_name is None:
         return {"ok": False, "error": f"{name or 'an empty name'} is no name for a memory document. Use letters, digits and -, for example travel.md or work/invoices.md."}
-    if action == "open":
-        try:
-            from agentoodle.db import PlatformSession
+    try:
+        return await asyncio.to_thread(_document, action, rel_name, str(args.get("text") or "").strip(), may_write, foreign)
+    except Exception as exc:  # noqa: BLE001 - said to the agent, which can go on without it
+        return {"ok": False, "error": f"The memory could not be {'read' if action == 'open' else 'changed'}: {type(exc).__name__}: {exc}"}
 
-            with PlatformSession() as db:
-                _, rows = _evomind_doc_rows(db, rel_name)
-                if rows:
-                    return {"ok": True, "file": rel_name, "store": "evomind", "text": _doc_text_from_rows(rows)}
-                return {"ok": False, "error": f"There is no {rel_name}.", "there_are": list(_documents(db))}
-        except Exception as exc:
-            return {"ok": False, "error": f"The memory could not be read: {exc}"}
+
+def _document(action: str, name: str, text: str, may_write: bool, foreign: bool) -> dict[str, Any]:
+    from agentoodle.db import PlatformSession
+
+    record = personal.DOCUMENT + name
+    if action == "open":
+        if found := _documents().get(name):
+            return {"ok": True, "file": name, "text": found}
+        return {"ok": False, "error": f"There is no {name}.", "there_are": list(_documents())}
     if not may_write:
         return {"ok": False, "error": "This job is not to be remembered. Nothing was written."}
-    if action == "forget":
-        try:
-            from agentoodle.db import PlatformSession
-
-            ensure_schema()
-            with PlatformSession() as db:
-                ent, rows = _evomind_doc_rows(db, rel_name)
-                revoked = 0
-                now_dt = utcnow()
-                for r in rows:
-                    r.status = "revoked"
-                    r.valid_to = now_dt
-                    revoked += 1
-                if revoked:
-                    emit_event(
-                        db,
-                        EvoEvent(
-                            event_type="world.assertion.revoked",
-                            cell_id="default",
-                            scope="owner_private",
-                            refs={"entity_id": ent.entity_id if ent else None},
-                            payload={"document": rel_name, "revoked_count": revoked},
-                        ),
-                    )
-                    db.commit()
-                    return {"ok": True, "forgotten": rel_name, "store": "evomind", "revoked": revoked}
-                return {"ok": False, "error": f"There is no {rel_name}.", "there_are": list(_documents(db))}
-        except Exception as exc:
-            return {"ok": False, "error": f"Could not forget {rel_name} in EvoMind: {exc}"}
-    text = str(args.get("text") or "").strip()
-    if not text:
+    if action != "forget" and not text:
         return {"ok": False, "error": "text is missing."}
-    try:
-        from agentoodle.db import PlatformSession
-        from agentoodle.evomind import wem
-
-        ensure_schema()
-        note = f"{text}\n(written in a job that also read things from outside)" if foreign else text
-        with PlatformSession() as db:
-            _, rows = _evomind_doc_rows(db, rel_name)
-            before = _doc_text_from_rows(rows)
-            if action == "add" and note in before:
-                return {"ok": True, "file": rel_name, "store": "evomind", "note": "It stands there already."}
-            new_text = f"{before}\n\n{note}" if action == "add" and before else note
-            res = wem.assert_fact(
-                db,
-                entity_name=rel_name,
-                predicate="document",
-                value=new_text,
-                entity_type="document",
-                scope="owner_private",
-                taint="external" if foreign else "trusted",
-                source_id=f"memory_tool:{rel_name}",
-                verifier="api_receipt" if foreign else "human_approval",
-                evidence_summary=f"memory.{action} {rel_name}",
-                confidence=0.6 if foreign else 0.92,
-            )
-            now_dt = utcnow()
-            for old_row in rows:
-                if old_row.predicate != "document" and old_row.assertion_id != res["assertion_id"]:
-                    old_row.status = "superseded"
-                    old_row.valid_to = now_dt
-                    old_row.superseded_by = res["assertion_id"]
+    with PlatformSession() as db:
+        row = personal.held(db, record)                    # nobody else writes it until this is done
+        before = str((row.value or {}).get("text") or "")
+        if action == "forget":
+            if not before:
+                return {"ok": False, "error": f"There is no {name}.", "there_are": list(_documents())}
+            row.forget()
             db.commit()
-        return {"ok": True, "file": rel_name, "store": "evomind", "assertion_id": res["assertion_id"], "version": res["version"], "text": new_text}
-    except Exception as exc:
-        return {"ok": False, "error": f"Could not save {rel_name} to EvoMind: {exc}"}
+            return {"ok": True, "forgotten": name}
+        note = f"{text}\n(written in a job that also read things from outside)" if foreign else text
+        if action == "add" and note in before:
+            return {"ok": True, "file": name, "note": "It stands there already."}
+        new = f"{before}\n\n{note}" if action == "add" and before else note
+        row.value = {"text": new, "foreign": bool(foreign or (action == "add" and (row.value or {}).get("foreign")))}
+        db.commit()
+        return {"ok": True, "file": name, "version": row.version, "text": new}

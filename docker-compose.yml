@@ -140,6 +140,8 @@ services:
     container_name: agentoodle-scheduler
     command: ["python", "-m", "agentoodle.scheduler"]
     env_file: .env
+    volumes:
+      - ./data:/app/data            # the key of the vault: the memory is kept in order from here
     environment:
       SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
       DATABASE_URL: postgresql+psycopg://agentoodle_app:${APP_DB_PASSWORD:-agentoodle_app_dev_only_change_me}@db:5432/${POSTGRES_DB:-agentoodle}

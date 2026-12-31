@@ -1978,3 +1978,20 @@ other investigations, the rest by six fixed triggers, an explorer every three ho
 - The weekly self-improvement job is delivered switched off and was switched off once; who switches it on in Jobs has decided so.
 - Work of the person is not touched by any of this: chat, their schedules, a step of their plan, an investigation they order.
 `tests/test_governance.py` holds the owner's test: 100 unrelated discoveries start nobody, also when the model wants to look into every one of them.
+
+### 15.37 The memory plan, phases 0, 2 and 3: one door, and what is about the person lies encrypted (31 Dec 2026)
+Plan: `docs/evomind-unified-memory-plan.md`. Retrieval on 85 real questions stayed as it was (right one first 31, among eight 73); the median went from 101 to 86 ms.
+
+- **The database asks who is asking** (`door.py`). Every session has a name (`info["who"]`): the platform, or an agent with its circle and jobs. PostgreSQL row-level security (`RULES`) shows only what fits; a session without a name sees nothing and a
+  warning is logged ("a question to the memory without a name was answered with nothing"; in tests `NobodyAsks`). `PlatformSession` is for platform modules, `SessionLocal` stays nameless for the side of the agents. `benchmarks/memory_wall.py` tries 32 ways around it.
+- **Logins**: programs use `agentoodle_app` (`APP_DB_PASSWORD`, no superuser); only the API has `DATABASE_ADMIN_URL` and makes tables, rules and foreign keys at its start. So the API starts first when the schema changes.
+- **One form**: `EvoAssertion` has domain, memory, cognitive_type, origin, told_by, privacy, shared_with, last_used, helped, hurt; `EvoLifecycle` notes every change of state; `evomind/catalogue.py` holds the drawers as rows. `evomind/house.py` sorts 25
+  entries every five minutes from the scheduler, only when nobody's work needs the model.
+- **Personal** (`evomind/personal.py`, `seal.py`): profile, what was learned about the person, their position, what matters to them in their apps and the memory documents (owner.md, memory.md, …) are records in the vault, each with a key of its own; every
+  version stays, except of the position. `held(db, name)` gives one to change; it is kept when `db` commits and lost when it rolls back. No copies: not in EvoMind, not in the event log. `personal.entries()` shows all of it in the one form.
+- **What connected apps brought** (`privacy` personal, confidential, highly_sensitive) is locked in the tables: content, title, name, evidence and vector. The columns open themselves (`SealableJSON`, `SealableText`), so code reads them as before; SQL cannot look
+  into them: search them after loading (`_matching` in `api/routes/memory.py`), find a name with `EvoEntity.called(name)`. The raw entries in `integration_items` are still plain.
+- A program without the vault's key no longer makes a new one (`store._kek`); the scheduler now has `./data` mounted.
+- Facts of the vault that stand in front of every agent have `at_hand` there; the unencrypted copies are gone.
+Tests: `test_the_door.py`, `test_personal.py`; tests use a vault of their own (`conftest.py`).
+Open: the person settling contradictions, the writers saying origin and who told it, tokens per job before and after.

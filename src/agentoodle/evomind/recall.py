@@ -18,7 +18,7 @@ from sqlalchemy import text as text_sql
 from sqlalchemy.orm import Session
 
 from agentoodle import door
-from agentoodle.evomind import access
+from agentoodle.evomind import access, seal
 from agentoodle.evomind.listed import listed
 from agentoodle.evomind.storage import EvoAssertion, EvoVector
 from agentoodle.evomind.texts import Texts
@@ -26,6 +26,7 @@ from agentoodle.models import Agent
 
 PLAYBOOK = "playbook"              # the kind of what the agents write down for themselves: it is given to them whole (overseer/playbook.py)
 PROFILE = "user_profile"
+LOCKED = b"sealed:"
 ENOUGH = 32                        # vectors made in one request
 
 LABEL = func.coalesce(EvoAssertion.metadata_json["label"].as_string(), EvoAssertion.predicate)
@@ -62,7 +63,8 @@ def _read(db: Session, some: list[tuple[str, str]]) -> dict[tuple[str, str], tup
     ids = list(of)
     for k in range(0, len(ids), 1000):
         for i, label, raw in db.execute(select(EvoAssertion.assertion_id, LABEL, cast(EvoAssertion.value_json, String)).where(EvoAssertion.assertion_id.in_(ids[k:k + 1000]))):
-            out[of[i]] = (str(label or ""), raw or "null")
+            said = seal.plain(json.loads(raw)) if raw and '"sealed"' in raw[:12] else None
+            out[of[i]] = (str(seal.plain_name(label) or ""), raw or "null" if said is None else json.dumps(said, ensure_ascii=False))
     return out
 
 
@@ -135,7 +137,7 @@ def by_meaning(db: Session, of: Select, text: str, key: Hashable, most: int, bac
         for k in range(0, len(missing), 1000):
             for h, v in db.execute(select(EvoVector.text_hash, EvoVector.vector).where(EvoVector.assertion_id.in_([mark[h][0] for h in missing[k:k + 1000]]), EvoVector.model == model)):
                 if h in mark:
-                    got[h] = np.frombuffer(v, np.float32)
+                    got[h] = np.frombuffer(seal.opened_bytes(v[len(LOCKED):]) if v.startswith(LOCKED) else v, np.float32)
         stale, fresh = [h for h in missing if h not in got][:backfill], {}
         texts = {**said, **_wording(db, [mark[h] for h in stale if mark[h] not in said])}
         stale = [h for h in stale if mark[h] in texts]
@@ -210,12 +212,15 @@ def save_vectors(db: Session, model: str, rows: dict[str, tuple[str, Any]]) -> b
     new = [{"assertion_id": i, "model": model, "text_hash": h, "vector": np.asarray(v, np.float32).tobytes()} for i, (h, v) in rows.items()]
     with Session(bind=bind, info={"who": door.PLATFORM}) as s:
         try:
+            there = dict(s.execute(select(EvoAssertion.assertion_id, EvoAssertion.privacy).where(EvoAssertion.assertion_id.in_([r["assertion_id"] for r in new]))).all())
+            for r in new:
+                if there.get(r["assertion_id"]) in seal.STRICT_CLASSES:      # from the numbers it can be guessed what was said
+                    r["vector"] = LOCKED + seal.sealed_bytes(r["vector"])
             if bind.dialect.name == "postgresql":
                 from sqlalchemy.dialects.postgresql import insert
 
                 s.execute(text_sql("SET LOCAL lock_timeout = '2s'"))
                 # A memory whose own transaction is still open is not there yet for this one: its vector is made again later.
-                there = set(s.scalars(select(EvoAssertion.assertion_id).where(EvoAssertion.assertion_id.in_([r["assertion_id"] for r in new]))))
                 if new := [r for r in new if r["assertion_id"] in there]:
                     stmt = insert(EvoVector).values(new)
                     s.execute(stmt.on_conflict_do_update(index_elements=["assertion_id"], set_={k: stmt.excluded[k] for k in ("model", "text_hash", "vector")}))
@@ -241,7 +246,7 @@ def fill(db: Session, most: int = 320) -> int:
     db.rollback()                                     # nothing is held open while the model works
     made = 0
     for k in range(0, len(rows), ENOUGH):
-        some = [(i, text_for_vector(label, value)) for i, label, value in rows[k:k + ENOUGH]]
+        some = [(i, text_for_vector(seal.plain_name(label), value)) for i, label, value in rows[k:k + ENOUGH]]
         vecs = embeddings.embed_many([t for _, t in some])
         if not vecs or not save_vectors(db, model, {i: (_hash(t), v) for (i, t), v in zip(some, vecs)}):
             break

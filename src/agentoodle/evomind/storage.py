@@ -16,6 +16,7 @@ from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Intege
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from agentoodle.db import Base, admin_engine, engine as default_engine
+from agentoodle.evomind import seal
 from agentoodle.evomind.contracts import EvoEvent, new_id, utcnow
 
 
@@ -32,11 +33,16 @@ class EvoEntity(Base):
     cell_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
     scope: Mapped[str] = mapped_column(String(32), default="owner_private", index=True)
     entity_type: Mapped[str] = mapped_column(String(64), default="concept")
-    canonical_name: Mapped[str] = mapped_column(String(200))
+    canonical_name: Mapped[str] = mapped_column(seal.SealableText)
     aliases_json: Mapped[list[str]] = mapped_column(JSON, default=list)
     attributes_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    @classmethod
+    def called(cls, name: str) -> Any:
+        """The condition for a thing of this name, whether its name is locked or not."""
+        return cls.canonical_name.in_([name, seal.secret(name)])
 
 
 class EvoEvidence(Base):
@@ -49,7 +55,7 @@ class EvoEvidence(Base):
     verifier: Mapped[str] = mapped_column(String(32), default="api_receipt")
     reliability: Mapped[float] = mapped_column(Float, default=0.7)
     taint: Mapped[str] = mapped_column(String(16), default="internal")
-    summary: Mapped[str] = mapped_column(Text, default="")
+    summary: Mapped[str] = mapped_column(seal.SealableText, default="")
     artifact_ref: Mapped[str] = mapped_column(String(300), default="")
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -68,7 +74,7 @@ class EvoAssertion(Base):
     taint: Mapped[str] = mapped_column(String(16), default="internal", index=True)
     entity_id: Mapped[str] = mapped_column(String(64), index=True)
     predicate: Mapped[str] = mapped_column(String(120), index=True)
-    value_json: Mapped[Any] = mapped_column(JSON, default=None)
+    value_json: Mapped[Any] = mapped_column(seal.SealableJSON, default=None)
     source_id: Mapped[str] = mapped_column(String(160), default="system")
     evidence_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list)
     confidence: Mapped[float] = mapped_column(Float, default=0.7)
@@ -80,7 +86,7 @@ class EvoAssertion(Base):
     namespace: Mapped[str] = mapped_column(String(120), default="general", index=True)
     kind: Mapped[str] = mapped_column(String(64), default="assertion", index=True)
     memory_tier: Mapped[str] = mapped_column(String(24), default="wem", index=True)
-    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(seal.SealableJSON, default=dict)
     embedding_json: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -122,6 +128,10 @@ def _no_credentials(mapper, connection, row: EvoAssertion) -> None:
         was = getattr(row, name)
         if (clean := scrub_everything(was)) != was:
             setattr(row, name, clean)
+    if row.privacy in seal.STRICT_CLASSES:                 # it is not to be read by whoever has the database alone
+        row.value_json = seal.secret(row.value_json)
+        if isinstance(title := (row.metadata_json or {}).get("label"), str):
+            row.metadata_json = {**row.metadata_json, "label": seal.secret(title)}
 
 
 class EvoCatalogue(Base):
@@ -463,6 +473,8 @@ def ensure_schema(bind: Any = None, *, enable_pgvector: bool = True) -> dict[str
                 if col not in existing_cols:
                     conn.execute(text(ddl))
                     added = True
+            if conn.execute(text("SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='evomind_entities' AND column_name='canonical_name'")).scalar() != "text":
+                conn.execute(text("ALTER TABLE evomind_entities ALTER COLUMN canonical_name TYPE TEXT"))      # a locked name is longer
             if added:
                 for idx_ddl in (
                     "CREATE INDEX IF NOT EXISTS ix_evomind_assertions_agent_id ON evomind_assertions (agent_id)",

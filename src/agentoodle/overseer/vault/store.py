@@ -52,6 +52,7 @@ class OwnerMemory(VaultBase):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
     domain_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True, index=True)
     at_hand: Mapped[bool] = mapped_column(Boolean, default=False)       # the person let it stand in front of every agent
+    memory: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)   # rows of the catalogue (evomind/catalogue.py)
 
 
 class OwnerMemoryEdge(VaultBase):
@@ -299,6 +300,8 @@ def _sessionmaker():
     if url.startswith("sqlite"):
         kw["connect_args"] = {"check_same_thread": False}
     eng = create_engine(url, **kw)
+    from agentoodle.evomind import personal  # noqa: F401  (its tables)
+
     VaultBase.metadata.create_all(eng)
     _migrate(eng)
     return sessionmaker(bind=eng, expire_on_commit=False, class_=Session)
@@ -315,6 +318,9 @@ def _migrate(eng) -> None:
     if "at_hand" not in cols:
         with eng.begin() as con:
             con.execute(text("ALTER TABLE owner_memories ADD COLUMN at_hand BOOLEAN NOT NULL DEFAULT FALSE"))
+    if "memory" not in cols:
+        with eng.begin() as con:
+            con.execute(text("ALTER TABLE owner_memories ADD COLUMN memory JSON"))
 
 
 def vault_session() -> Session:
@@ -328,12 +334,22 @@ def _kek() -> bytes:
         return base64.urlsafe_b64decode(env + "=" * (-len(env) % 4))
     p = data_dir() / "vault.kek"
     if not p.exists():
+        if _in_use():                                      # a new key would lock everything out that is there: this program simply does not have the right one
+            raise VaultLocked("this program has no access to the vault's key (data/overseer/vault.kek)")
         p.write_text(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(), encoding="utf-8")
         try:
             os.chmod(p, 0o600)
         except OSError:
             pass
     return base64.urlsafe_b64decode(p.read_text(encoding="utf-8").strip())
+
+
+def _in_use() -> bool:
+    try:
+        with _sessionmaker()() as db:
+            return db.get(VaultKey, 1) is not None
+    except Exception as exc:  # noqa: BLE001 - whoever cannot even ask makes no key
+        raise VaultLocked(f"the vault could not be asked: {type(exc).__name__}") from exc
 
 
 def recovery_key() -> str:

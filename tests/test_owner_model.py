@@ -38,14 +38,13 @@ SHORT = entry("too long, make it short", "The owner wants short answers.")
 def owner():
     judge._known.clear()
     with SessionLocal() as db:
-        db.execute(delete(PlatformSetting).where(PlatformSetting.key == om.KEY))
-        db.commit()
         # nothing older counts, whatever other tests wrote
         t = [now() + timedelta(days=1)]
         real = om.now
         om.now = lambda: t[0] + timedelta(hours=1)
         session = ChatSession(title="t")
-        db.add_all([session, PlatformSetting(key=om.KEY, value={"at": t[0].isoformat()})])
+        db.add(session)
+        om._locked(db).value = {"at": t[0].isoformat()}
         db.commit()
 
         def says(text, role="user"):
@@ -55,7 +54,6 @@ def owner():
         yield db, says
         om.now = real
         db.execute(delete(ChatMessage).where(ChatMessage.session_id == session.id))
-        db.execute(delete(PlatformSetting).where(PlatformSetting.key == om.KEY))
         db.commit()
 
 
@@ -174,58 +172,40 @@ def test_one_off_or_non_durable_entries_are_rejected(owner, bad):
 
 
 def test_profile_conflict_holds_note_out_until_resolved(owner):
-    from agentoodle.agents.fundamentals import PROFILE_KEY, save_profile
+    from agentoodle.agents.fundamentals import save_profile
 
     db, says = owner
-    prev = db.get(PlatformSetting, PROFILE_KEY)
-    saved_val = dict(prev.value) if prev and prev.value else None
-    try:
-        save_profile(db, {"profession": "Data Engineer"})
-        db.commit()
-        says("am not a data engineer")
-        learn(db, Model([entry("am not a data engineer", "The owner is not a data engineer.")], place="changed"))
-        note, = om.learned(db)["notes"]
-        assert om.note_status(note) == "conflict"
-        assert "not a data engineer" not in om.owner_text(db)
-        assert om.confirm(db, note["id"])
-        assert "not a data engineer" in om.owner_text(db)
-    finally:
-        if saved_val is not None:
-            db.get(PlatformSetting, PROFILE_KEY).value = saved_val
-        else:
-            db.execute(delete(PlatformSetting).where(PlatformSetting.key == PROFILE_KEY))
-        db.commit()
+    save_profile(db, {"profession": "Data Engineer"})
+    db.commit()
+    says("am not a data engineer")
+    learn(db, Model([entry("am not a data engineer", "The owner is not a data engineer.")], place="changed"))
+    note, = om.learned(db)["notes"]
+    assert om.note_status(note) == "conflict"
+    assert "not a data engineer" not in om.owner_text(db)
+    assert om.confirm(db, note["id"])
+    assert "not a data engineer" in om.owner_text(db)
 
 
 def test_edit_promote_restore_clear_pending_and_preview(owner):
-    from agentoodle.agents.fundamentals import PROFILE_KEY, load_profile
+    from agentoodle.agents.fundamentals import load_profile
 
     db, says = owner
-    prev = db.get(PlatformSetting, PROFILE_KEY)
-    saved_val = dict(prev.value) if prev and prev.value else None
-    try:
-        says("too long, make it short")
-        learn(db, Model([SHORT], told=False))
-        nid = om.learned(db)["notes"][0]["id"]
-        assert om.owner_preview(db)["pending"] == 1
-        assert om.edit(db, nid, "The owner prefers concise bullet points.")
-        assert "concise bullet points" in om.learned_text(db)
-        assert om.strike(db, nid)
-        assert len(om.struck_items(db)) == 1
-        assert om.restore_struck(db, "The owner prefers concise bullet points.")
-        assert om.struck_items(db) == []
-        says("always show prices in INR")
-        learn(db, Model([entry("always show prices in INR", "The owner wants prices in INR.")], told=False))
-        assert om.clear_pending(db) == 1
-        says("prefer exact commands")
-        learn(db, Model([entry("prefer exact commands", "The owner prefers exact commands.")]))
-        nid2 = om.learned(db)["notes"][0]["id"]
-        assert om.promote(db, nid2) is not None
-        assert "The owner prefers exact commands." in (load_profile(db).get("facts") or [])
-        assert om.learned(db)["notes"] == []
-    finally:
-        if saved_val is not None:
-            db.get(PlatformSetting, PROFILE_KEY).value = saved_val
-        else:
-            db.execute(delete(PlatformSetting).where(PlatformSetting.key == PROFILE_KEY))
-        db.commit()
+    says("too long, make it short")
+    learn(db, Model([SHORT], told=False))
+    nid = om.learned(db)["notes"][0]["id"]
+    assert om.owner_preview(db)["pending"] == 1
+    assert om.edit(db, nid, "The owner prefers concise bullet points.")
+    assert "concise bullet points" in om.learned_text(db)
+    assert om.strike(db, nid)
+    assert len(om.struck_items(db)) == 1
+    assert om.restore_struck(db, "The owner prefers concise bullet points.")
+    assert om.struck_items(db) == []
+    says("always show prices in INR")
+    learn(db, Model([entry("always show prices in INR", "The owner wants prices in INR.")], told=False))
+    assert om.clear_pending(db) == 1
+    says("prefer exact commands")
+    learn(db, Model([entry("prefer exact commands", "The owner prefers exact commands.")]))
+    nid2 = om.learned(db)["notes"][0]["id"]
+    assert om.promote(db, nid2) is not None
+    assert "The owner prefers exact commands." in (load_profile(db).get("facts") or [])
+    assert om.learned(db)["notes"] == []
