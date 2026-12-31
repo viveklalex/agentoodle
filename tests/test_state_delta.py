@@ -94,6 +94,12 @@ def test_execute_batch_attaches_state_delta_when_requested(monkeypatch):
             png = b_png if state["step"] == 0 else a_png
             return CaptureResult(png_bytes=png, width=400, height=300, source_width=800, source_height=600)
 
+        def in_the_way(self, window_id, x=None, y=None):
+            return ""
+
+        def element_at(self, x, y):
+            return "" if y == 99 else 'Button "Before"' if state["step"] == 0 else 'Button "After"'
+
         def click(self, x, y, button="left", clicks=1):
             state["step"] = 1
             return {"ok": True}
@@ -108,7 +114,9 @@ def test_execute_batch_attaches_state_delta_when_requested(monkeypatch):
 
     # Default (include_delta=False) stays clean & backwards-compatible
     _, plain = asyncio.run(mcp.call_tool("execute_batch", {"actions": [{"action": "click", "x": 10, "y": 20}]}))
-    assert "delta" not in plain
+    assert "delta" not in plain and plain["results"][0]["hit"] == 'Button "Before"'        # what stood there when it was clicked, not what came up after
+    _, untold = asyncio.run(mcp.call_tool("execute_batch", {"actions": [{"action": "click", "x": 10, "y": 99}]}))
+    assert untold["ok"] and "hit" not in untold["results"][0]
 
     # Opt-in include_delta=True returns full closed-loop delta + cropped image
     state["step"] = 0
@@ -120,6 +128,61 @@ def test_execute_batch_attaches_state_delta_when_requested(monkeypatch):
     assert with_d["delta"]["focused_control"]["name"] == "Search"
     assert "delta_image_base64" in with_d
     assert len(base64.b64decode(with_d["delta_image_base64"])) > 0
+
+
+def test_no_step_goes_into_a_window_it_was_not_meant_for(monkeypatch):
+    """Clicks for the calculator had landed in a program of the person's that came to the front while the step was being checked (2026-12-31)."""
+    did, over = [], {"now": "Mail", "after": ""}
+
+    class Pc:
+        platform_name = "Windows"
+
+        def in_the_way(self, window_id, x=None, y=None):
+            return over["now"] if window_id == 7 else ""
+
+        def focus_window(self, window_id=0, **k):
+            did.append("front")
+            over["now"] = over["after"]
+
+        def element_at(self, x, y):
+            return ""
+
+        def click(self, x, y, button="left", clicks=1):
+            did.append((x, y))
+            if x == 3:
+                over["now"] = "Mail"                    # the person comes back to their mail in the middle of it
+
+        def type_text(self, text):
+            did.append(text)
+
+        def hotkey(self, keys):
+            did.append(tuple(keys))
+            over["now"] = "Run"
+
+        def drag_path(self, pts, **k):
+            did.append("path")
+            return {"ok": True}
+
+    from agentoodle.mcp_servers import omni_desktop as od
+
+    monkeypatch.setattr(od, "get_driver", lambda: Pc())
+    mcp = od.build_server()
+
+    def batch(*actions, window=7, after=""):
+        did.clear()
+        over.update(now="Mail", after=after)
+        return asyncio.run(mcp.call_tool("execute_batch", {"actions": list(actions), "target_window_id": window}))[1]
+    one, three, word = {"action": "click", "x": 1, "y": 1}, {"action": "click", "x": 3, "y": 1}, {"action": "type_text", "text": "hi"}
+    assert batch(one, word)["ok"] and did == ["front", (1, 1), "hi"]                    # brought up again first
+    told = batch(one, three, word, one)
+    assert not told["ok"] and told["completed"] == 2 and did == ["front", (1, 1), (3, 1)] and "'Mail'" in told["error"]
+    path = {"action": "drag_path", "points": [[1, 2], [3, 4]]}
+    for step in (one, word, path):
+        assert not batch(step, after="Mail")["ok"] and did == ["front"]                 # it does not come up: nothing is pressed
+    assert batch(one, word, window=0)["ok"] and did == [(1, 1), "hi"]                   # no window was named
+    assert batch({"action": "hotkey", "keys": ["win", "r"]}, word)["ok"] and did[-1] == "hi"     # it went on to another window itself
+    over["now"] = "Mail"
+    assert not asyncio.run(mcp.call_tool("click", {"window_id": 7, "x": 1, "y": 1}))[1]["ok"]
 
 
 def test_loop_unwrap_batch_delta_lifts_image_and_sets_hints():

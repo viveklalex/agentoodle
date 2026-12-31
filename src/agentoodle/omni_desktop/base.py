@@ -344,6 +344,14 @@ class DesktopDriver(ABC):
         """Best-effort fast readout of the currently focused UI element (optional per OS backend)."""
         return None
 
+    def element_at(self, x: int, y: int) -> str:
+        """The control at a place on the screen, as `Button "Nine"`; empty where the system does not tell."""
+        return ""
+
+    def in_the_way(self, window_id: int, x: int | None = None, y: int | None = None) -> str:
+        """Which other window would get a click at this place inside `window_id` (or, without a place, what is typed). Empty: it is the right one, or the system does not tell."""
+        return ""
+
     # --- Accessibility / UI tree ---
     @abstractmethod
     def get_ui_tree(

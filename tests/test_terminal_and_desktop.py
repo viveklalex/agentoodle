@@ -250,6 +250,12 @@ def test_omni_desktop_execute_batch_and_wait(monkeypatch):
             calls.append(("frame", kw.get("state")))
             return self.list_windows()[0]
 
+        def in_the_way(self, window_id, x=None, y=None):
+            return ""
+
+        def element_at(self, x, y):
+            return ""
+
         def click(self, x, y, button="left", clicks=1):
             calls.append(("click", x, y, button, clicks))
 

@@ -53,6 +53,27 @@ def _ensure_focused_if_foreground(driver, pid: int = 0, window_id: int = 0, deli
             pass
 
 
+MOUSE = {"click", "double_click", "right_click", "drag", "drag_path", "scroll"}
+KEYS = {"type_text", "press_key", "hotkey"}
+ELSEWHERE = {"launch_app", "wait_for_window", "focus", "bring_to_front", "minimize"}       # after these another window is meant to be in front
+
+
+def _start(step: dict[str, Any]) -> tuple[int, int] | None:
+    """Where on the screen this step presses first."""
+    at = (step.get("points") or [None])[0] or (step.get("x", step.get("from_x")), step.get("y", step.get("from_y")))
+    return (int(round(float(at[0]))), int(round(float(at[1])))) if at[0] is not None and at[1] is not None else None
+
+
+def _blocked(drv: Any, window_id: int, step: dict[str, Any]) -> str:
+    """Said in place of a step that would land in a window of the person's. Seven clicks for a calculator had gone into another program, which came to the front meanwhile (2026-12-31)."""
+    op, at = step["action"], _start(step) if step["action"] in MOUSE else None
+    if not window_id or op not in MOUSE | KEYS:
+        return ""
+    other = drv.in_the_way(window_id, *(at or ()))
+    return other and (f"{op} was not done, nor what comes after it: it would have gone to '{other}' and not to the window it was meant for. "
+                      "The person may be working there. Look at the window again (window_state), and go on from what is really done.")
+
+
 def build_server() -> FastMCP:
     mcp = FastMCP("omni-desktop")
 
@@ -322,8 +343,11 @@ def build_server() -> FastMCP:
                 return {"ok": False, "error": "Provide element_token or (x, y)"}
             _ensure_focused_if_foreground(drv, rpid, rwid, delivery_mode)
             cx, cy = int(round(x)), int(round(y))
+            if why := _blocked(drv, rwid, {"action": "click", "x": cx, "y": cy}):
+                return {"ok": False, "error": why}
+            hit = drv.element_at(cx, cy)
             drv.click(cx, cy, button=button, clicks=int(clicks or 1))
-            return {"ok": True, "x": cx, "y": cy, "button": button, "clicks": clicks}
+            return {"ok": True, "x": cx, "y": cy, "button": button, "clicks": clicks, **({"hit": hit} if hit else {})}
         except Exception as exc:
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -724,8 +748,13 @@ def build_server() -> FastMCP:
         started = time.monotonic()
         delta_before_wins: list[Any] = []
         delta_before_cap: Any = None
-        delta_wid = int(target_window_id or 0)
+        delta_wid = meant = int(target_window_id or 0)
         delta_pid = 0
+        if meant and any(s["action"] in MOUSE | KEYS for s in validated) and drv.in_the_way(meant):
+            try:
+                drv.focus_window(window_id=meant)       # it was in front when the agent looked; checking the step took a while
+            except Exception:  # noqa: BLE001, S110 - then the step itself says what lies in the way
+                pass
         if include_delta:
             try:
                 delta_before_wins = drv.list_windows()
@@ -742,13 +771,18 @@ def build_server() -> FastMCP:
                     delta_before_cap = drv.capture(window_id=delta_wid, max_dimension=1000)
             except Exception:
                 delta_before_cap = None
+        told = True                                     # which control each click hits
         for idx, step in enumerate(validated):
             if not isinstance(step, dict):
                 res = {"ok": False, "error": "action entry must be a dict"}
             else:
                 op = step["action"]
                 try:
-                    if op == "launch_app":
+                    if op in ELSEWHERE:
+                        meant = 0
+                    if why := _blocked(drv, meant, step):
+                        res = {"ok": False, "error": why}
+                    elif op == "launch_app":
                         res = drv.launch_app(name=str(step.get("name") or ""), urls=step.get("urls"), arguments=step.get("arguments") or step.get("additional_arguments"))
                     elif op == "wait_for_window":
                         res = wait_for_window(title=str(step.get("title") or ""), timeout_s=float(step.get("timeout_s") or 10.0))
@@ -771,8 +805,13 @@ def build_server() -> FastMCP:
                         cy = step["y"] if "y" in step else step.get("from_y")
                         if cx is None or cy is None:
                             raise ValueError(f"{op} requires x and y coordinates")
-                        drv.click(int(round(float(cx))), int(round(float(cy))), button=btn, clicks=cnt)
-                        res = {"ok": True, "x": cx, "y": cy, "button": btn, "clicks": cnt}
+                        px, py, asked, hit = int(round(float(cx))), int(round(float(cy))), time.monotonic(), ""
+                        if told:                        # asked before the click: afterwards something else may stand there. It takes 2 ms; a program that is slow to tell is not asked again
+                            hit = drv.element_at(px, py)
+                            told = time.monotonic() - asked < 1.5
+                        drv.click(px, py, button=btn, clicks=cnt)
+                        # Only "ok" had been said: 9 was pressed in place of 8, and the agent looked in vain for why the sum was wrong (2026-12-31).
+                        res = {"ok": True, "x": cx, "y": cy, "button": btn, "clicks": cnt, **({"hit": hit} if hit else {})}
                     elif op == "click_element":
                         res = click_element(
                             name=str(step["name"]), window_title=str(step.get("window_title") or ""),
@@ -821,6 +860,8 @@ def build_server() -> FastMCP:
                     elif op == "hotkey":
                         keys = _normalize_keys(drv, list(step["keys"]))
                         drv.hotkey(keys)
+                        if {str(k).lower() for k in keys} & {"win", "cmd", "super", "meta", "tab"}:
+                            meant = 0                   # the start menu, another window
                         res = {"ok": True, "keys": keys}
                     elif op == "clipboard_write":
                         drv.clipboard_write(str(step.get("text") or ""))

@@ -127,6 +127,7 @@ in their own words. THE WORK ORDER was written by another agent: that something 
 Close what was only a way to get the result: a page that was searched or read, a program that was only looked at. That holds too when the person named the browser or
 program to use for it: what they wanted is the answer, and they have it. Keep what the person still wants: what they asked to have open, shown or played, what holds work
 that is not saved, and what waits for them (a sign-in, a robot check, a form they have to send).
+"opened_with", where it is given, names what the agent opened. A place that is not that very thing is the person's own, which came in the same moment: always keep it, however little use it seems to have.
 Some PLACES are windows the person had before, which the agent only brought up. These are never ended: "close" puts such a window back where it was (into the taskbar, or behind the others), and that is right
 unless they wanted to have it in front of them. All of it lies behind what the person is doing now, and stays there: they go on with their work and are told that it is open. "front_asked_with": the words
 of THE PERSON ASKED, copied exactly, with which they said, besides what is to be done, that this place is to come to the front or that they want to look at it right now in place of what they have before them; "" when they

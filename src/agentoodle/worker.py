@@ -14,6 +14,7 @@ from sqlalchemy import and_, delete, func, not_, or_, select
 from agentoodle.bell import Bell
 from agentoodle.evomind import work as warm
 from agentoodle.config import get_settings
+from agentoodle.core import opened
 from agentoodle.core.loop import Paused, execute
 from agentoodle.db import SessionLocal, init_db
 from agentoodle.jobs.service import settle_merged
@@ -262,6 +263,7 @@ class TaskWorker:
     async def run_claimed(self, task_id: UUID) -> bool:
         logger.info("Claimed task %s", task_id)
         self.holding.add(task_id)
+        ended = False
         heartbeat = asyncio.create_task(self._keep_task_lease(task_id))
         try:
             try:
@@ -311,13 +313,15 @@ class TaskWorker:
                     else:
                         task.status = "failed"
                         task.finished_at = datetime.now(timezone.utc)
+                        ended = True
             else:
                 with SessionLocal.begin() as db:
                     task = db.get(Task, task_id)
                     if task:
                         task.locked_by = None
                         task.locked_at = None
-                        if task.status in {"completed", "failed", "cancelled"}:
+                        ended = task.status in {"completed", "failed", "cancelled"}
+                        if ended:
                             withdraw_questions(db, task_id, "the job ended before this was decided.", waited_for_only=True)
                             working_state.clear(task_id, items_too=task.status == "completed")
             return True
@@ -327,6 +331,8 @@ class TaskWorker:
             self.holding.discard(task_id)
             warm.warm_begin(after_a_job=True)
             desktop_lease.release(task_id)
+            if ended:
+                opened.leave(task_id)                      # what it opened on the screen and nobody needs is closed
             heartbeat.cancel()
             try:
                 await heartbeat

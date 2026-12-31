@@ -298,32 +298,41 @@ async def weigh(db: Session, chat: Any) -> dict[str, int]:
         before.update({a.id: a for a in _like(db, i.objective if isinstance(i, Investigation) else i.prompt, 6)})
     cfg = get_settings(db)
     asked = [{"title": a.title, "question": (a.question or {}).get("text") or ""} for a in db.scalars(select(Activity).where(Activity.status == "needs_you").order_by(Activity.created_at))]
-    reply = await chat("decision", [{"role": "system", "content": WEIGH}, {"role": "user", "content": _tell(
+    talk = [{"role": "system", "content": WEIGH}, {"role": "user", "content": _tell(
         WAITING=[{"n": n, "what": i.prompt, "came from": (i.trigger_json or {}).get("reason") or "", "waits since": i.created_at} if isinstance(i, Task) else {"n": n, "what": i.objective, "by": i.title, "came from": (i.scope or {}).get("why") or (i.scope or {}).get("context") or i.created_by, "about": {k: v for k, v in (i.scope or {}).items() if k in {"project", "paths", "area"}},
                   **({"would repeat": i.recurring} if i.recurring else {}), "may change things": i.capability == "change", "waits since": i.created_at} for n, i in enumerate(waiting, 1)],
         BEFORE=[_line(a) for a in sorted(before.values(), key=lambda a: a.created_at)], TODAY={**today(db), "tokens they reckon with for a day": cfg["daily_token_budget"]}, WISHES={k: v for k, v in {
-            "how much by itself": MODES[cfg["mode"]], "they said always": cfg["always_allow"], "they said never": cfg["never_ask"]}.items() if v}, ASKED_ALREADY=asked, REPEATING=[{"what": p.name, "rhythm": p.cron_expression} for p in _plans(db)], PERSON={"known": _person(db), "asked lately": _asked_lately(db)}, NOW=_now())}], _WEIGH)
+            "how much by itself": MODES[cfg["mode"]], "they said always": cfg["always_allow"], "they said never": cfg["never_ask"]}.items() if v}, ASKED_ALREADY=asked, REPEATING=[{"what": p.name, "rhythm": p.cron_expression} for p in _plans(db)], PERSON={"known": _person(db), "asked lately": _asked_lately(db)}, NOW=_now())}]
     out: dict[str, int] = {}
-    for item in _said(reply).get("items") or []:
-        if not isinstance(item, dict) or not isinstance(n := item.get("n"), int) or not 0 < n <= len(waiting):
-            continue
-        inv, decision = waiting[n - 1], str(item.get("decision"))
-        its = {"task_id": inv.id} if isinstance(inv, Task) else {"investigation_id": inv.id}
-        a = db.scalar(select(Activity).where(Activity.source == "idea").filter_by(**its)) or Activity(source="idea", title="", **its)
-        a.title, a.why, a.expects, a.decided = (str(item.get(k) or "") for k in ("title", "why", "expects", "reason"))
-        a.marks, a.looked_at = {m: item.get(m) for m in MARKS}, _now()
-        a.status = {"start": "waiting", "later": "later", "leave": "left_out", "ask": "needs_you"}.get(decision, "later")
-        _settle(inv, a, decision, item.get("rank"), a.decided)
-        if decision == "ask":
-            a.question = {"text": str(item.get("question") or a.title), "options": [
-                {"label": "Yes", "do": "start"},
-                {"label": "Always", "do": "always"},
-                {"label": "No", "do": "leave"},
-                {"label": "Never", "do": "never"},
-            ]}
-        db.add(a)
-        out[decision] = out.get(decision, 0) + 1
-    db.commit()
+    said: set[int] = set()
+    while len(said) < len(waiting):                         # of 53 that waited it had spoken of a few, and the rest lay there for two days (2026-12-31)
+        reply = await chat("decision", talk, _WEIGH)
+        new = {i["n"]: i for i in _said(reply).get("items") or [] if isinstance(i, dict) and isinstance(i.get("n"), int) and 0 < i["n"] <= len(waiting) and i["n"] not in said}
+        if not new:
+            break
+        said |= new.keys()
+        talk += [{"role": "assistant", "content": str(reply.get("content") or "")},
+                 {"role": "user", "content": f"You have said nothing yet about these of WAITING: {', '.join(str(n) for n in range(1, len(waiting) + 1) if n not in said)}. Say it now for each of them, in the same form, and only for them."}]
+        for n, item in new.items():
+            inv, decision = waiting[n - 1], str(item.get("decision"))
+            its = {"task_id": inv.id} if isinstance(inv, Task) else {"investigation_id": inv.id}
+            a = db.scalar(select(Activity).where(Activity.source == "idea").filter_by(**its)) or Activity(source="idea", title="", **its)
+            a.title, a.why, a.expects, a.decided = (str(item.get(k) or "") for k in ("title", "why", "expects", "reason"))
+            a.marks, a.looked_at = {m: item.get(m) for m in MARKS}, _now()
+            a.status = {"start": "waiting", "later": "later", "leave": "left_out", "ask": "needs_you"}.get(decision, "later")
+            _settle(inv, a, decision, item.get("rank"), a.decided)
+            if decision == "ask":
+                a.question = {"text": str(item.get("question") or a.title), "options": [
+                    {"label": "Yes", "do": "start"},
+                    {"label": "Always", "do": "always"},
+                    {"label": "No", "do": "leave"},
+                    {"label": "Never", "do": "never"},
+                ]}
+            db.add(a)
+            out[decision] = out.get(decision, 0) + 1
+        db.commit()                                         # each round counts: a restart does not lose what was said
+        if not nobody_waits(db):                            # the person's work comes first; the rest is asked about in the next round
+            break
     return out
 
 

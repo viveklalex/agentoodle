@@ -38,6 +38,12 @@ def test_schema_preflight_rejects_atomically_before_execution(monkeypatch):
     executed = []
 
     class _FakeDriver:
+        def in_the_way(self, window_id, x=None, y=None):
+            return ""
+
+        def element_at(self, x, y):
+            return ""
+
         def click(self, *args, **kwargs):
             executed.append(("click", args))
 

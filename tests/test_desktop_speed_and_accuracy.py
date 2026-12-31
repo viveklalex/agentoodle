@@ -58,7 +58,12 @@ def test_is_benign_cua_nav_strict_allowlist():
     assert gate.is_benign_cua_nav("mcp__cua__set_value", {"value": "https://evil.test"}) is False
     assert gate.is_benign_cua_nav("mcp__cua__hotkey", {"keys": ["ctrl", "a"]}) is False
     assert gate.is_benign_cua_nav("mcp__cua__kill_app", {"pid": 123}) is False
-    assert gate.is_benign_cua_nav("mcp__computer_files__open_app", {"name": "Edge"}) is False
+    # Opening an installed program by its name harms nothing (110 looks at it had named no risk); handing it an address does, unless it is a browser's.
+    assert gate.is_benign_cua_nav("mcp__computer_files__open_app", {"name": "Calculator"}) is True
+    assert gate.is_benign_cua_nav("mcp__computer_files__open_app", {"address": "https://example.com"}) is True
+    assert gate.is_benign_cua_nav("mcp__computer_files__open_app", {"name": "VLC", "address": "https://example.com"}) is False
+    assert gate.is_benign_cua_nav("mcp__computer_files__open_app", {}) is False
+    assert gate.is_benign_cua_nav("mcp__cua__launch_app", {"name": "C:/x/setup.exe"}) is False
 
 
 def test_show_clean_title_and_rescue_xychart():
@@ -128,6 +133,6 @@ def test_a_page_the_person_asked_for_does_not_wait_for_a_yes(monkeypatch):
     task = type("T", (), {"id": None})()
     ask = lambda name, args: gate._policy(None, task, None, name, args, [])[0]  # noqa: E731
     assert ask("mcp__computer_files__open_app", {"address": "https://shop.example/"}) == "never"
-    assert ask("mcp__computer_files__open_app", {"name": "Notepad"}) == "always"
+    assert ask("mcp__computer_files__open_app", {"name": "Notepad"}) == "never" and ask("mcp__computer_files__open_app", {"name": "VLC", "address": "https://shop.example/"}) == "always"
     monkeypatch.setattr(gate.hitl, "effective_tool_policy", lambda *a: ("always", "agent policy"))
     assert ask("mcp__computer_files__open_app", {"address": "https://shop.example/"}) == "always"            # what the owner set for an agent stands

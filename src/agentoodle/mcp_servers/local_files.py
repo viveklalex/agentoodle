@@ -742,7 +742,7 @@ def build_server():
         The address can lead straight to what is wanted: the results of a search with its words, a video, a product, a place on a map. Then nothing has to be typed or clicked there afterwards. Always pass a full domain or URL (e.g. ``https://blinkit.com``, not bare ``blinkit``).
         By default it opens IN FRONT on the user's screen. Set `in_background=true` only if the user explicitly asks to keep it behind their current window. `front_asked_with` is kept for backwards compatibility.
         `another_window`: KEEP `false` (default) to open a URL as a new tab in the user's current browser window. Set `true` ONLY when the user explicitly asks for a "new window" or "separate window".
-        It starts only what is installed already, or hands the address to a browser; it installs, changes and sends nothing. It stays open. Tells which window it is; if the name can mean several programs or none, which ones are installed."""
+        It starts only what is installed already, or hands the address to a browser; it installs, changes and sends nothing. When the job is over the platform closes what was opened only as a way to the result; what the person wanted open, and what was open before, stays. Tells which window it is; if the name can mean several programs or none, which ones are installed."""
         import socket
         from urllib.parse import urlparse
 
@@ -857,6 +857,13 @@ def build_server():
                 return {"ok": False, "error": f"There is no window {window_id}"}
             user32.ShowWindowAsync(hwnd, 6)          # SW_MINIMIZE: the next window comes to the front, as when a person does it
             return {"ok": True, "window_id": window_id}
+
+        @mcp.tool()
+        async def close_window(window_id: int, pid: int = 0) -> dict:
+            """For the platform itself: ask one window to close, as with the X in its corner, by the window_id the list of windows gives. Only while it is still that of the process `pid`. Nothing is forced and nothing comes to the front."""
+            from agentoodle.mcp_servers import apps
+
+            return await asyncio.to_thread(apps.close_window, window_id, pid)
 
         @mcp.tool()
         def peek(window_id: int, out: bool) -> dict:

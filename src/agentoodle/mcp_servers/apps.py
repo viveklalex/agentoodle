@@ -223,27 +223,45 @@ def close_app(name: str) -> dict[str, Any]:
         found = [f for f in found if _open_ones(desk, known[f], f)] or found
     if len(found) != 1:
         return {"ok": False, "error": f"Several programs can be meant by {name!r}; call again with the exact name." if found else f"No installed program is called {name!r}.", "installed": sorted(found or known)}
-    app, front = known[found[0]], desk.user32.GetForegroundWindow()
+    app = known[found[0]]
     its = _open_ones(desk, app, found[0])
     out: dict[str, Any] = {"ok": True, "program": found[0]}
     if not its:
         return {**out, "closed": [], "note": "It has no window open" + ("; it runs beside the clock, without a window." if _running(app) else ", and it is not running.") + " There is nothing to close."}
-    theirs = {w["handle"] for w in its}
-    heard = [desk.user32.PostMessageW(desk.wt.HWND(w["handle"]), 0x0010, 0, 0) for w in its]      # WM_CLOSE
-    if not any(heard):
-        return {**out, "ok": False, "closed": [], "still_open": [w["title"] for w in its], "error": "Windows does not let it be closed from here: it runs with the rights of an administrator. Only the person can close it."}
+    out |= _ask_to_close(desk, its, lambda: _open_ones(desk, app, found[0]))
+    if not out["ok"]:
+        return out
+    return {**out, "note": "It is closed: none of its windows is open any more. There is nothing left to check." + (" It still runs beside the clock, as some programs do." if _running(app) else ""),
+            "after_ms": round((time.monotonic() - began) * 1000)}
+
+
+def close_window(handle: int, pid: int = 0) -> dict[str, Any]:
+    """One window is asked to close, as with the X in its corner: what a job had opened goes when the job is over, and the other windows of that program stay. A number Windows has given to something else since is not touched."""
+    desk = _desk()
+    if desk is None:
+        return {"ok": False, "error": "Windows can only be closed this way on Windows."}
+    its = [w for w in desk.windows() if w["handle"] == handle and pid in (0, w["pid"])]
+    if not its:
+        return {"ok": True, "closed": [], "note": "That window is not there any more."}
+    return _ask_to_close(desk, its, lambda: [w for w in desk.windows() if w["handle"] == handle])
+
+
+def _ask_to_close(desk: Any, its: list[dict[str, Any]], still: Any) -> dict[str, Any]:
+    """WM_CLOSE to each of these windows. Nothing is forced: a program that has something unsaved asks the person, and stays open."""
+    began, front, theirs = time.monotonic(), desk.user32.GetForegroundWindow(), {w["handle"] for w in its}
+    if not any([desk.user32.PostMessageW(desk.wt.HWND(w["handle"]), 0x0010, 0, 0) for w in its]):
+        return {"ok": False, "closed": [], "still_open": [w["title"] for w in its], "error": "Windows does not let it be closed from here: it runs with the rights of an administrator. Only the person can close it."}
     left = its
     while left and time.monotonic() - began < WINDOW:
         time.sleep(0.02)
-        left = _open_ones(desk, app, found[0])
+        left = still()
         now = desk.user32.GetForegroundWindow()
         if front and front not in theirs and now != front and now in {w["handle"] for w in left}:
             _to_front(desk, front)                            # what it asks before it closes does not take the keyboard from the person
     if left:
-        return {**out, "ok": False, "closed": [w["title"] for w in its if w["handle"] not in {x["handle"] for x in left}], "still_open": [w["title"] for w in left],
+        return {"ok": False, "closed": [w["title"] for w in its if w["handle"] not in {x["handle"] for x in left}], "still_open": [w["title"] for w in left],
                 "error": "It was asked to close and is still open. Most often it asks something first, about work that is not saved: that is for the person to answer. Tell them; do not force it."}
-    return {**out, "closed": [w["title"] for w in its], "note": "It is closed: none of its windows is open any more. There is nothing left to check." + (" It still runs beside the clock, as some programs do." if _running(app) else ""),
-            "after_ms": round((time.monotonic() - began) * 1000)}
+    return {"ok": True, "closed": [w["title"] for w in its]}
 
 
 def _open_ones(desk: Any, app: dict[str, str], name: str) -> list[dict[str, Any]]:

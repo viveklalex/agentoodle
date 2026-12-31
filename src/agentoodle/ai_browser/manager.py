@@ -198,8 +198,8 @@ class BrowserManager:
         try:
             self.config.state_dir.mkdir(parents=True, exist_ok=True)
             urls = [
-                t["url"] for t in self.tabs.list_tabs()
-                if t.get("url") and str(t["url"]).startswith(("http://", "https://"))
+                url for t in self.tabs.all()
+                if (url := t.coming or str(t.meta()["url"] or "")).startswith(("http://", "https://"))
             ]
             tmp = self.config.tabs_file.with_suffix(".tmp")
             tmp.write_text(json.dumps({"urls": urls, "saved_at": datetime.now(timezone.utc).isoformat()}, indent=2), encoding="utf-8")
@@ -268,17 +268,21 @@ class BrowserManager:
                     only_blank = len(current_urls) <= 1 and all(u in {"", "about:blank", "chrome://newtab/"} for u in current_urls)
                     if saved and only_blank:
                         first_page = context.pages[0] if context.pages else await context.new_page()
-                        async def bring_back(pg: Any, url: str) -> None:
+                        async def bring_back(pg: Any, url: str, into: ManagedTab) -> None:
                             try:
                                 await pages.goto(pg, url, wait_until="commit", timeout=self.config.nav_timeout_ms)
                             except Exception as exc:  # noqa: BLE001
                                 logger.warning("tab_restore_failed", extra={"ai_browser_data": {"url": url, "error": str(exc)[:200]}})
+                            finally:
+                                into.coming = ""
 
                         for idx, url in enumerate(saved):          # all at once and beside the work: one after the other they held up the first step
                             pg = first_page if idx == 0 else await context.new_page()
-                            self._attach_page_listeners(self.tabs.register(pg, owner_agent_id="shared"))
-                            self._behind.add(back := asyncio.create_task(bring_back(pg, url)))
+                            self._attach_page_listeners(tab := self.tabs.register(pg, owner_agent_id="shared"))
+                            tab.coming = url
+                            self._behind.add(back := asyncio.create_task(bring_back(pg, url, tab)))
                             back.add_done_callback(self._behind.discard)
+                        self._save_tabs_snapshot()
 
                 logger.info(
                     "browser_started",

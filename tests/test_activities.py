@@ -248,3 +248,17 @@ async def test_a_new_idea_is_weighed_beside_those_that_wait_already_but_not_what
     assert await activities.weigh(db, chat) == {"later": 1, "leave": 1}
     assert [w["what"] for w in chat.asked[0][1]["WAITING"]] == [old.objective, new.objective]
     assert new.status == "cancelled" and activities.may_start(yes) and yes.status == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_what_it_said_nothing_about_is_asked_about_again_until_everything_has_its_word(db):
+    """Of 53 ideas that waited the model had spoken of a few; the others lay there for two days, five of them about the same news (2026-12-31)."""
+    for o in ("Read the FastAPI news", "Look into the FastAPI news", "Compare prices"):
+        _idea(db, o)
+    asked = []
+
+    async def chat(role, messages, schema=None):
+        asked.append([dict(m) for m in messages])
+        return {"content": json.dumps({"items": [_item(3, "start")] if len(asked) == 1 else [_item(1, "later"), _item(2, "leave")]})}
+    assert await activities.weigh(db, chat) == {"start": 1, "later": 1, "leave": 1} and len(asked) == 2
+    assert asked[1][:2] == asked[0] and ": 1, 2." in asked[1][-1]["content"]                       # the same talk goes on, and only the missing ones are named

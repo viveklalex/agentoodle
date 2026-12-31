@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName WindowsBase
 # Without these a checkbox, a button and a text field of an older program are all told as "Pane" (2026-12-31).
 try {
   $asm = [System.Reflection.Assembly]::LoadWithPartialName('UIAutomationClientsideProviders')
@@ -230,6 +231,14 @@ function Get-FocusedPayload {
   return ($out | ConvertTo-Json -Compress)
 }
 
+function Get-AtPayload([double]$X, [double]$Y) {
+  $el = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point $X, $Y))
+  $walk = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+  for ($i = 0; $i -lt 3 -and $null -ne $el -and -not $el.Current.Name; $i++) { $el = $walk.GetParent($el) }   # a picture on a button has no name, the button has
+  if ($null -eq $el) { return '{"ok":false}' }
+  return ([pscustomobject]@{ ok = $true; role = ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''); name = [string]$el.Current.Name } | ConvertTo-Json -Compress)
+}
+
 $stdout.WriteLine('{"ready":true}')
 
 while ($true) {
@@ -246,6 +255,8 @@ while ($true) {
       $resp = Invoke-UiaAction ([Int64]$req.hwnd) ([string]$req.runtime_id) ([string]$req.action) ([string]$req.value)
     } elseif ($req.op -eq 'text') {
       $resp = Get-TextPayload ([Int64]$req.hwnd)
+    } elseif ($req.op -eq 'at') {
+      $resp = Get-AtPayload ([double]$req.x) ([double]$req.y)
     } elseif ($req.op -eq 'focused') {
       $resp = Get-FocusedPayload
     } elseif ($req.op -eq 'quit') {

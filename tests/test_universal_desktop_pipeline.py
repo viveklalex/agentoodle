@@ -39,6 +39,12 @@ def test_execute_batch_normalizes_coords(monkeypatch):
     calls = []
 
     class _FakeDriver:
+        def in_the_way(self, window_id, x=None, y=None):
+            return ""
+
+        def element_at(self, x, y):
+            return ""
+
         def click(self, x, y, button="left", clicks=1):
             calls.append(("click", x, y, button, clicks))
             return {"ok": True}

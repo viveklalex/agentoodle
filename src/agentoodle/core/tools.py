@@ -20,7 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from agentoodle.chatcaps import images
-from agentoodle.core import agents, known, memory, show
+from agentoodle.core import agents, known, memory, opened, show
 from agentoodle.orchestration import desktop_loop, shelf
 from agentoodle.tools import inside, many, replaced, ten
 
@@ -95,19 +95,21 @@ SCREEN_WORK = _spec("screen_work", "Work by hand in a program on the person's co
 SCREEN_ACT = _spec(
     "screen_act",
     "Direct cross-OS (Windows/macOS/Linux) desktop control.\n"
+    "0) `open_app(name=...)`: start a program that is not open (or go on in it when it is); brings back its window and what stands in it, so you can go on at once.\n"
     "1) `window_state(window=...)`: fast compact UI tree with `@cx,cy` (`include_screenshot=false`, `max_elements=400`, `tree_format=\"markdown\"`). Set `include_screenshot=true, ruler=true` ONLY for canvas/layout or missing tree coords.\n"
     "2) `read_text(window=..., x?, y?)`: exact UTF-8 text via copy/restore — always prefer over OCR for prices, IDs, tables, URLs, or dates.\n"
-    "3) `batch(window=..., actions=[...] or actions_file=\"batch_ops.json\")`: run window-relative ops in one call (`click`, `double_click`, `right_click`, `move`, `drag`, `drag_path`, `scroll`, `type_text`, `press_key`, `hotkey` [`mod`=Cmd/Ctrl], `clipboard_write`, `set_clipboard_image_file`, `click_element`, `sleep`). Never guess coords — use `@cx,cy` or `click_element`.",
+    "3) `batch(window=..., actions=[...] or actions_file=\"batch_ops.json\")`: run window-relative ops in one call (`click`, `double_click`, `right_click`, `move`, `drag`, `drag_path`, `scroll`, `type_text`, `press_key`, `hotkey` [`mod`=Cmd/Ctrl], `clipboard_write`, `set_clipboard_image_file`, `click_element`, `sleep`). Never guess coords — use `@cx,cy` or `click_element` (by its name: no place to mix up). Every click answers with the control it `hit`.",
     {
         "action": {
             "type": "string",
             "enum": [
-                "list_windows", "window_state", "screenshot", "focus", "maximize", "resize",
+                "open_app", "list_windows", "window_state", "screenshot", "focus", "maximize", "resize",
                 "click", "double_click", "right_click", "drag", "drag_path",
                 "type_text", "press_key", "hotkey", "scroll",
                 "clipboard_read", "clipboard_write", "clipboard_image_file", "read_text", "batch",
             ],
         },
+        "name": {"type": "string", "description": "For open_app: the program as it is called in the start menu"},
         "window": {"type": "string", "description": "Window title substring or app name (e.g. 'Paint', 'Calculator', 'Chrome')"},
         "window_id": {"type": "integer", "description": "Optional exact window_id from list_windows"},
         "x": {"type": "number"}, "y": {"type": "number"},
@@ -184,7 +186,7 @@ class Hand:
         for spec in specs:
             if _copy_of(str(ten._fn(spec).get("name")), servers):
                 continue
-            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, desktop_loop.HAND, desktop_loop.BEHIND, desktop_loop.PEEK, desktop_loop.WATCH, desktop_loop.AWAKE, inside.FIND, "mcp__computer_files__past_chats", "mcp__computer_files__position", "mcp__computer_files__last_touch"} and (g := _group(spec)):
+            if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, opened.CLOSE, desktop_loop.HAND, desktop_loop.BEHIND, desktop_loop.PEEK, desktop_loop.WATCH, desktop_loop.AWAKE, inside.FIND, "mcp__computer_files__past_chats", "mcp__computer_files__position", "mcp__computer_files__last_touch"} and (g := _group(spec)):
                 self.groups.setdefault(g, []).append(spec)
         names = self._names = {ten._fn(s).get("name") for s in specs}
         self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([HELPERS] if leads and helper else []), *([] if helper else [HELPERS, ASK_FIRST, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([WINDOW_TEXT] if desktop_loop.CUA + "get_window_state" in names else []), *([SCREEN_ACT] if desktop_loop.CUA + "execute_batch" in names else []), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]

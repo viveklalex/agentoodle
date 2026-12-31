@@ -182,3 +182,23 @@ def test_a_page_the_starting_browser_gave_up_is_opened_once_more():
         with pytest.raises(RuntimeError):
             asyncio.run(pages.goto(page, "https://a.example/"))
         assert page.asked == len(errors)
+
+
+def test_a_tab_that_is_being_brought_back_is_not_taken_for_an_empty_one(tmp_path):
+    from agentoodle.ai_browser.sessions import TabRegistry
+
+    class Page:
+        url = "about:blank"
+
+        def is_closed(self):
+            return False
+
+    tabs = TabRegistry()
+    tab = tabs.register(Page(), owner_agent_id="shared")
+    assert tabs.at_hand("job", empty=True) is tab and tabs.at_hand("", empty=True) is tab
+    tab.coming = "https://a.example/"
+    assert tabs.at_hand("job", empty=True) is None and tabs.at_hand("", empty=True) is None
+    manager = BrowserManager(AIBrowserConfig(profile_dir=tmp_path / "p", download_dir=tmp_path / "d", workspace_dir=tmp_path / "w"))
+    manager.tabs = tabs
+    manager._save_tabs_snapshot()
+    assert manager._load_saved_tabs() == ["https://a.example/"]            # and it is not forgotten when the browser ends meanwhile

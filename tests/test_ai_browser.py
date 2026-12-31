@@ -290,7 +290,7 @@ def test_live_chrome_persistence_and_mcp_ops():
         def log_message(self, *args):
             pass
 
-    httpd = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+    httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)       # Chrome opens a spare connection now and then: one at a time, the page itself waited behind it for 30 s
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()

@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from agentoodle import fsguard, taint
 from agentoodle.activity.manager import activity_manager
 from agentoodle.ai_browser.config import BROWSER_NAMES
-from agentoodle.core import talk
+from agentoodle.core import opened, talk
 from agentoodle.hitl import controller as hitl
 from agentoodle.hitl import supervisor
 from agentoodle.models import Agent, Task
@@ -36,7 +36,7 @@ _BENIGN_BATCH_OPS = frozenset({"scroll", "move", "sleep", "wait"})
 
 
 def is_benign_cua_nav(name: str, arguments: dict[str, Any] | None) -> bool:
-    """Strictly non-destructive navigation/scroll/focus calls: nobody has to look at them. Opening a web page is reading; that its address carries nothing out is looked at
+    """Strictly non-destructive navigation/scroll/focus calls, and opening an installed program: nobody has to look at them. Opening a web page is reading; that its address carries nothing out is looked at
     for every tool alike (taint.carries_out), so a page the person asked for does not wait for their yes."""
     if name in _BENIGN_CUA_TOOLS:
         return True
@@ -44,7 +44,9 @@ def is_benign_cua_nav(name: str, arguments: dict[str, Any] | None) -> bool:
         args = arguments or {}
         app_name = str(args.get("name") or "").strip().lower()
         addr = str(args.get("address") or "").strip()
-        if addr and app_name in BROWSER_NAMES:
+        if app_name and not addr:                          # only what is installed is opened this way, by its name in the start menu: of 110 looks at it not one had named a risk (2026-12-31)
+            return True
+        if addr and (not app_name or app_name in BROWSER_NAMES):
             low = addr.lower()
             if "://" not in low or low.startswith(("http://", "https://")):
                 return True
@@ -84,7 +86,12 @@ async def _run(db: Session, task: Task, agent: Agent, cfg: Any, name: str, argum
     """Run a tool. In the browser a button that may pay, send or delete is not pressed at first: the browser tells what stands on it, the supervisor looks at that, the owner where it has
     a doubt, and only then it is pressed. The model could set the yes itself before (2026-12-31)."""
     if not name.startswith("mcp__ai_browser__"):
-        return await tool_gateway.execute(db, agent, name, arguments, task_id=task.id)
+        if not (asked := opened.opens(name, arguments)):
+            return await tool_gateway.execute(db, agent, name, arguments, task_id=task.id)
+        before = await opened.windows()                    # what a job opens it closes again (core/opened.py)
+        result = await tool_gateway.execute(db, agent, name, arguments, task_id=task.id)
+        await opened.note(task.id, agent.id, asked, before, result)
+        return result
     arguments, before = unconfirmed(arguments), []
     result = await tool_gateway.execute(db, agent, name, arguments, task_id=task.id)
     while True:

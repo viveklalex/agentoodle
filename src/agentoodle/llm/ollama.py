@@ -14,6 +14,7 @@ from agentoodle.llm.context import fit as fit_context, fit_tools, reserve
 
 from agentoodle.config import get_settings
 from agentoodle.llm import llamacpp, registry, usage
+from agentoodle.llm.llamacpp import strict
 from agentoodle.llm.priority import current
 from agentoodle.llm.veil import Veil, leaves_computer
 
@@ -176,6 +177,7 @@ class OllamaClient:
 
     MAX_CONTINUATIONS = 6
     MIN_JSON_ROOM = 2400                    # tokens for the second try of a JSON reply that did not fit
+    ROOM = 16384                            # tokens an answer may take where the model is somebody else's and only what is used counts; more when that does not do
 
     async def chat(
         self,
@@ -191,7 +193,7 @@ class OllamaClient:
     ) -> dict[str, Any]:
         """One model reply. A free-text reply that stops only because it reached its token budget is continued
         where it stopped (like "continue" in ChatGPT/Claude), so long answers are complete instead of cut off.
-        A JSON reply cut off by its budget is worthless, so it is asked for once more with room to finish."""
+        A JSON reply cut off by its budget is worthless, so it is asked for again with more room, until it fits or fills the model's whole window."""
         # Everybody thinks (owner's wish, 2026-12-24): the model does it by itself in a free answer or a step with tools, and before an answer in a fixed form
         # it writes down its considerations first, because thinking and a fixed form in one reply spoiled the form.
         thought: dict[str, Any] = {}
@@ -210,10 +212,12 @@ class OllamaClient:
             message["thinking"] = thought.get("thinking") or thought.get("content") or ""
             told, own = thought.get("_telemetry") or {}, message.get("_telemetry") or {}
             message["_telemetry"] = {**own, **{k: round(own.get(k, 0) + told.get(k, 0), 2) for k in ("prompt_tokens", "completion_tokens", "total_tokens", "latency_ms")}}
-        if response_format is not None and not tools and message.get("_done_reason") == "length" and not _is_json(message.get("content")):
-            first = message.get("_telemetry") or {}
+        room = int(message.get("_room") or max_tokens or 0)
+        # Once more had been all: the word on 53 waiting ideas needed more than that, was cut off in the middle, and all of it was thrown away for two days (2026-12-31).
+        while response_format is not None and not tools and message.get("_done_reason") == "length" and not _is_json(message.get("content")) and room < self._window(model):
+            first, room = message.get("_telemetry") or {}, min(max(self.MIN_JSON_ROOM, 4 * room), self._window(model))
             message = await self._chat_once(messages, model, None, temperature, response_format,
-                                            max(self.MIN_JSON_ROOM, 4 * int(max_tokens or 0)), think, on_text, attempts)
+                                            room, think, on_text, attempts)
             again = message.get("_telemetry") or {}
             message["_telemetry"] = {**again, **{k: round(again.get(k, 0) + first.get(k, 0), 2)
                                                  for k in ("prompt_tokens", "completion_tokens", "total_tokens", "latency_ms")}}
@@ -238,6 +242,12 @@ class OllamaClient:
         message["content"] = text
         message["_telemetry"] = {**telemetry, "continuations": rounds}
         return message
+
+    @staticmethod
+    def _window(model: str | None) -> int:
+        """How many tokens the model can hold at all."""
+        target = registry.target_for(model or get_settings().ollama_model)
+        return int((target.ctx if target is not None else 0) or (32768 if target is not None and target.provider not in ("llamacpp", "ollama") else get_settings().ollama_num_ctx))
 
     async def _considered(self, messages: list[dict[str, Any]], model: str | None, temperature: float, attempts: int | None,
                           form: str | dict[str, Any]) -> dict[str, Any]:
@@ -279,9 +289,9 @@ class OllamaClient:
         # Ollama server); unregistered models keep the default route (LLM_BACKEND in .env).
         target = registry.target_for(model or self.settings.ollama_model)
         remote = target is not None and target.provider not in ("llamacpp", "ollama")
-        num_ctx = int((target.ctx if target is not None else 0) or (32768 if remote else self.settings.ollama_num_ctx))
+        num_ctx = self._window(model)
         options: dict[str, Any] = {"temperature": temperature, "num_ctx": num_ctx}
-        options["num_predict"] = int(max_tokens or self.settings.ollama_max_output_tokens)
+        options["num_predict"] = room = int(max_tokens or (min(self.ROOM, num_ctx // 4) if remote and not strict(target) else self.settings.ollama_max_output_tokens))
         payload: dict[str, Any] = {
             "model": target.model if target is not None else (model or self.settings.ollama_model),
             "messages": fit_context(list(messages), num_ctx, reserve_tokens=reserve(num_ctx, options["num_predict"], tools, bool(think) and remote), local=not remote),
@@ -422,7 +432,7 @@ class OllamaClient:
             "latency_ms": round((perf_counter() - started) * 1000, 2),
             "model": data.get("model") or model or self.settings.ollama_model,
         }
-        message["_done_reason"] = data.get("done_reason")
+        message["_done_reason"], message["_room"] = data.get("done_reason"), room
         usage.note(message["_telemetry"]["model"], message["_telemetry"])
         return message
 

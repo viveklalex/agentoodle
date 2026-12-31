@@ -284,6 +284,9 @@ class WindowsDriver(DesktopDriver):
         ]
         u.SendMessageTimeoutW.restype = ctypes.c_size_t
         u.IsIconic.argtypes = [wintypes.HWND]
+        u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+        u.GetAncestor.argtypes, u.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
+        u.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         u.GetWindowTextLengthW.argtypes = [wintypes.HWND]
         u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
@@ -704,6 +707,48 @@ class WindowsDriver(DesktopDriver):
             }
         except Exception:
             return None
+
+    def element_at(self, x: int, y: int) -> str:
+        try:
+            told = _UIA_WORKER.call({"op": "at", "x": int(x), "y": int(y)}, timeout_s=2.0)
+        except Exception:  # noqa: BLE001 - only told along with the click
+            return ""
+        return f'{told.get("role")} "{told["name"]}"' if told.get("ok") and told.get("name") else ""
+
+    def _pid_of(self, hwnd: int) -> int:
+        pid = wintypes.DWORD()
+        self.user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+        return int(pid.value)
+
+    def in_the_way(self, window_id: int, x: int | None = None, y: int | None = None) -> str:
+        mine = int(window_id or 0)
+        if not mine:
+            return ""
+        if not self.user32.IsWindow(wintypes.HWND(mine)):
+            return "nothing: the window meant is closed"
+        if x is None or y is None:
+            hit = int(self.user32.GetForegroundWindow() or 0)
+        else:
+            left, top, width, height = self._window_rect(mine)
+            hit = int(self.user32.WindowFromPoint(wintypes.POINT(int(x), int(y))) or 0)
+            if not (left <= x < left + width and top <= y < top + height):
+                return ""                                # a place outside of it was meant for something else, like the list of a menu
+        root = int(self.user32.GetAncestor(wintypes.HWND(hit), 2) or 0) if hit else 0
+        if not root:
+            return "" if x is not None else "no window"
+        if mine in (root, int(self.user32.GetAncestor(wintypes.HWND(hit), 3) or 0)):
+            return ""                                    # itself, or a dialog or menu that belongs to it
+        kind = ctypes.create_unicode_buffer(64)
+        self.user32.GetClassNameW(wintypes.HWND(root), kind, 64)
+        if kind.value != "ApplicationFrameWindow":       # all store apps live in frames of one and the same program
+            own = {self._pid_of(mine)}
+            each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(lambda child, _: own.add(self._pid_of(int(child or 0))) or True)
+            self.user32.EnumChildWindows(wintypes.HWND(mine), each, 0)
+            if self._pid_of(root) in own:                # its menus and lists are windows of their own
+                return ""
+        title = ctypes.create_unicode_buffer(200)
+        self.user32.GetWindowTextW(wintypes.HWND(root), title, 200)
+        return title.value or kind.value or "another window"
 
     # ------------------------------------------------------------------ UI Automation
     def get_ui_tree(

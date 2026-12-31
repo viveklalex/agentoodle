@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 
 from agentoodle.db import SessionLocal
 from agentoodle.llm import llamacpp
@@ -166,7 +168,7 @@ def test_no_memory_holds_a_credential():
         assert fake not in str(node.content) and "[REDACTED]" in str(node.content)
 
 
-def test_a_json_reply_that_did_not_fit_is_asked_for_once_more_with_room(monkeypatch):
+def test_a_json_reply_that_did_not_fit_is_asked_for_again_with_more_room_until_it_fits(monkeypatch):
     from agentoodle.llm.ollama import OllamaClient
 
     asked = []
@@ -187,8 +189,44 @@ def test_a_json_reply_that_did_not_fit_is_asked_for_once_more_with_room(monkeypa
 
     asked.clear()
     monkeypatch.setattr(OllamaClient, "_chat_once", never)
+    monkeypatch.setattr(OllamaClient, "_window", staticmethod(lambda model: 32768))
     asyncio.run(OllamaClient().chat([{"role": "user", "content": "x"}], response_format="json", max_tokens=600))
-    assert asked == ["again", "again"]                                          # one more try, never a loop
+    assert asked == ["again"] * 4                                               # 600, 2400, 9600 and the whole window: then it ends
+
+    long, asked = '{"items": [' + ", ".join(str(n) for n in range(3000)) + "]}", []
+
+    async def needs_much(self, messages, model, tools, temperature, response_format, max_tokens, *rest):
+        asked.append(max_tokens)
+        room = max_tokens or 2048
+        return {"content": long[:room], "_done_reason": "stop" if len(long) <= room else "length", "_telemetry": {}, "_room": room}
+    monkeypatch.setattr(OllamaClient, "_chat_once", needs_much)
+    r = asyncio.run(OllamaClient().chat([{"role": "user", "content": "x"}], response_format="json"))
+    assert json.loads(r["content"])["items"][-1] == 2999 and asked == [None, 8192, 32768]       # nothing of a long list is lost, and nobody had to say how long it gets
+
+
+def test_an_answer_has_room_from_the_start_where_only_what_is_used_counts(monkeypatch):
+    from types import SimpleNamespace
+
+    from agentoodle.llm import ollama
+
+    sent = {}
+
+    class Stop(Exception):
+        pass
+
+    def fits(messages, ctx, reserve_tokens=0, local=True):
+        sent["reserved"] = reserve_tokens
+        raise Stop
+    monkeypatch.setattr(ollama, "fit_context", fits)
+
+    def room(url, provider, ctx, **k):
+        monkeypatch.setattr(ollama.registry, "target_for", lambda m: SimpleNamespace(provider=provider, base_url=url, ctx=ctx, model="m", extra={}))
+        with pytest.raises(Stop):
+            asyncio.run(ollama.OllamaClient()._ask_once([{"role": "user", "content": "x"}], "m", None, 0.1, "json", k.get("most"), False, None))
+        return sent["reserved"]
+    assert room("https://integrate.api.nvidia.com/v1", "nvidia", 262144) == 16384 and room("https://integrate.api.nvidia.com/v1", "nvidia", 32768) == 8192
+    assert room("https://integrate.api.nvidia.com/v1", "nvidia", 262144, most=60) == 60
+    assert room("https://api.groq.com/openai/v1", "groq", 131072) == room("http://localhost:8080", "llamacpp", 32768) == ollama.get_settings().ollama_max_output_tokens
 
 
 def test_how_much_an_agent_reads_follows_its_model(monkeypatch):

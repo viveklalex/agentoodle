@@ -36,6 +36,7 @@ class ManagedTab:
     answer_to: Any = None                                  # the dialog behind it
     waiting: asyncio.Task[Any] | None = None               # the step that made it ask, and stands still with it
     cdp: Any = None                                        # holds the size a page is shown in, when it is not that of its window
+    coming: str = ""                                       # the address that is being brought back into it after a start
     held_for: str = ""                                     # who had the tab before it was handed to the person
 
     def is_closed(self) -> bool:
@@ -43,6 +44,10 @@ class ManagedTab:
             return bool(self.page.is_closed())
         except Exception:
             return True
+
+    def is_empty(self) -> bool:
+        """Nothing is on it, and nothing on its way: a tab of the person that was just being brought back looked empty, a job took it, and both pages failed (2026-12-31)."""
+        return not self.coming and self.meta()["url"] in EMPTY
 
     def can_mutate(self, agent_id: str) -> bool:
         actor = (agent_id or "shared").strip()
@@ -149,14 +154,14 @@ class TabRegistry:
         Never a tab another agent works in: its page was read and clicked by mistake before (2026-12-31)."""
         actor = (agent_id or "").strip()
         if actor in FREE - {PERSON}:
-            return self.get("") if not empty else next((t for t in self._tabs.values() if t.owner_agent_id in FREE and t.meta()["url"] in EMPTY), None)
+            return self.get("") if not empty else next((t for t in self._tabs.values() if t.owner_agent_id in FREE and t.is_empty()), None)
         self.prune_closed()
         mine = [t for t in self._tabs.values() if t.owner_agent_id == actor]
         if mine:
             return next((t for t in mine if t.tab_id == self._agent_active_tab.get(actor)), mine[-1])
         free = [t for t in self._tabs.values() if t.owner_agent_id in FREE]
         if empty:
-            return next((t for t in free if t.meta()["url"] in EMPTY), None)
+            return next((t for t in free if t.is_empty()), None)
         return next((t for t in free if t.tab_id == self._active_tab_id), free[-1] if len(free) == 1 else None)
 
     def require_tab(self, tab_id: str = "", *, agent_id: str = "", mutate: bool = False) -> ManagedTab:
