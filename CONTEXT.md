@@ -2250,3 +2250,15 @@ The owner: "it feels like a chatbot"; "always on, not every time we should call 
 - What came of work begun in a talk is **told** (`GET /voice/talk/{task_id}`, `conversation.told`): the agent writes for the screen, and its list was read out line by line. The whole stands in the chat.
 - `llm/priority.py IN_TALK`: a question somebody listens for goes out on a second line after 5 s of silence (`ollama.TALK`), not 30.
 - Known: it takes 3 to 8 s to the first word; explaining, it still likes technical terms; of a mail that says "in 2 days" it once in a while still counts wrongly. Tests: `tests/test_conversation.py`.
+
+### 17.2 The Overseer does it itself, and the Calendar (2027-01-02)
+
+What was lacking: the Overseer said "removed" and "they are gone" while nothing had happened. Its tool for agents could not remove one, and it had no hand in the meeting. Now:
+
+- **`overseer/at_once.py`**: what the person wants of the platform itself is carried out in the same turn, in a talk and in a meeting: open a page, meet now, plan / move / cancel a meeting, remove an agent (`services/agents.remove`: status retired, the record stays, `bring_back` undoes it), send out of or call into a meeting. `by_hand` carries it out BEFORE the words are spoken; what failed goes back to the model with the reason, is put right and really done, or truly called not done. Where a name may mean somebody else (`could_also_be`) nothing is done and it asks.
+- In a meeting only what the person has just said is carried out, and no meeting is begun from within one (it read "standup" in its own title and began one meeting after the other).
+- All fields of a deed are `required` in the schema (empty where they do not apply): left optional, the model left out the time it had worked out.
+- **Calendar** (`overseer/calendar.py`, `api/routes/calendar.py`, `static/calendar.js|css`, table `planned_meetings`, sidebar entry after Agents), laid out like Teams: day, work week, week, month; meetings with agents, jobs by a plan, reminders, meetings that were held. Click or drag a free time = new meeting, drag one = move, click = join / edit / cancel. A repeating one is one row (`starts_at` = next time, `left_out` = times cancelled or moved). `people` empty = everybody there is when it begins.
+- The scheduler calls `calendar.tell` each round: a notice 15 minutes before (`remind`) and when it begins (bell, pop-up, spoken news), and a card with Join on every page. A meeting never begins by itself; one nobody came to is `missed`.
+- The agenda goes with the meeting (`meetings.agenda`) and the Overseer leads through it.
+- Columns added to a table that exists must be listed in `db._ensure_compat_columns`; `create_all` only makes new tables.

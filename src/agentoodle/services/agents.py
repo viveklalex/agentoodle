@@ -1,3 +1,4 @@
+from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -92,3 +93,26 @@ def set_agent_status(db: Session, agent_id: UUID, status: str) -> Agent:
     db.refresh(agent)
     return agent
 
+
+def remove(db: Session, agent: Agent) -> dict[str, Any]:
+    """Out of the platform, for good or until it is called back: it gets no work, its plans are switched off, a meeting goes on without it. What it did stays on record, so this can be undone (`bring_back`)."""
+    from agentoodle.overseer import meeting
+
+    number, off = str(agent.id), []
+    set_agent_status(db, agent.id, "retired")
+    for plan in db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True))):
+        if number in {str(i) for i in plan.agent_ids or []}:
+            plan.enabled = False
+            off.append(plan.name)
+            record_audit(db, "schedule.disabled_after_agent_removed", "schedule", str(plan.id), {"agent": number})
+    if (m := meeting.now(db)) is not None:
+        meeting.leave(m, [number])
+    db.commit()
+    return {"removed": agent.name, **({"plans_switched_off": off} if off else {})}
+
+
+def bring_back(db: Session, agent: Agent) -> dict[str, Any]:
+    agent.status = "active"
+    record_audit(db, "agent.brought_back", "agent", str(agent.id))
+    db.commit()
+    return {"back": agent.name, "note": "Plans that were switched off with it stay off until they are switched on."}

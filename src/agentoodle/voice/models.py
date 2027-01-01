@@ -48,6 +48,7 @@ class Meeting(Base):
     title: Mapped[str] = mapped_column(String(200), default="")
     people: Mapped[list[str]] = mapped_column(JSON, default=list)           # agents, by number
     sent_away: Mapped[list[str]] = mapped_column(JSON, default=list)
+    agenda: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     page: Mapped[str] = mapped_column(String(64), default="")               # the window it goes on in
     minutes: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
@@ -67,3 +68,23 @@ class MeetingWord(Base):
     how: Mapped[str] = mapped_column(String(16), default="planned")         # planned, heard, interrupted, dropped; said: by the person
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+
+class PlannedMeeting(Base):
+    """A meeting in the calendar (overseer/calendar.py). One that repeats is one row: `starts_at` is the next time it is held, the earlier ones stand in the record as meetings."""
+    __tablename__ = "planned_meetings"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    title: Mapped[str] = mapped_column(String(200))
+    agenda: Mapped[list[str]] = mapped_column(JSON, default=list)
+    people: Mapped[list[str]] = mapped_column(JSON, default=list)           # agents, by number; empty: everybody there is when it begins
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    minutes: Mapped[int] = mapped_column(Integer, default=30)
+    repeats: Mapped[str] = mapped_column(String(100), default="")           # a cron expression, in `zone`
+    zone: Mapped[str] = mapped_column(String(80), default="UTC")
+    left_out: Mapped[list[str]] = mapped_column(JSON, default=list)         # times of a repeating one that are not held, or were moved
+    remind: Mapped[int] = mapped_column(Integer, default=15)                # so many minutes before they are told; 0: only when it begins
+    told: Mapped[str] = mapped_column(String(80), default="")               # what was told already, of which time
+    status: Mapped[str] = mapped_column(String(16), default="planned")      # planned, held, missed, cancelled
+    meeting_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

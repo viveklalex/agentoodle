@@ -9,6 +9,7 @@
     { kind: 'Page', title: 'Agents', hint: 'Persistent reusable agents', go: '#/agents' },
     { kind: 'Page', title: 'Lineage', hint: 'Agent graph, task flow & run history', go: '#/lineage' },
     { kind: 'Page', title: 'Jobs', hint: 'All running & finished jobs', go: '#/jobs' },
+    { kind: 'Page', title: 'Calendar', hint: 'Meetings, jobs and reminders by day', go: '#/calendar' },
     { kind: 'Page', title: 'Scheduled', hint: 'Recurring cron jobs', go: '#/schedules' },
     { kind: 'Page', title: 'Autonomous', hint: 'Triage, token budget & standing rules', go: '#/activity' },
     { kind: 'Page', title: 'Knowledge · Sources', hint: 'Files, folders & indexed docs', go: '#/knowledge' },

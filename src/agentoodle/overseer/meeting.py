@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.jobs import team
 from agentoodle.models import Agent, AgentInstance, ExecutionEvent, Task
-from agentoodle.overseer import lead, leaders
+from agentoodle.overseer import at_once, lead, leaders
 from agentoodle.timeutil import aware, iso
 from agentoodle.voice import identity
 from agentoodle.voice.models import Meeting, MeetingWord
@@ -28,20 +28,22 @@ LEFT = timedelta(minutes=30)              # nobody has the meeting open any more
 
 TURN = ("You lead a spoken meeting of {person} with their agents. Its chair is {me}, the Overseer, who leads all agents. {manner} You get who is here, each with its manner and its own record (what it does, did, and said), and what was said. "
         "Decide who speaks now and give that one its words. As in a good meeting: {me} greets in one sentence and begins; those speak who have something to say about the matter, each on what it knows best, and they answer each other; nobody goes round the table "
-        "for its own sake, nothing is said twice. Everybody here was called in by {person}, also those whose own work is over (over): they are here to tell of it. What is only the name of the matter is no order.\n"
+        "for its own sake, nothing is said twice. Everybody here was called in by {person}, also those whose own work is over (over): they are here to tell of it. What is only the name of the matter is no order. Is there an agenda, {me} names it in the first sentence and leads from point to point: each is spoken of by those it concerns, and {me} says what comes next, until all are done; {person} may change it at any time. In a standup each says in turn, from its own record, what it did last, what it does now and what it waits for.\n"
         "{person} comes first: whom they name answers itself; otherwise the one who knows it, or {me}, who can answer for everybody from their records. JSON, in this order:\n"
-        "\"work\": first of all: what {person} asked for in this meeting that somebody has to do (make, write, save, send, look up, compare, change, anything a spoken word alone does not settle) and that is not among the jobs under begun. Each: {{\"task\": the whole task, so "
+        "{at_once}"
+        "\"work\": what {person} asked for in this meeting that somebody has to do (make, write, save, send, look up, compare, change, anything a spoken word alone does not settle) and that is not among the jobs under begun. Each: {{\"task\": the whole task, so "
         "that it can be understood without the meeting, \"by\": the name of who does it, whom they named or whom it suits, or {me}; one whose work is over takes nothing new}}. It begins as a job the moment you write it here, and only then. Empty when they only asked, told or "
         "chatted. Never what an agent only proposed.\n"
         "\"who\": the name of who speaks now, one of those here, or {me}.\n"
         "\"not_done_yet\": everything asked for in this meeting that has no result yet: all you wrote in work, and each job under begun that is not done. Of these the words that follow can only say that they begin or are under way.\n"
         "\"text\": what it says, as itself and in its own manner, in the language of {person}: one to three short sentences as one talks; no lists, links or signs, it is heard. Only from its own record and from what was said; where there is nothing it says so "
-        "openly. Never made-up work, numbers or results. In the meeting itself nobody makes, saves, sends or fetches anything; only jobs do. So what was asked for here is done only when its job stands under begun as done; while it is in work above, or under begun "
+        "openly. Never made-up work, numbers or results. Beside what stands in at_once, in the meeting itself nobody makes, saves, sends or fetches anything; only jobs do. So what was asked for here is done only when its job stands under begun as done; while it is in work above, or under begun "
         "and not done, it begins or is under way, and the words say that, never that it is done or saved.\n"
         "\"waits\": true when after this it is for {person} to speak: they are asked something, they were just answered, or what there was to say is said. Agents do not talk on among themselves for long without them.\n"
         "\"ends\": true only when {person} wants the meeting to end; then {me} says goodbye.\n"
-        "Everything asked for so far has become a job or it has not been done at all.")
-_TURN = {"type": "object", "required": ["work", "who", "not_done_yet", "text", "waits", "ends"], "properties": {
+        "Everything asked for so far was done at once (did), has become a job, or it has not been done at all.")
+_TURN = {"type": "object", "required": ["at_once", "work", "who", "not_done_yet", "text", "waits", "ends"], "properties": {
+    "at_once": at_once.schema(True),
     "work": {"type": "array", "items": {"type": "object", "required": ["task", "by"], "properties": {"task": {"type": "string"}, "by": {"type": "string"}}}},
     "who": {"type": "string"}, "not_done_yet": {"type": "array", "items": {"type": "string"}}, "text": {"type": "string"}, "waits": {"type": "boolean"}, "ends": {"type": "boolean"}}}
 MINUTES = ("You are {me}, the Overseer. The meeting with {person} is over. Write what stays of it, in their language, only what was said. JSON: \"title\": what it was about, three to seven words; \"summary\": two to five plain sentences; "
@@ -132,15 +134,25 @@ def _numbers(some: list[str] | None) -> list[str]:
     return out
 
 
-def begin(db: Session, topic: str, with_: list[str] | None, page: str) -> Meeting:
+def begin(db: Session, topic: str, with_: list[str] | None, page: str, agenda: list[str] | None = None) -> Meeting:
     if (old := now(db)) is not None:
         old.ended_at = datetime.now(timezone.utc)
     them = people(db, _numbers(with_))
     wanted = [k for k in (with_ if with_ is not None else invited(them)) if k in {p["key"] for p in them}]
-    m = Meeting(topic=topic.strip(), people=wanted, page=page)
+    m = Meeting(topic=topic.strip(), people=wanted, page=page, agenda=agenda or None)
     db.add(m)
     db.flush()
     return m
+
+
+def leave(m: Meeting, keys: list[str]) -> None:
+    m.people = [k for k in m.people or [] if k not in keys]
+    m.sent_away = list(dict.fromkeys([*(m.sent_away or []), *keys]))
+
+
+def sit_down(m: Meeting, keys: list[str]) -> None:
+    m.people = list(dict.fromkeys([*(m.people or []), *keys]))
+    m.sent_away = [k for k in m.sent_away or [] if k not in keys]
 
 
 def _all(db: Session, m: Meeting) -> list[MeetingWord]:
@@ -162,7 +174,7 @@ def word(w: MeetingWord) -> dict[str, Any]:
 def shown(db: Session, m: Meeting) -> dict[str, Any]:
     them = {p["key"]: p for p in people(db, m.people)}
     me = identity.overseer(db)
-    return {"id": str(m.id), "topic": m.topic, "title": m.title, "page": m.page, "began": iso(m.created_at), "ended": iso(m.ended_at), "minutes": m.minutes or {}, "overseer": {k: me.get(k) for k in ("key", "name", "hue", "tone", "personality")},
+    return {"id": str(m.id), "topic": m.topic, "agenda": m.agenda or [], "title": m.title, "page": m.page, "began": iso(m.created_at), "ended": iso(m.ended_at), "minutes": m.minutes or {}, "overseer": {k: me.get(k) for k in ("key", "name", "hue", "tone", "personality")},
             "people": [them[k] for k in m.people or [] if k in them], "words": [word(w) for w in _all(db, m) if w.how in ("said", "heard", "interrupted")]}
 
 
@@ -179,7 +191,7 @@ def _record(db: Session, agent: Agent) -> dict[str, Any]:
 
 
 def _said(m: Meeting, words: list[MeetingWord]) -> list[dict[str, str]]:
-    return [{"who": w.name, "says": w.text, **({"broken_off": "the person began to speak"} if w.how == "interrupted" else {})} for w in words]
+    return [{"who": w.name, "says": w.text, **({"broken_off": "the person began to speak"} if w.how == "interrupted" else {}), **({"did": did} if (did := (w.payload or {}).get("did")) else {})} for w in words]
 
 
 def _begun(db: Session, words: list[MeetingWord]) -> list[dict[str, Any]]:
@@ -214,11 +226,23 @@ async def next_(number: UUID, page: str, ask: Ask, session: Any = None) -> dict[
         words = [w for w in _all(db, m) if w.how != "dropped"]
         last, begun = words[-1].number if words else 0, _begun(db, words)
         agents = {str(a.id): a for a in db.scalars(select(Agent).where(Agent.id.in_([UUID(p["key"]) for p in here])))}
-        seen = {"now": lead._now(), "matter": m.topic or "none was named",
+        seen = {"now": lead._now(), "matter": m.topic or "none was named", **({"agenda": m.agenda} if m.agenda else {}),
                 "here": [{"name": p["name"], "role": p["role"], "for": p["description"], "manner": identity.words(p), **({"over": True} if p["over"] else {}), "record": _record(db, agents[p["key"]])} for p in here],
                 "other_agents_not_here": [{"name": p["name"], "role": p["role"]} for k, p in them.items() if k not in (m.people or [])], "begun": begun or "no job was begun in this meeting yet", "said": _said(m, words) or "nothing yet, the meeting begins"}
         db.commit()
-    plan = json.loads((await ask("decision", [{"role": "system", "content": TURN.format(me=me["name"], person=name, manner=identity.words(me))}, {"role": "user", "content": json.dumps(seen, ensure_ascii=False, default=str)}], _TURN)).get("content") or "{}")
+
+    async def think(more: dict[str, Any]) -> dict[str, Any]:
+        how = TURN.format(me=me["name"], person=name, manner=identity.words(me), at_once=at_once.words(name, "work", True) if asked else f'"at_once": stays empty now: {name} has said nothing new.\n')
+        return json.loads((await ask("decision", [{"role": "system", "content": how}, {"role": "user", "content": json.dumps({**seen, **more}, ensure_ascii=False, default=str)}], _TURN)).get("content") or "{}")
+
+    asked = bool(words) and words[-1].who == "person"                    # only what they have just said is carried out, never what the matter or an agent says
+    plan, did = await think({}), []
+    if asked and plan.get("at_once"):
+        with session() as db:
+            if any(w.number > last for w in _all(db, still(db))):
+                return None
+        new, did = await at_once.by_hand(plan, think, session, number)
+        plan = {**new, "work": plan.get("work")}
     who = next((p for p in here if _same(p["name"], plan.get("who"))), None)
     text, waits = str(plan.get("text") or "").strip(), plan.get("waits") is True
     with session() as db:
@@ -228,8 +252,8 @@ async def next_(number: UUID, page: str, ask: Ask, session: Any = None) -> dict[
         speaker = identity.of(db, db.get(Agent, UUID(who["key"])) if who else None)
         jobs = [_start(db, m, here, w) for w in plan.get("work") or [] if str(w.get("task") or "").strip()]
         ends = plan.get("ends") is True and any(w.who == "person" for w in words)
-        w = _add(db, m, who=speaker["key"], name=called(speaker["name"]), text=text or "Please go on.", how="planned", payload={"begun": jobs} if jobs else {})
-        out = {**word(w), "sound": identity.sound(db, speaker), "hue": speaker.get("hue"), "waits": waits or not text, "ends": ends}
+        w = _add(db, m, who=speaker["key"], name=called(speaker["name"]), text=text or "Please go on.", how="planned", payload={**({"begun": jobs} if jobs else {}), **({"did": did} if did else {})})
+        out = {"changed": bool(did), **word(w), "sound": identity.sound(db, speaker), "hue": speaker.get("hue"), "waits": waits or not text, "ends": ends}
         db.commit()
         return out
 

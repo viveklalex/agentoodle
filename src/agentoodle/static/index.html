@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/static/overseer.css?v=131">
   <link rel="stylesheet" href="/static/theme.css?v=128">
   <link rel="stylesheet" href="/static/voice.css?v=4">
+  <link rel="stylesheet" href="/static/calendar.css?v=2">
   <script src="/static/ambient.js?v=128"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
   <link rel="stylesheet" href="/static/premium.css?v=128">
@@ -61,6 +62,7 @@
         <a href="#/dashboard" data-route="dashboard"><svg><use href="#i-grid"/></svg>Overview</a>
         <a href="#/home" data-route="home"><svg><use href="#i-send"/></svg>Chat</a>
         <a href="#/agents" data-route="agents"><svg><use href="#i-bot"/></svg>Agents</a>
+        <a href="#/calendar" data-route="calendar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v15H4zM4 10h16M8 3v4M16 3v4"/></svg>Calendar</a>
         <a href="#/jobs" data-route="jobs"><svg><use href="#i-play"/></svg>Jobs<span class="nav-badge" id="navActivityBadge" hidden>0</span></a>
         <a href="#/knowledge" data-route="knowledge"><svg><use href="#i-db"/></svg>Knowledge</a>
         <a href="#/boards" data-route="boards"><svg><use href="#i-board"/></svg>AI Boards<span class="nav-count" id="navBoardCount" hidden></span></a>
@@ -352,6 +354,7 @@
         
 
         <!-- ------------------------------ SCHEDULES ------------------------------ -->
+        <section class="page" data-page="calendar" id="calendarSection" data-title="Calendar" data-subtitle="Meetings with your agents, scheduled jobs and reminders. Click a free time to plan a meeting, drag one to move it." hidden><div class="cal" id="cal"></div></section>
         <section class="page" data-page="schedules" id="schedulesSection" data-title="Scheduled" data-subtitle="Everything with a time: jobs, reminders and notifications. What happens to them shows on Jobs." hidden>
           <article class="card">
             <header class="card-head"><div><h3>Schedules</h3><p>Ask in Chat, for example “every weekday at 9 AM”</p></div><span class="pill" id="scheduleListCount">0 schedules</span></header>
@@ -570,7 +573,8 @@
   <script src="/static/palette.js?v=2"></script>
   <script src="/static/voice.js?v=6"></script>
   <script src="/static/meeting.js?v=3"></script>
-  <script src="/static/meet.js?v=2"></script>
+  <script src="/static/meet.js?v=3"></script>
+  <script src="/static/calendar.js?v=3"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>
 </body>
 </html>

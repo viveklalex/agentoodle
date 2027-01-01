@@ -117,3 +117,32 @@ def test_what_the_person_asks_for_becomes_a_job_and_the_minutes_stay(client):
     assert got["title"] == "Laptops" and client.get("/api/v1/meetings/now").json()["earlier"][0]["title"] == "Laptops"
     assert client.post(f"/api/v1/meetings/{m['id']}/say", json={"text": "One more."}).status_code == 409
     assert client.delete(f"/api/v1/meetings/{m['id']}").json()["deleted"] == 2
+
+
+def test_the_overseer_sends_out_and_removes_itself_and_says_so_only_when_it_is_so(client):
+    from agentoodle.core import agents
+
+    m, asked = client.post("/api/v1/meetings", json={"page": "a", "with": [_key("Kiran"), _key("Priya")]}).json(), []
+    number, here = UUID(m["id"]), lambda: [p["name"] for p in client.get(f"/api/v1/meetings/{m['id']}").json()["people"]]
+    say = lambda text: client.post(f"/api/v1/meetings/{m['id']}/say", json={"text": text})  # noqa: E731
+    own = {**turn(text="Hello."), "at_once": [{"what": "send_out", "which": "Kiran"}]}
+    assert not asyncio.run(meeting.next_(number, "a", _says(own)))["changed"] and here() == ["Kiran", "Priya"]        # nobody asked for that (2027-01-02: it read "standup" in the matter and began one meeting after the other)
+    say("Send Kiran out.")
+    w = asyncio.run(meeting.next_(number, "a", _says({**turn(text="Kiran has left us."), "at_once": [{"what": "send_out", "which": "kiran"}]})))
+    assert w["changed"] and here() == ["Priya"] and _key("Kiran") in {p["key"] for p in client.get("/api/v1/meetings/now").json()["people"]}
+    say("Remove both.")
+    wrong = {**turn(text="Both are gone."), "at_once": [{"what": "remove_agent", "which": "Priya"}, {"what": "remove_agent", "which": "Nobody"}]}
+    w = asyncio.run(meeting.next_(number, "a", _says(wrong, turn(text="Priya is gone; there is no Nobody."), asked=asked)))
+    tried = json.loads(asked[1][1]["content"])["just_tried"]
+    assert w["text"] == "Priya is gone; there is no Nobody." and [t["ok"] for t in tried] == [True, False] and "Kiran" in tried[1]["error"] and here() == []
+    with PlatformSession() as db:
+        assert [a.name for a in agents.kept(db) if a.name in ("Kiran", "Priya")] == ["Kiran"]
+    say("Remove that one.")
+    unsure = {**turn(text="Gone."), "at_once": [{"what": "remove_agent", "which": "Kiran", "could_also_be": ["Priya"]}]}
+    w = asyncio.run(meeting.next_(number, "a", _says(unsure, turn(text="Kiran, or Priya?"))))
+    with PlatformSession() as db:
+        assert w["text"] == "Kiran, or Priya?" and agents.find(db, "Kiran") is not None
+    say("Bring Priya back.")
+    asyncio.run(meeting.next_(number, "a", _says({**turn(text="Priya is back."), "at_once": [{"what": "bring_back_agent", "which": "Priya"}]}, turn(), asked=asked)))
+    with PlatformSession() as db:
+        assert "Priya" in [a.name for a in agents.kept(db)]

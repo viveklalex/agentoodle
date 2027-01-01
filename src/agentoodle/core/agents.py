@@ -21,11 +21,11 @@ SPEC = {"type": "function", "function": {
     "name": "agents",
     "description": ("Agents with a name and a way of working of their own, for a kind of work that comes again. Not for a single part of the work at hand: that is what "
                     "helpers are for. Choose an action:\n- create: `name`, `description` in one sentence, `instructions` with everything it has to know (its aim, how it works, what it checks, what it "
-                    "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: something new for `name`; with `lives` kept a temporary one stays.\n"
+                    "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: something new for `name`; with `lives` kept a temporary one stays. - remove: `name` is taken out of the platform (no work, no plans, gone from the page); only when the person asked for it. - back: one that was removed is there again.\n"
                     "`lives`: kept (the person asked for an agent, or its work will come again), chat (as long as this chat), job (until this job is over). `remembers`: always, job (only within one job), never (each piece of work begins empty). "
                     "`acts`: freely, asks (the platform itself shows the person each change it makes and waits for their yes; neither its instructions nor its task say that it must ask), reads (it changes nothing). What starts it: you give it work with the tool helpers, its name under `agent`, also a single piece; or a plan does: the tool schedule with `agent`. What you do yourself is not done by it: its rules, its tools and its memory do not hold for you.\n"
                     "`sees`: names of other agents whose memory and jobs it may read, their helpers with them; the whole list each time. Only when the person wants that; by itself each sees its own and that of its helpers."),
-    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "list", "change"]}, "name": {"type": "string"}, "role": {"type": "string"},
+    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "list", "change", "remove", "back"]}, "name": {"type": "string"}, "role": {"type": "string"},
                                                     "description": {"type": "string"}, "instructions": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}},
                                                     "sees": {"type": "array", "items": {"type": "string"}}, "lives": {"type": "string", "enum": ["kept", "chat", "job"]},
                                                     "remembers": {"type": "string", "enum": ["always", "job", "never"]}, "acts": {"type": "string", "enum": ["freely", "asks", "reads"]}},
@@ -97,6 +97,18 @@ def kept(db: Session) -> list[Agent]:
     """Not the ones a job of earlier days made for itself."""
     return [a for a in db.scalars(select(Agent).where(Agent.status == "active", Agent.is_system.is_(False), Agent.lifecycle_type.in_(("persistent", "permanent"))).order_by(Agent.name))
             if not {"task_id", "agent_key"} & set(a.metadata_json or {})]
+
+
+def away(db: Session) -> list[Agent]:
+    """Kept ones that were taken out, the last one first."""
+    return [a for a in db.scalars(select(Agent).where(Agent.status != "active", Agent.is_system.is_(False), Agent.lifecycle_type.in_(("persistent", "permanent"))).order_by(Agent.updated_at.desc()))
+            if not {"task_id", "agent_key"} & set(a.metadata_json or {})]
+
+
+def find(db: Session, name: str, gone: bool = False) -> Agent | None:
+    """By its name as it is written or as one says it: "ai news researcher" is ai_news_researcher."""
+    bare = lambda n: " ".join(str(n or "").replace("_", " ").lower().split())  # noqa: E731
+    return next((a for a in (away(db) if gone else kept(db)) if bare(a.name) == bare(name)), None)
 
 
 def named(db: Session, name: str, task: Task | None = None) -> Agent | None:
@@ -177,6 +189,15 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
                                         "kind": kinds(a, plans), "remembers": remembers(a), "acts": acts(a), "plans": [p.name for p in plans if p.agent_ids and str(p.agent_ids[0]) == str(a.id)],
                                         "tools": sorted(g for g, small in groups.items() if set(small) & set(a.allowed_tools or []))}
                                        for a in here(db, task)]}
+    if action in ("remove", "back"):
+        if task is not None and (task.trigger_json or {}).get("by") != "user":
+            return {"ok": False, "error": "Only the person decides who is taken out or comes back, and this work did not come from them. Propose it instead."}
+        from agentoodle.services import agents as staff
+
+        agent = find(db, name, gone=action == "back")
+        if agent is None:
+            return {"ok": False, "error": f"There is no agent {name} to {'bring back' if action == 'back' else 'remove'}. There are: {', '.join(a.name for a in (away(db) if action == 'back' else kept(db))) or 'none'}."}
+        return {"ok": True, **(staff.bring_back if action == "back" else staff.remove)(db, agent)}
     said, tools = str(args.get("instructions") or "").strip(), args.get("tools")
     if unknown := [str(t) for t in tools or [] if t not in groups]:
         return {"ok": False, "error": f"There is no tool {', '.join(unknown)} to hand on. There are: {', '.join(groups)}."}
@@ -200,7 +221,7 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
         db.commit()
         return {"ok": True, "changed": agent.name}
     if action != "create" or not name or not said:
-        return {"ok": False, "error": "create needs name, instructions and tools; the other actions are list and change."}
+        return {"ok": False, "error": "create needs name, instructions and tools; the other actions are list, change, remove and back."}
     if (wrong := _settle(Agent(metadata_json={}, memory_policy={}), args, task)):
         return {"ok": False, "error": wrong}
     if (same := db.scalar(select(Agent).where(Agent.name == name))) is not None:

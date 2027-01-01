@@ -111,6 +111,10 @@ def poll_due_schedules() -> int:
         from agentoodle.jobs.service import poll_event_driven
 
         created += poll_event_driven(db)
+    with PlatformSession.begin() as db:
+        from agentoodle.overseer import calendar
+
+        calendar.tell(db)
     if created:
         logger.info("Enqueued %s scheduled task(s)", created)
     return created

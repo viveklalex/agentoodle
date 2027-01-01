@@ -10,9 +10,9 @@ import time
 from typing import Any
 from uuid import uuid4
 
-PAGES = {"home": "the chat", "agents": "agents, and the meetings with them (begin one: find)", "lineage": "who worked with whom on what", "jobs": "all jobs: under way, waiting, done", "schedules": "plans, reminders", "activity": "what the platform does by itself",
+PAGES = {"dashboard": "Overview: the workspace at a glance, the first page", "home": "the chat", "calendar": "meetings that are planned and were held, jobs and reminders by day and hour", "agents": "agents, and the meetings with them (begin one: find)", "lineage": "who worked with whom on what", "jobs": "all jobs: under way, waiting, done", "schedules": "plans, reminders", "activity": "what the platform does by itself",
          "boards": "dashboards and small apps", "together": "messages, what is next, briefings, diary", "knowledge": "sources", "memory": "what is remembered", "tools": "plugins and tools", "models": "models", "versions": "versions of the platform",
-         "approvals": "what waits for the person's yes, and who may do what", "overseer": "safety, decisions, sensors", "overseer-live": "live events", "overview": "numbers", "profile": "who the person is, voices, the Overseer's name"}
+         "approvals": "what waits for the person's yes, and who may do what", "overseer": "safety, decisions, sensors", "overseer-live": "live events", "overview": "Metrics: numbers of the platform", "profile": "who the person is, voices, the Overseer's name"}
 SPEC = {"type": "function", "function": {
     "name": "platform",
     "description": ("Agentoodle itself, as the person sees it: use it when they want to see, find or change something in it. action:\n"
@@ -24,8 +24,11 @@ SPEC = {"type": "function", "function": {
                                                     "operation": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["action"]}}}
 # Reading and changing belongs to what these parts of the platform do. Whatever is not named here is not reachable.
 OPEN_PARTS = {"system", "agents", "tasks", "receipts", "versions", "prompt planning", "jobs", "activity and audit", "schedules", "AI Board data sources", "Agentoodle Chat", "lineage dashboard", "global lineage", "AI Boards / dynamic apps",
-              "operations", "executions", "workflows", "knowledge", "deliveries", "profile", "notifications", "activities", "together", "voice", "leaders", "meetings", "evomind memory"}
-NEVER = re.compile(r"/(live|progress|stream|upload|permissions|position|use|grant|revoke|keep-team|ticket|start)\b|/voice/(talk|spoken)|^POST /api/v1/chat$|^POST /api/v1/tasks/\{task_id\}/run|/profile/memory|/meetings/\{number\}/(next|join|words|say)")
+              "operations", "executions", "workflows", "knowledge", "deliveries", "profile", "notifications", "activities", "together", "voice", "leaders", "meetings", "calendar", "evomind memory",
+              "tools", "plugins", "integrations", "cognition", "web-search"}
+# What works on how the platform itself is built and connected is in reach too, but each change waits for the person. Sending, signing in, access, keys, models and what stands in mails and chats (each agent has its own right to those) are not: for those there are ways with their own guard.
+BUILT = re.compile(r"/api/v1/(tools|plugins|skills|custom-tools|integrations|cognition|web-search)\b")
+NEVER = re.compile(r"/(live|progress|stream|upload|permissions|position|use|grant|revoke|keep-team|ticket|start)\b|/voice/(talk|spoken)|^POST /api/v1/chat$|^POST /api/v1/tasks/\{task_id\}/run|/profile/memory|/(send|execute|connect|install|import|custom|autonomy|fs|providers|restore|access|owner-channel|hand|items|extract|graph|lineage|history|recall|context|entities)\b|^POST /api/v1/custom-tools|^PUT /api/v1/web-search|/meetings/\{number\}/(next|join|words|say)")
 _kept: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
 
 
@@ -124,8 +127,9 @@ async def do(operation: str, arguments: dict[str, Any] | None) -> dict[str, Any]
 
 
 def deletes(operation: str) -> bool:
-    """What cannot be taken back by the same way waits for the person."""
-    return str(operation or "").strip().upper().startswith("DELETE")
+    """What cannot be taken back by the same way, or changes how the platform is built, waits for the person."""
+    said = str(operation or "").strip()
+    return said.upper().startswith("DELETE") or not said.upper().startswith("GET") and bool(BUILT.search(said))
 
 
 def address(page: str = "", job: str = "") -> str:

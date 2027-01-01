@@ -123,3 +123,25 @@ def test_what_came_of_it_is_told_and_not_read_out(client, model):
     t = _job("What is the weather", spoken=True)
     replies.append({"say": "It stays dry, so go."})
     assert client.get(f"/api/v1/voice/talk/{t}").json() == {"say": "It stays dry, so go."} and asked[0]["result"] == "42"
+
+
+def test_a_removed_agent_gets_no_work_and_its_plans_stop_and_only_the_person_removes(client, model):
+    from agentoodle.core import agents
+    from agentoodle.models import Agent, AgentSchedule
+
+    with PlatformSession() as db:
+        a = Agent(name="ai_news_x", role="news", description="news", system_prompt="x", lifecycle_type="persistent")
+        db.add(a)
+        db.flush()
+        plan = AgentSchedule(name="Daily news", cron_expression="0 8 * * *", prompt="news", agent_ids=[str(a.id)], next_run_at=datetime.now(timezone.utc) + timedelta(days=1))
+        db.add(plan)
+        db.commit()
+        number = plan.id
+        own = Task(prompt="x", agent_ids=[], trigger_json={"type": "watch"})
+        assert not agents.run(db, {"action": "remove", "name": "ai_news_x"}, {}, "x", own)["ok"]
+    model[1].append({"for_me": True, "thought": "", "at_once": [{"what": "remove_agent", "which": "AI news X"}], "can_say_it_now": True, "do": "", "say": "It is gone."})
+    got = client.post("/api/v1/voice/talk", json={"text": "Delete the AI news X agent."}).json()
+    with PlatformSession() as db:
+        assert got["say"] == "It is gone." and "task" not in got and agents.find(db, "ai_news_x") is None and not db.get(AgentSchedule, number).enabled
+        mine = Task(prompt="x", agent_ids=[], trigger_json={"type": "chat", "by": "user"})
+        assert agents.run(db, {"action": "back", "name": "ai_news_x"}, {}, "x", mine)["ok"] and agents.find(db, "ai_news_x") is not None

@@ -1,0 +1,139 @@
+"""The calendar: meetings with agents that are planned, held or cancelled, beside the jobs and reminders that have a time."""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from agentoodle.db import PlatformSession, get_db
+from agentoodle.overseer import calendar, meeting
+from agentoodle.security import require_api_key
+from agentoodle.voice.models import PlannedMeeting
+
+router = APIRouter(prefix="/api/v1/calendar", tags=["calendar"], dependencies=[Depends(require_api_key)])
+
+
+class Plan(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    starts_at: str = Field(description="ISO time; without a zone it is the person's own, as 2027-01-03T16:00")
+    minutes: int = 30
+    people: list[str] = Field(default_factory=list, description="numbers of agents; empty: everybody there is when it begins")
+    agenda: list[str] = []
+    repeats: str = Field("", description="a cron expression in the person's time, as 0 16 * * 1-5; empty: once")
+    remind: int = Field(15, description="so many minutes before they are told")
+
+
+class Change(BaseModel):
+    title: str | None = Field(None, min_length=1, max_length=200)
+    starts_at: str | None = None
+    minutes: int | None = None
+    people: list[str] | None = None
+    agenda: list[str] | None = None
+    repeats: str | None = None
+    remind: int | None = None
+    only: str | None = Field(None, description="of one that repeats, only the time that begins then")
+
+
+class Which(BaseModel):
+    only: str | None = Field(None, description="of one that repeats, only the time that begins then")
+
+
+class About(BaseModel):
+    title: str = ""
+    people: list[str] = []
+
+
+class Here(BaseModel):
+    page: str = Field("", max_length=64)
+
+
+def _one(db: Session, number: UUID) -> PlannedMeeting:
+    if (p := db.get(PlannedMeeting, number)) is None:
+        raise HTTPException(404, "There is no such meeting in the calendar.")
+    return p
+
+
+def _done(db: Session, work: Any) -> Any:
+    try:
+        out = work()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from exc
+    db.commit()
+    return out
+
+
+@router.get("")
+def items(first: datetime, last: datetime, db: Session = Depends(get_db)):
+    """Everything that has a time between the two: planned meetings, meetings that were held, jobs that run by a plan, reminders."""
+    return {"items": _done(db, lambda: calendar.items(db, calendar.local(first), calendar.local(last)))}
+
+
+@router.get("/soon")
+def soon(db: Session = Depends(get_db)):
+    """Meetings that begin in a moment or have begun and wait for the person."""
+    return calendar.soon(db)
+
+
+@router.post("/meetings", status_code=201)
+def plan(payload: Plan, db: Session = Depends(get_db)):
+    """Plan a meeting with agents, once or again and again."""
+    p = _done(db, lambda: calendar.plan(db, payload.title, payload.starts_at, payload.minutes, payload.agenda, payload.people, payload.repeats, payload.remind))
+    return {**calendar.shown(db, p), "beside": calendar._beside(db, p)}
+
+
+@router.get("/meetings/{number}")
+def one(number: UUID, db: Session = Depends(get_db)):
+    """One planned meeting."""
+    return calendar.shown(db, _one(db, number))
+
+
+@router.patch("/meetings/{number}")
+def change(number: UUID, payload: Change, db: Session = Depends(get_db)):
+    """Move a planned meeting to another time, or change its length, people, agenda or title."""
+    p, new = _one(db, number), payload.model_dump(exclude_none=True)
+    p = _done(db, lambda: calendar.change(db, p, new.pop("only", None), **new))
+    return {**calendar.shown(db, p), "beside": calendar._beside(db, p)}
+
+
+@router.post("/meetings/{number}/cancel")
+def cancel(number: UUID, payload: Which, db: Session = Depends(get_db)):
+    """Cancel a planned meeting, or one time of it."""
+    p = _one(db, number)
+    _done(db, lambda: calendar.cancel(db, p, payload.only))
+    return calendar.shown(db, p)
+
+
+@router.post("/meetings/{number}/begin")
+def begin(number: UUID, payload: Here, db: Session = Depends(get_db)):
+    """Hold a planned meeting now. It goes on on the Agents page."""
+    p = _one(db, number)
+    return meeting.shown(db, _done(db, lambda: calendar.begin(db, p, payload.page)))
+
+
+AGENDA = ("You are {me}, who leads the agents of {person}. They plan a meeting with agents and have given its title. Write what is to be talked about, in their language: two to five points, a few words each, in the order that makes sense, out of what these agents did, do and are for, and what waits for a "
+          "decision. Concrete, nothing made up, nothing that fits any meeting. JSON: \"agenda\"")
+
+
+@router.post("/agenda")
+async def agenda(payload: About):
+    """What could be talked about, proposed by the Overseer."""
+    from agentoodle.activities import ask
+    from agentoodle.llm.priority import llm_priority
+    from agentoodle.overseer import aware
+    from agentoodle.voice import identity
+
+    with PlatformSession() as db:
+        them = meeting.people(db)
+        seen = {"title": payload.title or "none yet", "with": [{k: p.get(k) for k in ("name", "role", "description", "now", "did", "last")} for p in them if not payload.people or p["key"] in payload.people], "what_goes_on": aware.going_on(db)}
+        me, name = identity.overseer(db)["name"], meeting.person(db)
+        db.commit()
+    with llm_priority("high"):
+        got = await ask("decision", [{"role": "system", "content": AGENDA.format(me=me, person=name)}, {"role": "user", "content": json.dumps(seen, ensure_ascii=False, default=str)}],
+                        {"type": "object", "required": ["agenda"], "properties": {"agenda": {"type": "array", "items": {"type": "string"}}}})
+    return {"agenda": json.loads(got.get("content") or "{}").get("agenda") or []}

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from agentoodle.jobs import team
 from agentoodle.models import AgentSchedule, ChatMessage, Task
-from agentoodle.overseer import commitments, lead
+from agentoodle.overseer import calendar, commitments, lead
 from agentoodle.whereabouts import zone
 
 
@@ -46,9 +46,14 @@ def going_on(db: Session, but: Any = None) -> dict[str, Any]:
         local = _aware(when).astimezone(here)
         return {"written_on": at(when), "days_ago": (now.astimezone(here).date() - local.date()).days, "its_tomorrow_was": (local + timedelta(days=1)).strftime("%a %d %b"), **{k: v for k, v in p.items() if k not in ("since", "age", "proposal_id", "kind") and v},
                 "kind": "the person's own word to somebody: offered or promised by them; an answer to it would stand here as a later message" if p["kind"] == "you promised" else p["kind"]}
+    from agentoodle.core import agents
+
     return {
+        "agents": [{"name": a.name, "for": a.description or a.role} for a in agents.kept(db)] or "none kept",
+        "agents_taken_out": [a.name for a in agents.away(db)] or "none",
         "jobs_under_way": [{k: v for k, v in j.items() if k != "theirs" and v not in ("", [], None)} for j in runs] or "none",
         "jobs_over_in_the_last_24_hours": over or "none",
+        "calendar": calendar.ahead(db) or "no meeting is planned",
         "planned": [{"what": s.name, "next": at(s.next_run_at), "repeats": s.cron_expression} for s in db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True)).order_by(AgentSchedule.next_run_at))] or "nothing",
         "waits_for_them": sorted((dated(p) for p in promises["waiting_on_me"]), key=lambda p: p["days_ago"]) or "nothing",
         "they_wait_for": [dated(p) for p in promises["waiting_on_others"] if not p.get("task_id")] or "nothing",

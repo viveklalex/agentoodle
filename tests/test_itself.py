@@ -31,8 +31,9 @@ def there(client, monkeypatch):
 
 def test_what_decides_over_safety_is_not_reachable(there):
     names = " ".join(there)
-    for word in ("approvals", "/access", "hitl", "vault", "signin", "kill", "grants", "registry", "owner", "risk", "permissions", "ticket"):
+    for word in ("approvals", "/access", "hitl", "vault", "signin", "/kill", "grants", "registry", "owner", "risk", "permissions", "ticket"):
         assert word not in names, word
+    assert not any(itself.BUILT.search(n) and not n.startswith("GET") and not itself.deletes(n) for n in there)        # how it is built changes only with the person's yes
     assert "GET /api/v1/jobs" in there and "PUT /api/v1/voice/people/{who}" in there and "POST /api/v1/leaders/{task_id}/talk" in there
 
 

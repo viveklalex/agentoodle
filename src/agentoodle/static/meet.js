@@ -36,7 +36,7 @@
       let t; at.thinks = true; draw();
       try { t = await (at.ahead || ask(at)); } catch (e) { if (M !== at || gen !== at.gen) return; at.ahead = null; at.thinks = false; if (/over|another window/.test(e.message)) return leave(); at.waits = true; note(e.message); return; }
       if (M !== at || gen !== at.gen) return;
-      at.ahead = null; at.thinks = false; if (!t) { at.waits = true; break; }
+      at.ahead = null; at.thinks = false; if (t?.changed) look(); if (!t) { at.waits = true; break; }
       if (!t.waits && !t.ends) { at.ahead = ask(at); at.ahead.catch(() => {}); }
       const how = await speak(at, t);
       if (M !== at || gen !== at.gen) return;
@@ -170,11 +170,11 @@
     if (document.hidden && !M || !M && !location.hash.startsWith('#/agents')) return;
     try {
       const got = await call('/api/v1/meetings/now'); all = got;
-      if (!M) { if (got.meeting && !got.meeting.page && V.active()) return enter(await call(`/api/v1/meetings/${got.meeting.id}/join`, 'POST', { page: PAGE })); return lobby(); }     // an agent was asked to begin one while talking
+      if (!M) { if (got.meeting && !got.meeting.page && !document.hidden) return enter(await call(`/api/v1/meetings/${got.meeting.id}/join`, 'POST', { page: PAGE })); return lobby(); }     // an agent was asked to begin one while talking
       if (!got.meeting || got.meeting.id !== M.id || got.meeting.page !== PAGE) return leave();
       if (JSON.stringify(got.meeting.people) !== JSON.stringify(M.people)) { M.people = got.meeting.people; seats(); } else who();
     } catch { /* the next look */ }
   }
-  window.addEventListener('hashchange', look); V.on.addEventListener('settings', look); setInterval(look, 5000);
-  window.AgentoodleMeet = { said, state: () => M };
+  window.addEventListener('hashchange', () => look()); V.on.addEventListener('settings', () => look()); setInterval(() => look(), 5000);
+  window.AgentoodleMeet = { said, state: () => M, look };
 })();
