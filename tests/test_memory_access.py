@@ -174,3 +174,20 @@ def test_a_helper_sees_its_own_work_and_not_that_of_its_leader(world):
         said = jobs.own_jobs(db, who["finder"], here=job.id)
         assert said["ok"] and str(job.id) not in {j["job_id"] for j in said["jobs"]}
     assert work_graph.open_memory(db, str(job.id), who["chief"], job.id)["ok"]
+
+
+def test_what_came_of_a_job_is_seen_by_who_may_see_the_job(world):
+    """The platform writes down each job and its result for all; an agent read there what another had found, without any access to it (2027-01-01, job 71e1f8d8)."""
+    db, who, _ = world
+    theirs, mine = _led(db, who["finder"]), _led(db, who["loner"])
+    for task, by in ((theirs, "finder"), (mine, "loner")):
+        db.add(row(f"quokka of result-{by}", {"fact": "it ended"}, "project", who[by], kind="result", task=task))
+        db.add(row(f"quokka of job-{by}", {"fact": "it was asked"}, "project", None, kind="job", task=task))
+    db.add(row("quokka of lesson", {"fact": "how it goes"}, "project", who["finder"], kind="lesson", task=theirs))
+    db.flush()
+    assert titles(db, who["loner"], mine) == {"loner", "result-loner", "job-loner", "lesson"}
+    agents._let_see(db, who["loner"], [who["finder"]], "user")
+    assert {"result-finder", "job-finder"} <= titles(db, who["loner"], mine)
+    agents._let_see(db, who["loner"], [], "user")
+    assert not {"result-finder", "job-finder"} & titles(db, who["loner"], mine)
+    assert {"result-finder", "job-finder", "result-loner"} <= titles(db, who["chief"], mine)

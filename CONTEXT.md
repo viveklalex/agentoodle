@@ -2187,6 +2187,8 @@ Tests: `test_lead.py`.
 | Scheduled | one look-up three minutes later | ran at its minute |
 | Temporary stateful | Keeper Two reads a file in its first task and is asked about it in its second | knew it, without reading again |
 | Batch | all 26 books of a shop's category | 83 seconds |
+| Human in the loop | Phase Seven Poet, which asks before each change, writes a file | one question with the exact change, one yes, written by the agent itself |
+| Long-running, continuous | two programs of 400 and 440 seconds side by side | both ran to their end; the standup came by itself after 5 minutes |
 | Proactive | nobody asked | the platform noticed that the two-minute plan brought little and asked whether hourly would do |
 | Standup | asked for in the chat; and by itself after 10 minutes | 15 seconds for two jobs; the second said rightly that the job waited for a yes |
 
@@ -2194,4 +2196,5 @@ Found and put right: work for an agent with a name was done by the leader in its
 The joint standup of two long jobs (after 5 minutes, by itself) showed four more, put right: a program that was given 500 seconds was cut off after 180 (`mcp_bridge.call_timeout` now keeps to what the call asks for); programs of two jobs or helpers ran one after the other (`python_sandbox.py` runs them beside each other);
 the Overseer's word made a leader leave out waits the person had asked for (the request now counts before its word, said to both); the message to the person repeated each request whole.
 The second joint standup showed the gravest: a leader whose only program still ran reported all four runs as done, the last with a time to come. Leader and Overseer now get from the log what gave a result since the last standup and what still runs without one (`lead._log`); the Overseer names what is `not_so`, and that, not the leader's word, is shown and kept.
+Access, tried live (job 71e1f8d8): an agent read another's result without having been given access, because what the platform writes down of each job lay in the common memory. Those records (`access.OF_A_JOB`: job, result, failure, artifact) are now read by whoever may see the job; lessons and facts stay common, the main agent reads all.
 Left as it is: a program started straight on the computer (not in the sandbox) still asks for permission, also a harmless one; that is the file protection (`fsguard.py`).

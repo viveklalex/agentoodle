@@ -3,7 +3,7 @@
 The main agent and the Overseer read everything: every agent's memory and every job as it went. Any other agent reads the common memory, all of its
 own, and that of the agents its work is tied to: those it builds on and those that build on it, who gave it its part and whom it gave one.
 Since 2027-01-01 (the owner's rule on leaders): who leads a job reads all of its own helpers and nothing of another leader, but where it was given that (`sees`), and then that one's
-helpers as well. Who helps on a part sees its own work, the common memory and what its leader hands it, also where it works with the main agent's tools.
+helpers as well. What the platform writes down of a job by itself (the job, its results, failures, files: OF_A_JOB) is read by whoever may see that job. Who helps on a part sees its own work, the common memory and what its leader hands it, also where it works with the main agent's tools.
 It changes and forgets what it wrote itself and what this job or an earlier run of it wrote; the main agent any of it.
 What came out of a connected app (scope owner_private, with the namespace of the app) is read through that app's own tools, by whom the person gave it to.
 """
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import or_, select, true
+from sqlalchemy import String, cast, or_, select, true
 from sqlalchemy.orm import Session
 
 from agentoodle.evomind.contracts import utcnow
@@ -25,6 +25,7 @@ from agentoodle.evomind.storage import EvoAssertion
 from agentoodle.models import Agent, AgentPermission, ExecutionEvent, Task
 
 SHARED = ("project", "collective")
+OF_A_JOB = ("job", "result", "failure", "artifact")          # stood in the common memory, where an agent read the results of another it had no access to (2027-01-01); lessons and what was told to all stay common
 SEES = "agent"                     # the kind of permission with which one leader reads another
 PRIVATE = "agent_private"
 FORGOTTEN = "revoked"              # the status of a memory an agent let go of: nobody finds it, it can come back until it is cleared away
@@ -131,9 +132,15 @@ def readable(db: Session, agent: Agent | None, task_id: Any = None, shared: bool
     """The condition for the memories this one may read. Without an agent only the common ones, unless the caller is the main agent or the Overseer."""
     if everything or knows_all(agent):
         return true()
-    parts = [EvoAssertion.scope.in_(SHARED)] if shared or agent is None else []
-    if agent is not None:
-        parts.append((EvoAssertion.scope == PRIVATE) & EvoAssertion.agent_id.in_(circle(db, agent, task_id)))
+    if agent is None:
+        return EvoAssertion.scope.in_(SHARED)
+    near = circle(db, agent, task_id)
+    parts = [(EvoAssertion.scope == PRIVATE) & EvoAssertion.agent_id.in_(near)]
+    if shared:
+        theirs = [str(i) for i in db.scalars(select(Task.id).where(or_(*(cast(Task.agent_ids, String).contains(a) for a in sorted(near)))))] if near else []
+        if task_id and HELPER.get() is None:
+            theirs.append(str(task_id))
+        parts.append(EvoAssertion.scope.in_(SHARED) & or_(EvoAssertion.kind.not_in(OF_A_JOB), EvoAssertion.agent_id.in_(near), EvoAssertion.task_id.in_(theirs)))
     return or_(*parts)
 
 
