@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.config import get_settings
+from agentoodle.core.agents import kinds
 from agentoodle.db import get_db
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.jobs.service import ACTIVE
@@ -129,6 +130,7 @@ def live(task_id: UUID | None = None, tz: str = "", db: Session = Depends(get_db
 def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session | None = None):
     now = datetime.now(timezone.utc)
     agents = list(db.scalars(select(Agent).order_by(Agent.created_at.asc())))
+    plans = list(db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True))))
     # A job that is still going is shown however long ago it began; the rest are the newest ones.
     active_tasks = list(db.scalars(select(Task).where(Task.status.in_(ACTIVE)).order_by(Task.created_at.desc()).limit(100)))
     tasks = active_tasks + list(db.scalars(select(Task).where(Task.status.not_in(ACTIVE)).order_by(func.coalesce(Task.finished_at, Task.created_at).desc()).limit(20)))
@@ -307,7 +309,8 @@ def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session | None
         },
         "selected_task": selected_task,
         "agents": [
-            {"id": str(agent.id), "name": agent.name, "role": agent.role, "lifecycle_type": agent.lifecycle_type, "status": agent.status, "is_system": agent.is_system}
+            {"id": str(agent.id), "name": agent.name, "role": agent.role, "lifecycle_type": agent.lifecycle_type, "status": agent.status, "is_system": agent.is_system,
+             "kinds": kinds(agent, plans)}
             for agent in agents
         ],
         "selected_task_agents": selected_agents,

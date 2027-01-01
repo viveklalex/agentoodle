@@ -108,8 +108,8 @@ def test_a_plan_starts_an_agent_by_its_name(world):
             assert word in agents.kinds(a, [AgentSchedule(enabled=True, agent_ids=[str(a.id)], cron_expression="", trigger_json={"kind": kind})])
         plan.enabled = False
         db.commit()
-    shown = {x["name"]: x["kinds"] for x in client.get("/api/v1/agents").json()}
-    assert shown["Morning reader"] == ["Persistent", "On-demand"]
+    for rows in (client.get("/api/v1/agents").json(), client.get("/api/v1/ops/live").json()["agents"]):          # the second is what the Agents page is drawn from
+        assert {x["name"]: x["kinds"] for x in rows}["Morning reader"] == ["Persistent", "On-demand"]
 
 
 def test_how_freely_one_acts_holds_for_those_who_help_it():
