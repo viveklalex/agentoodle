@@ -24,7 +24,7 @@ class Plan(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     starts_at: str = Field(description="ISO time; without a zone it is the person's own, as 2027-01-03T16:00")
     minutes: int = 30
-    people: list[str] = Field(default_factory=list, description="numbers of agents; empty: everybody there is when it begins")
+    people: list[str] = Field(default_factory=list, description="numbers or names of agents; empty: everybody there is when it begins")
     agenda: list[str] = []
     repeats: str = Field("", description="a cron expression in the person's time, as 0 16 * * 1-5; empty: once")
     remind: int = Field(15, description="so many minutes before they are told")
@@ -34,7 +34,7 @@ class Change(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=200)
     starts_at: str | None = None
     minutes: int | None = None
-    people: list[str] | None = None
+    people: list[str] | None = Field(None, description="numbers or names of agents")
     agenda: list[str] | None = None
     repeats: str | None = None
     remind: int | None = None

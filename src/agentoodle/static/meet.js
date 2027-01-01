@@ -165,11 +165,15 @@
   section.addEventListener('change', e => { const k = e.target.dataset?.mrPick; if (!k) return; if (e.target.checked) picked.add(k); else picked.delete(k); lobby(); });
   section.addEventListener('toggle', async e => { if (e.target.dataset?.mrOver === undefined || !e.target.open || over) return; await earlier(); const l = e.target.querySelector('.mr-list'); if (l) l.innerHTML = finishedOnes(); }, true);
   section.addEventListener('input', e => { if (e.target.dataset?.mrSeek === undefined) return; seek = e.target.value; e.target.parentElement.querySelector('.mr-list').innerHTML = finishedOnes(); });
-  async function look() {
+  // One look at a time, and an answer asked for before one sat down here does not count: it threw the person out again in the moment they had joined.
+  let looks = null;
+  const look = () => looks ||= look_().finally(() => { looks = null; });
+  async function look_() {
+    const was = M;
     if (!v.settings.meeting) { if (!M) byId('meetingCard')?.remove(); return; }
     if (document.hidden && !M || !M && !location.hash.startsWith('#/agents')) return;
     try {
-      const got = await call(`/api/v1/meetings/now${M ? `?page=${PAGE}` : ''}`); all = got;
+      const got = await call(`/api/v1/meetings/now${M ? `?page=${PAGE}` : ''}`); all = got; if (M !== was) return;
       if (!M) { if (got.meeting && !got.meeting.page && !document.hidden) return enter(await call(`/api/v1/meetings/${got.meeting.id}/join`, 'POST', { page: PAGE })); return lobby(); }     // an agent was asked to begin one while talking
       if (!got.meeting || got.meeting.id !== M.id || got.meeting.page !== PAGE) return leave();
       if (JSON.stringify(got.meeting.people) !== JSON.stringify(M.people)) { M.people = got.meeting.people; seats(); } else who();

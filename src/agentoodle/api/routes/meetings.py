@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api/v1/meetings", tags=["meetings"], dependencies=[D
 
 class Begin(BaseModel):
     topic: str = ""
-    with_: list[str] | None = Field(None, alias="with", description="numbers of agents; left out: who is at work, else who has done something, else all")
+    with_: list[str] | None = Field(None, alias="with", description="numbers or names of agents; left out: who is at work, else who has done something, else all")
     page: str = Field("", max_length=64)
 
 
@@ -79,10 +79,17 @@ def finished(db: Session = Depends(get_db)):
     return meeting.finished(db)
 
 
+def _known(db: Session, some: list[str] | None) -> list[str] | None:
+    try:
+        return None if some is None else meeting._numbers(db, some)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.post("", status_code=201)
 def begin(payload: Begin, db: Session = Depends(get_db)):
     """Begin a meeting, with a matter to talk about if there is one. It is held on the Agents page."""
-    m = meeting.begin(db, payload.topic, payload.with_, payload.page)
+    m = meeting.begin(db, payload.topic, _known(db, payload.with_), payload.page)
     db.commit()
     return meeting.shown(db, m)
 
@@ -147,9 +154,10 @@ def heard(number: UUID, word: UUID, payload: Heard, db: Session = Depends(get_db
 def with_(number: UUID, payload: With, db: Session = Depends(get_db)):
     """Call somebody into the meeting, or let somebody go."""
     m = _on(db, number)
-    there = {p["key"] for p in meeting.people(db, [*(m.people or []), *meeting._numbers(payload.call)])}
-    m.people = [k for k in dict.fromkeys([*(m.people or []), *payload.call]) if k in there and k not in payload.let_go]
-    m.sent_away = [k for k in dict.fromkeys([*(m.sent_away or []), *payload.let_go]) if k not in payload.call]
+    call, let_go = _known(db, payload.call), _known(db, payload.let_go)
+    there = {p["key"] for p in meeting.people(db, [*(m.people or []), *call])}
+    m.people = [k for k in dict.fromkeys([*(m.people or []), *call]) if k in there and k not in let_go]
+    m.sent_away = [k for k in dict.fromkeys([*(m.sent_away or []), *let_go]) if k not in call]
     db.commit()
     return meeting.shown(db, m)
 

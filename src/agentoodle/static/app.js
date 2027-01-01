@@ -335,7 +335,7 @@ function showRoute() {
     history.replaceState(null, '', run ? `#/jobs?open=run:${run}` : '#/jobs'); route = 'jobs';
   }
   const account = (location.hash.match(/^#\/integrations\/([\w-]+)/) || [])[1];
-  if (route === 'integrations' && !account) route = 'tools';               // every app is a plugin: there is one list of them
+  if (route === 'integrations' && !account) { history.replaceState(null, '', '#/tools'); route = 'tools'; }      // every app is a plugin: there is one list of them
   if (!pages.some(page => page.dataset.page === route)) route = DEFAULT_ROUTE;
   const changed = route !== currentRoute;
   currentRoute = route;
@@ -361,6 +361,7 @@ function showRoute() {
   if (route === 'integrations') window.AgentoodleIntegrations?.open(account).catch(console.warn);
   if (route === 'workflows') window.AgentoodleWorkflows?.refresh().catch(console.warn);
   if (route === 'approvals') window.AgentoodleApprovals?.refresh().catch(console.warn);
+  if (route === 'tools') window.AgentoodlePlugins?.refresh();
   if (route === 'jobs') window.AgentoodleJobs?.refresh().catch(console.warn);
   if (route === 'activity') window.AgentoodleActivity?.refresh();
   if (route === 'together') window.AgentoodleTogether?.refresh();

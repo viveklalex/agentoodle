@@ -105,6 +105,16 @@ def away(db: Session) -> list[Agent]:
             if not {"task_id", "agent_key"} & set(a.metadata_json or {})]
 
 
+def since_then(gone: list[Agent], text: str, ended: Any) -> list[str]:
+    """A job told of two agents that they "still appear in the list"; an hour later they were taken out, and it went on being told. What is otherwise since a job ended, said beside what the job brought."""
+    from agentoodle.timeutil import aware
+    from agentoodle.whereabouts import here
+
+    bare = lambda n: " ".join(str(n or "").replace("_", " ").lower().split())  # noqa: E731
+    told = bare(text)
+    return [f"{bare(a.name)} was taken out of the platform {here(a.updated_at)} and exists no longer" for a in gone if ended and aware(a.updated_at) > aware(ended) and bare(a.name) in told]
+
+
 def find(db: Session, name: str, gone: bool = False) -> Agent | None:
     """By its name as it is written or as one says it: "ai news researcher" is ai_news_researcher."""
     bare = lambda n: " ".join(str(n or "").replace("_", " ").lower().split())  # noqa: E731

@@ -21,7 +21,7 @@ _WORDS = ("\"at_once\": what {person} wants of the platform itself that you do w
           "both, it mean whom you two just spoke of; spoke you of nobody, it can be any of them. Where could_also_be names somebody it is not carried out, and you ask who is meant.\n"
           "- open_page: shows them a page, `which`: {pages}.\n"
           "{now}"
-          "- plan_meeting: puts one in the calendar. `title`; `with`: names of agents; all agents, every agent, or nobody named is [\"everybody\"] and never a list of their names, because others may come; `when` (their local time as YYYY-MM-DDTHH:MM, worked out from now), `minutes`, `agenda`, `repeats` (a cron expression, only when it is to be held again and again). They are told 15 minutes before by themselves. Set it up as a good assistant does: title and "
+          "- plan_meeting: puts one in the calendar. `title`; `with`: names of agents; all agents, every agent, or nobody named is [\"everybody\"] and never a list of their names, because others may come; `when` (their local time as YYYY-MM-DDTHH:MM, worked out from now; an hour said without morning or night is the one at which one is awake for it: a meeting at three is 15:00), `minutes`, `agenda`, `repeats` (a cron expression, only when it is to be held again and again). They are told 15 minutes before by themselves. Set it up as a good assistant does: title and "
           "agenda (two to five short points) you work out from what was said and from what these agents do; who is not named is everybody; without a length 30 minutes. Only when the day or the hour is not said you ask for it, and write nothing.\n"
           "- move_meeting, cancel_meeting: one of the calendar, its number in `which`; move with `when`, and `minutes`, `with`, `title`, `agenda` where they change; `only`: of one that repeats, the local time of the one that is meant, when it is not all of them.\n"
           "- remind: at a time they are told of something (remind me to call Ravi at six). `title`: what, as they will read it; `when`, `repeats` as above; without a time you ask. cancel_reminder: its number in `which` (planned, kind reminder).\n"
@@ -35,6 +35,8 @@ IN_MEETING = ("\n- send_out: somebody here leaves this meeting and stays an agen
 FAILED = ("just_tried is what you have just done with your own hands: ok true has happened, ok false has not, and error says why. What you can put right from what was said (a detail left out, a wrong number), write in at_once again, whole, and only that; it is carried out at once. What you cannot, leave out of at_once and say truly that "
           "it is not done and why, or ask for what is missing. mind is something they have to know. Never say of anything that failed that it is done.")
 WORDS = "Nothing more is carried out now. Only say truly what has happened (ok true) and what has not, and ask for what is missing."
+CLAIMED = ("Your words say that this has just been done: {what}. It has not: nothing of it was carried out. Did they want it, write it in at_once, whole, and only that: it is carried out at once. Did they not, say what is true.")
+CLAIM = "\"claimed\": which deeds of the at_once list your words say have just been done, in answer to what was said last (somebody left, it is planned, it is cancelled, I will remind you); empty when they say nothing of the kind.\n"
 _FIELDS = {"title": {"type": "string"}, "with": {"type": "array", "items": {"type": "string"}}, "when": {"type": "string"}, "minutes": {"type": "integer"}, "agenda": {"type": "array", "items": {"type": "string"}}, "repeats": {"type": "string"}, "only": {"type": "string"}}
 
 
@@ -178,7 +180,23 @@ async def carry_out(wanted: Any, session: Callable[[], Session], meeting: UUID |
     return out
 
 
+def claimed(in_meeting: bool = False) -> dict[str, Any]:
+    return {"type": "array", "items": schema(in_meeting)["items"]["properties"]["what"]}
+
+
 async def by_hand(got: dict[str, Any], think: Callable[[dict[str, Any]], Any], session: Callable[[], Session], meeting: UUID | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """What was wanted is done, and what the words say was done has been done: "the writer has left the meeting" was said of one who still sat there (2027-01-02)."""
+    got, did = await _by_hand(got, think, session, meeting)
+    not_done = lambda: [c for c in got.get("claimed") or [] if c not in {d["what"] for d in did if d["ok"]}]  # noqa: E731
+    if what := not_done():
+        got, more = await _by_hand(await think({"just_tried": did or "nothing was carried out", "note": CLAIMED.format(what=", ".join(what))}), think, session, meeting)
+        did += more
+        if not_done():
+            got = await think({"just_tried": did or "nothing was carried out", "note": WORDS})
+    return got, did
+
+
+async def _by_hand(got: dict[str, Any], think: Callable[[dict[str, Any]], Any], session: Callable[[], Session], meeting: UUID | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Carries out what was wanted, lets it put right what did not work, and gives back the thought whose words fit what has really happened, with everything that was done."""
     did: list[dict[str, Any]] = []
     tried: list[Any] = []

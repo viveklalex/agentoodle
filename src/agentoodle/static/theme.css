@@ -272,3 +272,13 @@ html[data-theme] .card-head, html[data-theme] .sidebar { color: var(--text); }
 .reg-kinds { display: flex; gap: 14px; flex-wrap: wrap; margin: 8px 0; }
 .reg-table .good { color: var(--green, #16a34a); }
 .reg-table .bad { color: var(--red, #dc2626); }
+
+/* A phone: the bar above keeps what one presses, and nothing pushes the page wider than the screen. */
+@media (max-width: 620px) {
+  .topbar { gap: 8px; }
+  .topbar-actions { gap: 6px; min-width: 0; }
+  .topbar-actions > a.icon-button[href="/docs"], .topbar-actions .updated-label, .topbar-actions .api-key { display: none; }
+  .topbar-actions .service-badge { min-width: 0; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar-actions > * { flex-shrink: 1; }
+  .topbar-actions .vx-pill span:last-child { display: none; }
+}

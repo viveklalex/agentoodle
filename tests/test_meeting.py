@@ -48,7 +48,7 @@ def _says(*replies, asked=None):
     return ask
 
 
-def turn(who="Overseer", text="", waits=False, ends=False, work=()):
+def turn(who="Overseer", text="", waits=False, ends="nothing", work=()):
     return {"who": who, "text": text, "waits": waits, "ends": ends, "work": list(work)}
 
 
@@ -179,3 +179,31 @@ def test_it_waits_when_the_window_is_gone_and_its_minutes_are_written_all_the_sa
     n = client.post("/api/v1/meetings", json={"with": [_key("Priya")], "page": "a"}).json()
     asyncio.run(meeting.next_(UUID(n["id"]), "a", _says(turn(text="What did the price come to?"), asked=asked)))
     assert json.loads(asked[0][1]["content"])["earlier_meetings"][0]["agreed"] == ["Blue"]
+
+
+def test_what_the_words_claim_has_really_happened(client):
+    """"The writer has left the meeting" was said, and the writer still sat there (2027-01-02)."""
+    asked, sofia = [], _key("Priya")
+    m = client.post("/api/v1/meetings", json={"with": [sofia, _key("Kiran")], "page": "a"}).json()
+    client.post(f"/api/v1/meetings/{m['id']}/say", json={"text": "Priya can go now."})
+    out = {"what": "send_out", "which": "Priya", "could_also_be": []}
+    asyncio.run(meeting.next_(UUID(m["id"]), "a", _says({**turn(text="Priya has left."), "claimed": ["send_out"]}, {**turn(text="Priya has left the meeting."), "at_once": [out], "claimed": ["send_out"]}, asked=asked)))
+    with PlatformSession() as db:
+        from agentoodle.voice.models import Meeting
+
+        assert sofia not in db.get(Meeting, UUID(m["id"])).people
+    assert len(asked) == 2 and "send_out" in json.loads(asked[1][1]["content"])["note"]
+
+
+def test_a_question_about_a_job_begins_no_second_one(client):
+    m = client.post("/api/v1/meetings", json={"with": [_key("Priya")], "page": "a"}).json()
+    job = {"task": "Compare three apps and write a page", "by": "Priya"}
+    begun = []
+    for words in ("Priya, compare three apps.", "How far is that?"):
+        client.post(f"/api/v1/meetings/{m['id']}/say", json={"text": words})
+        asked = []
+        word = asyncio.run(meeting.next_(UUID(m["id"]), "a", _says(turn(who="Priya", text="I am on it.", work=[job]), asked=asked)))
+        begun.append(word.get("begun"))
+        assert json.loads(asked[0][1]["content"])["new_words"] == [words]
+        client.post(f"/api/v1/meetings/{m['id']}/words/{word['id']}", json={"how": "heard"})
+    assert len(begun[0]) == 1 and not begun[1]

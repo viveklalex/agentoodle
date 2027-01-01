@@ -153,7 +153,7 @@ class Ear:
             if not speaks:
                 return
             self.stream = self.m.along.create_stream()
-            self.speech, self.silence = list(self.before), 0.0
+            self.speech, self.silence = [np.zeros(STEP, dtype=np.float32)] * (self.before.maxlen - len(self.before)) + list(self.before), 0.0      # spoken the moment the microphone opened, or close on another sentence: without quiet before it the first word, its name, is lost (5 of 5, 2027-01-02)
             self.before.clear()
             self._along(np.concatenate(self.speech))
             out.append({"k": "begins"})

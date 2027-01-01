@@ -295,7 +295,7 @@ def news(since: datetime | None = None, db: Session = Depends(get_db)):
         if e.event_type in ("task.completed", "task.failed") and trigger.get("spoken") and not trigger.get("led_by"):
             continue
         who = identity.of(db, leaders.led_by(db, task)) if task else me
-        title = team.title(task) if task else ""
+        title = team.title(task).rstrip(" .!?…") if task else ""
         n = notifications.describe(e, title)
         text = {"task.completed": f"{title} is done.", "task.failed": f"{title} did not work out.", "approval.pending": f"I need your yes for {title}.", "hitl.requested": f"I need your yes for {title}."}.get(e.event_type) or n["body"]
         out.append({"id": n["id"], "at": n["at"], "rank": _rank(n) if not quiet or _rank(n) == "critical" else "informational", "who": who["name"], "key": who["key"], "voice": identity.sound(db, who), "text": text, "task_id": n["task_id"], "open": n["open"]})

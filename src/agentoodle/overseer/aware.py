@@ -33,13 +33,17 @@ def going_on(db: Session, but: Any = None) -> dict[str, Any]:
     trigger = (db.get(Task, but).trigger_json or {}) if but and db.get(Task, but) else {}
     runs = [j for j in lead.under_way(db, lambda t: not aloud(t), but) if j["theirs"]]
     talked = db.scalar(select(ChatMessage.created_at).where(ChatMessage.role == "user", *([ChatMessage.id != _number(trigger["message_id"])] if trigger.get("message_id") else [])).order_by(ChatMessage.created_at.desc()).limit(1))
+    from agentoodle.core import agents
+
+    gone = agents.away(db)
     over, told = [], _aware(talked) if talked else now
     for t in db.scalars(select(Task).where(Task.finished_at > now - timedelta(hours=24)).order_by(Task.finished_at.desc())):
         if str(t.id) == str(but) or aloud(t) or not lead.theirs(t):
             continue
         new = _aware(t.finished_at) > told
         over.append({"job": str(t.id)[:8], "what": team.title(t), "state": team.STATES.get(t.status, t.status), "at": at(t.finished_at),
-                     **({"they_have_not_heard_of_it_yet": True, "what_came_of_it": (t.result or {}).get("final_output") or t.error or ""} if new else {})})
+                     **({"they_have_not_heard_of_it_yet": True, "what_came_of_it": (t.result or {}).get("final_output") or t.error or ""} if new else {}),
+                     **({"since_then": since} if (since := agents.since_then(gone, f"{t.prompt} {(t.result or {}).get('final_output') or ''}", t.finished_at)) else {})})
     promises = commitments.collect(db)
     def dated(p: dict[str, Any]) -> dict[str, Any]:
         """A mail of 23 December said "tomorrow at 4", and ten days later they were told of an interview tomorrow (2027-01-02): each note says the day it speaks from."""
@@ -47,8 +51,6 @@ def going_on(db: Session, but: Any = None) -> dict[str, Any]:
         local = _aware(when).astimezone(here)
         return {"written_on": at(when), "days_ago": (now.astimezone(here).date() - local.date()).days, "its_tomorrow_was": (local + timedelta(days=1)).strftime("%a %d %b"), **{k: v for k, v in p.items() if k not in ("since", "age", "proposal_id", "kind") and v},
                 "kind": "the person's own word to somebody: offered or promised by them; an answer to it would stand here as a later message" if p["kind"] == "you promised" else p["kind"]}
-    from agentoodle.core import agents
-
     return {
         "agents": [{"name": a.name, "for": a.description or a.role} for a in agents.kept(db)] or "none kept",
         "agents_taken_out": [a.name for a in agents.away(db)] or "none",

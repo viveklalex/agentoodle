@@ -219,6 +219,7 @@ def plain(text: str) -> str:
     t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)
     t = re.sub(r"https?://(?:www\.)?([^\s/)]+)\S*", lambda m: m.group(1).replace(".", " dot "), t)
     t = re.sub(r"(?m)^\s*(?:#{1,6}|>|[-*•]|\d+[.)])\s+", "", t)
+    t = re.sub(r"(?<=\w)_+(?=\w)", " ", t)                    # excel_news_writer is three words
     t = re.sub(r"[*_`]{1,3}|</?\w[^>]*>", "", t)
     t = re.sub(r"(?m)^\s*\||\|\s*$", "", t).replace("|", ", ")
     t = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]", "", t)
@@ -227,6 +228,7 @@ def plain(text: str) -> str:
     t = re.sub(r"\b(\d{1,4})(st|nd|rd|th)\b", lambda m: _ordinal(int(m.group(1))), t)
     t = re.sub(r"(?<=\d)\s?[–-]\s?(?=\d)", " to ", t)
     t = re.sub(r"(?<![\w.])-(?=\d)", "minus ", t)
+    t = re.sub(r"\b\d+(?:\.\d+){2,}\b", lambda m: " point ".join(number(int(n)) for n in m.group().split(".")), t)      # 3.15.3: a version, each part a number of its own
     t = re.sub(r"\d[\d,]*(?:\.\d+)?", _digits, t)
     for sign, word in SIGNS.items():
         t = t.replace(sign, word)

@@ -103,6 +103,13 @@ def zone() -> str:
 
 
 # ------------------------------------------------------------------------------------------------ the position, when the owner shares it
+def here(t: datetime | None) -> str:
+    """A time as the person's own clock shows it."""
+    from zoneinfo import ZoneInfo
+
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(ZoneInfo(zone())).strftime("%a %d %b %Y, %H:%M") if t else ""
+
+
 def position(db: Session) -> dict[str, Any]:
     from agentoodle.evomind import personal
 

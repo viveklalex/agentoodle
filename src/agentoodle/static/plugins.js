@@ -36,6 +36,7 @@
     const body = byId('plBody');
     if (state.tab === 'web') { window.AgentoodleWebSearch?.show(); return; }
     if (state.tab === 'caps') { window.AgentoodleCapabilities?.show(body); return; }
+    if (!state.hand) { body.innerHTML = '<p class="empty-note">Loading…</p>'; return; }        // pressed before all of it is here: refresh() draws it
     if (state.tab === 'installed') body.innerHTML = installedHtml();
     if (state.tab === 'discover') body.innerHTML = discoverHtml();
     if (state.tab === 'skills') body.innerHTML = skillsHtml();
@@ -721,6 +722,5 @@
 
   document.querySelectorAll('[data-pl-tab]').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.plTab; render(); }));
   window.AgentoodlePlugins = { refresh, appLogo, signIn };
-  window.addEventListener('hashchange', () => { if (location.hash.startsWith('#/tools')) refresh(); });
   if (!byId('toolsSection').hidden) refresh();
 })();

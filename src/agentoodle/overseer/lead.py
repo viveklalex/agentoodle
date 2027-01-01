@@ -114,7 +114,10 @@ def _read(reply: dict[str, Any], keys: Any) -> dict[str, Any] | None:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    """As the person's own clock shows it: told the time of Greenwich, it said that one aloud (2027-01-02)."""
+    from agentoodle.whereabouts import here
+
+    return here(datetime.now(timezone.utc))
 
 
 async def hold(jobs: list[dict[str, Any]], ask: Ask) -> list[dict[str, Any]]:

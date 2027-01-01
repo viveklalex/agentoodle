@@ -242,7 +242,12 @@ class Service:
     async def message(self, page: Page, m: dict[str, Any]) -> None:
         kind = m.get("k")
         if kind == "settings":
+            was = self.settings["wake"]
             self._set(m)
+            ear = self.holder.ear if self.holder else None
+            if ear and self.settings["wake"] != was and self.state in ("asleep", "listening") and ear.stream is None:        # the line went on saying the other one until the next sentence (2027-01-02)
+                ear.asleep = bool(self.settings["wake"])
+                await self.is_("asleep" if ear.asleep else "listening")
         elif kind == "listen":
             self._set(m)
             await self.listen(page)

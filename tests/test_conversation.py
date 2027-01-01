@@ -145,3 +145,20 @@ def test_a_removed_agent_gets_no_work_and_its_plans_stop_and_only_the_person_rem
         assert got["say"] == "It is gone." and "task" not in got and agents.find(db, "ai_news_x") is None and not db.get(AgentSchedule, number).enabled
         mine = Task(prompt="x", agent_ids=[], trigger_json={"type": "chat", "by": "user"})
         assert agents.run(db, {"action": "back", "name": "ai_news_x"}, {}, "x", mine)["ok"] and agents.find(db, "ai_news_x") is not None
+
+
+def test_who_is_asked_which_one_they_mean_has_begun_nothing(client, model):
+    """"Which agent should I remove?" it asked, and a job went and removed one meanwhile (2027-01-02)."""
+    _, replies = model
+    deed = {"what": "remove_agent", "which": "Tulip", "could_also_be": ["Sofia"]}
+    replies += [{"for_me": True, "at_once": [deed], "do": "", "say": "Removed."}, {"for_me": True, "at_once": [], "do": "Ask which agent they want removed", "say": "Which one, Tulip or Sofia?"}]
+    before = _count(Task)
+    got = client.post("/api/v1/voice/talk", json={"text": "remove the agent tool up", "called": True}).json()
+    assert got["say"] == "Which one, Tulip or Sofia?" and _count(Task) == before and "task" not in got
+
+
+def test_it_never_goes_to_work_in_silence(client, model):
+    _, replies = model
+    replies += [{"for_me": True, "at_once": [], "do": "Look up the newest Python", "say": ""}, {"for_me": True, "do": "", "say": "I'll look that up."}]
+    got = client.post("/api/v1/voice/talk", json={"text": "Which Python is the newest?", "called": True}).json()
+    assert got["say"] == "I'll look that up." and got["task"]

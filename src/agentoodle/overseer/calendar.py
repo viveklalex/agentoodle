@@ -76,12 +76,30 @@ def _check(db: Session, p: PlannedMeeting) -> None:
 
 
 def plan(db: Session, title: str, starts_at: str | datetime, minutes: int = 30, agenda: list[str] | None = None, people: list[str] | None = None, repeats: str = "", remind: int = 15, tz: str | None = None) -> PlannedMeeting:
-    p = PlannedMeeting(title=" ".join(title.split())[:200], starts_at=local(starts_at, tz), minutes=int(minutes), agenda=[a.strip() for a in agenda or [] if a.strip()], people=meeting._numbers(people), repeats=repeats.strip(), remind=max(0, int(remind)), zone=tz or zone(),
+    p = PlannedMeeting(title=" ".join(title.split())[:200], starts_at=local(starts_at, tz), minutes=int(minutes), agenda=[a.strip() for a in agenda or [] if a.strip()], people=meeting._numbers(db, people), repeats=repeats.strip(), remind=max(0, int(remind)), zone=tz or zone(),
                        told="", left_out=[], status="planned")
+    if p.repeats:
+        _first(p, aware(p.starts_at))
     _check(db, p)
     db.add(p)
     db.flush()
     return p
+
+
+def _first(p: PlannedMeeting, since: datetime) -> None:
+    """The row begins with the first time its rule really gives, and not with one that is over."""
+    trigger(p.repeats, ZoneInfo(p.zone))                    # says itself what is wrong with it
+    p.starts_at = _next(p, max(since, _now()) - timedelta(seconds=1)) or p.starts_at
+
+
+def _row_moved(p: PlannedMeeting, was: str, before: datetime, given: datetime) -> None:
+    """All of a row got another time, told at one of them: the ones before that one belong to the row too, and a time that was cancelled or moved by hand stays away at the new hour."""
+    here, old, new = ZoneInfo(p.zone), was.split(), p.repeats.split()
+    days = (int(new[4]) - 1) % 7 - (int(old[4]) - 1) % 7 if old and old[4].isdigit() and new[4].isdigit() else 0
+    if old and new[0].isdigit() and new[1].isdigit():
+        p.left_out = [iso((local(t).astimezone(here) + timedelta(days=days)).replace(hour=int(new[1]), minute=int(new[0])).astimezone(timezone.utc)) for t in p.left_out or []]
+    first = min(before, given) if old else given
+    _first(p, first.astimezone(here).replace(hour=0, minute=0) if old else first)
 
 
 def change(db: Session, p: PlannedMeeting, only: str | None = None, **new: Any) -> PlannedMeeting:
@@ -91,15 +109,16 @@ def change(db: Session, p: PlannedMeeting, only: str | None = None, **new: Any) 
     if only and p.repeats:
         one = PlannedMeeting(title=p.title, agenda=p.agenda, people=p.people, starts_at=local(only), minutes=p.minutes, remind=p.remind, zone=p.zone, repeats="", told="", left_out=[], status="planned")
         new.pop("repeats", None)
-        _put(one, new)
+        _put(db, one, new)
         _check(db, one)
         leave_out(db, p, only)
         db.add(one)
         db.flush()
         return one
-    _put(p, new)
-    if p.repeats and "repeats" in new and "starts_at" not in new:
-        p.starts_at = _next(p, _now()) or p.starts_at
+    was, before = p.repeats, aware(p.starts_at)
+    _put(db, p, new)
+    if p.repeats and new.keys() & {"starts_at", "repeats"}:
+        _row_moved(p, was, before, aware(p.starts_at))
     if new.keys() & {"starts_at", "remind", "repeats"}:
         p.told, p.status = "", "planned"
         _check(db, p)
@@ -107,7 +126,7 @@ def change(db: Session, p: PlannedMeeting, only: str | None = None, **new: Any) 
     return p
 
 
-def _put(p: PlannedMeeting, new: dict[str, Any]) -> None:
+def _put(db: Session, p: PlannedMeeting, new: dict[str, Any]) -> None:
     for k, value in new.items():
         if k == "starts_at":
             before, p.starts_at = aware(p.starts_at).astimezone(ZoneInfo(p.zone)), local(value, p.zone)
@@ -118,7 +137,7 @@ def _put(p: PlannedMeeting, new: dict[str, Any]) -> None:
                     f[4] = str((now_.weekday() + 1) % 7)
                 p.repeats = " ".join(f)
         elif k == "people":
-            p.people = meeting._numbers(value)
+            p.people = meeting._numbers(db, value)
         elif k == "agenda":
             p.agenda = [a.strip() for a in value or [] if a.strip()]
         elif k in ("title", "minutes", "repeats", "remind"):

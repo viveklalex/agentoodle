@@ -104,6 +104,7 @@ def test_a_ticket_is_good_for_two_minutes_and_only_with_the_same_token():
 
 
 def test_what_is_written_becomes_what_is_said():
+    assert plain("excel_news_writer runs Python 3.15.3, _not_ 3.9") == "excel news writer runs Python three point fifteen point three, not three point nine"
     said = plain("## Result\n- **Laptops**: [three](https://x.y/z) found\n```py\nprint(1)\n```")
     assert "three" in said and not any(c in said for c in "#*[]`") and "http" not in said
     long = sentences("The three helpers are still at work on it, and the first one has found the rents in all parts of the town — the second one reads about schools, as you asked.")
@@ -275,7 +276,7 @@ def test_only_the_name_means_it_listens_and_does_not_think():
 
         async def tell(**m):
             told.append(m)
-        page = SimpleNamespace(tell=tell, ear=SimpleNamespace(asleep=False, words=""))
+        page = SimpleNamespace(tell=tell, ear=SimpleNamespace(asleep=False, words="", stream=None))
         s.holder = page
         s.pages = [page]
         await s._heard(page, {"k": "said", "t": "Overseer.", "whose": "overseer", "rest": ""})
@@ -284,4 +285,24 @@ def test_only_the_name_means_it_listens_and_does_not_think():
         assert s.state == "processing" and s.floor.person_waits
         await s.message(page, {"k": "answered"})
         assert s.state == "listening" and not s.floor.person_waits
+        s.speaker, s.names = SimpleNamespace(say_names=lambda _: None), SimpleNamespace(set=lambda _: None)
+        for wake, state in ((True, "asleep"), (True, "asleep"), (False, "listening")):      # the switch in Profile shows at once
+            await s.message(page, {"k": "settings", "wake": wake})
+            assert s.state == state and page.ear.asleep is wake and told[-1]["state"] == state
     asyncio.run(go())
+
+
+def test_a_sentence_right_at_the_start_has_quiet_before_it():
+    """Said the moment the microphone opened, its first word, the name, was lost."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from agentoodle.voice import hearing
+
+    got, n = [], hearing.STEP
+    along = SimpleNamespace(create_stream=lambda: SimpleNamespace(accept_waveform=lambda rate, x: got.append(x)), is_ready=lambda s: False, get_result=lambda s: "")
+    notices = SimpleNamespace(accept_waveform=lambda x: None, is_speech_detected=lambda: True, empty=lambda: True)
+    ear = hearing.Ear(SimpleNamespace(along=along, noticing=lambda: notices), SimpleNamespace(find=lambda *a, **k: None))
+    ear.feed((np.ones(n, dtype=np.int16) * 9000).tobytes())
+    assert len(got[0]) >= 0.4 * hearing.RATE and not got[0][:-n].any() and got[0][-n:].all()

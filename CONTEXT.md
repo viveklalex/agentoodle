@@ -2272,3 +2272,17 @@ What was lacking: the Overseer said "removed" and "they are gone" while nothing 
 - **Calendar**: Reminder button; reminders are made, changed and cancelled there (`/api/v1/calendar/reminders`).
 - **Found at the first question**: `main._platform_as_tool` makes the vectors of all operations at start; before, what an update brought was not found by `/mcp` and the platform tool the first time. In the typed chat "set up a meeting" had become a reminder; the tool descriptions now tell the two apart.
 - Tested live with a fake microphone and typed sentences, not with the owner's own voice.
+
+### 17.4 Every use case tried through the pages, and what that found (2027-01-02, 04:10)
+
+Calendar, meetings, talking, ball, Profile, chat and all 22 pages with their tabs were tried in a real browser, with computer voices in the place of the microphone. Found and put right:
+
+- **Hearing**: a sentence said the moment the microphone opens, or close on another one, lost its first word, the name, and with it the whole sentence. `Ear._step` always puts 0.45 s of quiet before it. The switch "Only listen after its name" shows at once (`Service.message`, `settings`).
+- **Silence and wrong beginnings** (`conversation.turn`): it never goes to work without a word; what it asks the person about is not begun as a job meanwhile; words that claim a deed are compared with what was carried out (`claimed`, `at_once.by_hand`).
+- **Meeting** (`meeting.TURN`): first `meant` (misheard names put right), then `ends` ("nothing", "an answer", "the meeting": "stop, that is enough" had ended the whole meeting); work only from `new_words`, so a question about a job begins no second one; the minutes keep what stays open out of what was agreed; `meet.js` looks at one answer at a time (one was thrown out right after Join).
+- **Who was removed**: `core.agents.since_then` says beside an older result that an agent it names is gone; used by the meeting and by `aware.going_on`.
+- **Agents by name**: `meeting._numbers(db, ...)` takes numbers or names for meetings and the calendar; an unknown one is refused with the names there are. Before, a name was passed over in silence and "a meeting with Sofia" was one with everybody.
+- **Calendar**: changing a whole row keeps its cancelled and moved days and the days before; a repeating one begins at its first real time. Times said and shown are the person's own (`whereabouts.here`).
+- **Pages**: `#/integrations` leads to Plugins & tools and loads it (`showRoute` refreshes that page); a tab pressed before all is there waits; nothing sticks out on a phone or on Capabilities. Read aloud: `excel_news_writer` as three words, 3.15.3 as a version.
+- A test script that starts Chrome must not be wrapped in `timeout`: the browser is ended first and it looks as if the page had crashed.
+- Not tried: the owner's own voice, a real room with noise.

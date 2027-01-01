@@ -192,3 +192,33 @@ def test_who_was_removed_does_not_come(client):
         staff.remove(db, db.get(Agent, UUID(key)))
         db.commit()
     assert [x["key"] for x in client.post(f"/api/v1/calendar/meetings/{p['id']}/begin", json={}).json()["people"]] == [writer]
+
+
+def test_changing_a_whole_row_keeps_what_was_cancelled_and_the_days_before(client):
+    at = _in(days=3)
+    at += timedelta(days=(7 - at.weekday()) % 7)                                           # a Monday
+    day = lambda n, h: (at + timedelta(days=n)).strftime(f"%Y-%m-%dT{h}")  # noqa: E731
+    p = client.post("/api/v1/calendar/meetings", json={"title": "Row", "starts_at": day(0, "09:00"), "repeats": "0 9 * * 1-5"}).json()
+    see = lambda: [calendar.local(i["start"]).astimezone(ZoneInfo(calendar.zone())).strftime("%Y-%m-%dT%H:%M") for i in client.get("/api/v1/calendar", params={"first": (at - timedelta(days=1)).isoformat(), "last": (at + timedelta(days=12)).isoformat()}).json()["items"] if i["id"] == p["id"]]  # noqa: E731
+    friday = calendar.iso(calendar.local(day(4, "09:00")))
+    client.post(f"/api/v1/calendar/meetings/{p['id']}/cancel", json={"only": friday})
+    client.patch(f"/api/v1/calendar/meetings/{p['id']}", json={"starts_at": day(3, "08:30"), "repeats": "30 8 * * 1-5"})       # told at Thursday's
+    assert see() == [day(n, "08:30") for n in (0, 1, 2, 3, 7, 8, 9, 10, 11)]
+    w = client.post("/api/v1/calendar/meetings", json={"title": "Weekend start", "starts_at": day(-2, "09:00"), "repeats": "0 9 * * 1-5"}).json()
+    assert w["start"] == calendar.iso(calendar.local(day(0, "09:00")))                       # begins with the first time there really is one
+    for x in (p, w):
+        client.post(f"/api/v1/calendar/meetings/{x['id']}/cancel", json={})
+
+
+def test_agents_are_invited_by_name_too_and_an_unknown_one_is_said(client):
+    """"A meeting with Sofia" was one with everybody: the name was passed over in silence (2027-01-02)."""
+    at, post = _in(hours=3).strftime("%Y-%m-%dT%H:%M"), lambda path, **b: client.post(f"/api/v1/{path}", json=b)
+    p = post("calendar/meetings", title="Lamp", starts_at=at, people=["Cal Writer"]).json()
+    assert [x["name"] for x in p["people"]] == ["cal writer"] and not p["everybody"]
+    unknown = post("calendar/meetings", title="Lamp", starts_at=at, people=["Nobody Such"])
+    assert unknown.status_code == 422 and "cal writer" in unknown.json()["detail"]
+    assert client.patch(f"/api/v1/calendar/meetings/{p['id']}", json={"people": ["Nobody Such"]}).status_code == 422
+    m = post("meetings", topic="Lamp", **{"with": ["cal_writer", "Overseer"]}).json()
+    assert [x["name"] for x in m["people"]] == ["cal writer"]
+    m = post(f"meetings/{m['id']}/with", let_go=["cal writer"]).json()
+    assert m["people"] == [] and post("meetings", topic="Lamp", **{"with": ["Nobody Such"]}).status_code == 422
