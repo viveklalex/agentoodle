@@ -247,7 +247,7 @@ class AIBrowserOperations:
     async def _into(self, page: Any, loc: Any, act: Any) -> Any:
         """Put something into a field. The browser looks at it picture by picture first; without a picture it is enough that the field is there and may be changed."""
         limit = self.manager.config.action_timeout_ms
-        usable = lambda: loc.evaluate("el => { const r = el.getBoundingClientRect(); return el.isConnected && r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' && !el.matches(':disabled') && !el.readOnly; }", timeout=1500)  # noqa: E731
+        usable = lambda: loc.evaluate("el => { const r = el.getBoundingClientRect(); return el.isConnected && r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' && !el.matches(':disabled') && !el.readOnly; }", timeout=limit)  # noqa: E731
         if await self._draws(page, 3):
             try:
                 return await act(timeout=limit)
@@ -1050,6 +1050,9 @@ class AIBrowserOperations:
                 out: dict[str, Any] = {"ok": good > 0, "tab_id": tab.tab_id, **more, "stop_reason": "max_seconds" if left else "completed", "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
                                        "data_path": self._write_data_file("collected", {**more, "items": done}),
                                        "data_schema": "dict: {list_url, mode, matched, count, succeeded, failed, items: [{index, ref?, ok, summary_text, href?, detail_mode?, detail_url?, detail_text?, error?}]}; nothing is cut there"}
+                if plain := [at for at, r in records.items() if r.get("error") == self._PLAIN]:
+                    out.update(ok=True, stop_reason="nothing_behind", note=f"The first three entries did nothing when they were clicked, so the others were not clicked. What stands on all {len(done)} of them was read: it is their summary_text. "
+                                                                           f"If there is something behind the others all the same, call again with start={min(plain)}.")
                 if left:
                     out["go_on_with"] = {"start": min(left), "note": f"{len(left)} entries were not reached in time, those named here; what of them you need is still missing: call again with start={min(left)}"
                                                                     " (max_items for how many).", "entries": [{"index": at, "summary_text": records[at].get("summary_text", "")} for at in left]}
@@ -1059,12 +1062,12 @@ class AIBrowserOperations:
                     out["list_now"] = {"entries": now, "note": f"Opening the entries brought the page back to the beginning of its list: {now} of the {len(items)} stand there now. Every entry counted once and keeps its number;"
                                                                " with start= the list is loaded on again by itself."}
                 if bad := [{"index": r["index"], "error": r["error"]} for r in done if not r["ok"] and r["index"] not in left]:
-                    out["not_read"] = bad
+                    out["not_read"] = [b for b in bad if b["index"] not in plain]
                 if len(json.dumps(done, ensure_ascii=False)) <= INLINE:
                     out["items"] = done
                 else:
                     out["sample"] = done[:2]                   # whole: the first 240 characters of a page are its menu, and who takes the text apart has to see how it is laid out
-                    out["note"] = "Only the first two are told here, each as it stands in the file; all of them are in data_path."
+                    out["note"] = " ".join(filter(None, (out.get("note"), "Only the first two are told here, each as it stands in the file; all of them are in data_path.")))
                 return untrusted_payload(out)
 
         return await self._audit_run("collect_items", _go, agent_id=agent_id, tab_id=tab_id, method="batch_dom")
@@ -1098,11 +1101,17 @@ class AIBrowserOperations:
 
         await asyncio.gather(*(reader() for _ in range(min(3, len(todo)))))
 
+    _PLAIN = "not clicked: the first three of the list had nothing behind them"
+
     async def _read_clicks(self, tab: ManagedTab, agent_id: str, todo: list[tuple[int, dict[str, Any]]], records: dict[int, dict[str, Any]], css: str, list_url: str, in_time: Any, settle: float) -> None:
         """Entries without an address: each is clicked, what comes up is read, and the list is brought back. An entry is found again by its own words, never by its place."""
-        page = tab.page
-        for at, it in todo:
+        page, still = tab.page, 0
+        for nth, (at, it) in enumerate(todo):
             if not in_time():
+                return
+            if still == nth == 3:                              # a hundred quotes were clicked one by one for two minutes, and none had anything behind it (2027-01-01)
+                for rest, _ in todo[nth:]:
+                    records[rest]["error"] = self._PLAIN
                 return
             rec = records[at]
             try:
@@ -1138,6 +1147,7 @@ class AIBrowserOperations:
                 now = await pages.settled(page, ARRIVES, settle, whole=bool(did["changes"].get("url_changed")))
                 if not did["verified"] or now == before and not did["changes"].get("url_changed"):
                     rec["error"] = "clicking it changed nothing on the page"
+                    still += 1
                     continue
                 if len(await detect_modals(page)) > boxes:
                     said = str(await page.evaluate("""() => { const m = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]')).filter(e => { const r = e.getBoundingClientRect(); return r.width >= 80 && r.height >= 60; }).pop(); return m ? m.innerText : ''; }""") or "").strip()

@@ -311,7 +311,7 @@ def test_live_chrome_persistence_and_mcp_ops():
                 assert nav["title"] == "AI Browser Test"
 
                 # Interaction + understanding + visual + file + network
-                assert (await ops.fill("#name", "Anna", agent_id="agent_1"))["ok"] is True
+                assert (put := await ops.fill("#name", "Anna", agent_id="agent_1"))["ok"] is True, put
                 assert (await ops.click("#go", agent_id="agent_1"))["ok"] is True
                 assert "Hi Anna" in (await ops.get_visible_text(agent_id="agent_1"))["text"]
                 assert (await ops.check("#agree", agent_id="agent_1"))["ok"] is True

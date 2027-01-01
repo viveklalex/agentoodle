@@ -175,6 +175,11 @@ def test_pages_that_are_not_easy(tmp_path: Path):
             assert many["ok"] and many["completed_steps"] == 32 and await mgr.tabs.at_hand("me").page.input_value("#mail") == "0"
             broke = await ops.run_steps([{"op": "click", "selector": "text=Dead"}, {"op": "nonsense"}, {"op": "click", "selector": "text=Slow"}], **me)
             assert not broke["ok"] and broke["error"].startswith("Step 2 ") and "The 1 after it were not done" in broke["error"]
+            # entries with nothing behind them are not clicked one by one to the end, and their words are there
+            await ops.navigate(home + "/late", **me)
+            bare = await ops.collect_items(item_selector=".entry", **me)
+            assert bare["ok"] and bare["stop_reason"] == "nothing_behind" and len(bare["not_read"]) == 3 and [i["summary_text"] for i in bare["items"]][:10] == [f"Entry {n}" for n in range(1, 11)], bare
+            await ops.navigate(home, **me)
             # a list in one call: links beside it, cards of an app by a click, each with its own words
             cards = await ops.collect_items(item_selector=".card", **me)
             assert [i["detail_text"].count(f"Detail of {w}") for i, w in zip(cards["items"], ("Tea", "Coffee", "Milk"))] == [1, 1, 1], cards
