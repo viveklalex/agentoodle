@@ -2157,3 +2157,12 @@ Tests: `test_team.py`, `test_one_loop.py` (`..waits_for_those_it_checks..`).
   the database is told (`helper:<key>`), so the rules of the tables (door.py) hold for it too.
 - Who read what: the list under Memory names the helper itself, no longer the agent whose tools it used.
 Tests: `test_memory_access.py`.
+
+### 16.4 Phase 4: every kind of agent
+- No code for each kind: whoever makes an agent (tool `agents`) chooses four things, and a kind is a choice of these (`core/agents.py`, `kinds` gives the words for the page).
+  `lives` kept | chat | job. `remembers` always | job | never. `acts` freely | asks | reads. What starts it: it is given work, or a plan of `schedule` with `agent` (a time, again and again, without end, when something happens).
+  Persistent = kept; Ephemeral = job; Session-based = chat; On-demand = no plan; Scheduled, Recurring, Event-triggered, Long-running = its plan; Temporary stateful = remembers job; Stateless = remembers never.
+- Held to by the platform: a temporary one is retired when its job is over or its chat deleted, and its name is free again; `lives` kept keeps it. Called twice in one job it goes on with its earlier talk. Without memory it is given none, has no memory tool and nothing of it is recorded.
+  `gate.acting`: who helps an agent is never freer than that one. What a kept agent does as a helper is now recorded as its own work, so its leader sees it.
+- The fixed end of an agent's run after 30 to 480 minutes is gone; a run ends with its job (`lifecycle/manager.py` `clean_up`).
+Tests: `test_agent_kinds.py`.

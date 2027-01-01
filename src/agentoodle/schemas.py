@@ -54,6 +54,7 @@ class AgentRead(ORMModel):
     parent_agent_id: uuid.UUID | None
     is_system: bool = False
     created_at: datetime
+    kinds: list[str] = Field(default_factory=list)          # Persistent, Recurring, Stateless … (core/agents.py)
 
 
 class PromptPlanCreate(BaseModel):

@@ -9,6 +9,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Callable
 from uuid import UUID
 
@@ -26,6 +29,19 @@ from agentoodle.tools.gateway import BROWSER_CONFIRMED, _changes_things, refused
 logger = logging.getLogger(__name__)
 # After the owner or the Overseer said no, nothing is built or installed to get there another way.
 WAYS_ROUND = {"capability_install", "capability_search", "tool_create", "skill_run"}
+
+
+ACTS: ContextVar[str] = ContextVar("acts", default="freely")          # how freely the one who works may act; who helps it is never freer
+
+
+@contextmanager
+def acting(how: str) -> Iterator[None]:
+    order = ("freely", "asks", "reads")
+    token = ACTS.set(max(ACTS.get(), how, key=order.index))
+    try:
+        yield
+    finally:
+        ACTS.reset(token)
 
 
 def changes(name: str, arguments: dict[str, Any] | None) -> bool:
@@ -73,6 +89,8 @@ def _policy(db: Session, task: Task, cfg: Any, name: str, args: dict[str, Any], 
             foreign = None                               # it reaches nobody: the supervisor looks at it
         if foreign and why != "message to the owner's own linked chat":
             policy, why = "always", foreign
+    if ACTS.get() == "asks" and changes(name, args) and not is_benign_cua_nav(name, args) and why != "message to the owner's own linked chat":
+        policy, why = "always", "this agent asks before it changes anything"
     if policy != "never" and (refused_as_read_only(db, task.id, name, args) or fsguard.nothing_to_ask(name, args)):
         policy = "never"                                 # answered right away by the gateway: nothing to ask a person about
     return policy, why

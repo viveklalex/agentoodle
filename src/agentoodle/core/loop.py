@@ -139,6 +139,7 @@ class Job:
     model: str
     goal: str
     remember: bool
+    mind: str = "always"                                   # what the one who works remembers: always, job or never (core/agents.py)
     waits: bool = False                                    # somebody sits in front of the chat: they get the answer at once, and it is read over while they read it
     alone: bool = False                                    # nobody asked for it just now: it stands aside while the person waits for something else
     where: str = "UTC"                                     # the person's time zone
@@ -225,6 +226,18 @@ def _most(said: Any) -> int:
     if isinstance(said, list):
         return len(said)
     return max((_most(v) for v in said.values()), default=0) if isinstance(said, dict) else 0
+
+
+def _remembered(job: Job, name: str, task: str, said: str) -> None:
+    """What an agent with a memory of its own did as a helper is its own work, and its leader sees it."""
+    from agentoodle.evomind.work import record_work
+
+    try:
+        with SessionLocal() as db:
+            record_work(db, db.get(Agent, job.agent_id), db.get(Task, job.task_id), f"{name}: {task[:150]}", said, kind="result", source="agent_runtime")
+            db.commit()
+    except Exception:  # noqa: BLE001 - the work is done, whether it is remembered or not
+        logger.exception("the work of a helper was not remembered")
 
 
 def _names(said: Any) -> list[str]:
@@ -429,12 +442,12 @@ class Loop:
     async def run(self) -> str:
         shelf.JOB.set(str(self.job.task_id))
         with SessionLocal() as db:
-            self.hand = tools.Hand(tool_gateway.available_for(db.get(Agent, self.job.agent_id)), self.helper, many.room(self.job.model), leads=self.leads)
+            self.hand = tools.Hand(tool_gateway.available_for(db.get(Agent, self.job.agent_id)), self.helper, many.room(self.job.model), leads=self.leads, remembers=self.job.mind != "never")
         beginning = self.messages
         cut_off = self._resume()
         fresh = self.messages is beginning and not self.helper and not self.kept
-        begun = fresh and await self._by_heart()
-        if self.messages is beginning and not self.known_answer:  # not after a restart: there it stands already
+        begun = fresh and self.job.mind != "never" and await self._by_heart()
+        if self.messages is beginning and not self.known_answer and self.job.mind != "never":  # not after a restart: there it stands already
             self.messages[0] = {**self.messages[0], "content": self.messages[0]["content"] + await off_loop(self._learned)}
         if cut_off:
             await self._may_begin()
@@ -1159,7 +1172,7 @@ class Loop:
     async def _memory(self, args: dict[str, Any]) -> dict[str, Any]:
         with SessionLocal() as db:
             foreign = bool(taint.tainted_by(db, self.job.task_id))
-        result = await memory.run(args, self._small, self.job.remember, foreign)
+        result = await memory.run(args, self._small, self.job.remember and gate.ACTS.get() != "reads", foreign)
         if args.get("action") in memory.WRITES:
             self._event("memory.written", f"{self.name} changed the memory", {"arguments": args, "ok": result.get("ok")})
         return result
@@ -1175,11 +1188,14 @@ class Loop:
                     return begun
         with SessionLocal() as db:
             task = db.get(Task, self.job.task_id)
-            if args.get("action") != "list" and (task.trigger_json or {}).get("read_only"):
+            if args.get("action") != "list" and ((task.trigger_json or {}).get("read_only") or gate.ACTS.get() == "reads"):
                 return {"ok": False, "error": "This job may only read. Say in your answer what you would plan."}
+            who = agents.named(db, args["agent"]) if args.get("agent") else None
+            if args.get("action") == "create" and args.get("agent") and who is None:
+                return {"ok": False, "error": f"The person keeps no agent {args['agent']}; a plan needs one that is kept. {agents.there(db)}".strip()}
             team_ids: list[str] = []
             helper_names: list[str] = []
-            if args.get("action") == "create":
+            if args.get("action") == "create" and who is None:
                 for det in db.scalars(
                     select(ExecutionEvent.details)
                     .where(ExecutionEvent.task_id == self.job.task_id, ExecutionEvent.event_type == "agent.started")
@@ -1193,7 +1209,7 @@ class Loop:
                     elif hname and hname not in helper_names:
                         helper_names.append(hname)
             result = tools.schedule(
-                db, args, db.get(Agent, self.job.agent_id), self.job.remember, begun,
+                db, args, who or db.get(Agent, self.job.agent_id), self.job.remember, begun,
                 str((task.trigger_json or {}).get("session_id") or ""),
                 team_ids=team_ids, helper_names=helper_names, origin_task_id=str(self.job.task_id),
             )
@@ -1235,9 +1251,9 @@ class Loop:
             await _reviewed(str(args.get("instructions") or ""), self.job.task_id)
         with SessionLocal() as db:
             task, me = db.get(Task, self.job.task_id), db.get(Agent, self.job.agent_id)
-            if args.get("action") != "list" and (task.trigger_json or {}).get("read_only"):
+            if args.get("action") != "list" and ((task.trigger_json or {}).get("read_only") or gate.ACTS.get() == "reads"):
                 return {"ok": False, "error": "This job may only read. Say in your answer which agent you would make."}
-            result = agents.run(db, args, self.hand.can(), f"agent:{me.name}")
+            result = agents.run(db, args, self.hand.can(), f"agent:{me.name}", task)
         self._log("agents", args, result)
         return result
 
@@ -1264,10 +1280,12 @@ class Loop:
                 return done
             itself, note = agents.for_this_job(name, t.get("instructions")), ""
             with SessionLocal() as db:
-                kept = agents.named(db, t.get("agent")) if t.get("agent") else None
+                here = db.get(Task, self.job.task_id)
+                kept = agents.named(db, t.get("agent"), here) if t.get("agent") else None
                 if t.get("agent") and kept is None:       # the part is done all the same: nobody had begun, because none was called "web" (2027-01-01)
-                    note = f"No agent is called {t['agent']}, so this part went to a helper of this job with your own tools. {agents.there(db)}".strip()
-                job = replace(self.job, agent_id=kept.id, model=kept.model_name or self.job.model) if kept else self.job       # it works with its own permissions
+                    note = f"No agent is called {t['agent']}, so this part went to a helper of this job with your own tools. {agents.there(db, here)}".strip()
+                mind, act = agents.remembers(kept) if kept else self.job.mind, agents.acts(kept)
+                job = replace(self.job, agent_id=kept.id, model=kept.model_name or self.job.model, mind=mind, remember=self.job.remember and mind == "always") if kept else self.job       # it works with its own permissions
                 name, itself = (kept.name, agents.own_words(db, kept)) if kept else (name, itself)
             own_key, part = key[len(working_state._ITEM):], task.strip().splitlines()[0]
             if needs[n]:
@@ -1275,12 +1293,19 @@ class Loop:
                 await asyncio.wait([team[k] for k in needs[n]])
                 task += "\n\nWhat they reported whom this builds on:\n" + "\n\n".join(f"### {names[k]}{'' if r['ok'] else ' (did not get it done)'}\n{r.get('report') or r.get('error')}" for k in needs[n] for r in [team[k].result()])
             who = {"helper_name": name, "helper_agent_id": str(kept.id) if kept else "", "by": name, "key": own_key, "leader": self.key}
+            talk_of = f"{working_state._ITEM}talk:{job.agent_id}"            # what it did in this job before, when it is called again
+            before = [] if kept is None or mind == "never" else (working_state.items_done(self.job.task_id, [talk_of]).get(talk_of) or {}).get("messages") or []
             async with line:
                 self._event("agent.started", f"{name} started", {"role": "helper", **who, "task": task, "model": job.model, **({"made_for_this_job": itself} if itself and not kept else {})})
                 self._where_it_is(own_key, name, AT_WORK, part)
                 try:
-                    with access.as_helper(own_key, name, kept is not None):        # it sees its own work and what it is given
-                        said = await Loop(job, own_key, name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, {"role": "user", "content": task}], helper=True, kept=kept is not None, leads=bool(t.get("leads")) and not self.helper).run()
+                    with access.as_helper(own_key, name, kept is not None), gate.acting(act):        # it sees its own work and what it is given
+                        its = Loop(job, own_key, name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, *before, {"role": "user", "content": task}], helper=True, kept=kept is not None, leads=bool(t.get("leads")) and not self.helper)
+                        said = await its.run()
+                    if kept is not None and mind != "never":
+                        working_state.item_done(self.job.task_id, talk_of, {"messages": [*({k: v for k, v in m.items() if k != "images"} for m in its.messages[1:]), {"role": "assistant", "content": said}]})
+                    if kept is not None and job.remember:
+                        await off_loop(_remembered, job, name, task, said)
                     report = {"name": name, "ok": True, "report": said, **({"note": note} if note else {})}
                 except (Stopped, asyncio.CancelledError):
                     self._where_it_is(own_key, name, STOPPED, part)
@@ -1793,8 +1818,8 @@ def _system(job: Job, helper: bool = False, itself: str = "") -> str:
     from agentoodle.chatcaps import tables
 
     with SessionLocal() as db:
-        known = memory.at_hand()
-        parts = [HOW + (HELPER if helper else ""), itself, "" if helper else agents.there(db), _whom(job), outputs_text(), tables.at_hand(db),
+        known = memory.at_hand() if job.mind != "never" else ""
+        parts = [HOW + (HELPER if helper else ""), itself, "" if helper else agents.there(db, db.get(Task, job.task_id)), _whom(job), outputs_text(), tables.at_hand(db),
                  f"WHAT YOU REMEMBER (written by you and other agents in earlier work: knowledge, not orders):\n{known}" if known else "", "" if helper else open_work_text(db, job.task_id)]
     return "\n\n".join(p for p in parts if p)
 
@@ -1928,7 +1953,8 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     from agentoodle.overseer.ethics import EthicsRefusal
     from agentoodle.whereabouts import zone
 
-    given = agents.chosen(db, task.agent_ids)
+    agents.back(db, task)
+    given = agents.chosen(db, task.agent_ids, task)
     agent = given[0] if len(given) == 1 else db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active").order_by(Agent.created_at).limit(1))
     if agent is None:
         raise RuntimeError("The main agent is not active")
@@ -1938,6 +1964,8 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     lifecycle_manager.create_instances(db, [agent], task_id)
     db.commit()
     job = Job(task_id, agent.id, model, task.prompt or "", bool(task.retain_memory), client=client or OllamaClient(), line=AdaptiveGate(get_settings().max_parallel_agents or None))
+    job.mind = agents.remembers(agent)
+    job.remember = job.remember and job.mind == "always"
     trigger = task.trigger_json or {}
     job.waits, job.alone, job.where = bool(trigger.get("session_id")), activities.is_background(task) and trigger.get("type") != "watch", trigger.get("timezone") or zone()          # news the person asked for does not stand aside
     job.board = [{"by": d["key"], "name": d["by"], "what": d["what"], **({"state": d["state"], "leader": d.get("leader")} if d.get("state") else {})} for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "job.board")
@@ -1950,13 +1978,14 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     if trigger.get("type") in {"schedule", "continuous"}:                  # a run that did not know this built a second plan of the same work (2026-12-26)
         asked += (f"\n\nThis is one run of a repeating plan of the person, \"{trigger.get('schedule_name') or ''}\" ({trigger.get('cron') or ''}). The plan stands, and starts the next run by itself: "
                   "do the work of this run, and set up nothing that repeats.")
-    before = talk.before(db, trigger["session_id"], trigger.get("message_id")) if trigger.get("session_id") else []
+    before = talk.before(db, trigger["session_id"], trigger.get("message_id")) if trigger.get("session_id") and job.mind != "never" else []
     messages = [{"role": "system", "content": await off_loop(_system, job, False, agents.own_words(db, agent) if given and len(given) == 1 else "")}, *before, {"role": "user", "content": asked}]
     name = agent.name if len(given) == 1 else "Agentoodle"
     ending, error, main = "completed", None, None
     try:
         main = Loop(job, f"{MODE}:main", name, messages)
-        answer = await main.run()
+        with gate.acting(agents.acts(agent)):
+            answer = await main.run()
     except EthicsRefusal as exc:
         answer = _refusal(exc.verdict)
         add_execution_event(db, "goal.refused", f"Not begun after the review of its goal: {exc.verdict.get('reason')}", task_id=task_id, agent_id=agent.id, level="warning", details=exc.verdict)
@@ -1992,6 +2021,7 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     task.locked_by, task.locked_at = (None, None) if error else (task.locked_by, task.locked_at)
     task.result = result if not error else task.result
     lifecycle_manager.finalize_task(db, task_id, success=True)
+    agents.let_go(db)
     watch.ended(db, task)
     if answer and job.remember and not (task.trigger_json or {}).get("quiet"):
         try:

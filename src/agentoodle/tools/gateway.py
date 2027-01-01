@@ -102,7 +102,9 @@ def _changes_things(name: str, arguments: dict[str, Any] | None) -> bool:
 
 def refused_as_read_only(db: Session, task_id, name: str, arguments: dict[str, Any] | None) -> bool:
     """A job that may only read: this call is refused at once, so nobody is asked to allow it first."""
-    return bool(task_id and _read_only_task(db, task_id) and _changes_things(name, arguments))
+    from agentoodle.core import gate
+
+    return bool((gate.ACTS.get() == "reads" or task_id and _read_only_task(db, task_id)) and _changes_things(name, arguments))
 
 
 def _given_up(item: dict[str, Any]) -> bool:
@@ -565,7 +567,7 @@ class ToolGateway:
         if why := only_read(db, name):
             return {"ok": False, "blocked_by": "owner", "final": True, "error": f"{why} Do not look for another way to change something there; report what you would have changed."}
         if refused_as_read_only(db, task_id, name, arguments):
-            return {"ok": False, "not_run": True, "error": "This job is a read-only investigation: it may analyse and report, not change "
+            return {"ok": False, "not_run": True, "error": "Here is only to be read: you may analyse and report, not change "
                                           "anything. Your answer itself is the report: write the result there, with any change you recommend."}
         # Strict filesystem protection (fsguard.py): anything that would create, change, move or delete a file or
         # folder, run a command that is not provably read-only, control the desktop or install software needs the

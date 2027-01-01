@@ -400,7 +400,7 @@ class TaskWorker:
                     last_plugin_sync = loop.time()
                 if loop.time() - last_cleanup > 60:
                     with SessionLocal.begin() as db:
-                        lifecycle_manager.cleanup_expired(db)
+                        lifecycle_manager.clean_up(db)
                     with contextlib.suppress(Exception):
                         from agentoodle.jobs import space
 

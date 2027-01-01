@@ -1,21 +1,20 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentoodle.models import Agent, AgentInstance
+from agentoodle.models import Agent, AgentInstance, Task
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
 
 
 class LifecycleManager:
-    TTL_MINUTES = {"ephemeral": 30, "task": 180, "session": 480, "event_driven": 60}
+    """A run of an agent lasts as long as its job does; no clock ends it (until 2027-01-01 one did, after 30 to 480 minutes, also in the middle of the work)."""
 
     def create_instances(self, db: Session, agents: list[Agent], task_id: UUID) -> dict[UUID, AgentInstance]:
-        now = datetime.now(timezone.utc)
         result: dict[UUID, AgentInstance] = {}
         for agent in agents:
             existing = db.scalar(select(AgentInstance).where(
@@ -25,12 +24,12 @@ class LifecycleManager:
                 existing.state = "created"
                 existing.started_at = None
                 existing.finished_at = None
-                existing.expires_at = self._expiry(agent.lifecycle_type, now)
+                existing.expires_at = None
                 instance = existing
             else:
                 instance = AgentInstance(
                     agent_id=agent.id, task_id=task_id, lifecycle_type=agent.lifecycle_type,
-                    state="created", expires_at=self._expiry(agent.lifecycle_type, now),
+                    state="created",
                     context_json={"agent_name": agent.name, "role": agent.role},
                 )
                 db.add(instance)
@@ -41,11 +40,6 @@ class LifecycleManager:
                                 details={"instance_id": str(instance.id), "lifecycle_type": agent.lifecycle_type})
         db.flush()
         return result
-
-    @classmethod
-    def _expiry(cls, lifecycle_type: str, now: datetime) -> datetime | None:
-        ttl = cls.TTL_MINUTES.get(lifecycle_type)
-        return now + timedelta(minutes=ttl) if ttl else None
 
     def transition(self, db: Session, instance: AgentInstance, state: str, message: str | None = None) -> None:
         allowed = {"created", "initialized", "running", "paused", "completed", "failed", "terminated", "archived"}
@@ -76,16 +70,18 @@ class LifecycleManager:
         db.flush()
         return count
 
-    def cleanup_expired(self, db: Session) -> int:
-        now = datetime.now(timezone.utc)
-        rows = list(db.scalars(select(AgentInstance).where(
-            AgentInstance.expires_at.is_not(None), AgentInstance.expires_at <= now,
-            AgentInstance.state.notin_(["terminated", "archived"]),
-        ).limit(300)))
+    def clean_up(self, db: Session) -> int:
+        """Runs whose job is over without having closed them, and temporary agents whose job or chat is gone."""
+        from agentoodle.core import agents
+
+        agents.let_go(db)
+        rows = list(db.scalars(select(AgentInstance).join(Task, Task.id == AgentInstance.task_id).where(
+            Task.status.in_(("completed", "failed", "cancelled")), AgentInstance.state.notin_(["terminated", "archived", "completed", "failed"]),
+        )))
         for instance in rows:
-            self.transition(db, instance, "terminated", "Runtime instance expired")
+            self.transition(db, instance, "terminated", "Its job is over")
         if rows:
-            record_audit(db, "agent.instances.expired", "agent_instance", None, {"count": len(rows)})
+            record_audit(db, "agent.instances.closed", "agent_instance", None, {"count": len(rows)})
         return len(rows)
 
 

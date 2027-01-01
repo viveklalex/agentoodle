@@ -75,6 +75,7 @@ SCHEDULE = _spec("schedule", "Work that an agent like you does later, again and 
                  "`once` ends it when they were told), `cron` (fixed times: minute hour day month weekday), `at` (once: 2026-12-31T18:00), `pause` (never ends: begins anew so many seconds after it was done).\n"
                  "- list: plans and saved workflows. stop: switch off a plan by `id`. run: start it now. jobs: what is at work or waits. pause, resume, end: hold, go on with or stop a job by `id`.",
                  {"action": {"type": "string", "enum": ["create", "list", "stop", "run", "jobs", "pause", "resume", "end"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
+                  "agent": {"type": "string", "description": "the exact name of an agent the person keeps who shall do it; left out: one like you"},
                   "watch": {"type": "object", "description": "Trigger source to monitor (checked immediately).", "properties": {
                       "repository": {"type": "string", "description": "git clone URL"},
                       "branch": {"type": "string", "description": "optional branch"},
@@ -182,7 +183,7 @@ def _there() -> str:
 class Hand:
     """What one agent holds: the tools as the model sees them, and which small tool a call means."""
 
-    def __init__(self, specs: list[dict[str, Any]], helper: bool = False, room: int = 0, leads: bool = False) -> None:
+    def __init__(self, specs: list[dict[str, Any]], helper: bool = False, room: int = 0, leads: bool = False, remembers: bool = True) -> None:
         """`room`: how many characters the tools of one kind may take; when they would take more, they are searched for (tools/many.py). 0: show them all."""
         self.groups: dict[str, list[dict[str, Any]]] = {}
         self.kept_results = next((s for s in specs if ten._fn(s).get("name") == shelf.TOOL), None)
@@ -194,7 +195,7 @@ class Hand:
             if ten._fn(spec).get("name") != shelf.TOOL and ten._fn(spec).get("name") not in {desktop_loop.CUA + "kill_app", *double, desktop_loop.MINIMIZE, opened.CLOSE, desktop_loop.HAND, desktop_loop.BEHIND, desktop_loop.PEEK, desktop_loop.WATCH, desktop_loop.AWAKE, inside.FIND, "mcp__computer_files__past_chats", "mcp__computer_files__position", "mcp__computer_files__last_touch"} and (g := _group(spec)):
                 self.groups.setdefault(g, []).append(spec)
         names = self._names = {ten._fn(s).get("name") for s in specs}
-        self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), memory.SPEC, *([HELPERS] if leads and helper else []), *([] if helper else [HELPERS, ASK_FIRST, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([WINDOW_TEXT] if desktop_loop.CUA + "get_window_state" in names else []), *([SCREEN_ACT] if desktop_loop.CUA + "execute_batch" in names else []), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]
+        self.own = [NOTES, *([_told(CODE)] if PYTHON in names else []), *([memory.SPEC] if remembers else []), *([HELPERS] if leads and helper else []), *([] if helper else [HELPERS, ASK_FIRST, SCHEDULE, show.SPEC, *([images.SPEC] if images.there() else []), agents.SPEC]), *([WINDOW_TEXT] if desktop_loop.CUA + "get_window_state" in names else []), *([SCREEN_ACT] if desktop_loop.CUA + "execute_batch" in names else []), *([SCREEN_WORK] if desktop_loop.CUA + "click" in names else [])]
         self.searched = {g: many.Many(s) for g, s in self.groups.items() if room and len(s) > ten.MANY and many.length(s) > room}
         self._acts: dict[str, dict[str, tuple[str, str | None]]] = {}
         self._big: dict[str, str] = {}

@@ -228,4 +228,8 @@ def delete_session(session_id: UUID, db: Session = Depends(get_db)):
     session = db.get(ChatSession, session_id)
     if session:
         db.delete(session)
+        db.flush()
+        from agentoodle.core import agents
+
+        agents.let_go(db)                                  # those that were made for this chat
         db.commit()

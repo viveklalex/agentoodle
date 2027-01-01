@@ -18,7 +18,12 @@ router = APIRouter(prefix="/api/v1/agents", tags=["agents"], dependencies=[Depen
 
 @router.get("", response_model=list[AgentRead])
 def list_agents(db: Session = Depends(get_db)):
-    return list(db.scalars(select(Agent).order_by(Agent.created_at.asc())))
+    from agentoodle.core import agents
+
+    rows, plans = list(db.scalars(select(Agent).order_by(Agent.created_at.asc()))), list(db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True))))
+    for a in rows:
+        a.kinds = agents.kinds(a, plans)
+    return rows
 
 
 @router.post("", response_model=AgentRead, status_code=201)

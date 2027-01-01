@@ -1,24 +1,94 @@
-"""Agents the person wants to keep: each has a name, its own way of working and, if they want it so, only certain tools. It works in the same loop as the main agent."""
+"""Agents with a name, a way of working of their own and, where it is wanted so, only certain tools. Each works in the same loop as the main agent.
+
+Whoever makes one chooses four things, and every kind of agent is a choice of these:
+  lives      kept (until the person lets it go) | chat (as long as this chat) | job (until this job is over)
+  starts     when somebody gives it work, or by a plan of the tool `schedule` with `agent`: at a time, again and again, without end, or when something happens
+  remembers  always (a memory of its own) | job (what it did in this job, and nothing afterwards) | never (each piece of work begins empty)
+  acts       freely (the platform's guard looks at what is risky, as always) | asks (the person says yes to each change) | reads (it changes nothing)
+"""
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.evomind import access
-from agentoodle.models import Agent
+from agentoodle.models import Agent, AgentSchedule, ChatSession, Task
 
 SPEC = {"type": "function", "function": {
     "name": "agents",
-    "description": ("Agents the person wants to keep, for a kind of work that comes again, each with a name and a way of working of its own. Not for a part of the work at hand: that is what "
+    "description": ("Agents with a name and a way of working of their own, for a kind of work that comes again. Not for a single part of the work at hand: that is what "
                     "helpers are for. Choose an action:\n- create: `name`, `description` in one sentence, `instructions` with everything it has to know (its aim, how it works, what it checks, what it "
-                    "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: new `instructions`, `tools` or `sees` for `name`.\n"
+                    "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: something new for `name`; with `lives` kept a temporary one stays.\n"
+                    "`lives`: kept (the person asked for an agent, or its work will come again), chat (as long as this chat), job (until this job is over). `remembers`: always, job (only within one job), never (each piece of work begins empty). "
+                    "`acts`: freely, asks (the person says yes to each change it makes), reads (it changes nothing). What starts it: you or the person give it work, or a plan does: the tool schedule with `agent`.\n"
                     "`sees`: names of other agents whose memory and jobs it may read, their helpers with them; the whole list each time. Only when the person wants that; by itself each sees its own and that of its helpers."),
     "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "list", "change"]}, "name": {"type": "string"}, "role": {"type": "string"},
                                                     "description": {"type": "string"}, "instructions": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}},
-                                                    "sees": {"type": "array", "items": {"type": "string"}}},
+                                                    "sees": {"type": "array", "items": {"type": "string"}}, "lives": {"type": "string", "enum": ["kept", "chat", "job"]},
+                                                    "remembers": {"type": "string", "enum": ["always", "job", "never"]}, "acts": {"type": "string", "enum": ["freely", "asks", "reads"]}},
                    "required": ["action"]}}}
+
+
+LIVES = {"kept": "persistent", "chat": "session", "job": "task"}
+REMEMBERS, ACTS = ("always", "job", "never"), ("freely", "asks", "reads")
+ONLY_FOR = "only_for"              # the number of the job or chat a temporary agent is there for
+
+
+def remembers(agent: Agent | None) -> str:
+    said = str((agent.memory_policy or {}).get("remembers") or "") if agent is not None else ""
+    return said if said in REMEMBERS else "always"
+
+
+def acts(agent: Agent | None) -> str:
+    said = str((agent.metadata_json or {}).get("acts") or "") if agent is not None else ""
+    return said if said in ACTS else "freely"
+
+
+def _home(task: Task | None) -> dict[str, str]:
+    return {} if task is None else {"job": str(task.id), **({"chat": str(s)} if (s := (task.trigger_json or {}).get("session_id")) else {})}
+
+
+def here(db: Session, task: Task | None) -> list[Agent]:
+    """Those who can be given work in this job: the kept ones, and the temporary ones of this job and this chat."""
+    homes = set(_home(task).values())
+    some = db.scalars(select(Agent).where(Agent.status == "active", Agent.is_system.is_(False), Agent.lifecycle_type.in_((LIVES["chat"], LIVES["job"]))).order_by(Agent.name)) if homes else ()
+    return [*kept(db), *(a for a in some if (a.metadata_json or {}).get(ONLY_FOR) in homes)]
+
+
+def let_go(db: Session) -> int:
+    """Temporary agents whose job is over or whose chat is gone. What they did stays on record."""
+    gone = 0
+    for a in db.scalars(select(Agent).where(Agent.status == "active", Agent.is_system.is_(False), Agent.lifecycle_type.in_((LIVES["chat"], LIVES["job"])))):
+        if not (number := (a.metadata_json or {}).get(ONLY_FOR)):
+            continue
+        home = db.get(ChatSession if a.lifecycle_type == LIVES["chat"] else Task, UUID(number))
+        if home is None or a.lifecycle_type == LIVES["job"] and home.status in ("completed", "failed", "cancelled"):
+            a.status, gone = "retired", gone + 1
+    db.flush()
+    return gone
+
+
+def back(db: Session, task: Task) -> None:
+    """A job that goes on after it had ended has its agents again."""
+    for a in db.scalars(select(Agent).where(Agent.status == "retired", Agent.lifecycle_type == LIVES["job"], Agent.is_system.is_(False))):
+        if (a.metadata_json or {}).get(ONLY_FOR) == str(task.id):
+            a.status = "active"
+    db.flush()
+
+
+def kinds(agent: Agent, plans: list[AgentSchedule]) -> list[str]:
+    """What kind of agent it is, in the words people use, from the four choices. `plans`: those that are on."""
+    if agent.is_system:
+        return ["Persistent", "leads the platform around the clock"]
+    out = [{"session": "Session-based", "task": "Ephemeral", "ephemeral": "Ephemeral"}.get(agent.lifecycle_type, "Persistent")]
+    mine = [p for p in plans if p.enabled and p.agent_ids and str(p.agent_ids[0]) == str(agent.id)]
+    for p in mine:
+        kind = str((p.trigger_json or {}).get("kind") or "")
+        out.append({"watch": "Event-triggered", "after": "Event-triggered", "continuous": "Long-running", "manual": "On-demand"}.get(kind) or ("Scheduled" if p.cron_expression == "@once" else "Recurring"))
+    return list(dict.fromkeys([*out, *([] if mine else ["On-demand"]), *{"job": ["Temporary stateful"], "never": ["Stateless"]}.get(remembers(agent), []), *{"asks": ["asks first"], "reads": ["only reads"]}.get(acts(agent), [])]))
 
 
 def kept(db: Session) -> list[Agent]:
@@ -27,20 +97,20 @@ def kept(db: Session) -> list[Agent]:
             if not {"task_id", "agent_key"} & set(a.metadata_json or {})]
 
 
-def named(db: Session, name: str) -> Agent | None:
-    return next((a for a in kept(db) if a.name.lower() == str(name or "").strip().lower()), None)
+def named(db: Session, name: str, task: Task | None = None) -> Agent | None:
+    return next((a for a in here(db, task) if a.name.lower() == str(name or "").strip().lower()), None)
 
 
-def chosen(db: Session, ids: list[Any] | None) -> list[Agent]:
-    """The kept agents a job was given to."""
+def chosen(db: Session, ids: list[Any] | None, task: Task | None = None) -> list[Agent]:
+    """The agents a job was given to."""
     wanted = {str(i) for i in ids or []}
-    return [a for a in kept(db) if str(a.id) in wanted] if wanted else []
+    return [a for a in here(db, task) if str(a.id) in wanted] if wanted else []
 
 
 def own_words(db: Session, agent: Agent) -> str:
     from agentoodle.plugins.service import skills_prompt
 
-    return f"You are {agent.name}{f' ({agent.role})' if agent.role else ''}, an agent the person keeps for this kind of work. How you work:\n{agent.system_prompt or agent.description or ''}{skills_prompt(db, agent)}"
+    return f"You are {agent.name}{f' ({agent.role})' if agent.role else ''}, {'an agent the person keeps for this kind of work' if agent.lifecycle_type in ('persistent', 'permanent') else 'made for this work'}. How you work:\n{agent.system_prompt or agent.description or ''}{skills_prompt(db, agent)}"
 
 
 def for_this_job(name: str, instructions: Any) -> str:
@@ -49,13 +119,13 @@ def for_this_job(name: str, instructions: Any) -> str:
     return f"You are {name}, made for this job. How you work:\n{said}" if said else ""
 
 
-def there(db: Session) -> str:
+def there(db: Session, task: Task | None = None) -> str:
     from agentoodle.overseer import trust
 
-    rows = kept(db)
+    rows = here(db, task)
     record = trust.records(db) if rows else {}
-    lines = [f"- {a.name}: {a.description or a.role}" + (f" ({w})" if (w := trust.words(record.get(str(a.id)))) else "") for a in rows]
-    return "Agents the person keeps; a helper can be one of them:\n" + "\n".join(lines) if rows else ""
+    lines = [f"- {a.name}: {a.description or a.role}" + (f" ({w})" if (w := trust.words(record.get(str(a.id)))) else "") + ("" if a.lifecycle_type not in ("session", "task") else " (temporary)") for a in rows]
+    return "Agents the person keeps, and temporary ones of this work; a helper can be one of them:\n" + "\n".join(lines) if rows else ""
 
 
 def _let_see(db: Session, agent: Agent, others: list[Agent], by: str) -> None:
@@ -69,7 +139,27 @@ def _let_see(db: Session, agent: Agent, others: list[Agent], by: str) -> None:
         service.grant(db, agent, access.SEES, i, "read", by=by)
 
 
-def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str) -> dict[str, Any]:
+def _settle(agent: Agent, args: dict[str, Any], task: Task | None) -> str:
+    """The choices, as far as they were made. What is wrong with them comes back."""
+    lives, remember, act = (str(args.get(k) or "") for k in ("lives", "remembers", "acts"))
+    if lives:
+        if lives != "kept" and lives not in _home(task):
+            return "This job belongs to no chat: lives is kept or job." if lives == "chat" else f"lives is one of: {', '.join(LIVES)}."
+        agent.lifecycle_type = LIVES[lives]
+        rest = {k: v for k, v in (agent.metadata_json or {}).items() if k != ONLY_FOR}
+        agent.metadata_json = rest if lives == "kept" else {**rest, ONLY_FOR: _home(task)[lives]}
+    if remember:
+        if remember not in REMEMBERS:
+            return f"remembers is one of: {', '.join(REMEMBERS)}."
+        agent.memory_policy = {**(agent.memory_policy or {}), "remembers": remember}
+    if act:
+        if act not in ACTS:
+            return f"acts is one of: {', '.join(ACTS)}."
+        agent.metadata_json = {**(agent.metadata_json or {}), "acts": act}
+    return ""
+
+
+def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str, task: Task | None = None) -> dict[str, Any]:
     """`groups`: what the caller holds itself, each tool with the small ones behind it. It can hand on no more than that."""
     from agentoodle.plugins.service import grant_tools, revoke_tools
     from agentoodle.schemas import AgentCreate
@@ -77,21 +167,25 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
 
     action, name = str(args.get("action") or ""), " ".join(str(args.get("name") or "").split())
     if action == "list":
-        called = {str(a.id): a.name for a in kept(db)}
+        called, plans = {str(a.id): a.name for a in here(db, task)}, list(db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True))))
         return {"ok": True, "agents": [{"name": a.name, "role": a.role, "instructions": a.system_prompt, "sees": sorted(called[i] for i in access.given_to_see(db, a) if i in called),
+                                        "kind": kinds(a, plans), "remembers": remembers(a), "acts": acts(a), "plans": [p.name for p in plans if p.agent_ids and str(p.agent_ids[0]) == str(a.id)],
                                         "tools": sorted(g for g, small in groups.items() if set(small) & set(a.allowed_tools or []))}
-                                       for a in kept(db)]}
+                                       for a in here(db, task)]}
     said, tools = str(args.get("instructions") or "").strip(), args.get("tools")
     if unknown := [str(t) for t in tools or [] if t not in groups]:
         return {"ok": False, "error": f"There is no tool {', '.join(unknown)} to hand on. There are: {', '.join(groups)}."}
     small = [t for g in tools or [] for t in groups[g]]
-    others = {str(n): named(db, n) for n in args.get("sees") or []}
+    others = {str(n): named(db, n, task) for n in args.get("sees") or []}
     if gone := [n for n, a in others.items() if a is None]:
-        return {"ok": False, "error": f"sees: there is no agent {', '.join(gone)}. There are: {', '.join(a.name for a in kept(db)) or 'none yet'}."}
+        return {"ok": False, "error": f"sees: there is no agent {', '.join(gone)}. There are: {', '.join(a.name for a in here(db, task)) or 'none yet'}."}
     if action == "change":
-        agent = named(db, name)
+        agent = named(db, name, task)
         if agent is None:
-            return {"ok": False, "error": f"There is no agent {name}. There are: {', '.join(a.name for a in kept(db)) or 'none yet'}."}
+            return {"ok": False, "error": f"There is no agent {name}. There are: {', '.join(a.name for a in here(db, task)) or 'none yet'}."}
+        if wrong := _settle(agent, args, task):
+            db.rollback()
+            return {"ok": False, "error": wrong}
         agent.system_prompt = said or agent.system_prompt
         if tools is not None:
             revoke_tools(db, agent, [t for t in agent.allowed_tools or [] if t not in small])
@@ -102,11 +196,19 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
         return {"ok": True, "changed": agent.name}
     if action != "create" or not name or not said:
         return {"ok": False, "error": "create needs name, instructions and tools; the other actions are list and change."}
-    if db.scalar(select(Agent.id).where(Agent.name == name)):
-        return {"ok": False, "error": f"There is an agent {name} already. Change it, or take another name."}
+    if (wrong := _settle(Agent(metadata_json={}, memory_policy={}), args, task)):
+        return {"ok": False, "error": wrong}
+    if (same := db.scalar(select(Agent).where(Agent.name == name))) is not None:
+        if same.status != "retired":
+            return {"ok": False, "error": f"There is an agent {name} already. Change it, or take another name."}
+        same.name = f"{name[:100]} ({str(same.id)[:8]})"          # one that is gone does not hold its name
+        db.flush()
+    lives = str(args.get("lives") or "kept")
+    small = small if tools is not None or lives == "kept" else [t for some in groups.values() for t in some]          # a temporary one works with what its leader has
     made = create_agent(db, AgentCreate(name=name, role=str(args.get("role") or "specialist"), description=str(args.get("description") or said.split("\n")[0]), lifecycle_type="persistent",
                                         system_prompt=said, metadata={"made_in": "chat"}))
+    _settle(made, {"remembers": "job" if lives == "job" else "always", **{k: v for k, v in args.items() if v}}, task)
     _let_see(db, made, [a for a in others.values()], by)
     grant_tools(db, made, small, by, {"via": "chat"})             # what is risky still goes through the gate, each time
     db.commit()
-    return {"ok": True, "made": made.name, "id": str(made.id), "how_to_use": "The person finds it under Agents. It gets work there, or as a helper when they name it."}
+    return {"ok": True, "made": made.name, "id": str(made.id), "kind": kinds(made, []), "how_to_use": "It gets work as a helper by its name, or by a plan of schedule with `agent`." + (" The person finds it under Agents." if lives == "kept" else f" It is gone when this {lives} is over; action change with lives kept keeps it.")}
