@@ -62,6 +62,8 @@ def test_verifier_and_audit_log():
     assert classify_failure("element intercepts pointer events")["category"] == "intercepted_by_overlay"
     assert classify_failure("element is not visible")["category"] == "hidden_element"
     assert classify_failure("strict mode violation: resolved to 2 elements")["category"] == "ambiguous_locator"
+    slow = classify_failure('TimeoutError: Page.goto: Timeout 30000ms exceeded.\nCall log:\n  - navigating to "https://example.com/", waiting until "domcontentloaded"')
+    assert slow["category"] == "page_slow_to_open" and slow["retryable"] is True
     assert classify_failure("Element was detached from the DOM")["retryable"] is True
     assert classify_failure("Timeout 15000ms exceeded waiting for locator('#x')")["escalate_to"] == "accessibility_then_vision"
 

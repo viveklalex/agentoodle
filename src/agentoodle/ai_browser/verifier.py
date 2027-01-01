@@ -109,6 +109,13 @@ def classify_failure(error: Exception | str) -> dict[str, Any]:
             "escalate_to": "accessibility_then_vision",
             "hint": "Element was not found via DOM selector. Escalate to accessibility tree, or screenshot + vision if canvas/custom UI.",
         }
+    if "timeout" in msg and any(w in msg for w in ("page.goto", "page.reload", "page.go_back", "page.go_forward")):
+        return {
+            "category": "page_slow_to_open",
+            "retryable": True,
+            "escalate_to": "dom",
+            "hint": "The page did not open in time; that says nothing about the browser or the page itself. Open it once more: the second time it is mostly there at once.",
+        }
     if "net::err_" in msg or "navigation" in msg:
         return {
             "category": "navigation_error",
