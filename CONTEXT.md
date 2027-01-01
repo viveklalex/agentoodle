@@ -2147,4 +2147,13 @@ Tests: `test_one_loop.py`, `test_collective.py`.
 - `jobs/team.py` `of(db, tasks)`: for each job its title, leader and helpers with their state, read from the events of the job; no table of its own. A kept agent leads under its own name. Where the job was given to the main agent, it leads that one job in the Overseer's
   name as "Leader of <title>". The title is how the request begins, or what the leader says itself with `lead_as` when it calls helpers (`trigger_json.lead_as`). A short question costs no step more.
 - The side panel of a job shows the team: Overseer, leader, helpers, helpers of helpers. `GET /jobs/card/run:<id>` has `team`; `GET /executions/<id>` now has a leader for every job.
-Tests: `test_team.py`.
+- Tried live (job 2dcf5d35): the leader's name and team were right, but the checker began with the others again. So a helper can have `after`: it begins when the named ones are done and gets their reports with its task. Who waits stands on the board as waiting; a ring is refused.
+Tests: `test_team.py`, `test_one_loop.py` (`..waits_for_those_it_checks..`).
+
+### 16.3 Phase 3: who sees what
+- The Overseer (the main agent) sees everything. A leader sees its own helpers, and theirs: memories, and the jobs they led with every step (`evomind/access.py` `led_by`, from the events `agent.started`). Another leader's only with `sees` in the tool `agents`
+  (a permission of the kind `agent`; then that one's helpers too). `access.sees_job` says the same for jobs; the tool `job_status` keeps to it (`jobs/service.py` `own_jobs`).
+- A helper sees its own work, the common memory and what its leader hands it. Also one without a name of its own, which works with the tools of the main agent: until now it had the main agent's sight as well. `access.as_helper` marks what a helper does; `access.who` is the name
+  the database is told (`helper:<key>`), so the rules of the tables (door.py) hold for it too.
+- Who read what: the list under Memory names the helper itself, no longer the agent whose tools it used.
+Tests: `test_memory_access.py`.

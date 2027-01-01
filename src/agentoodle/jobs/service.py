@@ -402,6 +402,18 @@ def job_status(db: Session, job_id: str = "", hours: int = 24) -> dict[str, Any]
             "error": task.error}
 
 
+def own_jobs(db: Session, agent: Agent, job_id: str = "", hours: int = 24, here: Any = None) -> dict[str, Any]:
+    """The same for an agent that does not lead the whole platform: the jobs it may see (evomind/access.py), and that there is more is said."""
+    from agentoodle.evomind import access
+
+    if str(job_id or "").strip():
+        task = find(db, job_id)
+        return job_status(db, job_id) if task is not None and access.sees_job(db, agent, task, here) else {"ok": False, "error": f"There is no job {str(job_id)[:60]} that you may see. You see those you or your helpers led."}
+    since = datetime.now(timezone.utc) - timedelta(hours=max(1, int(hours or 24)))
+    return {"ok": True, "jobs": [{"job_id": str(t.id), "status": t.status, "asked": t.prompt, "error": t.error} for t in db.scalars(select(Task).where(Task.created_at > since).order_by(Task.created_at.desc())) if access.sees_job(db, agent, t, here)],
+            "note": "Only jobs you or your helpers led, and those of agents you were allowed to see."}
+
+
 # ------------------------------------------------------------------------------------------------ groups
 def group_members(db: Session, group_id: str) -> list[Agent]:
     g = db.get(AgentGroup, uuid.UUID(str(group_id)))

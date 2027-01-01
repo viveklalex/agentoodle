@@ -1053,3 +1053,24 @@ def test_the_work_of_others_is_named_and_never_mistaken_for_ones_own(world):
         assert "0x1b 0xc3" in job_status(db, str(other)[:8])["asked"]                            # the whole of it is there for who looks
         db.get(Task, other).status = "completed"
         db.commit()
+
+def test_who_checks_waits_for_those_it_checks_and_is_handed_what_they_found(world):
+    """A checker began with the three it was to check, and then checked nothing of theirs; asked to send it in a later call the model did not (2027-01-01, twice)."""
+    given = {}
+
+    class Team(Model):
+        async def chat(self, messages, **k):
+            if "You are a helper" in messages[0]["content"]:
+                given[messages[1]["content"].split("\n")[0]] = messages[1]["content"]
+                if messages[1]["content"].startswith("bad"):
+                    raise RuntimeError("no line")
+                return {"content": f"found {messages[1]['content']}"}
+            return await super().chat(messages, **k)
+
+    model = Team([("helpers", {"tasks": [{"name": "Check", "task": "check all", "after": ["One", "two", "nobody"]}, {"name": "One", "task": "page 1"}, {"name": "Two", "task": "bad page"}]})],
+                 [("helpers", {"tasks": [{"name": "A", "task": "a", "after": ["B"]}, {"name": "B", "task": "b", "after": ["A"]}]})], "Done.")
+    job = ask("find and check")
+    assert go(job, model)["final_output"] == "Done."
+    assert "### One\nfound page 1" in given["check all"] and "### Two (did not get it done)" in given["check all"]
+    assert list(given)[-1] == "check all" and "a" not in given and _board(job)["Check"] == ["waiting", "at work", "done"]
+    assert "wait for each other" in last(model)[-1]

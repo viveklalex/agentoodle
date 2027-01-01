@@ -57,6 +57,8 @@ def of(db: Session, tasks: list[Task]) -> dict[UUID, dict[str, Any]]:
         key = d.get("key") or name
         if kind == "agent.started" and d.get("role") == "helper" and key:
             team[key] = {"key": key, "name": name, "leader": d.get("leader"), "agent_id": d.get("helper_agent_id") or None, "what": str(d.get("task") or ""), "state": "at work", "since": _iso(at), "last": _iso(at)}
+        elif d.get("state") and key and key not in team:             # it waits for what others find
+            team[key] = {"key": key, "name": name, "leader": d.get("leader"), "agent_id": None, "what": str(d.get("what") or ""), "state": d["state"], "since": _iso(at), "last": _iso(at)}
         elif key in team:
             team[key].update(last=_iso(at), **({"state": d["state"]} if d.get("state") else {"state": "done"} if kind == "agent.completed" else {"state": "failed"} if kind == "agent.failed" else {}))
     for t in tasks:
@@ -64,7 +66,7 @@ def of(db: Session, tasks: list[Task]) -> dict[UUID, dict[str, Any]]:
         for h in team.values():
             above = team.get(h["leader"])
             h["level"], h["under"] = (2, above["name"]) if above else (1, out[t.id]["leader"]["name"])
-            if t.status in OVER and h["state"] == "at work":              # the job ended over it
+            if t.status in OVER and h["state"] in ("at work", "waiting"):              # the job ended over it
                 h["state"] = "stopped"
         top = [h for h in team.values() if h["level"] == 1]
         out[t.id]["helpers"] = [x for h in top for x in (h, *(b for b in team.values() if b["leader"] == h["key"]))]

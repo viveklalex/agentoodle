@@ -31,6 +31,7 @@ from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
 from agentoodle.core import MODE, agents, begin, gate, known, memory, room, show, sources, table, talk, tools
+from agentoodle.evomind import access
 from agentoodle.evomind.utils import normalize_os
 from agentoodle.db import LightSession, SessionLocal, released
 from agentoodle.hitl import controller as hitl
@@ -226,6 +227,18 @@ def _most(said: Any) -> int:
     return max((_most(v) for v in said.values()), default=0) if isinstance(said, dict) else 0
 
 
+def _names(said: Any) -> list[str]:
+    return [str(w) for w in (said if isinstance(said, list) else [said] if said else [])]
+
+
+def _waits_for_itself(needs: list[list[int]]) -> list[int]:
+    """Those who wait in a ring, or for one in it."""
+    left = set(range(len(needs)))
+    while free := {n for n in left if not left & set(needs[n])}:
+        left -= free
+    return sorted(left)
+
+
 def _named(task_id: UUID, lead_as: Any) -> None:
     from agentoodle.jobs import team
 
@@ -249,7 +262,7 @@ def _said_to(task_id: UUID) -> list[dict[str, Any]]:
 HEARD = {"person": "The person says this while you work:\n{what}\n\nIt belongs to what they asked. Go on with it in mind; what is done already stays done unless this changes it.",
          "supervisor": "The background work is looked after, and this holds for you:\n{what}",
          "": "Somebody who watches the background work has looked at your steps:\n{what}\n\nThey may be wrong. If it helps, go on in that way."}
-AT_WORK, DONE, FAILED, STOPPED = "at work", "done", "failed", "stopped"      # where a helper is, as the board of its job says it
+AT_WORK, DONE, FAILED, STOPPED, WAITING = "at work", "done", "failed", "stopped", "waiting"      # where a helper is, as the board of its job says it
 A_WHILE = 30.0                                              # seconds of fetching pages before the agent hears how far it is
 WHOLE_WORK = {"screen_work", "helpers", "ask_first"}                    # no step but the work of somebody else, with steps of its own: known by heart it would be done the long way for ever
 
@@ -1238,8 +1251,14 @@ class Loop:
         if (left := await off_loop(_helpers_left, self.job.task_id)) is not None and len(given) > left:
             return {"ok": False, "error": f"This work was allowed for few agents: {left or 'no'} more may join. Do it yourself" + (", or give the most separate part to them." if left else ".")}
 
+        names = [str(t.get("name") or f"Helper {n + 1}") for n, t in enumerate(given)]
+        called = {w.lower(): n for n, t in reversed(list(enumerate(given))) for w in (str(t.get("agent") or ""), names[n]) if w}
+        needs = [sorted({called[w.lower()] for w in _names(t.get("after")) if w.lower() in called} - {n}) for n, t in enumerate(given)]
+        if circle := _waits_for_itself(needs):
+            return {"ok": False, "error": f"With `after` these wait for each other, so none of them could begin: {', '.join(names[n] for n in circle)}."}
+
         async def one(n: int, t: dict[str, Any]) -> dict[str, Any]:
-            name, task = str(t.get("name") or f"Helper {n + 1}"), str(t["task"])
+            name, task = names[n], str(t["task"])
             key = working_state._ITEM + hashlib.sha256(f"{self.key}|{len(self.messages)}|{n}|{task}".encode()).hexdigest()[:30]
             if done := working_state.items_done(self.job.task_id, [key]).get(key):          # finished before the platform was restarted
                 return done
@@ -1251,12 +1270,17 @@ class Loop:
                 job = replace(self.job, agent_id=kept.id, model=kept.model_name or self.job.model) if kept else self.job       # it works with its own permissions
                 name, itself = (kept.name, agents.own_words(db, kept)) if kept else (name, itself)
             own_key, part = key[len(working_state._ITEM):], task.strip().splitlines()[0]
+            if needs[n]:
+                self._where_it_is(own_key, name, WAITING, part)
+                await asyncio.wait([team[k] for k in needs[n]])
+                task += "\n\nWhat they reported whom this builds on:\n" + "\n\n".join(f"### {names[k]}{'' if r['ok'] else ' (did not get it done)'}\n{r.get('report') or r.get('error')}" for k in needs[n] for r in [team[k].result()])
             who = {"helper_name": name, "helper_agent_id": str(kept.id) if kept else "", "by": name, "key": own_key, "leader": self.key}
             async with line:
                 self._event("agent.started", f"{name} started", {"role": "helper", **who, "task": task, "model": job.model, **({"made_for_this_job": itself} if itself and not kept else {})})
                 self._where_it_is(own_key, name, AT_WORK, part)
                 try:
-                    said = await Loop(job, own_key, name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, {"role": "user", "content": task}], helper=True, kept=kept is not None, leads=bool(t.get("leads")) and not self.helper).run()
+                    with access.as_helper(own_key, name, kept is not None):        # it sees its own work and what it is given
+                        said = await Loop(job, own_key, name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, {"role": "user", "content": task}], helper=True, kept=kept is not None, leads=bool(t.get("leads")) and not self.helper).run()
                     report = {"name": name, "ok": True, "report": said, **({"note": note} if note else {})}
                 except (Stopped, asyncio.CancelledError):
                     self._where_it_is(own_key, name, STOPPED, part)
@@ -1283,7 +1307,7 @@ class Loop:
             raise
         if self.helper:
             await line.__aenter__()
-        return {"ok": any(r["ok"] for r in reports), "reports": reports}
+        return {"ok": any(r["ok"] for r in reports), "reports": reports, **({} if self.helper else {"every_step_of_them": f"memory, action open, name {self.job.task_id}"})}
 
     async def _ask_first(self, args: dict[str, Any]) -> dict[str, Any]:
         """A place to stop at and be seen: the work goes on with the person's yes, or as they changed it."""

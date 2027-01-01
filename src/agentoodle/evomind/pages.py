@@ -224,7 +224,7 @@ def reads(db: Session, before: datetime | None = None, most: int = 100) -> dict[
         given = r.event_type == "experience.offered"
         ids = [str(i) for key in ("memories", "failures", "playbooks", "shared") for i in (d.get(key) or []) if isinstance(d.get(key), list)]
         args = d.get("arguments") if isinstance(d.get("arguments"), dict) else {}
-        out.append({"at": _iso(r.created_at), "who": names.get(str(r.agent_id)) or d.get("by") or (first.get(str(job.agent_ids[0])) if job and job.agent_ids else "") or "an agent", "how": "given along with the job" if given else "looked it up",
+        out.append({"at": _iso(r.created_at), "who": d.get("by") or names.get(str(r.agent_id)) or (first.get(str(job.agent_ids[0])) if job and job.agent_ids else "") or "an agent", "how": "given along with the job" if given else "looked it up",
                     "what": r.message if given else READS[d["tool"]], "asked": " ".join(str(v) for k, v in args.items() if k in ("query", "to", "name", "id", "text", "job_id") and v), "memories": ids,
                     "found": None if given else r.event_type == "tool.completed", "job": {"id": str(job.id), "request": job.prompt} if job else None})
     return {"reads": out, "next": _iso(rows[most - 1].created_at) if len(rows) > most else None}

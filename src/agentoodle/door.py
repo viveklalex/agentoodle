@@ -4,7 +4,7 @@ A session of the database says for each transaction who asks. PostgreSQL then sh
 every filter. A session that says nothing sees nothing. Three can ask:
 
   the platform and the person   `PLATFORM`: everything. The pages of the person, the Overseer, the background programs (`db.PlatformSession`, `get_db`).
-  an agent                      `asking(db, agent, task)`: the common memory, its own, that of the agents its work is tied to, and what was shared with it. It changes only what it or its job wrote.
+  an agent                      `asking(db, agent, task)`: the common memory, its own, that of its helpers, and what was shared with it; a helper without a name of its own only the common. It changes only what it or its job wrote.
   the common reader             `asking(db, None)`: only the common memory.
 
 The rules stand in `RULES`; they are laid on the tables by the administrator's login (`lock`). The login the programs run with is no superuser and owns none of these tables, so it cannot
@@ -99,7 +99,7 @@ def asking(db: Session, agent: Any, task_id: Any = None, everything: bool = Fals
     """Everything in this block is asked in the name of this agent. Inside of it nobody can ask for more than the agent may."""
     from agentoodle.evomind import access
 
-    if db.info.get("bound") and not (agent is not None and db.info["bound"] == str(agent.id)):
+    if db.info.get("bound") and not (agent is not None and db.info["bound"] == access.who(agent)):
         yield                                              # already in an agent's name: it does not become another one, nor the platform
         return
     if everything or access.knows_all(agent):
@@ -113,9 +113,9 @@ def asking(db: Session, agent: Any, task_id: Any = None, everything: bool = Fals
     from agentoodle.evomind.work import jobs_of
 
     mine, runs = jobs_of(db, task_id)
-    who = {"asks": str(agent.id), "circle": ",".join(sorted(access.circle(db, agent, task_id))), "jobs": ",".join(sorted(mine | runs))}
+    who = {"asks": access.who(agent), "circle": ",".join(sorted(access.circle(db, agent, task_id))), "jobs": ",".join(sorted(mine | runs))}
     bound = db.info.get("bound")
-    db.info["bound"] = str(agent.id)
+    db.info["bound"] = who["asks"]
     try:
         with _as(db, who):
             yield

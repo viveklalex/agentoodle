@@ -6,15 +6,18 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agentoodle.evomind import access
 from agentoodle.models import Agent
 
 SPEC = {"type": "function", "function": {
     "name": "agents",
     "description": ("Agents the person wants to keep, for a kind of work that comes again, each with a name and a way of working of its own. Not for a part of the work at hand: that is what "
                     "helpers are for. Choose an action:\n- create: `name`, `description` in one sentence, `instructions` with everything it has to know (its aim, how it works, what it checks, what it "
-                    "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: new `instructions` or `tools` for `name`."),
+                    "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: new `instructions`, `tools` or `sees` for `name`.\n"
+                    "`sees`: names of other agents whose memory and jobs it may read, their helpers with them; the whole list each time. Only when the person wants that; by itself each sees its own and that of its helpers."),
     "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "list", "change"]}, "name": {"type": "string"}, "role": {"type": "string"},
-                                                    "description": {"type": "string"}, "instructions": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}}},
+                                                    "description": {"type": "string"}, "instructions": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}},
+                                                    "sees": {"type": "array", "items": {"type": "string"}}},
                    "required": ["action"]}}}
 
 
@@ -55,6 +58,17 @@ def there(db: Session) -> str:
     return "Agents the person keeps; a helper can be one of them:\n" + "\n".join(lines) if rows else ""
 
 
+def _let_see(db: Session, agent: Agent, others: list[Agent], by: str) -> None:
+    from agentoodle.access import service
+
+    wanted = {str(a.id) for a in others} - {str(agent.id)}
+    for g in service.active_grants(db, agent.id, access.SEES):
+        if g.resource_name not in wanted:
+            service.revoke(db, g.id, by, "it no longer sees this agent")
+    for i in sorted(wanted):
+        service.grant(db, agent, access.SEES, i, "read", by=by)
+
+
 def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str) -> dict[str, Any]:
     """`groups`: what the caller holds itself, each tool with the small ones behind it. It can hand on no more than that."""
     from agentoodle.plugins.service import grant_tools, revoke_tools
@@ -63,12 +77,17 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
 
     action, name = str(args.get("action") or ""), " ".join(str(args.get("name") or "").split())
     if action == "list":
-        return {"ok": True, "agents": [{"name": a.name, "role": a.role, "instructions": a.system_prompt, "tools": sorted(g for g, small in groups.items() if set(small) & set(a.allowed_tools or []))}
+        called = {str(a.id): a.name for a in kept(db)}
+        return {"ok": True, "agents": [{"name": a.name, "role": a.role, "instructions": a.system_prompt, "sees": sorted(called[i] for i in access.given_to_see(db, a) if i in called),
+                                        "tools": sorted(g for g, small in groups.items() if set(small) & set(a.allowed_tools or []))}
                                        for a in kept(db)]}
     said, tools = str(args.get("instructions") or "").strip(), args.get("tools")
     if unknown := [str(t) for t in tools or [] if t not in groups]:
         return {"ok": False, "error": f"There is no tool {', '.join(unknown)} to hand on. There are: {', '.join(groups)}."}
     small = [t for g in tools or [] for t in groups[g]]
+    others = {str(n): named(db, n) for n in args.get("sees") or []}
+    if gone := [n for n, a in others.items() if a is None]:
+        return {"ok": False, "error": f"sees: there is no agent {', '.join(gone)}. There are: {', '.join(a.name for a in kept(db)) or 'none yet'}."}
     if action == "change":
         agent = named(db, name)
         if agent is None:
@@ -77,6 +96,8 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
         if tools is not None:
             revoke_tools(db, agent, [t for t in agent.allowed_tools or [] if t not in small])
             grant_tools(db, agent, small, by, {"via": "chat"})
+        if args.get("sees") is not None:
+            _let_see(db, agent, [a for a in others.values()], by)
         db.commit()
         return {"ok": True, "changed": agent.name}
     if action != "create" or not name or not said:
@@ -85,6 +106,7 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
         return {"ok": False, "error": f"There is an agent {name} already. Change it, or take another name."}
     made = create_agent(db, AgentCreate(name=name, role=str(args.get("role") or "specialist"), description=str(args.get("description") or said.split("\n")[0]), lifecycle_type="persistent",
                                         system_prompt=said, metadata={"made_in": "chat"}))
+    _let_see(db, made, [a for a in others.values()], by)
     grant_tools(db, made, small, by, {"via": "chat"})             # what is risky still goes through the gate, each time
     db.commit()
     return {"ok": True, "made": made.name, "id": str(made.id), "how_to_use": "The person finds it under Agents. It gets work there, or as a helper when they name it."}

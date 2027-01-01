@@ -2,12 +2,18 @@
 
 The main agent and the Overseer read everything: every agent's memory and every job as it went. Any other agent reads the common memory, all of its
 own, and that of the agents its work is tied to: those it builds on and those that build on it, who gave it its part and whom it gave one.
+Since 2027-01-01 (the owner's rule on leaders): who leads a job reads all of its own helpers and nothing of another leader, but where it was given that (`sees`), and then that one's
+helpers as well. Who helps on a part sees its own work, the common memory and what its leader hands it, also where it works with the main agent's tools.
 It changes and forgets what it wrote itself and what this job or an earlier run of it wrote; the main agent any of it.
 What came out of a connected app (scope owner_private, with the namespace of the app) is read through that app's own tools, by whom the person gave it to.
 """
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -16,9 +22,10 @@ from sqlalchemy.orm import Session
 
 from agentoodle.evomind.contracts import utcnow
 from agentoodle.evomind.storage import EvoAssertion
-from agentoodle.models import Agent, Task
+from agentoodle.models import Agent, AgentPermission, ExecutionEvent, Task
 
 SHARED = ("project", "collective")
+SEES = "agent"                     # the kind of permission with which one leader reads another
 PRIVATE = "agent_private"
 FORGOTTEN = "revoked"              # the status of a memory an agent let go of: nobody finds it, it can come back until it is cleared away
 BACK = timedelta(days=30)
@@ -28,8 +35,63 @@ def alive() -> Any:
     return or_(EvoAssertion.valid_to.is_(None), EvoAssertion.valid_to > utcnow()) & (EvoAssertion.status == "validated")
 
 
+@dataclass(frozen=True)
+class Helper:
+    key: str
+    name: str
+    itself: bool                   # an agent the person keeps, with a memory of its own; else one made for the part, which works under the number of its leader
+
+
+HELPER: ContextVar[Helper | None] = ContextVar("helper", default=None)
+
+
+@contextmanager
+def as_helper(key: str, name: str, itself: bool) -> Iterator[None]:
+    """What runs in here is done by a helper, not by the leader whose tools it uses."""
+    token = HELPER.set(Helper(key, name, itself))
+    try:
+        yield
+    finally:
+        HELPER.reset(token)
+
+
 def knows_all(agent: Agent | None) -> bool:
-    return agent is not None and bool(getattr(agent, "is_system", False))
+    return agent is not None and bool(getattr(agent, "is_system", False)) and HELPER.get() is None
+
+
+def who(agent: Agent | None) -> str:
+    """The name the one who asks goes by: "all", the number of an agent, a helper, or nobody."""
+    if knows_all(agent):
+        return "all"
+    h = HELPER.get()
+    return f"helper:{h.key}" if h is not None and not h.itself else str(agent.id) if agent is not None else ""
+
+
+def led_by(db: Session, leaders: set[str]) -> set[str]:
+    """Agents with a memory of their own who helped one of these, and who helped them."""
+    seen, todo = set(), set(leaders)
+    while todo:
+        rows = db.scalars(select(ExecutionEvent.details["helper_agent_id"].as_string()).where(ExecutionEvent.event_type == "agent.started", ExecutionEvent.agent_id.in_([uuid.UUID(i) for i in todo])).distinct())
+        todo = {i for i in rows if i} - seen - leaders
+        seen |= todo
+    return seen
+
+
+def given_to_see(db: Session, agent: Agent) -> set[str]:
+    """Other leaders whose work it was allowed to read."""
+    now = utcnow()
+    return set(db.scalars(select(AgentPermission.resource_name).where(AgentPermission.agent_id == agent.id, AgentPermission.resource_type == SEES, AgentPermission.status == "active",
+                                                                      or_(AgentPermission.expires_at.is_(None), AgentPermission.expires_at > now))))
+
+
+def sees_job(db: Session, agent: Agent | None, task: Task, here: Any = None) -> bool:
+    """May it open this job with all its steps? A leader those it or its helpers led and those of whom it may see; a helper those it led itself, not the one it helps on."""
+    if knows_all(agent):
+        return True
+    h = HELPER.get()
+    if agent is None or h is not None and (not h.itself or str(task.id) == str(here or "")):
+        return False
+    return bool({str(i) for i in task.agent_ids or []} & ({str(agent.id)} if h is not None else circle(db, agent, None)))
 
 
 def _reach(ties: dict[str, set[str]], start: set[str]) -> set[str]:
@@ -43,7 +105,10 @@ def _reach(ties: dict[str, set[str]], start: set[str]) -> set[str]:
 
 def circle(db: Session, agent: Agent, task_id: Any) -> set[str]:
     """The agent and those its work in this job is tied to."""
-    near = {str(agent.id)}
+    if (h := HELPER.get()) is not None:
+        return {str(agent.id)} if h.itself else set()
+    near = {str(agent.id), *(given := given_to_see(db, agent))}
+    near |= led_by(db, {str(agent.id), *given})
     try:
         task = db.get(Task, uuid.UUID(str(task_id))) if task_id else None
     except ValueError:

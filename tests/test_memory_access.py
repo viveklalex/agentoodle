@@ -9,7 +9,9 @@ from agentoodle.llm import embeddings
 from agentoodle.evomind import access, recall
 from agentoodle.evomind import work as work_graph
 from agentoodle.evomind.storage import EvoAssertion
-from agentoodle.models import Agent, Task
+from agentoodle.core import agents
+from agentoodle.jobs import service as jobs
+from agentoodle.models import Agent, ExecutionEvent, Task
 from memory_rows import row
 
 
@@ -132,3 +134,43 @@ def test_the_tool_does_all_of_it():
     assert made["id"] in json.dumps(run("work_memory_search", query="axolotl"))
     assert run("work_memory_record", id=made["id"], forget=True, why="test")["ok"]
     assert made["id"] not in json.dumps(run("work_memory_search", query="axolotl"))
+
+def _led(db, leader, *helpers):
+    job = Task(prompt="led work", status="completed", agent_ids=[str(leader.id)], trigger_json={"type": "chat"})
+    db.add(job)
+    db.flush()
+    for h in helpers:
+        db.add(ExecutionEvent(task_id=job.id, agent_id=leader.id, event_type="agent.started", message="x", details={"role": "helper", "helper_agent_id": str(h.id), "helper_name": h.name}))
+    db.flush()
+    return job
+
+
+def test_a_leader_sees_its_helpers_and_another_leader_only_when_it_may(world):
+    """The owner's rule on leaders (2027-01-01). finder leads judge, who was helped by writer; loner leads nobody."""
+    db, who, _ = world
+    led, below = _led(db, who["finder"], who["judge"]), _led(db, who["judge"], who["writer"])
+    mine = _led(db, who["loner"])
+    assert titles(db, who["finder"], led) == {"finder", "judge", "writer"}
+    assert titles(db, who["judge"], below) == {"judge", "writer"}                     # not its leader's
+    assert titles(db, who["loner"], mine) == {"loner"}
+    assert not access.sees_job(db, who["loner"], led) and access.sees_job(db, who["finder"], below) and not access.sees_job(db, who["judge"], led)
+    agents._let_see(db, who["loner"], [who["finder"]], "user")
+    assert titles(db, who["loner"], mine) == {"loner", "finder", "judge", "writer"} and access.sees_job(db, who["loner"], below)
+    agents._let_see(db, who["loner"], [], "user")
+    assert titles(db, who["loner"], mine) == {"loner"}
+
+
+def test_a_helper_sees_its_own_work_and_not_that_of_its_leader(world):
+    db, who, _ = world
+    job = _led(db, who["chief"], who["finder"])
+    db.add(row("quokka of everybody", {"fact": "common"}, "project", who["finder"]))
+    db.flush()
+    assert access.knows_all(who["chief"])
+    with access.as_helper("k1", "Reader", itself=False):                              # with the tools of the main agent, not with its sight
+        assert titles(db, who["chief"], job) == {"everybody"} and not access.sees_job(db, who["chief"], job)
+        assert not work_graph.open_memory(db, str(job.id), who["chief"], job.id)["ok"]
+    with access.as_helper("k2", who["finder"].name, itself=True):
+        assert titles(db, who["finder"], job) == {"finder", "everybody"} and not access.sees_job(db, who["finder"], job, job.id)
+        said = jobs.own_jobs(db, who["finder"], here=job.id)
+        assert said["ok"] and str(job.id) not in {j["job_id"] for j in said["jobs"]}
+    assert work_graph.open_memory(db, str(job.id), who["chief"], job.id)["ok"]

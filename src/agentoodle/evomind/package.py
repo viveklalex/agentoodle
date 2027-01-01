@@ -162,7 +162,7 @@ def told(row: EvoAssertion) -> str:
 def near(db: Session, goal: str, agent: Agent | None, task_id: Any = None) -> list[EvoAssertion]:
     """What is about just this, of what this agent may read; not what it was told of already, or is told of elsewhere."""
     of = select(EvoAssertion).where(access.alive(), access.readable(db, agent, task_id), EvoAssertion.kind.not_in((recall.PLAYBOOK, failures.KIND, "document")))
-    found = recall.by_meaning(db, of, goal, ("start", "all" if access.knows_all(agent) else str(agent.id) if agent is not None else ""), 3 * AT_START)
+    found = recall.by_meaning(db, of, goal, ("start", access.who(agent)), 3 * AT_START)
     if found is None:
         return []
     close = [i for i in recall.merged(*found, 6 * AT_START) if found[0].get(i, 0) >= NEAR]

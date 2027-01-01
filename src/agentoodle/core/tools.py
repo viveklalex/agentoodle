@@ -56,11 +56,12 @@ CODE = _spec("code", "Run Python or JavaScript in the sandbox: calculate, parse 
              {"program": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}, "description": "full paths on the person's computer"},
               "language": {"type": "string", "enum": ["python", "javascript"]}, "timeout_seconds": {"type": "integer", "description": "60 default, max 600"}}, ["program"])
 HELPERS = _spec("helpers", "Spawn parallel sub-agents (fresh context, same tools) for independent tasks or independent review. Don't use for single or sequential steps. "
-                "All of one call begin at the same time and know nothing of each other's results: who needs what another finds (a checker, a writer) gets its part in a later call, with those findings in its task.",
+                "All begin at the same time and know nothing of each other's results, but for those with `after`: they begin when the named ones are done and are handed their reports.",
                 {"tasks": {"type": "array", "items": {"type": "object", "properties": {
                     "name": {"type": "string", "description": "short helper name"},
                     "task": {"type": "string", "description": "goal, known facts, exact paths/URLs, constraints, and expected report"},
                     "agent": {"type": "string", "description": "only the exact name of an agent the person keeps, as it is listed for you. It is no tool and no kind of helper; leave it out otherwise"},
+                    "after": {"type": "array", "items": {"type": "string"}, "description": "names of helpers in this call whose reports this one needs to work with. Every checker, judge or writer of what others find needs it"},
                     "instructions": {"type": "string", "description": "for a part that needs a specialist whom nobody kept is: who it is, how it works and what it checks. It is made for this job and gone afterwards; with the agents tool one that will be needed again is kept"},
                     "leads": {"type": "boolean", "description": "true only if this helper should manage its own sub-helpers"}},
                     "required": ["name", "task"]}},

@@ -176,7 +176,7 @@ def relevant(db: Session, agent: Agent | None, text: str, limit: int = 14, task_
     of = select(EvoAssertion).where(access.alive(), EvoAssertion.kind != PLAYBOOK, access.readable(db, agent, task_id, everything=everything))
     seen: set[tuple[str, str]] = set()
     unique = []
-    for n in nearest(db, of, text, ("memories", "all" if everything or access.knows_all(agent) else str(agent.id) if agent is not None else ""), 3 * limit):
+    for n in nearest(db, of, text, ("memories", "all" if everything else access.who(agent)), 3 * limit):
         key = (n.kind, " ".join(n.label.lower().split()))     # the same job remembered several times would crowd out everything else
         if key not in seen:
             seen.add(key)

@@ -378,7 +378,7 @@ def open_memory(db: Session, memory_id: str, agent: Agent | None = None, task_id
             job = db.get(Task, uuid.UUID(str(memory_id)))
         except ValueError:
             job = None
-        if job is not None and (everything or access.knows_all(agent) or str(job.id) in mine | runs):
+        if job is not None and (everything or access.sees_job(db, agent, job, task_id) or access.HELPER.get() is None and str(job.id) in mine | runs):
             from agentoodle.overseer.playbook import run_of
 
             return {"ok": True, "id": str(job.id), "kind": "job", "title": job.prompt, "status": job.status, "content": run_of(db, job)[0],
