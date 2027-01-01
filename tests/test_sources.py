@@ -107,3 +107,23 @@ def test_the_headings_of_rows_are_no_values_even_when_the_page_has_some_of_their
     typed = [["Item", "Price"], ["Grape Juice", 99], ["Nice Almonds", 145]]                 # the values beside them were typed too: then the first column is no heading
     found = sources.held({"t.xlsx": _book(tmp_path / "t.xlsx", typed)}, f"rows = {typed!r}", read)["t.xlsx"]
     assert [x["value"] for x in found["in_no_source"]] == ["Nice Almonds"]
+
+
+SEASONS = "Team Name\tYear\tWins\tLosses\tWin %\n" + "\n".join("\t".join(r) for r in [
+    ("New York Islanders", "1991", "34", "35", "0.425"), ("New York Rangers", "1991", "50", "25", "0.625"), ("New York Islanders", "1992", "40", "37", "0.476"),
+    ("New York Rangers", "1992", "34", "39", "0.405"), ("New York Rangers", "1993", "52", "24", "0.619"), ("New York Rangers", "1994", "22", "23", "0.458")])
+
+
+def test_a_row_of_an_answer_that_joins_values_of_different_rows_is_found(tmp_path):
+    """Three seasons were picked out of 42 rows by eye, and two came out with the year of the row below (2027-01-01)."""
+    (tmp_path / "t.json").write_text(json.dumps({"text": SEASONS + "\nNew York Rangers\t2011\t51\t24\t0.622"}), encoding="utf-8")
+    came = json.dumps({"ok": True, "content": [json.dumps({"ok": True, "text": SEASONS, "data_path": "t.json"})]})
+    read = [r for t in sources._leaves(came, tmp_path) for r in sources._lines(t)]
+    answer = "Found:\n\n| Team | Year | Wins | Losses |\n|---|:---:|---|---|\n| **New York Rangers** | {} | 50 | 25 |\n| New York Rangers | 2011 | 51 | 24 |\n\nThree in all."
+    said = sources.mixed(answer.format(1992), read)
+    assert said.count("\n") == 0 and "“1992” does not stand in one row with the rest" in said and "New York Rangers | 1991 | 50 | 25" in said
+    assert sources.mixed(answer.format(1991), read) == ""
+    # what was reckoned, rounded or is the agent's own says nothing, nor does a table about something else or one without anything read
+    assert sources.mixed("| Team | Seasons | Best |\n|---|---|---|\n| New York Rangers | 5 | 52 |\n| New York Islanders | 2 | 40 |", read) == ""
+    assert sources.mixed("| Team | Year | Win % |\n|---|---|---|\n| New York Rangers | 1991 | 62.5 |", read) == ""
+    assert sources.mixed(answer.format(1992), []) == "" and sources.mixed("no table | here", read) == ""

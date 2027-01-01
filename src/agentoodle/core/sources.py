@@ -7,7 +7,9 @@ So a table (xlsx, csv, tsv) that a program of an agent leaves is held against wh
 named here. Only what the agent TYPED into its program is looked at: a value that was loaded from a file, reckoned or fetched by the program is not in its text, and nothing is said about it.
   - a typed value that no source has;
   - a typed row whose values stand in the sources, but not together in one of them.
-What is found is told to the agent with the row and the value. The agent decides: its own words (a heading, a category) are no fault."""
+What is found is told to the agent with the row and the value. The agent decides: its own words (a heading, a category) are no fault.
+
+A table in an answer is held against the tables that were read (`mixed`): three seasons were picked out of 42 rows by eye, and two of them came out with the year of the row below (2027-01-01)."""
 from __future__ import annotations
 
 import ast
@@ -34,6 +36,8 @@ NOTE = ("These values you typed into the program yourself; they were not loaded 
         "open the saved data (data_path, or the file itself) and take them from there, then make the table anew. What is your own words (a heading, a category, a text you wrote) may stay.")
 BEFORE = ("Before this goes out: a table you made does not say what your sources say:\n{what}\n\nLoad the values from the saved data instead of typing them, make the table anew, and hold every row against its source. "
           "If what is named here is your own words or joined on purpose, it may stay. Then write your whole answer anew, without a word about this note.")
+MIXED = ("Before this goes out: rows of the table in your answer join values that stand in different rows of what you read:\n{what}\n\nLook at the rows you read, and at whatever else in your answer was picked out of them by eye; "
+         "a program over the saved data (data_path) picks and counts without such slips. What you joined on purpose may stay. Then write your whole answer anew, without a word about this note.")
 
 
 def words(value: Any) -> set[str]:
@@ -155,14 +159,18 @@ def _records(text: str, workspace: Path) -> list[str]:
     return [*found, json.dumps(said, ensure_ascii=False)] if not found else found
 
 
+def _results(job: str) -> list[tuple[dict[str, Any], str]]:
+    """What each call of this job gave, whole."""
+    with SessionLocal() as db:
+        told = [e or {} for e in db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.task_id == UUID(job), ExecutionEvent.event_type == "tool.completed").order_by(ExecutionEvent.created_at))]
+    return [(d, (shelf.whole(job, d["result_ref"]) if d.get("result_ref") else None) or str(d.get("result_preview") or "")) for d in told]
+
+
 def came_back(job: str, asked: list[str], workspace: Path, programs: list[str]) -> list[set[str]]:
     """The words of everything this job was given. What a program printed counts without what the agent had typed into that program; `programs` are those of this agent as they were (the record of the steps
     keeps only the beginning of a long one)."""
     out = [words(t) for t in asked if t]
-    with SessionLocal() as db:
-        told = [e or {} for e in db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.task_id == UUID(job), ExecutionEvent.event_type == "tool.completed").order_by(ExecutionEvent.created_at))]
-    for d in told:
-        text = (shelf.whole(job, d["result_ref"]) if d.get("result_ref") else None) or str(d.get("result_preview") or "")
+    for d, text in _results(job):
         if d.get("tool") in PROGRAMS:
             args = d.get("arguments") or {}
             begun = str(args.get("code") or args.get("javascript") or args.get("program") or "")
@@ -237,3 +245,91 @@ def told(found: dict[str, dict[str, Any]]) -> str:
         lines += [f"{name}, {x['where']}, {x['column']}: “{x['value']}” stands in nothing you read" for x in f.get("in_no_source") or []]
         lines += [f"{name}, {x['where']}: {k} “{v}” belongs to another entry than the rest of the row" for x in f.get("from_another_source_than_the_rest") or [] for k, v in x["does_not_stand_with_the_rest_of_the_row"].items()]
     return "\n".join(f"- {line}" for line in lines)
+
+
+def _leaves(v: Any, workspace: Path) -> list[str]:
+    """Every text in what a call gave, as it is, with the files it names as its data."""
+    if isinstance(v, str):
+        if v[:1] in "{[":
+            try:
+                return _leaves(json.loads(v), workspace)
+            except ValueError:
+                pass
+        return [v]
+    if isinstance(v, list):
+        return [t for x in v for t in _leaves(x, workspace)]
+    if not isinstance(v, dict):
+        return []
+    out = [t for x in v.values() for t in _leaves(x, workspace)]
+    if isinstance(p := v.get("data_path"), str) and p:
+        file = (workspace / p).resolve()
+        if file.is_relative_to(workspace.resolve()) and file.is_file():
+            out += _leaves(file.read_text(encoding="utf-8", errors="replace"), workspace)
+    return out
+
+
+def _lines(text: str) -> list[list[str]]:
+    """The rows of the tables in a text: a page gives its cells with tabs between them, a written table with strokes."""
+    out = []
+    for line in text.splitlines():
+        cells = line.split("\t") if "\t" in line else line.strip().strip("|").split("|") if "|" in line else []
+        if len(cells) > 2 and not all(re.fullmatch(r"[\s:\-–—=]*", c) for c in cells):
+            out.append([c.strip() for c in cells])
+    return out
+
+
+def rows_read(job: str, workspace: Path) -> list[list[str]]:
+    """The rows of all tables that came back in this job."""
+    out = []
+    for _, text in _results(job):
+        try:
+            out += [r for t in _leaves(text, workspace) for r in _lines(t)]
+        except (OSError, ValueError):
+            out += _lines(text)
+    return out
+
+
+def _tables(answer: str) -> list[list[list[str]]]:
+    """The written tables of an answer, each with its heading."""
+    out: list[list[list[str]]] = [[]]
+    for line in answer.splitlines():
+        if line.strip().startswith("|"):
+            out[-1] += _lines(line)
+        elif out[-1]:
+            out.append([])
+    return [t for t in out if len(t) > 1]
+
+
+def mixed(answer: str, read: list[list[str]]) -> str:
+    """The rows of tables in an answer whose values stand in the same columns of a table that was read, but in different rows of it. A value the table does not have there (reckoned, rounded, one's own
+    word) says nothing. "" when every row is as it was read, or is the agent's own."""
+    shapes: dict[int, dict[tuple[frozenset[str], ...], list[str]]] = {}
+    for r in read:                                             # the pages of one list are one table
+        shapes.setdefault(len(r), {})[tuple(frozenset(words(c)) for c in r)] = r
+    found = []
+    for head, *body in _tables(answer):
+        mine = [[frozenset(words(c)) for c in r] for r in body]
+        wide = max(map(len, mine))
+        best: list[tuple[int, int, list[str], list[int]]] = [(0, 0, [], []) for _ in body]
+        for there in shapes.values():
+            has = [set(col) - {frozenset()} for col in zip(*there, strict=True)]
+            title = next(iter(there))
+            named = [frozenset(words(c)) for c in head]
+            place = {}                                         # column here -> the column there that has most of its values; the same name decides between two
+            for i in range(wide):
+                fits = [(sum(len(r) > i and r[i] in col for r in mine), i < len(named) and bool(named[i]) and named[i] == title[k], -k) for k, col in enumerate(has)]
+                if fits and (top := max(fits))[0]:
+                    place[i] = -top[2]
+            for n, r in enumerate(mine):
+                known = [i for i, k in place.items() if i < len(r) and r[i] in has[k]]
+                if len(known) < 3 or len({place[i] for i in known}) < len(known):
+                    continue
+                keys = max(there, key=lambda t: sum(t[place[i]] == r[i] for i in known))
+                off = [i for i in known if keys[place[i]] != r[i]]
+                agree = len(known) - len(off)
+                if (agree, -len(off)) > (best[n][0], -best[n][1]):
+                    best[n] = (agree, len(off), there[keys], off)
+        for r, (agree, _, near, off) in zip(body, best, strict=True):
+            if off and agree > 1:
+                found.append(f"- {' | '.join(r)}: {', '.join(f'“{r[i]}”' for i in off)} does not stand in one row with the rest. The row that fits best says: {' | '.join(near)}")
+    return "\n".join(found)

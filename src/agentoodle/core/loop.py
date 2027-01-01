@@ -290,6 +290,7 @@ class Loop:
         self.named_missing = False                         # told once that its answer names files that are not there
         self.unseen: list[str] = []                        # changed since it last looked
         self.loose: dict[str, Any] = {}                    # tables it made that do not say what their sources say
+        self.rows_held = False                             # whether it was told that a table in its answer joins values of different rows
         self.reminded, self.idle = False, 0
         self.asked, self.read_over = messages[1:], False   # what was asked, with the talk before it; whether somebody else has read the answer
         self.seen: set[str] = set()
@@ -320,7 +321,7 @@ class Loop:
     # ------------------------------------------------------------------ where it is, kept after every step: a restart of the platform costs nothing
     def _keep(self, open_calls: list[dict[str, Any]], certain: bool = False, begun: bool = True) -> None:
         job = self.job
-        working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "begun": begun, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "loose": self.loose, "reminded": self.reminded, "named_missing": self.named_missing, "sure": self.sure, "heard": self.heard, "board_read": self.board_read, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
+        working_state.save(job.task_id, self.key, {"messages": self.messages, "open_calls": open_calls, "begun": begun, "notes": self.notes, "notes_at": self.notes_at, "unseen": self.unseen, "loose": self.loose, "reminded": self.reminded, "named_missing": self.named_missing, "rows_held": self.rows_held, "sure": self.sure, "heard": self.heard, "board_read": self.board_read, "record": self.record, "put_back": self.put_back, "read_over": self.read_over,
                                                    "idle": self.idle, "seen": sorted(self.seen), **({} if self.helper else {"refused": job.refused, "told": sorted(job.told), "screen": job.screen, "made": job.made, "born": job.born, "done_steps": job.done_steps, "used": job.used, "usage": job.usage, "shown": job.shown})}, certain)
 
     def _resume(self) -> list[dict[str, Any]]:
@@ -329,7 +330,7 @@ class Loop:
             return []
         self.messages, self.notes, self.notes_at, self.unseen = kept["messages"], kept["notes"], kept["notes_at"], kept["unseen"]
         self.loose = kept.get("loose") or {}
-        self.named_missing, self.read_over = bool(kept.get("named_missing")), bool(kept.get("read_over"))
+        self.named_missing, self.read_over, self.rows_held = bool(kept.get("named_missing")), bool(kept.get("read_over")), bool(kept.get("rows_held"))
         self.heard, self.was_begun, self.board_read = int(kept.get("heard") or 0), kept.get("begun", True), int(kept.get("board_read") or 0)
         self.sure, self.record, self.put_back = int(kept.get("sure", -1)), str(kept.get("record") or ""), int(kept.get("put_back") or 0)
         self.reminded, self.idle, self.seen = kept["reminded"], kept["idle"], set(kept["seen"])
@@ -467,6 +468,10 @@ class Loop:
                     loose, self.loose = sources.told(self.loose), {}
                     self.messages += [{"role": "assistant", "content": text, **thought}, {"role": "user", "content": sources.BEFORE.format(what=loose)}]
                     continue
+                elif text and not self.rows_held and (apart := await self._mixed(text)):
+                    self.rows_held = True
+                    self.messages += [{"role": "assistant", "content": text, **thought}, {"role": "user", "content": sources.MIXED.format(what=apart)}]
+                    continue
                 elif text and self.screen_dirty and self.screen_checks < 2:
                     self.screen_checks += 1
                     verdict = await self._verify_screen_result()
@@ -541,7 +546,7 @@ class Loop:
         if not new:
             return False
         self.messages += [*([answered] if answered else []), {"role": "user", "content": "\n\n".join(new)}]
-        self.one_step = self.read_over = False
+        self.one_step = self.read_over = self.rows_held = False
         self.idle = 0
         self._event("job.heard", f"{self.name} has taken in what was said meanwhile", {})
         return True
@@ -1088,6 +1093,24 @@ class Loop:
         self.loose.update(found)
         if found:
             self._event("table.loose", "A table does not say what its sources say; the agent is told", {"files": list(found), "found": sources.told(found)})
+        return found
+
+    async def _mixed(self, text: str) -> str:
+        """What rows of a table in the answer join values that stand in different rows of what was read (core/sources.py)."""
+        if "|" not in text:
+            return ""
+
+        def look() -> str:
+            shelf.written()
+            return sources.mixed(text, sources.rows_read(str(self.job.task_id), self.workspace))
+
+        try:
+            found = await off_loop(look)
+        except Exception:  # noqa: BLE001 - the answer goes out all the same
+            logger.exception("a table in an answer could not be held against what was read")
+            return ""
+        if found:
+            self._event("table.loose", "A table in the answer joins values of different rows; the agent is told", {"found": found})
         return found
 
     async def _look(self, args: dict[str, Any]) -> dict[str, Any]:
