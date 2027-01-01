@@ -341,7 +341,7 @@
       row.addEventListener('keydown', event => { if (event.key === 'Enter') openSession(row.dataset.session); });
     });
     byId('chatSessionList').querySelectorAll('[data-delete-session]').forEach(button => button.addEventListener('click', async () => {
-      if (!await AgentoodleUI.confirm('Delete this chat? Jobs and agents it created are kept.', { title: 'Delete chat', confirmLabel: 'Delete', danger: true })) return;
+      if (!await AgentoodleUI.confirm('Delete this chat? Its jobs and the agents you keep stay; an agent made only for this chat goes with it.', { title: 'Delete chat', confirmLabel: 'Delete', danger: true })) return;
       try {
         await api(`/api/v1/chat/sessions/${button.dataset.deleteSession}`, { method: 'DELETE' });
         if (state.sessionId === button.dataset.deleteSession) newChat();

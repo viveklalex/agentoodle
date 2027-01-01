@@ -23,7 +23,7 @@ SPEC = {"type": "function", "function": {
                     "helpers are for. Choose an action:\n- create: `name`, `description` in one sentence, `instructions` with everything it has to know (its aim, how it works, what it checks, what it "
                     "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: something new for `name`; with `lives` kept a temporary one stays.\n"
                     "`lives`: kept (the person asked for an agent, or its work will come again), chat (as long as this chat), job (until this job is over). `remembers`: always, job (only within one job), never (each piece of work begins empty). "
-                    "`acts`: freely, asks (the person says yes to each change it makes), reads (it changes nothing). What starts it: you or the person give it work, or a plan does: the tool schedule with `agent`.\n"
+                    "`acts`: freely, asks (the person says yes to each change it makes), reads (it changes nothing). What starts it: you give it work with the tool helpers, its name under `agent`, also a single piece; or a plan does: the tool schedule with `agent`. What you do yourself is not done by it: its rules, its tools and its memory do not hold for you.\n"
                     "`sees`: names of other agents whose memory and jobs it may read, their helpers with them; the whole list each time. Only when the person wants that; by itself each sees its own and that of its helpers."),
     "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "list", "change"]}, "name": {"type": "string"}, "role": {"type": "string"},
                                                     "description": {"type": "string"}, "instructions": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}},
@@ -200,7 +200,7 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
         return {"ok": False, "error": wrong}
     if (same := db.scalar(select(Agent).where(Agent.name == name))) is not None:
         if same.status != "retired":
-            return {"ok": False, "error": f"There is an agent {name} already. Change it, or take another name."}
+            return {"ok": False, "error": f"There is an agent {name} already. To give it work, call helpers with \"agent\": \"{name}\"; action change makes it different; another agent needs another name."}
         same.name = f"{name[:100]} ({str(same.id)[:8]})"          # one that is gone does not hold its name
         db.flush()
     lives = str(args.get("lives") or "kept")

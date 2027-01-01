@@ -145,3 +145,12 @@ def test_wrong_choices_are_said_and_make_nobody(world):
     model = Team([_make("Odd", remembers="sometimes")], "No.")
     go(ask("odd"), model)
     assert json.loads(last(model)[-1])["ok"] is False and _agent("Odd") is None
+
+
+def test_who_makes_an_agent_twice_hears_how_to_give_it_work(world):
+    """Told only that it was there already, a leader did the work itself in the name of an agent that has to ask first (2027-01-01, job e69bca59)."""
+    again = {"action": "create", "name": "Twice made", "instructions": "Write.", "tools": [], "acts": "asks"}
+    model = Model([("agents", again)], [("agents", again)], "Ok.")
+    go(ask("make it"), model)
+    first, second = (json.loads(x) for x in last(model)[-2:])
+    assert first["ok"] and not second["ok"] and "helpers" in second["error"] and '"agent": "Twice made"' in second["error"]
