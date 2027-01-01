@@ -2,45 +2,49 @@
 <html lang="en" data-voice-window="yes">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Agentoodle voice</title>
-<link rel="stylesheet" href="/static/voice.css?v=1">
+<link rel="stylesheet" href="/static/voice.css?v=2">
 </head>
 <body class="vw">
-<main class="vw-box" data-state="idle">
-  <header><span class="vx-orb" aria-hidden="true"></span><div class="vw-who"><b id="vwName">Overseer</b><span id="vwState" role="status">Voice is off</span></div>
-    <button id="vwOff" class="vw-x" type="button" title="Shut down: close this window and end listening" aria-label="Shut down">✕</button></header>
-  <p id="vwWords" class="vw-words" aria-live="polite">Press the microphone and speak.</p>
-  <footer>
-    <button id="vwRun" type="button" class="vw-main" aria-label="Start listening">🎙 Start</button>
-    <button id="vwMute" type="button" aria-pressed="false" title="Mute the microphone">Mute</button>
-    <button id="vwChat" type="button" title="Open this conversation">Chat</button>
-    <button id="vwApp" type="button" title="Open Agentoodle">Open</button>
-  </footer>
-</main>
-<script src="/static/voice.js?v=1"></script>
+<!-- The microphone and the loudspeaker of the round on the desktop (voice/orb.py). This page is kept out of sight; it is seen only while the browser asks whether it may use the microphone. -->
+<main><b>Agentoodle voice</b><p id="vwWords" role="status">Allow the microphone, and this window goes away: the round at the edge of the screen takes its place.</p></main>
+<script src="/static/voice.js?v=2"></script>
 <script>
-(() => {
-  const V = window.AgentoodleVoice, $ = id => document.getElementById(id), box = document.querySelector('.vw-box');
-  const draw = () => {
-    const s = V.v.state, runs = !['idle', 'paused', 'error'].includes(s);
-    box.dataset.state = V.v.muted && runs && s !== 'speaking' ? 'muted' : s;
-    $('vwName').textContent = V.v.state === 'speaking' && V.v.who ? V.v.who : V.overseer().name; $('vwState').textContent = V.label();
-    $('vwRun').textContent = runs ? '⏸ Pause' : s === 'paused' ? '▶ Resume' : '🎙 Start'; $('vwRun').setAttribute('aria-label', runs ? 'Pause listening' : 'Start listening');
-    $('vwMute').textContent = V.v.muted ? 'Unmute' : 'Mute'; $('vwMute').setAttribute('aria-pressed', V.v.muted); $('vwMute').disabled = !runs;
-    if (s === 'asleep') $('vwWords').textContent = `Say “${V.overseer().name}” and what you want.`; else if (s === 'listening' && !V.v.last) $('vwWords').textContent = 'Just speak.';
-    if (s === 'error') $('vwWords').textContent = V.v.error;
+(async () => {
+  const V = window.AgentoodleVoice, name = document.title, [port, key] = location.hash.replace('#orb=', '').split('.');
+  let round = null, text = '', gone = 0, before = '';
+  const rests = () => ['idle', 'paused', 'error'].includes(V.v.state);
+  const look = (always = false) => {
+    if (round?.readyState !== 1) return;
+    const now = JSON.stringify({ state: V.v.state, muted: V.v.muted, level: Math.round(V.level() * 50) / 50, name: V.v.state === 'speaking' && V.v.who ? V.v.who : V.overseer().name, says: V.v.state === 'speaking' ? 'speaks' : V.label(), text });
+    if (always || now !== before) { before = now; round.send(now); }
   };
-  V.on.addEventListener('state', draw);
-  V.on.addEventListener('words', e => { $('vwWords').textContent = e.detail.text; });
-  V.on.addEventListener('message', e => { if (e.detail.from === 'you') $('vwWords').textContent = e.detail.text; });
-  V.on.addEventListener('spoken', e => { if (e.detail.text) $('vwWords').textContent = e.detail.text; });
-  V.on.addEventListener('trouble', e => { $('vwWords').textContent = e.detail.text; });
-  $('vwRun').onclick = () => ['idle', 'paused', 'error'].includes(V.v.state) ? V.start().catch(() => {}) : V.pause();
-  $('vwMute').onclick = () => V.mute();
-  const open = where => V.call('/api/v1/voice/window', 'POST', { open: where }).catch(e => { $('vwWords').textContent = e.message; });
-  $('vwApp').onclick = () => open('#/home');
-  $('vwChat').onclick = () => open(V.v.session ? `#/home?session=${V.v.session}` : '#/home');
-  $('vwOff').onclick = async () => { V.stop(); try { await V.call('/api/v1/voice/widget', 'POST', { what: 'off' }); } finally { window.close(); } };
-  V.load().then(got => { draw(); if (got.settings.on) V.start().catch(() => {}); else $('vwWords').textContent = 'The voice is switched off in Profile.'; }).catch(e => { $('vwWords').textContent = e.message; });
+  const tell = (words, stays = true) => { clearTimeout(gone); gone = 0; text = words || ''; if (!stays) gone = setTimeout(() => tell(''), 7000); look(); };
+  const open = where => V.call('/api/v1/voice/window', 'POST', { open: where }).catch(e => tell(e.message, false));
+  const DO = {
+    start: () => { tell(''); V.start().catch(() => {}); },
+    mute: () => V.mute(),
+    chat: () => open(V.v.session ? `#/home?session=${V.v.session}` : '#/home'),
+    open: () => open('#/home'),
+    off: async () => { V.stop(); try { await V.call('/api/v1/voice/widget', 'POST', { what: 'off' }); } finally { window.close(); } },
+  };
+  function join(tries = 0) {
+    if (!port) return;
+    round = new WebSocket(`ws://127.0.0.1:${port}/?${key}`);
+    round.onopen = () => { tries = 0; look(true); };
+    round.onmessage = e => { const what = JSON.parse(e.data).do; if (Object.hasOwn(DO, what)) DO[what](); };
+    round.onclose = () => { if (tries < 20) setTimeout(() => join(tries + 1), 500); else { V.stop(); window.close(); } };      // without the round nobody sees that it listens: then it does not listen
+  }
+  V.on.addEventListener('state', () => { if (V.v.state === 'error') tell(V.v.error); else if (!gone && !rests()) text = ''; look(); });
+  V.on.addEventListener('trouble', e => tell(e.detail.text, false));
+  setInterval(look, 60);
+  join();
+  try {
+    const got = await V.load();
+    if (!got.settings.on) return tell('The voice is switched off in Profile.');
+    const may = await navigator.permissions.query({ name: 'microphone' });
+    if (may.state === 'prompt') { document.title = `${name}: may it use the microphone?`; tell('Allow the microphone in the window that just opened.'); await new Promise(yes => { may.onchange = yes; navigator.mediaDevices.getUserMedia({ audio: true }).then(s => { s.getTracks().forEach(t => t.stop()); yes(); }, yes); }); document.title = name; tell(''); }
+    await V.start();
+  } catch (e) { tell(e.message); }
 })();
 </script>
 </body></html>

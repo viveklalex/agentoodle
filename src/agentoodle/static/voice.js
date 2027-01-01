@@ -18,16 +18,21 @@
   const setState = (state, more = {}) => { Object.assign(v, more); v.state = state; tell('state', { state }); };
   const overseer = () => v.people.overseer || v.me || { name: 'Overseer', sound: {} };
 
-  let door = null, mic = null, micCtx = null, node = null, out = null, next = 0, playing = [], coming = null, wanted = false, tries = 0, ready = null;
+  let door = null, mic = null, micCtx = null, node = null, out = null, ear = null, heard = 0, next = 0, playing = [], coming = null, wanted = false, tries = 0, ready = null;
   const send = m => { if (door?.readyState === 1) door.send(JSON.stringify(m)); };
 
   // ------------------------------------------------------------------ loudspeaker
-  function speaker() { out ||= new AudioContext({ sampleRate: 24000 }); return out; }
+  function speaker() { if (!out) { out = new AudioContext({ sampleRate: 24000 }); ear = out.createAnalyser(); ear.fftSize = 512; ear.connect(out.destination); } return out; }
+  function level() {                                       // how loud it is just now, 0 to 1: who speaks is seen in the round
+    if (!playing.length || !ear) return v.muted || !mic ? 0 : heard;
+    const now = new Float32Array(ear.fftSize); ear.getFloatTimeDomainData(now); return loudness(now, 1);
+  }
+  function loudness(all, most) { let sum = 0; for (let i = 0; i < all.length; i++) sum += all[i] * all[i]; return Math.min(1, Math.sqrt(sum / all.length) / most * 6); }
   function play(buffer, meta) {
     const whole = new Int16Array(buffer); if (!whole.length) return;
     const ctx = speaker(), sound = ctx.createBuffer(1, whole.length, 24000), to = sound.getChannelData(0);
     for (let i = 0; i < whole.length; i++) to[i] = whole[i] / 32768;
-    const s = ctx.createBufferSource(); s.buffer = sound; s.connect(ctx.destination);
+    const s = ctx.createBufferSource(); s.buffer = sound; s.connect(ear);
     next = Math.max(next, ctx.currentTime + 0.02); s.start(next);
     const begins = (next - ctx.currentTime) * 1000; next += sound.duration;
     const one = { s, turn: meta?.turn, text: meta?.t || '', who: meta?.who || '', began: false };
@@ -79,7 +84,7 @@
     catch (e) { throw new Error(e.name === 'NotAllowedError' ? 'The browser has no permission to use the microphone. Allow it at the left end of the address bar.' : `No microphone: ${e.message}`); }
     micCtx = new AudioContext(); await micCtx.audioWorklet.addModule('/static/voice-mic.js?v=1');
     node = new AudioWorkletNode(micCtx, 'agentoodle-mic', { numberOfOutputs: 0 });
-    node.port.onmessage = e => { if (!v.muted && door?.readyState === 1) door.send(e.data); };
+    node.port.onmessage = e => { heard = loudness(new Int16Array(e.data), 32768); if (!v.muted && door?.readyState === 1) door.send(e.data); };
     micCtx.createMediaStreamSource(mic).connect(node);
     mic.getTracks()[0].onended = () => fail(new Error('The microphone is gone.'));
   }
@@ -231,5 +236,5 @@
   const SAYS = { idle: 'Voice is off', loading: 'Getting ready…', listening: 'Listening', asleep: 'Waiting for its name', processing: 'Thinking…', speaking: 'Speaking', interrupted: 'Listening', paused: 'Paused', error: 'Something is wrong' };
   const label = () => v.muted && v.state !== 'speaking' && !['idle', 'paused', 'error'].includes(v.state) ? 'Microphone muted' : v.state === 'asleep' ? `Say “${overseer().name}”` : v.state === 'speaking' && v.who ? `${v.who} speaks` : SAYS[v.state] || v.state;
   async function load() { const got = await call('/api/v1/voice'); v.settings = got.settings; v.me = got.me; v.service = got.service; tell('settings'); return got; }
-  window.AgentoodleVoice = { v, on, call, esc, start, stop, pause, mute, quiet, preview, learn, say, load, label, refreshNames, overseer, toLeader, active: () => wanted, talkTo: to => { v.to = to ? { at: Date.now(), stays: true, ...to } : null; } };
+  window.AgentoodleVoice = { v, on, call, esc, start, stop, pause, mute, quiet, preview, learn, say, load, label, level, refreshNames, overseer, toLeader, active: () => wanted, talkTo: to => { v.to = to ? { at: Date.now(), stays: true, ...to } : null; } };
 })();

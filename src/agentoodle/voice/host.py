@@ -16,7 +16,7 @@ DATA = Path(os.environ.get("DESKTOP_HOST_DATA") or Path.home() / ".agentoodle-de
 MODELS, NOTE, AUDIO = DATA / "voice-models", DATA / "voice.json", DATA / "voice-records"
 NEEDS = {"speaking": "kokoro/model.int8.onnx", "hearing along": "zipformer-en/tokens.txt", "hearing whole sentences": "whisper-base.en/model.bin", "noticing speech": "silero/onnx/model.onnx"}
 PAGE = os.environ.get("AGENTOODLE_PAGE") or "http://localhost:8001"
-TITLE, WIDE, HIGH = "Agentoodle voice", 340, 190
+TITLE, ASKS = "Agentoodle voice", "may it use the microphone?"
 PORT = 8767
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _lock = threading.Lock()
@@ -113,32 +113,53 @@ def _window() -> int:
     return found[0] if found else 0
 
 
-def _on_top(h: int, place: bool, was: int = 0) -> None:
-    from ctypes import wintypes
+def _title(h: int) -> str:
+    text = ctypes.create_unicode_buffer(200)
+    ctypes.windll.user32.GetWindowTextW(ctypes.c_void_p(h), text, 200)
+    return text.value
 
-    user, area = ctypes.windll.user32, wintypes.RECT()
-    user.SetProcessDPIAware()
-    user.SystemParametersInfoW(48, 0, ctypes.byref(area), 0)                    # the part of the screen the task bar leaves free
-    scale = (user.GetDpiForWindow(ctypes.c_void_p(h)) or 96) / 96
-    wide, high = int(WIDE * scale), int(HIGH * scale)
-    user.GetForegroundWindow.restype, user.GetWindowLongPtrW.restype = ctypes.c_void_p, ctypes.c_ssize_t
-    window, was = ctypes.c_void_p(h), was or user.GetForegroundWindow()          # Windows puts only a window on top that is in front: it goes there for a moment, and what the person was at comes back
 
-    def front(w: Any) -> None:
+def _out_of_sight(h: int) -> None:
+    """The page that holds the microphone lies beside the screen and not in the task bar: what one sees of it is the round (orb.py). Only while the browser asks for the microphone it is shown. Ends with the window."""
+    user, seen = ctypes.windll.user32, None
+    window = ctypes.c_void_p(h)
+    user.GetWindowLongPtrW.restype, user.GetWindowLongPtrW.argtypes, user.SetWindowLongPtrW.argtypes = ctypes.c_ssize_t, [ctypes.c_void_p, ctypes.c_int], [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+    while user.IsWindow(window):
+        asks = ASKS in _title(h)
+        if asks != seen:
+            user.ShowWindow(window, 0)
+            style = user.GetWindowLongPtrW(window, -20)
+            user.SetWindowLongPtrW(window, -20, style & ~0x80 if asks else style | 0x80)
+            user.SetWindowPos(window, None, *((200, 160) if asks else (-4000, -4000)), 520, 360, 0x0014)
+            user.ShowWindow(window, 5 if asks else 8)
+            seen = asks
+        time.sleep(0.3)
+
+
+def _give_back(was: int) -> None:
+    """A browser that starts takes the front for itself: what the person was at comes back."""
+    user = ctypes.windll.user32
+    user.GetForegroundWindow.restype = ctypes.c_void_p
+    for _ in range(4):
+        if not was or user.GetForegroundWindow() == was:
+            break
         user.keybd_event(0x87, 0, 0, 0)                                          # F24, a key no keyboard has: who gave the last input may bring a window to the front
         user.keybd_event(0x87, 0, 2, 0)
-        user.SetForegroundWindow(w)
+        user.SetForegroundWindow(ctypes.c_void_p(was))
         time.sleep(0.15)
 
-    for _ in range(4):
-        front(window)
-        user.SetWindowPos(window, ctypes.c_void_p(-1), area.right - wide - 16, area.bottom - high - 16, wide, high, 0 if place else 0x0003)
-        if user.GetWindowLongPtrW(window, -20) & 8:
-            break
-    for _ in range(4):
-        if not was or was == h or user.GetForegroundWindow() == was:
-            break
-        front(ctypes.c_void_p(was))
+
+def _round() -> str:
+    """Starts the round and gives back what the page needs to find it."""
+    import secrets
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    key, exe, src = secrets.token_urlsafe(24), Path(sys.executable).with_name("pythonw.exe"), str(Path(__file__).resolve().parents[2])
+    subprocess.Popen([str(exe if exe.exists() else sys.executable), "-m", "agentoodle.voice.orb"], cwd=src, env={**{k: v for k, v in os.environ.items() if k != "DESKTOP_HOST_TOKEN"}, "AGENTOODLE_ORB_PORT": str(port), "AGENTOODLE_ORB_KEY": key, "PYTHONPATH": src}, creationflags=HIDDEN)
+    return f"{port}.{key}"
 
 
 def widget(what: str) -> dict[str, Any]:
@@ -151,16 +172,19 @@ def widget(what: str) -> dict[str, Any]:
     if what == "open" and not h:
         if not (edge := _edge()):
             return {"ok": False, "error": "Neither Edge nor Chrome is installed here; the small window needs one of them."}
-        subprocess.Popen([edge, f"--app={PAGE}/static/voice.html", f"--user-data-dir={DATA / 'voice-window'}", f"--window-size={WIDE},{HIGH}", "--no-first-run", "--no-default-browser-check", "--disable-sync",
-                          "--autoplay-policy=no-user-gesture-required", "--disable-features=msEdgeSidebarV2,Translate", *([os.environ["AGENTOODLE_WIDGET_ARGS"]] if os.environ.get("AGENTOODLE_WIDGET_ARGS") else [])])
+        subprocess.Popen([edge, f"--app={PAGE}/static/voice.html#orb={_round()}", f"--user-data-dir={DATA / 'voice-window'}", "--window-size=520,360", "--window-position=-4000,-4000", "--no-first-run", "--no-default-browser-check", "--disable-sync",
+                          "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+                          "--disable-features=msEdgeSidebarV2,Translate,CalculateNativeWinOcclusion", *([os.environ["AGENTOODLE_WIDGET_ARGS"]] if os.environ.get("AGENTOODLE_WIDGET_ARGS") else [])])
         for _ in range(150):                                    # the first time after a start the browser takes long
             time.sleep(0.2)
             if h := _window():
                 break
         if not h:
             return {"ok": False, "error": "The small window did not open."}
-        time.sleep(0.4)
-        _on_top(h, True, was)
+        threading.Thread(target=_out_of_sight, args=(h,), daemon=True, name="voice page").start()
+        time.sleep(0.5)
+        if ASKS not in _title(h):
+            _give_back(was)
     return {"ok": True, "open": bool(h)}
 
 

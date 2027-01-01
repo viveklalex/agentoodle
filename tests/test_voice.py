@@ -220,3 +220,22 @@ def test_only_its_name_wakes_it_and_what_sounds_like_it_is_read_first(along, rea
             ear.reading.result(5)
     woke = [e["t"] for e in got if e["k"] == "woke"]
     assert woke == ([wakes] if wakes else []) and models.reads == reads and ear.asleep is (wakes is None)
+
+
+def test_the_round_has_a_soft_edge_and_its_buttons_beside_it():
+    from agentoodle.voice.orb import Orb, buttons
+
+    o = Orb(1.25)
+    o.look["state"] = "listening"
+    seen = [o.draw(n * .05) for n in range(20)][-1]
+    px, room, beside, side = o.sizes()
+    cover = seen[side // 2, :, 3]
+    assert cover[side // 2] == 1 and cover[0] < .1 and seen.shape[1] == side                       # nothing is there beside the ball until the pointer comes
+    assert [name for _, _, name in buttons(o.look)] == ["Mute", "Chat", "Open", "Close"]           # no pause
+    assert o.hit(side // 2, side // 2) == "ball" and o.hit(1, 1) == ""
+    o.inside = True
+    assert [o.draw(1 + n * .05) for n in range(20)][-1][:, :beside, 3].max() > .9 and o.hit(40, side // 2) == "mute"
+    o.look["muted"] = True
+    assert buttons(o.look)[0][2] == "Unmute"
+    o.look.update(state="idle")
+    assert buttons(o.look)[0][0] == "start"

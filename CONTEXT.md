@@ -2217,7 +2217,8 @@ through ONNX Runtime; pronunciation in `sounds.py`).
 | Work over 45 seconds gets a leader with a name, kept and used again (`trigger_json["led_by"]`) | `overseer/leaders.py` |
 | Talking to a leader beside its work; a change is a new version of the plan (`job.plan`), reaches the work and its helpers at the next step | `overseer/leaders.py: talk, versions` |
 | Meeting and workspace on the Agents page (`#/agents?job=…`), microphone in the chat, Profile card | `static/meeting.js`, `voice.css` |
-| Small window that lies over the others (Edge in app mode, own profile) | `static/voice.html`, `voice/host.py: widget` |
+| The round that floats over the others: a window of our own with a soft edge, its buttons (Mute, Chat, Open, Close; no Pause, owner 2027-01-01) come out beside it under the pointer | `voice/orb.py` |
+| The page that holds its microphone and loudspeaker (Edge, own profile, beside the screen and not in the task bar; seen only while the browser asks for the microphone). Ends when the round ends | `static/voice.html`, `voice/host.py: widget` |
 | The platform as a tool (`platform`: open a page before the person, find what can be done, do it) and as MCP at `/mcp` (`platform_open`, `platform_find`, `platform_do`). Access, guards and keys are not in it; deleting asks | `itself.py`, `mcp_server.py` |
 | What is kept: no sound (unless days are set), words of talks with leaders for good or as many days as set (`leaders.forget_old`), who was heard with what (`voice.spoken`) | Profile |
 
