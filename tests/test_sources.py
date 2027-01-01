@@ -127,3 +127,16 @@ def test_a_row_of_an_answer_that_joins_values_of_different_rows_is_found(tmp_pat
     assert sources.mixed("| Team | Seasons | Best |\n|---|---|---|\n| New York Rangers | 5 | 52 |\n| New York Islanders | 2 | 40 |", read) == ""
     assert sources.mixed("| Team | Year | Win % |\n|---|---|---|\n| New York Rangers | 1991 | 62.5 |", read) == ""
     assert sources.mixed(answer.format(1992), []) == "" and sources.mixed("no table | here", read) == ""
+
+
+def test_data_typed_into_a_program_that_is_not_what_was_read_is_found():
+    """Seventeen rows of a page were typed from memory with invented figures, while the page lay in a file (2027-01-01)."""
+    read = sources._lines(SEASONS)
+    lines = SEASONS.replace("\t", "\\t").replace("\n", "\\n")
+    assert sources.retyped(f'page = "{lines}"\nprint(len(page))', read) == {}
+    wrong = sources.retyped(f'page = "{lines}"'.replace("1993\\t52", "1992\\t52"), read)
+    assert len(wrong["rows"]) == 1 and "New York Rangers | 1993 | 52 | 24" in wrong["rows"][0] and "data_path" in wrong["note"]
+    listed = 'rows = [("New York Rangers", 1991, 50, 25), ("New York Rangers", {}, 52, 24)]\nbest = {{"team": "New York Islanders", "year": 1991, "wins": 34}}'
+    assert sources.retyped(listed.format(1993), read) == {} and len(sources.retyped(listed.format(1994), read)["rows"]) == 1
+    # a program that loads its data, and one that has nothing to do with what was read
+    assert sources.retyped("import json\nrows = json.load(open(p))\nsizes = (3, 4, 5)", read) == {} and sources.retyped("x = [1, 2, 3]", []) == {}

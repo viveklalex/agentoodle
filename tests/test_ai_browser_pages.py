@@ -173,7 +173,7 @@ def test_pages_that_are_not_easy(tmp_path: Path):
             many = await ops.run_steps([{"op": "fill", "selector": "#mail", "value": 0}, *[{"op": "wait", "seconds": 0}] * 30, {"op": "get_visible_text"}], **me)
             assert many["ok"] and many["completed_steps"] == 32 and await mgr.tabs.at_hand("me").page.input_value("#mail") == "0"
             broke = await ops.run_steps([{"op": "click", "selector": "text=Dead"}, {"op": "nonsense"}, {"op": "click", "selector": "text=Slow"}], **me)
-            assert not broke["ok"] and "The 1 after it were not done" in broke["error"]
+            assert not broke["ok"] and broke["error"].startswith("Step 2 ") and "The 1 after it were not done" in broke["error"]
             # a list in one call: links beside it, cards of an app by a click, each with its own words
             cards = await ops.collect_items(item_selector=".card", **me)
             assert [i["detail_text"].count(f"Detail of {w}") for i, w in zip(cards["items"], ("Tea", "Coffee", "Milk"))] == [1, 1, 1], cards

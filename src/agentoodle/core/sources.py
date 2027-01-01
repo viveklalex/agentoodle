@@ -38,7 +38,8 @@ BEFORE = ("Before this goes out: a table you made does not say what your sources
           "If what is named here is your own words or joined on purpose, it may stay. Then write your whole answer anew, without a word about this note.")
 MIXED = ("Before this goes out: rows of the table in your answer join values that stand in different rows of what you read:\n{what}\n\nLook at the rows you read, and at whatever else in your answer was picked out of them by eye; "
          "a program over the saved data (data_path) picks and counts without such slips. What you joined on purpose may stay. Then write your whole answer anew, without a word about this note.")
-
+RETYPED = ("These rows you typed into the program yourself, and they are not what you read; what the program found in them holds only by luck. Let it open the saved data instead "
+           "(data_path of the call that read it, or the file itself) and run it again.")
 
 def words(value: Any) -> set[str]:
     """What a value consists of, however it is written: 1,030.00 is 1030."""
@@ -300,36 +301,72 @@ def _tables(answer: str) -> list[list[list[str]]]:
     return [t for t in out if len(t) > 1]
 
 
+def _shapes(read: list[list[str]]) -> dict[int, dict[tuple[frozenset[str], ...], list[str]]]:
+    """The rows that were read, by how many cells they have: the pages of one list are one table."""
+    out: dict[int, dict[tuple[frozenset[str], ...], list[str]]] = {}
+    for r in read:
+        out.setdefault(len(r), {})[tuple(frozenset(words(c)) for c in r)] = r
+    return out
+
+
+def _apart(head: list[str], body: list[list[str]], shapes: dict[int, dict[tuple[frozenset[str], ...], list[str]]]) -> list[str]:
+    """The rows whose values stand in the same columns of a table that was read, but in different rows of it. A value the table does not have there (reckoned, rounded, one's own word) says nothing."""
+    mine = [[frozenset(words(c)) for c in r] for r in body]
+    wide = max(map(len, mine))
+    best: list[tuple[int, int, list[str], list[int]]] = [(0, 0, [], []) for _ in body]
+    for there in shapes.values():
+        has = [set(col) - {frozenset()} for col in zip(*there, strict=True)]
+        title = next(iter(there))
+        named = [frozenset(words(c)) for c in head]
+        place = {}                                             # column here -> the column there that has most of its values; the same name decides between two
+        for i in range(wide):
+            fits = [(sum(len(r) > i and r[i] in col for r in mine), i < len(named) and bool(named[i]) and named[i] == title[k], k == i, -k) for k, col in enumerate(has)]
+            if fits and (top := max(fits))[0]:
+                place[i] = -top[3]
+        for n, r in enumerate(mine):
+            known = [i for i, k in place.items() if i < len(r) and r[i] in has[k]]
+            if len(known) < 3 or len({place[i] for i in known}) < len(known):
+                continue
+            keys = max(there, key=lambda t: sum(t[place[i]] == r[i] for i in known))
+            off = [i for i in known if keys[place[i]] != r[i]]
+            agree = len(known) - len(off)
+            if (agree, -len(off)) > (best[n][0], -best[n][1]):
+                best[n] = (agree, len(off), there[keys], off)
+    return [f"- {' | '.join(r)}: {', '.join(f'“{r[i]}”' for i in off)} does not stand in one row with the rest. The row that fits best says: {' | '.join(near)}"
+            for r, (agree, _, near, off) in zip(body, best, strict=True) if off and agree > 1]
+
+
 def mixed(answer: str, read: list[list[str]]) -> str:
-    """The rows of tables in an answer whose values stand in the same columns of a table that was read, but in different rows of it. A value the table does not have there (reckoned, rounded, one's own
-    word) says nothing. "" when every row is as it was read, or is the agent's own."""
-    shapes: dict[int, dict[tuple[frozenset[str], ...], list[str]]] = {}
-    for r in read:                                             # the pages of one list are one table
-        shapes.setdefault(len(r), {})[tuple(frozenset(words(c)) for c in r)] = r
-    found = []
-    for head, *body in _tables(answer):
-        mine = [[frozenset(words(c)) for c in r] for r in body]
-        wide = max(map(len, mine))
-        best: list[tuple[int, int, list[str], list[int]]] = [(0, 0, [], []) for _ in body]
-        for there in shapes.values():
-            has = [set(col) - {frozenset()} for col in zip(*there, strict=True)]
-            title = next(iter(there))
-            named = [frozenset(words(c)) for c in head]
-            place = {}                                         # column here -> the column there that has most of its values; the same name decides between two
-            for i in range(wide):
-                fits = [(sum(len(r) > i and r[i] in col for r in mine), i < len(named) and bool(named[i]) and named[i] == title[k], -k) for k, col in enumerate(has)]
-                if fits and (top := max(fits))[0]:
-                    place[i] = -top[2]
-            for n, r in enumerate(mine):
-                known = [i for i, k in place.items() if i < len(r) and r[i] in has[k]]
-                if len(known) < 3 or len({place[i] for i in known}) < len(known):
-                    continue
-                keys = max(there, key=lambda t: sum(t[place[i]] == r[i] for i in known))
-                off = [i for i in known if keys[place[i]] != r[i]]
-                agree = len(known) - len(off)
-                if (agree, -len(off)) > (best[n][0], -best[n][1]):
-                    best[n] = (agree, len(off), there[keys], off)
-        for r, (agree, _, near, off) in zip(body, best, strict=True):
-            if off and agree > 1:
-                found.append(f"- {' | '.join(r)}: {', '.join(f'“{r[i]}”' for i in off)} does not stand in one row with the rest. The row that fits best says: {' | '.join(near)}")
-    return "\n".join(found)
+    """The rows of tables in an answer that join values of different rows of what was read. "" when every row is as it was read, or is the agent's own."""
+    shapes = _shapes(read)
+    return "\n".join(line for head, *body in _tables(answer) for line in _apart(head, body, shapes))
+
+
+def _rows_typed(program: str) -> list[list[str]]:
+    """The rows of data that stand in a program: lines with tabs or strokes in its texts, and lists and entries made of plain values."""
+    try:
+        tree = ast.parse(program)
+    except (SyntaxError, ValueError):
+        return _lines(program.replace("\\t", "\t").replace("\\n", "\n"))
+    plain = lambda n: isinstance(n, ast.Constant) or isinstance(n, ast.UnaryOp) and isinstance(n.operand, ast.Constant)  # noqa: E731
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            out += _lines(n.value)
+        elif isinstance(n, (ast.List, ast.Tuple, ast.Dict)):
+            cells = n.values if isinstance(n, ast.Dict) else n.elts
+            if len(cells) > 2 and all(map(plain, cells)):
+                out.append(["" if v is None else str(v) for v in map(ast.literal_eval, cells)])
+    return out
+
+
+def retyped(program: str, read: list[list[str]]) -> dict[str, Any]:
+    """What an agent typed into a program as the data it had read, and is not what it had read. Seventeen rows of a page were typed from memory with invented figures, while the page lay in a file, and the
+    answer was right by luck (2027-01-01)."""
+    if not read:
+        return {}
+    shapes, alike = _shapes(read), {}
+    for r in _rows_typed(program):
+        alike.setdefault(len(r), []).append(r)
+    found = [line for some in alike.values() for line in _apart([], some, shapes)]
+    return {"rows": found, "note": RETYPED} if found else {}

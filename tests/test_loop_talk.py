@@ -193,6 +193,15 @@ def test_several_steps_go_on_from_the_button(monkeypatch):
     assert [s["step"] for s in out["steps"]] == [1, 2, 3] and out["completed_steps"] == 3 and out["total_steps"] == 3      # nothing filled twice
 
 
+def test_a_step_that_fails_after_the_button_is_named_by_its_own_number(monkeypatch):
+    steps = [{"op": "fill", "selector": "e1", "text": "a"}, {"op": "click", "selector": "e2"}, {"op": "click", "selector": "e3"}, {"op": "wait"}]
+    _, _, run = _gate(monkeypatch, [
+        {"ok": False, "tab_id": "t1", "steps": [{"ok": True, "step": 1}, {**ASK, "step": 2}], "total_steps": 4, "error": "Step 2 did not work: asks"},
+        {"ok": False, "tab_id": "t1", "steps": [{"ok": True, "step": 1}, {"ok": False, "step": 2}], "total_steps": 3, "error": "Step 2 did not work: gone. The 1 after it were not done."}])
+    out = run("mcp__ai_browser__browser_run_steps", {"steps": steps})["structured_content"]
+    assert out["error"] == "Step 3 did not work: gone. The 1 after it were not done." and [s["ok"] for s in out["steps"]] == [True, True, False]
+
+
 def test_a_long_browser_step_is_waited_for():
     short = mcp_bridge.call_timeout("browser_click", "ai_browser", {})
     assert mcp_bridge.call_timeout("browser_collect_items", "ai_browser", {"max_seconds": 600}) > 600 > short

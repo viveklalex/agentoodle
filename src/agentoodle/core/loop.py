@@ -1066,6 +1066,9 @@ class Loop:
 
     async def _code(self, args: dict[str, Any]) -> dict[str, Any]:
         result = await tools.run_code(args, self._small, self.workspace, self._held)
+        if result.get("ok") is not False and (apart := await self._against_read(sources.retyped, str(args.get("program") or ""))):
+            self._event("table.loose", "Data typed into a program is not what was read; the agent is told", {"found": "\n".join(apart["rows"])})
+            result["typed_and_not_what_you_read"] = apart
         if stands := {k: v for k, v in (result.get("tables_as_they_stand_now") or {}).items() if k != "note"}:
             text = "\n\n".join(f"{name}\n{what}" for name, what in stands.items())                   # in the log too: whoever grades the job (overseer/playbook.py) sees what the person got
             self._event("table.stands", "What stands in the tables it wrote was read back", {"files": list(stands), "text": text[:1200], "text_ref": shelf.keep(text, str(self.job.task_id))})
@@ -1095,23 +1098,24 @@ class Loop:
             self._event("table.loose", "A table does not say what its sources say; the agent is told", {"files": list(found), "found": sources.told(found)})
         return found
 
-    async def _mixed(self, text: str) -> str:
-        """What rows of a table in the answer join values that stand in different rows of what was read (core/sources.py)."""
-        if "|" not in text:
-            return ""
-
-        def look() -> str:
+    async def _against_read(self, look: Any, text: str) -> Any:
+        """A look of core/sources.py at a text beside the rows of all tables this job has read."""
+        def go() -> Any:
             shelf.written()
-            return sources.mixed(text, sources.rows_read(str(self.job.task_id), self.workspace))
+            return look(text, sources.rows_read(str(self.job.task_id), self.workspace))
 
         try:
-            found = await off_loop(look)
-        except Exception:  # noqa: BLE001 - the answer goes out all the same
-            logger.exception("a table in an answer could not be held against what was read")
-            return ""
+            return await off_loop(go)
+        except Exception:  # noqa: BLE001 - the work goes on all the same
+            logger.exception("a text could not be held against what was read")
+            return None
+
+    async def _mixed(self, text: str) -> str:
+        """What rows of a table in the answer join values that stand in different rows of what was read (core/sources.py)."""
+        found = await self._against_read(sources.mixed, text) if "|" in text else ""
         if found:
             self._event("table.loose", "A table in the answer joins values of different rows; the agent is told", {"found": found})
-        return found
+        return found or ""
 
     async def _look(self, args: dict[str, Any]) -> dict[str, Any]:
         result = await off_loop(self.hand.find, args)

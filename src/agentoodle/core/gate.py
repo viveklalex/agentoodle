@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Callable
 from uuid import UUID
 
@@ -136,6 +137,8 @@ async def _run(db: Session, task: Task, agent: Agent, cfg: Any, name: str, argum
     if before and isinstance(said := _browser_said(result), dict) and isinstance(said.get("steps"), list):
         every = [{**s, "step": n} for n, s in enumerate([*before, *said["steps"]], start=1)]
         said = {**said, "steps": every, "total_steps": len(before) + int(said.get("total_steps") or 0), "completed_steps": sum(1 for s in every if s.get("ok"))}
+        if said.get("error"):                              # counted from the button on; "Step 1 did not work" had stood for the eleventh (2027-01-01)
+            said["error"] = re.sub(r"^Step (\d+)", lambda m: f"Step {len(before) + int(m[1])}", str(said["error"]))
         result = {**result, "structured_content": said, "content": [json.dumps(said, ensure_ascii=False)]}
     return result
 

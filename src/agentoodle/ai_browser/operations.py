@@ -7,6 +7,7 @@ import contextvars
 import inspect
 import ipaddress
 import json
+import logging
 import re
 import time
 import uuid
@@ -36,6 +37,7 @@ from agentoodle.ai_browser.security import (
 from agentoodle.ai_browser.sessions import FREE, PERSON, ManagedTab
 from agentoodle.ai_browser.verifier import capture_page_state, classify_failure
 
+logger = logging.getLogger(__name__)
 SHOWN = 300                                                # elements told in one look; the file beside it has all of them
 ARRIVES = 10.0                                             # seconds an entry of a list may take until its server has answered; one that is there is read at once
 INLINE = 40_000                                            # characters of collected items told at once; more are in the file
@@ -215,6 +217,15 @@ class AIBrowserOperations:
             verified=result.get("verified"), failure_reason="" if result.get("ok") else str(result.get("error") or ""), recovery_attempts=int(result.get("recovery_attempts") or 0),
         )
         return result
+
+    @staticmethod
+    async def _draws(page: Any) -> None:
+        """Wait until the page is drawn, one picture soon after the other. One that was just opened, in a browser that was just started or on a busy computer, had no picture for up to 15 seconds; a click waits for it to hold
+        still, and ran into their time limit (2027-01-01). Once it is drawn this takes some milliseconds."""
+        try:
+            await asyncio.wait_for(page.evaluate("() => new Promise(done => { let last = 0; const f = t => { if (last && t - last < 250) done(true); else { last = t; requestAnimationFrame(f); } }; requestAnimationFrame(f); })"), 15)
+        except Exception:  # noqa: BLE001 - the step itself tells what is the matter
+            logger.info("a page was not drawn before a step", exc_info=True)
 
     async def _doing(self, tab: ManagedTab, agent_id: str, step: Any, most: float = 1.0) -> dict[str, Any]:
         """Do a step and tell what it changed. The answer to a click often comes a moment later: it is waited for up to a second, and not at all once something changed."""
@@ -499,6 +510,7 @@ class AIBrowserOperations:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
+                await self._draws(tab.page)
                 loc, method, more = await self._resolve_click_target(tab, sel)
                 if loc is None:
                     return {"ok": False, "tab_id": tab.tab_id, "selector": sel, **more}
@@ -509,7 +521,7 @@ class AIBrowserOperations:
                     if lost := await self._not_kept(tab, loc):
                         return {**lost, "selector": sel}
                 except Exception:  # noqa: BLE001 - what cannot be looked at does not hold up the click
-                    pass
+                    logger.warning("the fields of a form could not be looked at before it was sent", exc_info=True)
                 primary = min(self.manager.config.action_timeout_ms, 5000)
 
                 async def step() -> None:
@@ -609,11 +621,11 @@ class AIBrowserOperations:
         """Keep in mind what stands in a field after it was filled in, for the look before the form is sent."""
         tab.filled.pop(selector, None)
         if now.strip():
-            tab.filled[selector] = (await loc.element_handle(timeout=1500), now, secret)
+            tab.filled[selector] = (await loc.element_handle(timeout=5000), now, secret)
 
     async def _not_kept(self, tab: ManagedTab, loc: Any) -> dict[str, Any] | None:
         """Before a form is sent: the fields that no longer hold what was filled in. Another way of writing the same is no change. It is told once; the same click again sends the form as it is."""
-        if not tab.filled or not await loc.evaluate(self._SENDS, timeout=1500):
+        if not tab.filled or not await loc.evaluate(self._SENDS, timeout=min(self.manager.config.action_timeout_ms, 5000)):
             return None
         await asyncio.sleep(0.05)
         held, tab.filled, lost = tab.filled, {}, []
