@@ -661,8 +661,8 @@ def call_timeout(remote_name: str, server: str = "", arguments: dict[str, Any] |
         # One click, key press or look takes moments. When it does not return, something on the screen is holding it (a
         # dialog that opened), and every other desktop call waits behind it: find out soon.
         return min(base, float(os.environ.get("DESKTOP_ACTION_TIMEOUT_SECONDS", "40") or 40))
-    if server == "ai_browser" and (asked := [float(v) for k in ("timeout_seconds", "max_seconds") if isinstance(v := (arguments or {}).get(k), (int, float))]):
-        return max(base, max(asked) + 60)                  # waiting for the person ten minutes was cut off after three (2026-12-31)
+    if (asked := [float(v) for k in ("timeout_seconds", "max_seconds") if isinstance(v := (arguments or {}).get(k), (int, float))]):
+        return max(base, max(asked) + 60)                  # waiting for the person ten minutes was cut off after three (2026-12-31), a program that was given 500 seconds too (2027-01-01)
     if server == "ai_browser" and (arguments or {}).get("wait_for_takeover"):
         return max(base, 660)
     if any(w in remote_name for w in ("run_command", "start_process", "run_script", "install")):

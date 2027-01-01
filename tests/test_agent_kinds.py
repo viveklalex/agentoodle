@@ -154,3 +154,10 @@ def test_who_makes_an_agent_twice_hears_how_to_give_it_work(world):
     go(ask("make it"), model)
     first, second = (json.loads(x) for x in last(model)[-2:])
     assert first["ok"] and not second["ok"] and "helpers" in second["error"] and '"agent": "Twice made"' in second["error"]
+
+
+def test_an_agent_that_asks_knows_that_the_platform_asks_for_it(world):
+    """It asked in words, and after the yes the platform would have asked once more at the change itself (2027-01-01)."""
+    with SessionLocal() as db:
+        words = {acts: agents.own_words(db, Agent(name="A", role="r", system_prompt="Write.", lifecycle_type="persistent", metadata_json={"acts": acts})) for acts in agents.ACTS}
+    assert "asked twice" in words["asks"] and "only look" in words["reads"] and words["freely"].endswith("Write.")

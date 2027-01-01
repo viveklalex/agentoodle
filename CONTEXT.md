@@ -2176,3 +2176,21 @@ Tests: `test_agent_kinds.py`.
 - Without the model the record speaks (`jobs/updates.py` `line`). Work the platform gave itself is followed as before (`updates.tell`).
 - In the chat: the tool `schedule` has `jobs` (who leads, who helps, how far), `standup` (asks all leaders now) and `tell` (a word to a leader). A leader sees, holds and ends only jobs it may see. The side panel of a running job shows its last standup.
 Tests: `test_lead.py`.
+
+### 16.6 Phase 7: each kind tried live through the chat (2027-01-01)
+| Kind or way of working | What was tried | What came of it |
+|---|---|---|
+| Interactive, reactive, on-demand, stateless, session-based | Unit Checker, for one chat, two conversions | both right |
+| Ephemeral, delegated, collaborative | three helpers look up Django, Flask, FastAPI; a fourth checks them | the fourth began when the last of the three was done; table with two sources each |
+| Persistent, recurring, autonomous | Phase Seven Clerk counts a folder every 2 minutes | right five times in a row, the difference from its own memory |
+| Event-triggered, event-driven | Phase Seven Doorman on a new file | began in the second the file came, told its first line 16 to 20 seconds later |
+| Scheduled | one look-up three minutes later | ran at its minute |
+| Temporary stateful | Keeper Two reads a file in its first task and is asked about it in its second | knew it, without reading again |
+| Batch | all 26 books of a shop's category | 83 seconds |
+| Proactive | nobody asked | the platform noticed that the two-minute plan brought little and asked whether hourly would do |
+| Standup | asked for in the chat; and by itself after 10 minutes | 15 seconds for two jobs; the second said rightly that the job waited for a yes |
+
+Found and put right: work for an agent with a name was done by the leader in its name when that agent was there already, so its rules did not hold (the tool texts now say how it gets its work); an agent that asks also asked in words (`agents.HOW`); the kinds did not show on the Agents page, and a line break in a table cell showed as `<br>`.
+The joint standup of two long jobs (after 5 minutes, by itself) showed four more, put right: a program that was given 500 seconds was cut off after 180 (`mcp_bridge.call_timeout` now keeps to what the call asks for); programs of two jobs or helpers ran one after the other (`python_sandbox.py` runs them beside each other);
+the Overseer's word made a leader leave out waits the person had asked for (the request now counts before its word, said to both); the message to the person repeated each request whole.
+Left as it is: a program started straight on the computer (not in the sandbox) still asks for permission, also a harmless one; that is the file protection (`fsguard.py`).

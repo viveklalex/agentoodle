@@ -25,3 +25,30 @@ def test_stuck_call_times_out(monkeypatch):
 def test_commands_get_longer(monkeypatch):
     monkeypatch.setenv("MCP_CALL_TIMEOUT_SECONDS", "180")
     assert call_timeout("run_command") > call_timeout("list_windows") == 180
+
+
+def test_a_program_is_given_the_time_it_was_promised():
+    assert call_timeout("run_python", "python", {"timeout_seconds": 500}) > 500 and call_timeout("run_python", "python", {}) == 180
+
+
+def test_two_programs_run_beside_each_other_and_each_knows_its_own_files(tmp_path, monkeypatch):
+    """Helpers that calculated at the same time had waited for one another (2027-01-01)."""
+    import asyncio
+    import json
+    import sys
+    import time
+    from pathlib import Path
+
+    from agentoodle.mcp_servers import python_sandbox
+
+    monkeypatch.setattr(python_sandbox, "ensure_sandbox", lambda root, packages: Path(sys.executable))
+    server = python_sandbox.build_server(tmp_path / "w", tmp_path / "s", "")
+
+    async def both():
+        calls = [server.call_tool("run_python", {"code": f"import time; time.sleep(3); open('{n}.txt', 'w').write('x')"}) for n in ("one", "two")]
+        return await asyncio.gather(*calls)
+    began = time.monotonic()
+    said = asyncio.run(both())
+    assert time.monotonic() - began < 5.5
+    text = [json.dumps(s, default=str) for s in said]
+    assert all('\\"ok\\": true' in t for t in text) and "one.txt" in text[0] and "two.txt" not in text[0] and "one.txt" not in text[1]

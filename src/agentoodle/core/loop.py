@@ -275,7 +275,7 @@ def _said_to(task_id: UUID) -> list[dict[str, Any]]:
 
 HEARD = {"person": "The person says this while you work:\n{what}\n\nIt belongs to what they asked. Go on with it in mind; what is done already stays done unless this changes it.",
          "supervisor": "The background work is looked after, and this holds for you:\n{what}",
-         "overseer": "The Overseer, who leads all jobs and sees the others too, says to you:\n{what}\n\nWhat the person asked stays your work, whole.",
+         "overseer": "The Overseer, who leads all jobs and sees the others too, says to you:\n{what}\n\nWhat the person asked counts before this word: it stays your work, whole, with each number, wait and check in it. Take from the word what serves that, and leave the rest.",
          "": "Somebody who watches the background work has looked at your steps:\n{what}\n\nThey may be wrong. If it helps, go on in that way."}
 AT_WORK, DONE, FAILED, STOPPED, WAITING = "at work", "done", "failed", "stopped", "waiting"      # where a helper is, as the board of its job says it
 A_WHILE = 30.0                                              # seconds of fetching pages before the agent hears how far it is

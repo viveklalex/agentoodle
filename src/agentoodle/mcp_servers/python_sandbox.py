@@ -20,6 +20,7 @@ Run: python -m agentoodle.mcp_servers.python_sandbox --workspace ./workspace
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
@@ -108,7 +109,19 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
         inside = f"{workspace}{os.sep}*"
         return [str(node), "--permission", f"--allow-fs-read={inside}", f"--allow-fs-read={script}", f"--allow-fs-write={inside}", "--no-warnings", script]
 
+    at_work: dict[int, tuple[str, list[str]]] = {}          # the programs that run now, each with those that ran beside it
+
     def run(code: str, timeout_seconds: int, suffix: str = ".py") -> dict:
+        mine, beside = object(), [other for other, _ in list(at_work.values())]
+        for _, theirs in list(at_work.values()):
+            theirs.append(code)
+        at_work[id(mine)] = (code, beside)
+        try:
+            return run_it(code, timeout_seconds, suffix, beside)
+        finally:
+            at_work.pop(id(mine), None)
+
+    def run_it(code: str, timeout_seconds: int, suffix: str, beside: list[str]) -> dict:
         timeout_seconds = max(1, min(int(timeout_seconds or 60), 600))
         since = _clock(workspace)
         with tempfile.NamedTemporaryFile("w", suffix=suffix, delete=False, encoding="utf-8") as handle:
@@ -126,6 +139,7 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
         took = time.perf_counter() - started
         # Several jobs work at once, each with copies in a folder of its own: what changed in one that this program does not name was another job's.
         changed = folders.changed(workspace, since, lambda folder: bool(own := re.fullmatch(r"outputs/_work/([^/]+)", folder)) and own.group(1) not in code)
+        changed = [c for c in changed if (name := Path(c).name) in code or not any(name in other for other in list(beside))]          # what a program beside it named and this one does not is that one's
         result = {"ok": exit_code == 0, "exit_code": exit_code, "stdout": _clip(str(stdout)), "stderr": _clip(str(stderr)),
                   "files_changed": changed[:100], "seconds": round(took, 2),
                   "working_directory": str(workspace)}
@@ -148,25 +162,25 @@ def build_server(workspace: Path, sandbox_root: Path, packages: str):
         return result
 
     @server.tool()
-    def run_python(code: str, timeout_seconds: int = 60) -> str:
+    async def run_python(code: str, timeout_seconds: int = 60) -> str:
         """Run Python 3 code in the isolated analysis environment (pandas, numpy, openpyxl installed).
         The working directory is the Agentoodle workspace, so relative paths like 'data/sales.csv' work.
         It runs in Agentoodle's own environment and CANNOT see files on the person's computer (C:\\…, ~/…, /Users/…):
         read those with the files tool, or copy one to the outputs folder with it: code then sees it as outputs/<name>, in any format.
         Save files for the person under outputs/. print() every value you will report (e.g. print the whole grouped table, not just the top name) —
         only printed values come back. Return value is stdout, stderr and files created or changed."""
-        return json.dumps(run(code, timeout_seconds), ensure_ascii=False)
+        return json.dumps(await asyncio.to_thread(run, code, timeout_seconds), ensure_ascii=False)          # beside the others: two jobs had waited for each other's programs (2027-01-01)
 
     if node:
         @server.tool()
-        def run_javascript(javascript: str, timeout_seconds: int = 60) -> str:
+        async def run_javascript(javascript: str, timeout_seconds: int = 60) -> str:
             """Run JavaScript (Node.js, ES modules, top-level await) in the workspace folder: for JavaScript the person gave or asked for,
             and for JSON or date work. No npm packages and no other programs; Python is better for tables and statistics.
             console.log() every value you will report. Save files for the person under outputs/."""
-            return json.dumps(run(javascript, timeout_seconds, ".mjs"), ensure_ascii=False)
+            return json.dumps(await asyncio.to_thread(run, javascript, timeout_seconds, ".mjs"), ensure_ascii=False)
 
     @server.tool()
-    def analyze_table(path: str, max_rows: int = 10) -> str:
+    async def analyze_table(path: str, max_rows: int = 10) -> str:
         """Profile a CSV, JSON (also nested objects), Excel or Parquet file in the workspace: structure, shape, columns,
         types, missing values, numeric summary and the first rows. Workspace files only, not the person's computer."""
         code = f'''
@@ -196,7 +210,7 @@ out = {{"structure": structure,
 }}
 print(json.dumps(out, default=str))
 '''
-        return json.dumps(run(code, 120), ensure_ascii=False)
+        return json.dumps(await asyncio.to_thread(run, code, 120), ensure_ascii=False)
 
     @server.tool()
     def installed_packages() -> str:

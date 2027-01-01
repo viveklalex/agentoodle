@@ -23,7 +23,7 @@ SPEC = {"type": "function", "function": {
                     "helpers are for. Choose an action:\n- create: `name`, `description` in one sentence, `instructions` with everything it has to know (its aim, how it works, what it checks, what it "
                     "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: something new for `name`; with `lives` kept a temporary one stays.\n"
                     "`lives`: kept (the person asked for an agent, or its work will come again), chat (as long as this chat), job (until this job is over). `remembers`: always, job (only within one job), never (each piece of work begins empty). "
-                    "`acts`: freely, asks (the person says yes to each change it makes), reads (it changes nothing). What starts it: you give it work with the tool helpers, its name under `agent`, also a single piece; or a plan does: the tool schedule with `agent`. What you do yourself is not done by it: its rules, its tools and its memory do not hold for you.\n"
+                    "`acts`: freely, asks (the platform itself shows the person each change it makes and waits for their yes; neither its instructions nor its task say that it must ask), reads (it changes nothing). What starts it: you give it work with the tool helpers, its name under `agent`, also a single piece; or a plan does: the tool schedule with `agent`. What you do yourself is not done by it: its rules, its tools and its memory do not hold for you.\n"
                     "`sees`: names of other agents whose memory and jobs it may read, their helpers with them; the whole list each time. Only when the person wants that; by itself each sees its own and that of its helpers."),
     "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "list", "change"]}, "name": {"type": "string"}, "role": {"type": "string"},
                                                     "description": {"type": "string"}, "instructions": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}},
@@ -34,6 +34,8 @@ SPEC = {"type": "function", "function": {
 
 LIVES = {"kept": "persistent", "chat": "session", "job": "task"}
 REMEMBERS, ACTS = ("always", "job", "never"), ("freely", "asks", "reads")
+HOW = {"asks": "\n\nThe person decides on each change you make: the platform shows it to them at the moment you make it, and it is done only after their yes. So make it when it is right, with the tool; that is how you ask them. Asked in words as well, they would be asked twice.",
+       "reads": "\n\nYou only look: nothing you do changes anything, and a tool that would is refused."}
 ONLY_FOR = "only_for"              # the number of the job or chat a temporary agent is there for
 
 
@@ -110,7 +112,8 @@ def chosen(db: Session, ids: list[Any] | None, task: Task | None = None) -> list
 def own_words(db: Session, agent: Agent) -> str:
     from agentoodle.plugins.service import skills_prompt
 
-    return f"You are {agent.name}{f' ({agent.role})' if agent.role else ''}, {'an agent the person keeps for this kind of work' if agent.lifecycle_type in ('persistent', 'permanent') else 'made for this work'}. How you work:\n{agent.system_prompt or agent.description or ''}{skills_prompt(db, agent)}"
+    its = f"You are {agent.name}{f' ({agent.role})' if agent.role else ''}, {'an agent the person keeps for this kind of work' if agent.lifecycle_type in ('persistent', 'permanent') else 'made for this work'}. How you work:\n{agent.system_prompt or agent.description or ''}{skills_prompt(db, agent)}"
+    return its + HOW.get(acts(agent), "")
 
 
 def for_this_job(name: str, instructions: Any) -> str:
