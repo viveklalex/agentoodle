@@ -1,0 +1,222 @@
+"""Voices, names and the turn to speak (src/agentoodle/voice). The models themselves are not needed here; that they hear and speak is tried on the computer (docs/VOICE_PRD.md, 12)."""
+import random
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from agentoodle.db import PlatformSession
+from agentoodle.main import app
+from agentoodle.models import Agent
+from agentoodle.voice import identity, ticket
+from agentoodle.voice.floor import Floor
+from agentoodle.voice.sounds import plain, sentences
+
+
+@pytest.fixture
+def client():
+    from agentoodle.services.agents import seed_default_agents
+
+    with PlatformSession() as db:
+        seed_default_agents(db)
+        db.commit()
+    return TestClient(app)
+
+
+class Clock:
+    now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def floor(clock):
+    return Floor(clock)
+
+
+def _agent(db, name, **more):
+    a = Agent(name=name, role="x", **more)
+    db.add(a)
+    db.flush()
+    return a
+
+
+def test_one_speaks_at_a_time_and_the_next_waits_for_the_end(floor):
+    floor.ask("a", "Nova", ["One.", "Two."], {})
+    floor.ask("b", "Alexander", ["Three."], {})
+    assert [floor.next()[1], floor.next()[1]] == ["One.", "Two."]
+    assert floor.next() is None                                # Alexander waits until Nova was heard
+    assert floor.finished().id == "a" and floor.heard("a")
+    turn, said = floor.next()
+    assert (turn.who, said) == ("Alexander", "Three.")
+
+
+def test_a_turn_grows_while_it_is_written(floor):
+    floor.ask("a", "Nova", ["One."], {}, whole=False)
+    assert floor.next()[1] == "One."
+    assert floor.next() is None and floor.finished() is None     # more may come
+    floor.ask("a", "Nova", ["Two."], {}, whole=True)
+    assert floor.next()[1] == "Two." and floor.finished().id == "a"
+
+
+def test_the_person_goes_before_everybody(floor, clock):
+    floor.ask("a", "Nova", ["One.", "Two."], {})
+    floor.next()
+    floor.person(True)
+    assert floor.next() is None
+    assert floor.interrupt().id == "a"
+    assert not floor.ask("a", "Nova", ["Three."], {})            # what was broken off is not taken up again
+    floor.person(False)
+    assert floor.next() is None
+
+
+def test_news_waits_for_the_answer_and_for_a_pause_and_what_is_critical_does_not(floor, clock):
+    floor.person(False, waits=True)
+    floor.ask("n", "Alexander", ["The report is ready."], {}, "important")
+    clock.now += 60
+    assert floor.next() is None                                # the person still waits for an answer
+    floor.ask("c", "Nova", ["I need your yes."], {}, "critical")
+    assert floor.next()[0].id == "c" and floor.heard("c")
+    floor.ask("a", "Nova", ["Here it is."], {})
+    assert floor.next()[0].id == "a" and floor.heard("a")
+    assert floor.next() is None
+    clock.now += 3
+    assert floor.next()[0].id == "n"
+
+
+def test_nothing_is_said_twice_and_the_merely_informative_never(floor):
+    assert floor.ask("a", "Nova", ["One."], {}) and floor.next() and floor.heard("a")
+    assert not floor.ask("a", "Nova", ["One."], {})
+    assert not floor.ask("i", "Nova", ["A page was opened."], {}, "informational")
+
+
+def test_a_ticket_is_good_for_two_minutes_and_only_with_the_same_token():
+    t = ticket.make("secret-of-this-house", 1000)
+    assert ticket.good("secret-of-this-house", t, 1060)
+    assert not ticket.good("secret-of-this-house", t, 1200) and not ticket.good("another", t, 1060)
+    assert not ticket.good("secret-of-this-house", "9999999999." + t.split(".")[1], 1060) and not ticket.good("x", "")
+
+
+def test_what_is_written_becomes_what_is_said():
+    said = plain("## Result\n- **Laptops**: [three](https://x.y/z) found\n```py\nprint(1)\n```")
+    assert "three" in said and not any(c in said for c in "#*[]`") and "http" not in said
+    long = sentences("The three helpers are still at work on it, and the first one has found the rents in all parts of the town — the second one reads about schools, as you asked.")
+    assert len(long) == 3 and " ".join(long).count("helpers") == 1 and max(map(len, long)) < 80 and sentences("Rent, schools, air.") == ["Rent, schools, air."]
+    assert sentences("One is here. Two are there! And three?") == ["One is here.", "Two are there!", "And three?"]
+
+
+def test_everybody_gets_a_voice_and_a_tone_of_their_own_and_keeps_them(client):
+    with PlatformSession() as db:
+        for n in range(40):
+            _agent(db, f"Agent {n}")
+        identity.ensure(db)
+        db.commit()
+        mine = {a.name: a.metadata_json["identity"] for a in db.scalars(select(Agent).where(Agent.is_system.is_(False)))}
+        assert len({identity._sounds_like(i["voice"]) for i in mine.values()} | {identity._sounds_like(identity.overseer(db)["voice"])}) == len(mine) + 1
+        assert identity.ensure(db) == 0
+        assert {a.name: a.metadata_json["identity"] for a in db.scalars(select(Agent).where(Agent.is_system.is_(False)))} == mine
+
+
+def test_thousands_of_voices_without_two_the_same_while_there_are_any():
+    taken, chance = [], random.Random(1)
+    for _ in range(120):
+        taken.append(identity.another(taken, chance))
+    assert len({identity._sounds_like(v) for v in taken}) == 120
+
+
+def test_a_change_of_the_voice_changes_nothing_else_of_the_agent(client):
+    with PlatformSession() as db:
+        a = _agent(db, "Clerk", system_prompt="You file things.", allowed_tools=["web"], metadata_json={"acts": "asks"})
+        db.commit()
+    got = client.put("/api/v1/voice/people/Clerk", json={"voice": {"pitch": -2, "speed": 9}, "tone": "slow and deep"}).json()
+    assert got["sound"]["pitch"] == -2 and got["sound"]["speed"] == 1.6 and got["tone"] == "slow and deep"
+    with PlatformSession() as db:
+        b = db.get(Agent, a.id)
+        assert (b.name, b.system_prompt, b.allowed_tools, b.metadata_json["acts"]) == ("Clerk", "You file things.", ["web"], "asks")
+
+
+def test_the_overseer_has_the_name_the_person_gives_it_and_nobody_else_takes_it(client):
+    with PlatformSession() as db:
+        _agent(db, "Clerk")
+        db.commit()
+    assert client.get("/api/v1/voice").json()["me"]["name"] == "Overseer"
+    assert client.put("/api/v1/voice/people/overseer", json={"name": "Nova", "say": "no vah"}).json()["name"] == "Nova"
+    who = client.get("/api/v1/voice/who").json()
+    assert {"key": "overseer", "name": "Nova", "also": []} in who["names"] and who["say"]["Nova"] == "no vah"
+    assert client.put("/api/v1/voice/people/Clerk", json={"name": "nova"}).status_code == 409
+    assert client.put("/api/v1/voice/people/overseer", json={"name": "Clerk"}).status_code == 409
+    assert client.put("/api/v1/voice/people/Nobody", json={"tone": "x"}).status_code == 404
+
+
+def test_a_kept_voice_has_versions_and_who_used_it_keeps_the_sound_when_it_goes(client):
+    with PlatformSession() as db:
+        _agent(db, "Clerk")
+        db.commit()
+    v = client.post("/api/v1/voice/voices", json={"name": "Calm", "recipe": {"mix": {"bm_george": 1}, "pitch": -1}}).json()
+    client.put("/api/v1/voice/people/Clerk", json={"voice": {"profile": v["id"]}})
+    w = client.put(f"/api/v1/voice/voices/{v['id']}", json={"name": "Calm", "recipe": {"mix": {"bm_george": 1}, "pitch": -3}}).json()
+    assert w["version"] == 2 and w["versions"][0]["recipe"]["pitch"] == -1
+    assert client.get("/api/v1/voice/voices").json()["voices"][0]["used_by"] == ["Clerk"]
+    assert client.delete(f"/api/v1/voice/voices/{v['id']}").status_code == 204
+    clerk = next(p for p in client.get("/api/v1/voice/people").json() if p["name"] == "Clerk")
+    assert clerk["sound"]["pitch"] == -3 and not clerk["voice"].get("profile")
+
+
+def test_listening_all_the_time_and_keeping_sound_are_off_until_the_person_wants_them(client):
+    now = client.get("/api/v1/voice").json()["settings"]
+    assert now["wake"] is False and now["keep_audio_days"] == 0 and now["widget_at_start"] is False
+    assert client.put("/api/v1/voice/settings", json={"wake": True}).json()["wake"] is True
+    assert client.get("/api/v1/voice/who").json()["wake"] is True
+
+
+class _Heard:
+    """Stands for the three models: what is loud is speech; what was understood is given."""
+
+    def __init__(self, along: str, read: str) -> None:
+        self.words, self.text, self.loud, self.along, self.reads = along, read, False, self, 0
+
+    def noticing(self): return self
+    def accept_waveform(self, *a): self.loud = bool(abs(a[-1]).max() > 0.1)
+    def is_speech_detected(self): return self.loud
+    def empty(self): return True
+    def create_stream(self): return self
+    def is_ready(self, s): return False
+    def get_result(self, s): return self.words
+
+    def read(self, sound, names=""):
+        self.reads += 1
+        return self.text
+
+
+@pytest.mark.parametrize("along, read, wakes, reads", [
+    ("hey nova what is the time", "Hey Nova, what is the time?", "what is the time?", 1),
+    ("heye over open the jobs page", "Hey Nova, open the jobs page.", "open the jobs page.", 1),      # mistaken by the one that writes along, read rightly
+    ("hang over the towel please", "Hang over the towel, please.", None, 1),                          # near to the name, and not it
+    ("buy some milk tomorrow", "Buy some milk tomorrow.", None, 0),                                   # nothing like it: not even read
+])
+def test_only_its_name_wakes_it_and_what_sounds_like_it_is_read_first(along, read, wakes, reads):
+    import numpy as np
+
+    from agentoodle.voice.hearing import Ear, Names
+
+    says = {"hey": "hA", "nova": "nOvə", "over": "Ovəɹ", "hang": "hæŋ", "heye": "hI"}
+
+    class Sounds:
+        def word(self, w): return says.get(w.lower(), "ksʃ" + w.lower())
+    names, models = Names(Sounds()), _Heard(along, read)
+    names.set([{"key": "overseer", "name": "Nova"}])
+    ear = Ear(models, names)
+    ear.asleep = True
+    got = ear.feed((np.full(16000, 12000, dtype=np.int16)).tobytes())
+    for _ in range(40):
+        got += ear.feed(np.zeros(1600, dtype=np.int16).tobytes())
+        if ear.reading is not None:
+            ear.reading.result(5)
+    woke = [e["t"] for e in got if e["k"] == "woke"]
+    assert woke == ([wakes] if wakes else []) and models.reads == reads and ear.asleep is (wakes is None)

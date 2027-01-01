@@ -559,7 +559,7 @@
   function hear(m) {
     window.dispatchEvent(new CustomEvent('agentoodle:live', { detail: m }));       // one line to the platform for the whole page: jobs.js listens too
     if (m.k === 'chat' && m.j === state.sessionId && !state.sending) openSession(m.j);
-    if (m.k === 'board' || m.k === 'chat') return;
+    if (m.k === 'board' || m.k === 'chat' || m.k === 'ui') return;
     if (m.k === 'all') {
       Object.entries(m.jobs).forEach(([id, items]) => { liveOf(id).items = items; changed.add(id); });
     } else if (m.k === 'over') {
@@ -965,7 +965,15 @@
     byId('chatBoardTargetWrap').classList.toggle('active', Boolean(id));
   }
 
-  async function send(event) {
+  async function sendText(text) {                 // spoken: the same way as typed, and what stood in the field stays there
+    for (let n = 0; state.sending && n < 100; n++) await new Promise(r => setTimeout(r, 100));
+    const input = byId('chatInput'), typed = input.value;
+    input.value = text;
+    const sent = send(null, true);
+    input.value = typed;
+    return sent;
+  }
+  async function send(event, spoken = false) {
     event?.preventDefault();
     const input = byId('chatInput');
     let prompt = input.value.trim();
@@ -988,7 +996,7 @@
       const result = await api('/api/v1/chat', { method: 'POST', body: JSON.stringify({
         prompt, session_id: state.sessionId, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
         retain_memory: true, app_id: byId('chatBoardTarget').value || null,
-        attachment_ids: attachmentIds,
+        attachment_ids: attachmentIds, ...(spoken ? { spoken: true } : {}),
       }) });
       if (result.session_id) {
         state.sessionId = result.session_id;
@@ -999,13 +1007,15 @@
       byId('chatInput').placeholder = 'Message Agentoodle…';
       loadSessions();
       if (result.task || result.app) { refresh?.(true); refreshAiBoardCatalog?.(true); refreshApprovals?.(); }
+      return result;
     } catch (error) {
       Object.assign(placeholder, { pending: false, content: '', payload: { kind: 'error', message: error.message } });
+      if (spoken) throw error;
     } finally {
       state.sending = false;
       byId('chatSend').disabled = false;
       renderThread(true);
-      input.focus();
+      if (!spoken) input.focus();
     }
   }
 
@@ -1333,7 +1343,7 @@
   initBrowserHandoverBar();
   window.renderMarkdown = markdown;
   window.AgentoodleTables = { splitPipeRow, isSepLine, parsePipeHeaderHint, parseNumberedPipeRow, detectFilterCol, csvCell, parseCsvMatrix };
-  window.AgentoodleChat = { syncBoards, newChat, openSession, messageHtml };
+  window.AgentoodleChat = { sendText, syncBoards, newChat, openSession, messageHtml, markdown };
   loadSessions().then(() => {
     if (state.sessionId && state.sessions.some(item => item.id === state.sessionId)) openSession(state.sessionId);
     else newChat();

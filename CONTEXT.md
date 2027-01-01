@@ -2198,3 +2198,31 @@ the Overseer's word made a leader leave out waits the person had asked for (the 
 The second joint standup showed the gravest: a leader whose only program still ran reported all four runs as done, the last with a time to come. Leader and Overseer now get from the log what gave a result since the last standup and what still runs without one (`lead._log`); the Overseer names what is `not_so`, and that, not the leader's word, is shown and kept.
 Access, tried live (job 71e1f8d8): an agent read another's result without having been given access, because what the platform writes down of each job lay in the common memory. Those records (`access.OF_A_JOB`: job, result, failure, artifact) are now read by whoever may see the job; lessons and facts stay common, the main agent reads all.
 Left as it is: a program started straight on the computer (not in the sandbox) still asks for permission, also a harmless one; that is the file protection (`fsguard.py`).
+
+## 17. Talking with the platform: voice, names, leaders one can talk to, the platform's own MCP (1 January 2027, evening)
+Built from `docs/VOICE_PRD.md` and what the owner added (the Overseer has a name that is the wake word; an MCP of the whole platform; the meeting only on the Agents page; a voice and a tone for every agent; tested by speaking).
+Everything that changes the look of a page is switched off until the person switches it on in **Profile → The Overseer's name and voice** (`on`, `wake`, `news`, `meeting`, `widget_at_start`; PlatformSetting `voice`).
+
+**Where what runs.** Hearing and speaking run on the PC, in a process of their own beside the desktop helper (`src/agentoodle/voice/server.py`, 127.0.0.1:8767, started by `/api/v1/voice/start` through the helper, `voice/host.py`; it ends by itself
+after 10 minutes without a page). Only a page from localhost with a ticket of two minutes gets in (`ticket.py`). The page (`static/voice.js`) brings microphone (echo cancelling of the browser) and loudspeaker. What was said goes the way of a typed
+message (`POST /api/v1/chat`, `spoken: true`): one history, no second backend. Models (396 MB, `~/.agentoodle-desktop-host/voice-models`): Silero notices speech, Zipformer writes along, Whisper base.en reads the whole sentence, Kokoro speaks (straight
+through ONNX Runtime; pronunciation in `sounds.py`).
+
+| Part | Where |
+|---|---|
+| One speaker at a time, the person first, critical before answers before important news | `voice/floor.py` |
+| Wake word: the writer-along only has to come near the name, then the sentence is read and must hold the name (`hearing.NEARLY`, `Names.find`) | `voice/hearing.py` |
+| Name, voice, tone, colour of every agent, kept in `agent.metadata["identity"]`; the Overseer's in PlatformSetting `overseer_identity` | `voice/identity.py` |
+| Registry of voices with versions (`voice_profiles`); a voice described in words is a mixture the model chooses | `api/routes/voice.py` |
+| Work over 45 seconds gets a leader with a name, kept and used again (`trigger_json["led_by"]`) | `overseer/leaders.py` |
+| Talking to a leader beside its work; a change is a new version of the plan (`job.plan`), reaches the work and its helpers at the next step | `overseer/leaders.py: talk, versions` |
+| Meeting and workspace on the Agents page (`#/agents?job=…`), microphone in the chat, Profile card | `static/meeting.js`, `voice.css` |
+| Small window that lies over the others (Edge in app mode, own profile) | `static/voice.html`, `voice/host.py: widget` |
+| The platform as a tool (`platform`: open a page before the person, find what can be done, do it) and as MCP at `/mcp` (`platform_open`, `platform_find`, `platform_do`). Access, guards and keys are not in it; deleting asks | `itself.py`, `mcp_server.py` |
+| What is kept: no sound (unless days are set), words of talks with leaders for good or as many days as set (`leaders.forget_old`), who was heard with what (`voice.spoken`) | Profile |
+
+**Measured on this PC, through the page, with the voices of Windows (1 January 2027):** whole sentence 1.27 s after the end of speech (wanted 1.5), first sound 0.63 s after the text (1.5), silent 0.29 s after the person begins (0.2, not reached), first words
+0.6 to 0.8 s (0.5, not reached), 2 of 97 words differently written and none wrong ("16GB"). Wake word: 6 of 7 strange voices for "Nova" and "Athena", 7 of 7 for "Overseer", nothing wrongly woken in 6 sentences that sound alike. Not measured: a real microphone, accent, noise, echo.
+
+**Learned.** Windows 11 slows programs without a window: reading took 1.7 s instead of 0.8 (`speed.normal` switches that off now, for the helper and its servers too). A window is put on top only while it is in front. A page that a test serves itself counts as foreign, and
+Chrome then blocks its way to localhost. Whisper needs the titles of the jobs to write names rightly ("My Sower" was Mysore). **Cannot:** cloning a voice and feelings in a voice need models of 2.5 to 4.5 GB, more than this PC has room for.

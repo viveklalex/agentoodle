@@ -155,6 +155,7 @@ def init_db() -> None:
     from agentoodle import together as _together  # noqa: F401  (signs of life, thoughts, the diary)
     from agentoodle.integrations import drops as _drops  # noqa: F401  (connections that dropped)
     from agentoodle.plugins import check as _check  # noqa: F401  (what was found out about plugins)
+    from agentoodle.voice import models as _voice  # noqa: F401  (voices, and talks with the leaders of jobs)
     from agentoodle import fsguard as _fsguard  # noqa: F401  (filesystem permission grants and decisions)
 
     if engine.dialect.name == "postgresql":

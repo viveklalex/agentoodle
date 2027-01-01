@@ -109,11 +109,11 @@ async def _chat(payload: ChatRequest, db: Session) -> dict:
     for attachment in attachments:
         attachment.session_id = session.id
     message = ChatMessage(session_id=session.id, role="user", content=prompt,
-                          payload=jsonable_encoder({**({"attachments": [_attachment_out(a) for a in attachments]} if attachments else {}), **({} if payload.retain_memory else {"not_remembered": True})}))
+                          payload=jsonable_encoder({**({"attachments": [_attachment_out(a) for a in attachments]} if attachments else {}), **({} if payload.retain_memory else {"not_remembered": True}), **({"spoken": True} if payload.spoken else {})}))
     db.add(message)
     db.flush()
     task = begin.job(db, "\n\n".join([prompt, *beside]), timezone=payload.timezone, remember=payload.retain_memory,
-                     trigger={"type": "chat", "by": "user", "session_id": str(session.id), "message_id": str(message.id), **({"told_there": True} if payload.wait else {}),
+                     trigger={"type": "chat", "by": "user", "session_id": str(session.id), "message_id": str(message.id), **({"told_there": True} if payload.wait else {}), **({"spoken": True} if payload.spoken else {}),
                               **({"app_id": str(payload.app_id)} if payload.app_id else {})})
     result = {"kind": "job", "message": "", "task": {"id": str(task.id), "status": task.status}}      # the page follows the job; what it brings stands in its own record
     db.add(ChatMessage(session_id=session.id, role="assistant", content="", payload=result, created_at=message.created_at + timedelta(microseconds=1)))

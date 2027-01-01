@@ -113,7 +113,9 @@ def own_words(db: Session, agent: Agent) -> str:
     from agentoodle.plugins.service import skills_prompt
 
     its = f"You are {agent.name}{f' ({agent.role})' if agent.role else ''}, {'an agent the person keeps for this kind of work' if agent.lifecycle_type in ('persistent', 'permanent') else 'made for this work'}. How you work:\n{agent.system_prompt or agent.description or ''}{skills_prompt(db, agent)}"
-    return its + HOW.get(acts(agent), "")
+    from agentoodle.voice import identity
+
+    return its + HOW.get(acts(agent), "") + (f"\n\n{tone}" if (tone := identity.words((agent.metadata_json or {}).get("identity") or {})) else "")
 
 
 def for_this_job(name: str, instructions: Any) -> str:

@@ -50,6 +50,7 @@ from agentoodle.services.execution_events import add_execution_event
 from agentoodle.tools import many
 from agentoodle.tools.gateway import place_on_computer, tool_gateway
 from agentoodle.turns import fair, off_loop
+from agentoodle.voice import identity
 
 logger = logging.getLogger(__name__)
 
@@ -268,15 +269,17 @@ def _helpers_left(task_id: UUID) -> int | None:
         return helpers_left(db, task_id)
 
 
-def _said_to(task_id: UUID) -> list[dict[str, Any]]:
+def _said_to(task_id: UUID, kind: str = "job.told", key: str = "") -> list[dict[str, Any]]:
     with SessionLocal() as db:
-        return [e.details or {} for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "job.told").order_by(ExecutionEvent.created_at, ExecutionEvent.id))]
+        return [d for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == kind).order_by(ExecutionEvent.created_at, ExecutionEvent.id)) if (d := e.details or {}).get("key", "") == key or not key]
 
 
 HEARD = {"person": "The person says this while you work:\n{what}\n\nIt belongs to what they asked. Go on with it in mind; what is done already stays done unless this changes it.",
          "supervisor": "The background work is looked after, and this holds for you:\n{what}",
          "overseer": "The Overseer, who leads all jobs and sees the others too, says to you:\n{what}\n\nWhat the person asked counts before this word: it stays your work, whole, with each number, wait and check in it. Take from the word what serves that, and leave the rest.",
          "": "Somebody who watches the background work has looked at your steps:\n{what}\n\nThey may be wrong. If it helps, go on in that way."}
+SPOKEN = ("\n\n(They said this aloud, and hear your answer read out. Names and single words may have been misheard: take what makes sense. Answer as one talks: the point first, two or three short sentences, no lists, tables, links or signs. "
+          "What is long or is to be looked at, you show on their screen (show, platform) and say what it is. What you can only ask them, ask in one short question.)")
 AT_WORK, DONE, FAILED, STOPPED, WAITING = "at work", "done", "failed", "stopped", "waiting"      # where a helper is, as the board of its job says it
 A_WHILE = 30.0                                              # seconds of fetching pages before the agent hears how far it is
 WHOLE_WORK = {"screen_work", "helpers", "ask_first"}                    # no step but the work of somebody else, with steps of its own: known by heart it would be done the long way for ever
@@ -563,7 +566,7 @@ class Loop:
         """What was said to this job while it runs: by the person, who wants something else or something more, or by whoever watches the background work and sees that it does not get on.
         Until 2026-12-26 a running job could only be stopped."""
         if self.helper:
-            return False
+            return await self._told_as_helper(answered)
         said = (await off_loop(_said_to, self.job.task_id))[self.heard:]
         if not said:
             return False
@@ -586,6 +589,19 @@ class Loop:
         self.one_step = self.read_over = self.rows_held = False
         self.idle = 0
         self._event("job.heard", f"{self.name} has taken in what was said meanwhile", {})
+        return True
+
+    async def _told_as_helper(self, answered: dict[str, Any] | None = None) -> bool:
+        """A change of the work that touches this helper's part: it need not first finish what nobody wants any more (overseer/leaders.py)."""
+        told = (await off_loop(_said_to, self.job.task_id, "helper.told", self.key))[self.heard:]
+        if not told:
+            return False
+        self.heard += len(told)
+        if any(str(t.get("text") or "").strip().lower() == "stop" for t in told):
+            raise Failed("The person changed the work, and this part is not needed any more.")
+        self.messages += [answered] if answered else []
+        self.messages.append({"role": "user", "content": "The person changed the work while you were at it. For your part this holds from now on:\n" + "\n".join(str(t.get("text") or "") for t in told)})
+        self.idle = 0
         return True
 
     async def _by_heart(self) -> bool:
@@ -834,6 +850,8 @@ class Loop:
             return str(args.get("action") or "") not in {"list_windows", "window_state", "screenshot"}
         if name == "agents":
             return args.get("action") != "list"
+        if name == "platform":
+            return args.get("action") == "do" and not str(args.get("operation") or "").strip().upper().startswith("GET ")
         return name in {"code", "schedule", "screen_work", "show"} or (args.get("action") in memory.WRITES if name == "memory" else gate.changes(name, args))
 
     def _only_looks(self, name: str, args: dict[str, Any], wrong: str) -> bool:
@@ -860,7 +878,7 @@ class Loop:
         return result
 
     async def _run(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        own = {tools.LOOK: self._look, "notes": self._notes, "code": self._code, "memory": self._memory, "helpers": self._helpers, "ask_first": self._ask_first, "schedule": self._schedule, "window_text": self._window_text, "screen_act": self._screen_act, "screen_work": self._screen, "show": self._show, "picture": self._image, "agents": self._agents}.get(name)
+        own = {tools.LOOK: self._look, "notes": self._notes, "code": self._code, "memory": self._memory, "helpers": self._helpers, "ask_first": self._ask_first, "platform": self._platform, "schedule": self._schedule, "window_text": self._window_text, "screen_act": self._screen_act, "screen_work": self._screen, "show": self._show, "picture": self._image, "agents": self._agents}.get(name)
         try:
             result = await (own(args) if own else self._to_the_end(name, args))
         except (Stopped, asyncio.CancelledError):
@@ -1087,7 +1105,7 @@ class Loop:
     # ------------------------------------------------------------------ what the loop itself brings
     async def _notes(self, args: dict[str, Any]) -> dict[str, Any]:
         self.notes, self.notes_at = str(args.get("text") or ""), len(self.messages)
-        self._event("agent.notes", f"{self.name} wrote its notes", {"notes": self.notes})
+        self._event("agent.notes", f"{self.name} wrote its notes", {"notes": self.notes, "lead": not self.helper})
         if said := str(args.get("for_the_others") or "").strip():
             self._to_the_others(said)
         return {"ok": True}
@@ -1362,6 +1380,26 @@ class Loop:
         if self.helper:
             await line.__aenter__()
         return {"ok": any(r["ok"] for r in reports), "reports": reports, **({} if self.helper else {"every_step_of_them": f"memory, action open, name {self.job.task_id}"})}
+
+    async def _platform(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The platform itself (itself.py). Who only reads changes nothing here either; what deletes waits for the person, as does every change of an agent that asks first."""
+        from agentoodle import itself
+
+        if self._changes("platform", args, ""):
+            how = gate.ACTS.get()
+            if how == "reads":
+                return {"ok": False, "not_run": True, "error": "You only read: nothing is changed here. Say what you would have changed."}
+            if how == "asks" or itself.deletes(args.get("operation")):
+                with SessionLocal() as db:
+                    me = db.get(Agent, self.job.agent_id)
+                said = await hitl.request_and_wait(task_id=self.job.task_id, agent=me, kind="hitl_tool", resource="platform", description=f"{self.name} wants to change something in Agentoodle: {args.get('operation')}",
+                                                   payload={"tool": "platform", "arguments": args}, cfg=None, check_cancel=lambda: stopped(self.job.task_id))
+                if not said.proceed:
+                    return {"ok": False, "error": f"They did not say yes{f': {said.reason}' if said.reason else ''}. Leave it as it is."}
+        self._event("tool.started", "Calling tool: platform", {"tool": "platform", "arguments": args})
+        result = await itself.run(args)
+        self._log("platform", args, result)
+        return result
 
     async def _ask_first(self, args: dict[str, Any]) -> dict[str, Any]:
         """A place to stop at and be seen: the work goes on with the person's yes, or as they changed it."""
@@ -2007,8 +2045,12 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     if trigger.get("type") in {"schedule", "continuous"}:                  # a run that did not know this built a second plan of the same work (2026-12-26)
         asked += (f"\n\nThis is one run of a repeating plan of the person, \"{trigger.get('schedule_name') or ''}\" ({trigger.get('cron') or ''}). The plan stands, and starts the next run by itself: "
                   "do the work of this run, and set up nothing that repeats.")
+    if trigger.get("spoken"):
+        asked += SPOKEN
+    who = identity.of(db, agent)
+    db.commit()
     before = talk.before(db, trigger["session_id"], trigger.get("message_id")) if trigger.get("session_id") and job.mind != "never" else []
-    messages = [{"role": "system", "content": await off_loop(_system, job, False, agents.own_words(db, agent) if given and len(given) == 1 else "")}, *before, {"role": "user", "content": asked}]
+    messages = [{"role": "system", "content": await off_loop(_system, job, False, agents.own_words(db, agent) if given and len(given) == 1 else f"The person calls you {who['name']}. {identity.words(who)}".strip() if who["name"] != identity.NAME else "")}, *before, {"role": "user", "content": asked}]
     name = agent.name if len(given) == 1 else "Agentoodle"
     ending, error, main = "completed", None, None
     try:
@@ -2056,6 +2098,8 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
         try:
             from agentoodle.evomind.work import done, record_work
 
+            if (over := (task.trigger_json or {}).get("led_by")) and (its := db.get(Agent, UUID(str(over)))) is not None:      # who led it remembers it as its own work
+                record_work(db, its, task, f"{its.name} led: {job.goal[:150]}", answer, kind="result", source="agent_runtime")
             record_work(db, agent, task, f"{name}: {job.goal[:150]}", answer, kind="result", data={"really_done": done(job.used)}, source="agent_runtime")
         except Exception:  # noqa: BLE001 - the work is done, whether it is remembered or not
             logger.exception("a result was not remembered")

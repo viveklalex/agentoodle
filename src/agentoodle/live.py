@@ -71,7 +71,7 @@ def _moves(session: Session, _context: Any) -> None:
 
     told, chats = {}, set()
     for o in [*session.new, *session.dirty, *session.deleted]:
-        if isinstance(o, ChatMessage) and (o.payload or {}).get("from_task"):            # a watch brings its news into the chat it was asked in
+        if isinstance(o, ChatMessage) and ((o.payload or {}).get("from_task") or (o.payload or {}).get("spoken") and o in session.new):            # a watch brings its news into the chat it was asked in
             chats.add(str(o.session_id))
         if not isinstance(o, (Task, AgentSchedule, ApprovalRequest, Activity)):
             continue
@@ -171,7 +171,7 @@ class Ear:
 
     def heard(self, m: dict[str, Any]) -> None:
         with self._lock:
-            if m["k"] in {"board", "chat"}:
+            if m["k"] in {"board", "chat", "ui"}:
                 pass
             elif m["k"] == "over":
                 self.jobs.pop(m["j"], None)

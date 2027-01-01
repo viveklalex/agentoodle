@@ -441,6 +441,14 @@ def build_app(token: str) -> Starlette:
             return JSONResponse({"error": str(exc)[:300]}, status_code=500)
         return JSONResponse({"error": "unknown"}, status_code=404)
 
+    async def voice(request: Request):
+        """The process that hears and speaks, and the small window (voice/host.py)."""
+        if not authorized(request.scope["headers"]):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agentoodle.voice import host
+
+        return JSONResponse(await anyio.to_thread.run_sync(host.run, request.path_params["op"], await request.json(), token))
+
     async def teach(request: Request):
         """Cross-OS semantic workflow recorder (`Show Me Once`) — no audio, no video, no passwords."""
         if not authorized(request.scope["headers"]):
@@ -583,6 +591,7 @@ def build_app(token: str) -> Starlette:
                              Route("/files/config", files_config, methods=["GET", "PUT"]),
                              Route("/history/{op}", history, methods=["GET", "POST"]),
                              Route("/fs/{op}", folders, methods=["POST"]),
+                             Route("/voice/{op}", voice, methods=["POST"]),
                              Route("/teach/{op}", teach, methods=["GET", "POST"]),
                              Route("/ai-browser/vault/{op}", ai_browser_vault, methods=["GET", "POST"]),
                              Route("/ai-browser/{op}", ai_browser_control, methods=["GET", "POST"]),
@@ -685,6 +694,9 @@ def main() -> None:
         raise SystemExit("Set DESKTOP_HOST_TOKEN (16+ characters, the same value as in Agentoodle's .env) before starting.")
     import uvicorn
 
+    from agentoodle.voice import host as voice_host
+
+    voice_host.at_start()
     print(f"Agentoodle desktop host on {args.host}:{args.port} ({SYSTEM}); backend: {active_backend()} (omni_desktop ready; legacy CUA Driver: {locate_driver() or 'not installed'})")
     uvicorn.run(build_app(token), host=args.host, port=args.port, log_level="warning")
 

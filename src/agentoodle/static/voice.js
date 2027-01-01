@@ -1,0 +1,235 @@
+// Talking with the platform (docs/VOICE_PRD.md). The page brings the microphone and the loudspeaker; a process on this computer hears and speaks (voice/server.py), and decides who may be heard. What was said goes
+// the way of a typed message: the same chat, the same history, each message once. Used by the whole page and by the small window (voice.html).
+(() => {
+  const keyOf = () => document.getElementById('apiKey')?.value || '';
+  async function call(path, method = 'GET', body) {
+    const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', ...(keyOf() ? { 'X-API-Key': keyOf() } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const text = await r.text(); let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch { data = { detail: text }; }
+    if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${r.status}`);
+    return data;
+  }
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const SMALL = document.documentElement.dataset.voiceWindow === 'yes';
+  const STAYS = 60000;                                     // so long the talk stays with the leader who was called, without the name being said again
+  const v = { state: 'idle', muted: false, people: {}, me: null, settings: {}, words: '', last: '', who: '', error: '', to: null, session: null, metrics: [] };
+  const on = new EventTarget();
+  const tell = (kind, detail = {}) => on.dispatchEvent(new CustomEvent(kind, { detail }));
+  const setState = (state, more = {}) => { Object.assign(v, more); v.state = state; tell('state', { state }); };
+  const overseer = () => v.people.overseer || v.me || { name: 'Overseer', sound: {} };
+
+  let door = null, mic = null, micCtx = null, node = null, out = null, next = 0, playing = [], coming = null, wanted = false, tries = 0, ready = null;
+  const send = m => { if (door?.readyState === 1) door.send(JSON.stringify(m)); };
+
+  // ------------------------------------------------------------------ loudspeaker
+  function speaker() { out ||= new AudioContext({ sampleRate: 24000 }); return out; }
+  function play(buffer, meta) {
+    const whole = new Int16Array(buffer); if (!whole.length) return;
+    const ctx = speaker(), sound = ctx.createBuffer(1, whole.length, 24000), to = sound.getChannelData(0);
+    for (let i = 0; i < whole.length; i++) to[i] = whole[i] / 32768;
+    const s = ctx.createBufferSource(); s.buffer = sound; s.connect(ctx.destination);
+    next = Math.max(next, ctx.currentTime + 0.02); s.start(next);
+    const begins = (next - ctx.currentTime) * 1000; next += sound.duration;
+    const one = { s, turn: meta?.turn, text: meta?.t || '', who: meta?.who || '', began: false };
+    playing.push(one);
+    setTimeout(() => { if (playing.includes(one)) { one.began = true; v.who = one.who; v.last = one.text; tell('spoken', one); mark('sound'); } }, begins);
+    s.onended = () => { playing = playing.filter(p => p !== one); if (!playing.length) tell('quiet'); };
+  }
+  function silence() { const was = playing; playing = []; was.forEach(p => { try { p.s.stop(); } catch { /* it had ended */ } }); next = 0; out?.state === 'suspended' && out.resume(); return was; }
+
+  // how long it took, for the targets of the document
+  let clock = {};
+  function mark(what) {
+    clock[what] ??= performance.now();
+    if (what === 'sound' && clock.said) { v.metrics.push({ answer_ms: Math.round(clock.sound - clock.said), first_words_ms: clock.text ? Math.round(clock.sound - clock.text) : null }); v.metrics = v.metrics.slice(-50); clock = {}; }
+  }
+
+  // ------------------------------------------------------------------ the way to the speaking process
+  async function connect() {
+    if (door && door.readyState <= 1 && ready) return ready;
+    setState('loading', { error: '' });
+    const give = await call('/api/v1/voice/start', 'POST', {});
+    v.people = Object.fromEntries(give.people.map(p => [p.key, p])); v.me = v.people.overseer;
+    ready = new Promise((yes, no) => {
+      let was = false;                                       // it was open once: then it is opened again when it breaks
+      const d = door = new WebSocket(`${give.url}?ticket=${encodeURIComponent(give.ticket)}`);
+      d.binaryType = 'arraybuffer';
+      d.onmessage = e => {
+        if (typeof e.data !== 'string') { const m = coming; coming = null; if (m?.k === 'preview') { play(e.data, { t: '', who: '' }); tell('preview', m); } else if (m) play(e.data, m); return; }
+        const m = JSON.parse(e.data);
+        if (m.k === 'ready') { was = true; tries = 0; v.voices = m.voices; yes(give.service); }
+        hear(m);
+      };
+      d.onerror = () => no(new Error('The speech service cannot be reached.'));
+      d.onclose = e => {
+        no(new Error(e.reason || 'The speech service ended.')); ready = null; if (door === d) door = null;
+        if (was && wanted && tries++ < 5) setTimeout(() => wanted && start().catch(() => {}), 800 * tries); else if (was && wanted) fail(new Error('The speech service went away.')); else if (was && v.state !== 'error') setState('idle');
+      };
+    });
+    return ready;
+  }
+  async function reach() {                                 // just started or just updated, it may need a moment
+    for (let n = 0; ; n++) { try { return await connect(); } catch (e) { if (n >= 3 || !/reached|ended/.test(e.message)) throw e; await new Promise(r => setTimeout(r, 1200)); } }
+  }
+  function fail(error) { wanted = false; closeMic(); setState('error', { error: error.message }); }
+
+  async function openMic() {
+    if (mic) return;
+    try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }); }
+    catch (e) { throw new Error(e.name === 'NotAllowedError' ? 'The browser has no permission to use the microphone. Allow it at the left end of the address bar.' : `No microphone: ${e.message}`); }
+    micCtx = new AudioContext(); await micCtx.audioWorklet.addModule('/static/voice-mic.js?v=1');
+    node = new AudioWorkletNode(micCtx, 'agentoodle-mic', { numberOfOutputs: 0 });
+    node.port.onmessage = e => { if (!v.muted && door?.readyState === 1) door.send(e.data); };
+    micCtx.createMediaStreamSource(mic).connect(node);
+    mic.getTracks()[0].onended = () => fail(new Error('The microphone is gone.'));
+  }
+  function closeMic() { if (mic) { mic.getTracks().forEach(t => { t.onended = null; t.stop(); }); } mic = null; node = null; micCtx?.close().catch(() => {}); micCtx = null; }
+
+  async function start() {
+    wanted = true;
+    try { const service = await reach(); await openMic(); speaker().resume(); v.muted = false; mic.getTracks().forEach(t => { t.enabled = true; }); send({ k: 'listen', ...service }); news(true); }
+    catch (e) { fail(e); throw e; }
+  }
+  function pause() { wanted = false; silence(); send({ k: 'off' }); closeMic(); news(false); setState('paused'); }
+  function stop() { wanted = false; silence(); send({ k: 'off' }); closeMic(); news(false); door?.close(); door = null; ready = null; v.to = null; setState('idle'); }
+  function mute(yes = !v.muted) { v.muted = yes; mic?.getTracks().forEach(t => { t.enabled = !yes; }); tell('state', { state: v.state }); }
+  function quiet() { silence(); send({ k: 'quiet' }); }
+  async function preview(voice, text) { await reach(); speaker().resume(); send({ k: 'preview', voice, t: text }); if (!wanted) setState('idle'); }
+  async function learn(name) {                             // what the recogniser writes when somebody says this name
+    await reach(); if (!wanted) setState('idle');
+    return new Promise(yes => { const id = Math.random().toString(36).slice(2); const f = e => { if (e.detail.id === id) { on.removeEventListener('learned', f); yes(e.detail); } }; on.addEventListener('learned', f); send({ k: 'learn_name', id, name }); });
+  }
+  async function refreshNames() { if (!door || door.readyState !== 1) return; const s = await call('/api/v1/voice/who'); send({ k: 'settings', ...s }); v.people = Object.fromEntries((await call('/api/v1/voice/people')).map(p => [p.key, p])); }
+
+  function hear(m) {
+    if (m.k === 'sound' || m.k === 'preview') coming = m;
+    else if (m.k === 'hold') { out?.suspend(); tell('hold'); }
+    else if (m.k === 'go_on') { out?.resume(); tell('go_on'); }
+    else if (m.k === 'stop') { const was = silence(); const heard = was.filter(p => p.began); if (m.turn && (heard.length || turns[m.turn]?.heard.length)) record(m.turn, 'interrupted'); drop(m.turn); }
+    else if (m.k === 'heard') record(m.turn, 'heard');
+    else if (m.k === 'words') { v.words = m.t; tell('words', { text: m.t }); }
+    else if (m.k === 'called') { v.words = ''; tell('called'); }
+    else if (m.k === 'said' || m.k === 'woke') { v.words = ''; tell(m.k, m); clock = { said: performance.now() }; if (m.t || m.whose) said(m).catch(e => { tell('trouble', { text: e.message }); say(`x${Date.now()}`, overseer(), `That did not work. ${e.message}`); }); }
+    else if (m.k === 'taken') { wanted = false; closeMic(); news(false); setState('paused', { error: 'Another window of Agentoodle listens now.' }); }
+    else if (m.k === 'learned_name') tell('learned', m);
+    else if (m.k === 'error') { v.error = m.t; tell('trouble', { text: m.t }); }
+    else if (m.k === 'state') { if (m.state === 'loading' || wanted || m.state === 'speaking') setState(m.state, m.who ? { who: m.who } : {}); }
+  }
+
+  // ------------------------------------------------------------------ what is said aloud, and the record of it
+  const turns = {};
+  on.addEventListener('spoken', e => { const t = turns[e.detail.turn]; if (t && e.detail.text) t.heard.push(e.detail.text); });
+  function say(turn, who, text, { more = false, rank = 'answer', task = null } = {}) {
+    turns[turn] ||= { who: who.name, heard: [], task };
+    send({ k: 'say', turn, who: who.name, t: text, voice: who.sound || who.voice || {}, rank, more });
+  }
+  function record(turn, how) { const t = turns[turn]; if (!t) return; delete turns[turn]; if (t.heard.length) call('/api/v1/voice/spoken', 'POST', { who: t.who, text: t.heard.join(' '), how, task_id: t.task }).catch(() => {}); }
+  const dropped = new Set();
+  function drop(turn) { if (turn) dropped.add(turn); }
+
+  // ------------------------------------------------------------------ what the person said
+  async function said(m) {
+    const now = Date.now();
+    if (m.whose === 'overseer') v.to = null;
+    else if (m.whose) v.to = { key: m.whose, at: now };
+    else if (v.to && !v.to.stays && now - v.to.at > STAYS) v.to = null;
+    const text = (m.whose ? m.rest ?? m.t : m.t).trim();
+    if (!text) { send({ k: 'answered' }); tell('called'); return; }                 // only the name: it listens
+    if (v.to) {
+      const at = (await call('/api/v1/leaders')).leaders.find(l => l.task_id === v.to.task || l.who?.key === v.to.key);
+      const task = at?.task_id || v.to.task;
+      if (task) { v.to.at = now; return toLeader(task, text); }
+      v.to = null;
+    }
+    return toOverseer(text);
+  }
+  async function toLeader(task, text) {
+    tell('message', { from: 'you', text, task });
+    const got = await call(`/api/v1/leaders/${task}/talk`, 'POST', { text, spoken: true });
+    mark('text'); tell('message', { from: got.who, key: got.key, text: got.answer, task, did: got.did });
+    say(`leader:${task}:${Date.now()}`, { name: got.who, sound: got.voice }, got.answer, { task });
+  }
+  async function toOverseer(text) {
+    tell('message', { from: 'you', text });
+    let job;
+    if (!SMALL && window.AgentoodleChat?.sendText) job = (await window.AgentoodleChat.sendText(text))?.task?.id;
+    else {
+      v.session ||= await recent();
+      const got = await call('/api/v1/chat', 'POST', { prompt: text, session_id: v.session, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined, spoken: true });
+      v.session = got.session_id; job = got.task?.id;
+    }
+    if (job) follow(job); else send({ k: 'answered' });
+  }
+  async function recent() {                                // the small window goes on with the chat the person was in last
+    const s = (await call('/api/v1/chat/sessions?limit=1'))[0];
+    return s && Date.now() - new Date(s.updated_at) < 12 * 3600e3 ? s.id : null;
+  }
+
+  // The answer is read out while it is written: whole sentences go at once, what the agent does in between is only shown.
+  const jobs = {};
+  const bare = t => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  function follow(id) { jobs[id] = { by: null, text: '', given: '', turn: `job:${id}`, late: setTimeout(() => ended(id), 15 * 60e3) }; }
+  function flow(m) {
+    const j = jobs[m.j]; if (!j) return;
+    if (m.k === 'over') return ended(m.j);
+    if (m.k === 'step') { j.text = ''; return; }
+    j.by ??= m.w; if (m.w !== j.by) return;
+    if (m.k === 'again') { j.text = ''; return; }
+    if (m.k !== 'say') return;
+    if (!j.text) mark('text');
+    j.text += m.t;
+    if (/^\s*[{[]/.test(j.text) || (j.text.match(/```/g) || []).length % 2) return;              // a call written down, or the middle of a program
+    const whole = j.text.match(/^[\s\S]*[.!?…:](?=\s)/)?.[0];
+    if (whole && whole.trim()) { j.text = j.text.slice(whole.length); give(m.j, whole); }
+  }
+  function give(id, text) { const j = jobs[id]; if (!text.trim() || dropped.has(j.turn)) return; if (j.given.includes(bare(text)) && bare(text)) return; j.given += bare(text); say(j.turn, overseer(), text, { more: true, task: id }); }
+  async function ended(id) {
+    const j = jobs[id]; if (!j || j.ends) return; j.ends = true; clearTimeout(j.late);
+    let answer = '', failed = '';
+    try { const w = await call(`/api/v1/leaders/${id}`); answer = w.result; failed = w.error; if (!w.over) { j.ends = false; j.late = setTimeout(() => ended(id), 5000); return; } } catch { /* then only what was heard already */ }
+    const rest = (answer || (j.given ? '' : failed ? `That did not work. ${failed}` : 'It is done.')).split(/(?<=[.!?…:])\s+|\n+/);
+    for (const s of rest) give(id, s);
+    if (j.given && !dropped.has(j.turn)) say(j.turn, overseer(), '', { task: id }); else send({ k: 'answered' });
+    tell('message', { from: overseer().name, key: 'overseer', text: answer || failed, task: id }); delete jobs[id];
+  }
+
+  // ------------------------------------------------------------------ one line to the platform: what is written, and what is to be shown
+  function live(m) {
+    flow(m);
+    if (m.k === 'all') return;
+    if (m.k === 'ui' && !SMALL && !document.hidden) { call(`/api/v1/voice/shown/${m.id}`, 'POST', {}).catch(() => {}); if (location.hash === m.open) window.showRoute?.(); else location.hash = m.open; tell('shown', m); }
+  }
+  async function line() {                                  // the page has one already (chat.js); the small window reads its own
+    for (;;) {
+      try {
+        const r = await fetch('/api/v1/chat/live'), reader = r.body.getReader(), words = new TextDecoder();
+        for (let rest = ''; ;) { const { done, value } = await reader.read(); if (done) break; const parts = (rest + words.decode(value, { stream: true })).split('\n\n'); rest = parts.pop(); parts.forEach(p => { if (p.startsWith('data: ')) live(JSON.parse(p.slice(6))); }); }
+      } catch { /* the platform restarts */ }
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+  if (SMALL) line(); else window.addEventListener('agentoodle:live', e => live(e.detail));
+
+  // ------------------------------------------------------------------ news: critical at once, important in a pause, the rest is only shown
+  let newsTimer = null, since = null;
+  function news(yes) {
+    clearInterval(newsTimer); newsTimer = null;
+    if (!yes) return;
+    since = null;                                          // the first look only asks what time it is there
+    newsTimer = setInterval(async () => {
+      if (!wanted) return;
+      try {
+        const first = !since, got = await call(`/api/v1/voice/news${first ? '' : `?since=${encodeURIComponent(since)}`}`); since = got.now; if (first) return;
+        for (const n of got.items) { if (jobs[n.task_id]) continue; tell('news', n); if (v.settings.news !== false && n.rank !== 'informational') say(`news:${n.id}`, { name: n.who, sound: n.voice }, n.text, { rank: n.rank, task: n.task_id }); }
+        refreshNamesIfNew(got.items);
+      } catch { /* asked again in a moment */ }
+    }, 4000);
+  }
+  let namesAt = 0;
+  function refreshNamesIfNew() { if (Date.now() - namesAt > 15000) { namesAt = Date.now(); refreshNames().catch(() => {}); } }       // leaders come and go
+
+  const SAYS = { idle: 'Voice is off', loading: 'Getting ready…', listening: 'Listening', asleep: 'Waiting for its name', processing: 'Thinking…', speaking: 'Speaking', interrupted: 'Listening', paused: 'Paused', error: 'Something is wrong' };
+  const label = () => v.muted && v.state !== 'speaking' && !['idle', 'paused', 'error'].includes(v.state) ? 'Microphone muted' : v.state === 'asleep' ? `Say “${overseer().name}”` : v.state === 'speaking' && v.who ? `${v.who} speaks` : SAYS[v.state] || v.state;
+  async function load() { const got = await call('/api/v1/voice'); v.settings = got.settings; v.me = got.me; v.service = got.service; tell('settings'); return got; }
+  window.AgentoodleVoice = { v, on, call, esc, start, stop, pause, mute, quiet, preview, learn, say, load, label, refreshNames, overseer, toLeader, active: () => wanted, talkTo: to => { v.to = to ? { at: Date.now(), stays: true, ...to } : null; } };
+})();

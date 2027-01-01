@@ -194,7 +194,8 @@
     const q = o.quality || {};
     dialog.innerHTML = `<form method="dialog" class="as-form">
       <header class="as-head"><div><h3>${esc(h.agent.name)}</h3><p class="muted small">Agent settings — enforced by the shared HITL controller and Output Evaluation engine on every run.</p></div><button class="icon-button" value="cancel" aria-label="Close">✕</button></header>
-      <div class="seg as-tabs"><button type="button" data-as-tab="hitl">Human-in-the-Loop</button><button type="button" data-as-tab="eval">Output Evaluation</button></div>
+      <div class="seg as-tabs"><button type="button" data-as-tab="hitl">Human-in-the-Loop</button><button type="button" data-as-tab="eval">Output Evaluation</button><button type="button" data-as-tab="voice">Voice &amp; tone</button></div>
+      <section data-as-pane="voice" hidden><div id="asVoice"></div></section>
       <section data-as-pane="hitl">
         <label class="as-row"><input type="checkbox" id="asHEnabled" ${h.enabled || !h.configured ? 'checked' : ''}> Enable human-in-the-loop for this agent</label>
         <h4 class="ws-h">1 · Before tool execution</h4>
@@ -247,6 +248,7 @@
     const show = t => { dialog.querySelectorAll('[data-as-tab]').forEach(b => b.classList.toggle('active', b.dataset.asTab === t)); dialog.querySelectorAll('[data-as-pane]').forEach(p => { p.hidden = p.dataset.asPane !== t; }); };
     dialog.querySelectorAll('[data-as-tab]').forEach(b => b.addEventListener('click', () => show(b.dataset.asTab)));
     show(tab);
+    dialog.querySelector('[data-as-tab="voice"]').addEventListener('click', () => { if (!byId('asVoice').innerHTML) window.AgentoodleMeeting?.agentVoice(byId('asVoice'), agentId); });
     const rulesBox = byId('asERules');
     const bindDel = () => rulesBox.querySelectorAll('.r-del').forEach(b => { b.onclick = () => b.closest('.rule').remove(); });
     bindDel();

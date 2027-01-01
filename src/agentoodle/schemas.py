@@ -238,6 +238,8 @@ class ChatRequest(BaseModel):
     wait: bool = False
     # Lets the chat page poll /chat/progress/{request_id} for the answer as it is written.
     request_id: str | None = Field(default=None, max_length=64)
+    # It was said aloud, and the answer is read out.
+    spoken: bool = False
 
 
 class ChatSessionUpdate(BaseModel):

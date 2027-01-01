@@ -4,7 +4,7 @@ from __future__ import annotations
 from uuid import UUID
 
 
-def build_server():
+def build_server(tables: bool = True):
     try:
         from mcp.server.fastmcp import FastMCP
     except ImportError as exc:
@@ -135,6 +135,30 @@ def build_server():
             db.commit()
             return {"ok": True, "episode": str(ep.id)}
 
+    # ---- the whole platform (itself.py): what its pages show and change, and the page in front of the person
+    @mcp.tool()
+    async def platform_open(page: str = "", job: str = "") -> dict:
+        """Show the person a page of Agentoodle on their screen (home, agents, jobs, schedules, memory, profile, overseer, …), or with `job` what a job does or brought."""
+        from agentoodle import itself
+
+        return await itself.show(page, job)
+
+    @mcp.tool()
+    async def platform_find(what: str) -> list[dict]:
+        """What can be looked up or changed in Agentoodle, in your own words. Each operation with what it needs; platform_do carries it out."""
+        from agentoodle import itself
+
+        return await itself.find(what)
+
+    @mcp.tool()
+    async def platform_do(operation: str, arguments: dict | None = None) -> dict:
+        """Carry out an operation platform_find named. What deletes is for the person alone; approvals, access and keys are not reachable."""
+        from agentoodle import itself
+
+        if itself.deletes(operation):
+            return {"ok": False, "error": "From outside nothing is deleted. Open the page for the person with platform_open; they do it there, or ask Agentoodle for it in its chat."}
+        return await itself.do(operation, arguments)
+
     def _open(db, client: str) -> None:
         """Whether agents from outside may tell something, and that one did."""
         from agentoodle.perception import register
@@ -143,8 +167,36 @@ def build_server():
             raise ValueError("The person has switched off what other agents tell Agentoodle (Memory, Context).")
         register.alive(db, "agents", True, f"{client[:80]} said something")
 
-    init_db()
+    if tables:
+        init_db()
     return mcp
+
+
+class Served:
+    """The same server at http://localhost:8001/mcp, for every program on this computer that speaks MCP. It stands behind the platform's own door (security.py) and asks for its key when there is one."""
+
+    def __init__(self) -> None:
+        self.manager = None
+
+    def made(self):
+        """A new one for each start: it can be run once."""
+        from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+
+        self.manager = StreamableHTTPSessionManager(app=build_server(tables=False)._mcp_server, stateless=True, json_response=True)
+        return self.manager.run()
+
+    async def __call__(self, scope, receive, send) -> None:
+        from fastapi.responses import JSONResponse
+
+        from agentoodle.security import require_api_key
+
+        try:
+            require_api_key(next((v.decode("latin-1") for k, v in scope.get("headers") or [] if k == b"x-api-key"), None))
+        except Exception:  # noqa: BLE001
+            return await JSONResponse({"error": "invalid or missing API key"}, status_code=401)(scope, receive, send)
+        if self.manager is None:
+            return await JSONResponse({"error": "the MCP server is not there"}, status_code=503)(scope, receive, send)
+        await self.manager.handle_request(scope, receive, send)
 
 
 def run() -> None:

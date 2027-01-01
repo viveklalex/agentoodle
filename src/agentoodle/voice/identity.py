@@ -1,0 +1,184 @@
+"""Who somebody is to the person: a name, a voice, a tone, a picture. It stays over jobs and restarts, and changes nothing else of an agent: not its work, its tools or its memory.
+
+Every agent has a voice and a tone of its own from the start, drawn by chance among those nobody has yet; from then on they stick. The Overseer's stand in a setting of their own, and its name is also
+the word that wakes the microphone."""
+from __future__ import annotations
+
+import random
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from agentoodle.models import Agent, PlatformSetting
+from agentoodle.voice.models import VoiceProfile
+
+VOICES = [*(f"af_{n}" for n in ("heart", "bella", "nicole", "aoede", "kore", "sarah", "nova", "sky", "alloy", "jessica", "river")),
+          *(f"am_{n}" for n in ("michael", "fenrir", "puck", "echo", "eric", "liam", "onyx", "adam")),
+          *(f"bf_{n}" for n in ("emma", "isabella", "alice", "lily")), *(f"bm_{n}" for n in ("george", "fable", "lewis", "daniel"))]
+TONES = ["warm and calm", "brisk and to the point", "cheerful and light", "thoughtful, weighing things", "dry, with a little humour", "precise and factual", "encouraging", "relaxed and plain", "lively and curious",
+         "quiet and careful", "confident and clear", "friendly and a bit formal", "gentle and patient", "energetic", "matter-of-fact", "kind and attentive"]
+WHO, SETTINGS = "overseer_identity", "voice"
+SET = {"on": False, "wake": False, "news": True, "widget_at_start": False, "keep_audio_days": 0, "keep_words_days": 0, "meeting": False}      # 0 days: no sound is kept; the words are kept for good
+NAME = "Overseer"
+
+
+def _value(db: Session, key: str) -> dict[str, Any]:
+    row = db.get(PlatformSetting, key)
+    return dict(row.value or {}) if row else {}
+
+
+def _put(db: Session, key: str, value: dict[str, Any]) -> None:
+    row = db.get(PlatformSetting, key, with_for_update=True)
+    if row is None:
+        db.add(PlatformSetting(key=key, value=value))
+    else:
+        row.value = value
+    db.flush()
+
+
+def settings(db: Session, change: dict[str, Any] | None = None) -> dict[str, Any]:
+    now = {**SET, **{k: v for k, v in _value(db, SETTINGS).items() if k in SET}}
+    if change:
+        now.update({k: type(SET[k])(v) for k, v in change.items() if k in SET and v is not None})
+        _put(db, SETTINGS, now)
+    return now
+
+
+def _sounds_like(v: dict[str, Any]) -> tuple[str, int]:
+    """What the ear tells apart: whose voice is the strongest in it, and how high."""
+    mix = v.get("mix") or {}
+    return (max(mix, key=mix.get) if mix else "", round(float(v.get("pitch") or 0)))
+
+
+def another(taken: list[dict[str, Any]], chance: random.Random | None = None, sounds: str = "") -> dict[str, Any]:
+    """A voice nobody has yet: first each of the single voices, then mixtures and other heights. There are many thousands."""
+    chance, used = chance or random.Random(), {_sounds_like(v) for v in taken}
+    strongest, all_ = {u[0] for u in used}, [v for v in VOICES if v[1] == {"woman": "f", "man": "m"}.get(sounds, v[1])]
+    free = [v for v in all_ if v not in strongest]
+    for _ in range(400):
+        first = chance.choice(free or all_)
+        same = [v for v in VOICES if v[1] == first[1] and v != first]
+        mix = {first: 1.0} if free else {first: 0.65, chance.choice(same): 0.35}
+        recipe = {"mix": mix, "speed": round(chance.uniform(0.94, 1.08), 2), "pitch": 0.0 if free else float(chance.choice((-2, -1, 1, 2))), "pause": 1.0, "accent": "british" if first[0] == "b" else "american"}
+        if _sounds_like(recipe) not in used:
+            break
+    return recipe
+
+
+def clean(recipe: Any) -> dict[str, Any]:
+    """A recipe as the speaking part takes it; what makes no sense is left out."""
+    r = recipe if isinstance(recipe, dict) else {}
+    number = lambda k, low, high, usual: max(low, min(high, float(r[k]))) if isinstance(r.get(k), (int, float)) else usual  # noqa: E731
+    mix = {str(n): round(float(w), 3) for n, w in (r.get("mix") or {}).items() if n in VOICES and isinstance(w, (int, float)) and w > 0}
+    return {"mix": mix or {VOICES[0]: 1.0}, "speed": number("speed", 0.6, 1.6, 1.0), "pitch": number("pitch", -6, 6, 0.0), "pause": number("pause", 0.3, 3, 1.0), "accent": "british" if r.get("accent") == "british" else "american"}
+
+
+def _given(mine: dict[str, Any], taken: list[dict[str, Any]], tones: list[str], hues: list[int] = []) -> dict[str, Any]:  # noqa: B006 - only read
+    free = [t for t in TONES if t not in tones] or TONES
+    apart = lambda h: min(min(abs(h - o), 360 - abs(h - o)) for o in (265, 160, *hues))  # noqa: E731 - 265 is the Overseer, 160 the person
+    return {**mine, "voice": mine.get("voice") or another(taken, sounds=str(mine.get("sounds") or "")), "tone": mine.get("tone") or random.choice(free), "hue": mine.get("hue") if mine.get("hue") is not None else max(random.sample(range(0, 360, 15), 24), key=apart)}
+
+
+def overseer(db: Session) -> dict[str, Any]:
+    mine = _value(db, WHO)
+    if not mine.get("voice"):
+        mine = {**mine, "voice": {"mix": {"af_heart": 1.0}, "speed": 1.0, "pitch": 0.0, "pause": 1.0, "accent": "american"}, "tone": mine.get("tone") or "warm, clear and brief", "hue": 265}
+        _put(db, WHO, mine)
+    return {"name": NAME, "also": [], "say": "", "personality": "", **mine, "key": "overseer"}
+
+
+def ensure(db: Session) -> int:
+    """Everybody who has no voice or tone yet gets them."""
+    some = list(db.scalars(select(Agent).where(Agent.is_system.is_(False), Agent.status != "retired").order_by(Agent.created_at)))
+    have = [i for a in some if (i := (a.metadata_json or {}).get("identity"))]
+    taken, tones, new = [overseer(db)["voice"], *(i["voice"] for i in have if i.get("voice"))], [i["tone"] for i in have if i.get("tone")], 0
+    for a in some:
+        mine = (a.metadata_json or {}).get("identity") or {}
+        if mine.get("voice") and mine.get("tone") and mine.get("hue") is not None:
+            continue
+        mine = _given(mine, taken, tones, [i["hue"] for i in have if i.get("hue") is not None])
+        have.append(mine)
+        a.metadata_json = {**(a.metadata_json or {}), "identity": mine}
+        taken.append(mine["voice"])
+        tones.append(mine["tone"])
+        new += 1
+    db.flush()
+    return new
+
+
+def of(db: Session, agent: Agent | None) -> dict[str, Any]:
+    if agent is None or agent.is_system:
+        return overseer(db)
+    if not ((agent.metadata_json or {}).get("identity") or {}).get("voice"):
+        ensure(db)
+    return {"also": [], "say": "", "personality": "", **((agent.metadata_json or {}).get("identity") or {}), "key": str(agent.id), "name": agent.name, "role": agent.role, "description": agent.description,
+            "leads": bool((agent.metadata_json or {}).get("leads"))}
+
+
+def sound(db: Session, identity: dict[str, Any]) -> dict[str, Any]:
+    """The recipe to speak with. One taken from the registry follows what is changed there."""
+    v = identity.get("voice") or {}
+    if (number := v.get("profile")) and (kept := db.get(VoiceProfile, UUID(str(number)))):
+        return clean(kept.recipe)
+    return clean(v)
+
+
+def find(db: Session, who: str) -> Agent | None:
+    """None: the Overseer. KeyError: nobody is called that."""
+    if str(who).strip().lower() in ("overseer", "", overseer(db)["name"].lower()):
+        return None
+    some = list(db.scalars(select(Agent).where(Agent.status != "retired")))
+    got = next((a for a in some if str(a.id) == str(who) or a.name.lower() == str(who).strip().lower()), None)
+    if got is None:
+        raise KeyError(f"There is nobody called {who}.")
+    return None if got.is_system else got
+
+
+CHANGEABLE = ("voice", "tone", "personality", "say", "also", "hue")
+
+
+def change(db: Session, who: str, what: dict[str, Any]) -> dict[str, Any]:
+    """Name, voice, tone, personality, how the name is said. Nothing else of the agent is touched."""
+    agent = find(db, who)
+    now = of(db, agent)
+    new = {k: what[k] for k in CHANGEABLE if what.get(k) is not None}
+    if "voice" in new and not (new["voice"] or {}).get("profile"):
+        new["voice"] = clean({**sound(db, now), **new["voice"]})
+    name = " ".join(str(what.get("name") or "").split())[:60]
+    if name and name.lower() != now["name"].lower():
+        if any(a.name.lower() == name.lower() for a in db.scalars(select(Agent).where(Agent.status != "retired"))) or agent is not None and name.lower() == overseer(db)["name"].lower():
+            raise ValueError(f"Somebody is called {name} already.")
+        new.setdefault("also", [])                              # heard under the old name: that is over
+        new.setdefault("say", "")
+    if agent is None:
+        _put(db, WHO, {**{k: v for k, v in now.items() if k != "key"}, **new, **({"name": name} if name else {})})
+    else:
+        agent.metadata_json = {**(agent.metadata_json or {}), "identity": {**((agent.metadata_json or {}).get("identity") or {}), **new}}
+        agent.name = name or agent.name
+    db.flush()
+    return of(db, agent)
+
+
+def words(identity: dict[str, Any]) -> str:
+    """For whoever speaks in this name."""
+    return " ".join(p for p in (f"Your tone with the person: {identity['tone']}." if identity.get("tone") else "", str(identity.get("personality") or "")) if p)
+
+
+DESCRIBED = ("You choose a voice for a speaking assistant from what the person says it should be like. What can be set: \"mix\": one to three of these voices with their weights (they add up to 1); af_ and am_ are "
+             "American women and men, bf_ and bm_ British: {voices}. Known of them: af_heart warm and natural, af_bella lively, af_nicole whispering and soft, af_sky young and light, am_onyx very deep, am_fenrir "
+             "strong, am_puck playful, am_michael calm, bf_emma clear and composed, bm_george older and dignified, bm_fable story-telling. \"speed\" 0.6 to 1.6, 1 is usual. \"pitch\" in semitones, -6 to 6, 0 is usual, more "
+             "than 3 sounds made up. \"pause\" 0.3 to 3: how long it rests between sentences. \"accent\" american or british. What the person asks that none of this can do (a feeling, the voice of somebody they know, another "
+             "language) stands in \"cannot\", in one short sentence for them, else \"\". Change only what they ask for when there is a voice now.")
+_RECIPE = {"type": "object", "required": ["mix", "speed", "pitch", "pause", "accent", "cannot"], "properties": {
+    "mix": {"type": "object", "additionalProperties": {"type": "number"}}, "speed": {"type": "number"}, "pitch": {"type": "number"}, "pause": {"type": "number"}, "accent": {"type": "string"}, "cannot": {"type": "string"}}}
+
+
+async def described(words: str, now: dict[str, Any] | None, ask: Any) -> tuple[dict[str, Any], str]:
+    """(the recipe, what of it is not possible here)"""
+    import json
+
+    said = await ask("decision", [{"role": "system", "content": DESCRIBED.format(voices=", ".join(VOICES))}, {"role": "user", "content": json.dumps({"asked": words, **({"voice_now": now} if now else {})}, ensure_ascii=False)}], _RECIPE)
+    got = json.loads(said.get("content") or "{}")
+    return clean(got), str(got.get("cannot") or "").strip()

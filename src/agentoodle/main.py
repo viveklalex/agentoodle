@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,6 +14,7 @@ from agentoodle.api.routes import jobs as jobs_routes
 from agentoodle.api.routes import agents, approvals, activity, memory, ops, plans, schedules, system, tasks, tools, apps, data_sources, chat, lineage, lineage_dashboard, events, plugins, executions, settings as settings_routes, integrations as integrations_routes, workflows as workflows_routes, web_search as web_search_routes, hitl as hitl_routes, knowledge as knowledge_routes, deliveries as deliveries_routes, desktop as desktop_routes, capabilities as capabilities_routes, profile as profile_routes, notifications as notifications_routes, activities as activities_routes, receipt as receipt_routes, versions as versions_routes, together as together_routes, evomind as evomind_routes
 from agentoodle.api.routes import overseer as overseer_routes
 from agentoodle.api.routes import signin as signin_routes
+from agentoodle.api.routes import leaders as leaders_routes, voice as voice_routes
 from agentoodle.api.routes import cognition as cognition_routes
 from agentoodle.api.routes import model_registry as model_registry_routes
 from agentoodle.config import get_settings
@@ -23,6 +25,7 @@ from agentoodle.services.agents import seed_default_agents
 from agentoodle.plugins.service import seed_skills
 from agentoodle.tools.gateway import tool_gateway
 from agentoodle.integrations.mcp_bridge import mcp_bridge
+from agentoodle.mcp_server import Served
 from agentoodle.observability import configure_logging, configure_tracing
 
 configure_logging("api")
@@ -102,7 +105,12 @@ async def lifespan(_: FastAPI):
     ear.listen()
     reconnect = asyncio.create_task(keep_servers_connected())
     try:
-        yield
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                await stack.enter_async_context(served.made())
+            except Exception:  # noqa: BLE001 - the pages do not need it
+                logging.getLogger("agentoodle.main").warning("the MCP server of the platform could not be started", exc_info=True)
+            yield
     finally:
         reconnect.cancel()
         await mcp_bridge.close()
@@ -128,11 +136,15 @@ class PageFiles(StaticFiles):
         return answer
 
 
+served = Served()
+app.mount("/mcp", served, name="mcp")
 app.mount("/static", PageFiles(directory=static_dir), name="static")
 app.include_router(system.router)
 app.include_router(signin_routes.router)
 app.include_router(agents.router)
 app.include_router(tasks.router)
+app.include_router(voice_routes.router)
+app.include_router(leaders_routes.router)
 app.include_router(receipt_routes.router)
 app.include_router(versions_routes.router)
 app.include_router(plans.router)

@@ -1,0 +1,217 @@
+"""What the desktop helper does for the voice: starts and ends the process that hears and speaks, opens the small window that floats over the others, and keeps the little that must be known before the platform is there."""
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+DATA = Path(os.environ.get("DESKTOP_HOST_DATA") or Path.home() / ".agentoodle-desktop-host")
+MODELS, NOTE, AUDIO = DATA / "voice-models", DATA / "voice.json", DATA / "voice-records"
+NEEDS = {"speaking": "kokoro/model.int8.onnx", "hearing along": "zipformer-en/tokens.txt", "hearing whole sentences": "whisper-base.en/model.bin", "noticing speech": "silero/onnx/model.onnx"}
+PAGE = os.environ.get("AGENTOODLE_PAGE") or "http://localhost:8001"
+TITLE, WIDE, HIGH = "Agentoodle voice", 340, 190
+PORT = 8767
+HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_lock = threading.Lock()
+
+
+def _note(**new: Any) -> dict[str, Any]:
+    try:
+        now = json.loads(NOTE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        now = {}
+    if new:
+        now.update(new)
+        DATA.mkdir(parents=True, exist_ok=True)
+        NOTE.write_text(json.dumps(now), encoding="utf-8")
+    return now
+
+
+def _code() -> float:
+    return max(p.stat().st_mtime for p in Path(__file__).parent.glob("*.py"))
+
+
+def _answers() -> bool:
+    import socket
+
+    with socket.socket() as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", PORT)) == 0
+
+
+def missing() -> list[str]:
+    return [what for what, file in NEEDS.items() if not (MODELS / file).is_file()]
+
+
+def _ours(pid: int) -> bool:
+    """Whether this number still is the process we started, and not one that got the number later."""
+    if os.name != "nt" or not pid:
+        return False
+    said = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"], capture_output=True, text=True, creationflags=HIDDEN)
+    return "agentoodle.voice.server" in (said.stdout or "")
+
+
+def stop() -> bool:
+    pid = int(_note().get("pid") or 0)
+    if not _ours(pid):
+        return False
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=HIDDEN)
+    _note(pid=0)
+    return True
+
+
+def start(token: str) -> dict[str, Any]:
+    if gone := missing():
+        return {"ok": False, "error": f"The speech models are not on this computer: {', '.join(gone)}."}
+    with _lock:
+        if _answers():
+            if _note().get("code") == _code():
+                return {"ok": True, "port": PORT}
+            stop()                                              # it runs with what was written before an update
+            time.sleep(0.5)
+        exe = Path(sys.executable).with_name("pythonw.exe")
+        made = subprocess.Popen([str(exe if exe.exists() else sys.executable), "-m", "agentoodle.voice.server", "--port", str(PORT)], cwd=str(Path(__file__).resolve().parents[2]),
+                                env={**os.environ, "DESKTOP_HOST_TOKEN": token, "PYTHONPATH": str(Path(__file__).resolve().parents[2])}, creationflags=HIDDEN)
+        _note(pid=made.pid, code=_code())
+        for _ in range(60):
+            if _answers():
+                return {"ok": True, "port": PORT}
+            if made.poll() is not None:
+                break
+            time.sleep(0.1)
+    return {"ok": False, "error": "The speech service did not start. What it said stands in voice.log in the folder of the desktop helper."}
+
+
+# ------------------------------------------------------------------ the window that floats
+def _edge() -> str:
+    for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe"):
+        if Path(p).is_file():
+            return p
+    return shutil.which("msedge") or shutil.which("chrome") or ""
+
+
+def _window() -> int:
+    if os.name != "nt":
+        return 0
+    user, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def each(h, _):
+        text = ctypes.create_unicode_buffer(200)
+        user.GetWindowTextW(ctypes.c_void_p(h), text, 200)
+        if text.value.startswith(TITLE) and user.IsWindowVisible(ctypes.c_void_p(h)):
+            found.append(h)
+        return True
+    user.EnumWindows(each, None)
+    return found[0] if found else 0
+
+
+def _on_top(h: int, place: bool, was: int = 0) -> None:
+    from ctypes import wintypes
+
+    user, area = ctypes.windll.user32, wintypes.RECT()
+    user.SetProcessDPIAware()
+    user.SystemParametersInfoW(48, 0, ctypes.byref(area), 0)                    # the part of the screen the task bar leaves free
+    scale = (user.GetDpiForWindow(ctypes.c_void_p(h)) or 96) / 96
+    wide, high = int(WIDE * scale), int(HIGH * scale)
+    user.GetForegroundWindow.restype, user.GetWindowLongPtrW.restype = ctypes.c_void_p, ctypes.c_ssize_t
+    window, was = ctypes.c_void_p(h), was or user.GetForegroundWindow()          # Windows puts only a window on top that is in front: it goes there for a moment, and what the person was at comes back
+
+    def front(w: Any) -> None:
+        user.keybd_event(0x87, 0, 0, 0)                                          # F24, a key no keyboard has: who gave the last input may bring a window to the front
+        user.keybd_event(0x87, 0, 2, 0)
+        user.SetForegroundWindow(w)
+        time.sleep(0.15)
+
+    for _ in range(4):
+        front(window)
+        user.SetWindowPos(window, ctypes.c_void_p(-1), area.right - wide - 16, area.bottom - high - 16, wide, high, 0 if place else 0x0003)
+        if user.GetWindowLongPtrW(window, -20) & 8:
+            break
+    for _ in range(4):
+        if not was or was == h or user.GetForegroundWindow() == was:
+            break
+        front(ctypes.c_void_p(was))
+
+
+def widget(what: str) -> dict[str, Any]:
+    h = _window()
+    was = ctypes.windll.user32.GetForegroundWindow() if what == "open" and not h else 0        # before the new window takes the front for itself
+    if what == "close":
+        if h:
+            ctypes.windll.user32.PostMessageW(ctypes.c_void_p(h), 0x0010, 0, 0)
+        return {"ok": True, "open": False}
+    if what == "open" and not h:
+        if not (edge := _edge()):
+            return {"ok": False, "error": "Neither Edge nor Chrome is installed here; the small window needs one of them."}
+        subprocess.Popen([edge, f"--app={PAGE}/static/voice.html", f"--user-data-dir={DATA / 'voice-window'}", f"--window-size={WIDE},{HIGH}", "--no-first-run", "--no-default-browser-check", "--disable-sync",
+                          "--autoplay-policy=no-user-gesture-required", "--disable-features=msEdgeSidebarV2,Translate", *([os.environ["AGENTOODLE_WIDGET_ARGS"]] if os.environ.get("AGENTOODLE_WIDGET_ARGS") else [])])
+        for _ in range(150):                                    # the first time after a start the browser takes long
+            time.sleep(0.2)
+            if h := _window():
+                break
+        if not h:
+            return {"ok": False, "error": "The small window did not open."}
+        time.sleep(0.4)
+        _on_top(h, True, was)
+    return {"ok": True, "open": bool(h)}
+
+
+def show(where: str) -> dict[str, Any]:
+    """A page of the platform in the person's usual browser."""
+    import webbrowser
+
+    if not where.startswith("#/") or any(c in where for c in " \"'<>\\&|"):
+        return {"ok": False, "error": "Only pages of the platform are opened here."}
+    return {"ok": bool(webbrowser.open(f"{PAGE}/{where}"))}
+
+
+def at_start() -> None:
+    """Called when the helper begins. Only after the person switched it on, and only when the computer has just been started."""
+    if _note().get("widget_at_start") and os.name == "nt" and ctypes.windll.kernel32.GetTickCount64() < 15 * 60 * 1000:
+        def soon() -> None:
+            import urllib.request
+
+            for _ in range(120):                                # the platform needs a while after a start
+                try:
+                    with urllib.request.urlopen(PAGE, timeout=3):
+                        break
+                except OSError:
+                    time.sleep(5)
+            widget("open")
+        threading.Thread(target=soon, daemon=True, name="voice window").start()
+
+
+# ------------------------------------------------------------------ recorded sound, when the person wants any
+def audio(delete: bool = False) -> dict[str, Any]:
+    files = sorted(AUDIO.glob("*.wav")) if AUDIO.is_dir() else []
+    if delete:
+        for f in files:
+            f.unlink(missing_ok=True)
+        files = []
+    return {"ok": True, "files": len(files), "bytes": sum(f.stat().st_size for f in files)}
+
+
+def run(op: str, body: dict[str, Any], token: str) -> dict[str, Any]:
+    if op == "status":
+        return {"ok": True, "runs": _answers(), "missing": missing(), "window": bool(_window()), "widget_at_start": bool(_note().get("widget_at_start")), "audio": audio()}
+    if op == "start":
+        return start(token)
+    if op == "stop":
+        return {"ok": True, "stopped": stop()}
+    if op == "widget":
+        return widget(str(body.get("what") or "open"))
+    if op == "at_start":
+        return {"ok": True, "widget_at_start": _note(widget_at_start=bool(body.get("on")))["widget_at_start"]}
+    if op == "show":
+        return show(str(body.get("open") or ""))
+    if op == "delete_audio":
+        return audio(delete=True)
+    return {"ok": False, "error": "There is no such thing to do."}

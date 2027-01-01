@@ -43,13 +43,15 @@ def of(db: Session, tasks: list[Task]) -> dict[UUID, dict[str, Any]]:
     if not tasks:
         return {}
     chosen = {t.id: next((UUID(str(a)) for a in t.agent_ids or [] if a), None) for t in tasks}
-    agents = {a.id: a for a in db.scalars(select(Agent).where(Agent.id.in_({a for a in chosen.values() if a})))}
+    named = {t.id: UUID(str(n)) for t in tasks if (n := (t.trigger_json or {}).get("led_by"))}           # who was put over it (overseer/leaders.py)
+    agents = {a.id: a for a in db.scalars(select(Agent).where(Agent.id.in_({*(a for a in chosen.values() if a), *named.values()})))}
     out: dict[UUID, dict[str, Any]] = {}
     for t in tasks:
         a = agents.get(chosen[t.id]) if chosen[t.id] else None
         own = a is not None and not a.is_system
+        over = None if own else agents.get(named.get(t.id))
         out[t.id] = {"title": title(t), "helpers": {},
-                     "leader": {"name": a.name if own else f"Leader of {title(t)}", "agent_id": str(a.id) if a is not None else None, "for_the_overseer": not own, "state": STATES.get(t.status, t.status)}}
+                     "leader": {"name": a.name if own else over.name if over else f"Leader of {title(t)}", "agent_id": str((over or a).id) if (over or a) is not None else None, "for_the_overseer": not own, "state": STATES.get(t.status, t.status)}}
     for job, kind, at, d in db.execute(select(ExecutionEvent.task_id, ExecutionEvent.event_type, ExecutionEvent.created_at, ExecutionEvent.details)
                                        .where(ExecutionEvent.task_id.in_(list(out)), ExecutionEvent.event_type.in_(("agent.started", "agent.completed", "agent.failed", "job.board"))).order_by(ExecutionEvent.created_at, ExecutionEvent.id)):
         d, team = d or {}, out[job]["helpers"]
