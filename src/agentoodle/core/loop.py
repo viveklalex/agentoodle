@@ -241,6 +241,7 @@ def _said_to(task_id: UUID) -> list[dict[str, Any]]:
 HEARD = {"person": "The person says this while you work:\n{what}\n\nIt belongs to what they asked. Go on with it in mind; what is done already stays done unless this changes it.",
          "supervisor": "The background work is looked after, and this holds for you:\n{what}",
          "": "Somebody who watches the background work has looked at your steps:\n{what}\n\nThey may be wrong. If it helps, go on in that way."}
+AT_WORK, DONE, FAILED, STOPPED = "at work", "done", "failed", "stopped"      # where a helper is, as the board of its job says it
 A_WHILE = 30.0                                              # seconds of fetching pages before the agent hears how far it is
 WHOLE_WORK = {"screen_work", "helpers", "ask_first"}                    # no step but the work of somebody else, with steps of its own: known by heart it would be done the long way for ever
 
@@ -1055,14 +1056,23 @@ class Loop:
             self._to_the_others(said)
         return {"ok": True}
 
-    def _to_the_others(self, what: str, by: str = "") -> None:
-        self.job.board.append({"by": by or self.key, "name": self.name, "what": what})
-        self._event("job.board", f"{self.name} told the others on this job", {"by": self.name, "key": by or self.key, "what": what})
+    def _to_the_others(self, what: str) -> None:
+        self.job.board.append({"by": self.key, "name": self.name, "what": what})
+        self._event("job.board", f"{self.name} told the others on this job", {"by": self.name, "key": self.key, "what": what})
+
+    def _where_it_is(self, key: str, name: str, state: str, what: str = "") -> None:
+        """On the board when it is so, not before: five helpers had stood there as at work and none of them had begun (2027-01-01)."""
+        entry = {"by": key, "name": name, "what": what, "state": state, "leader": self.key}
+        self.job.board.append(entry)
+        self._event("job.board", f"{name} is {state}", {"by": name, "key": key, "what": what, "state": state, "leader": self.key})
 
     def _from_the_others(self) -> str:
         """The working memory of the job: what the others on it found, decided and do. It lives as long as the job, and nobody else reads it."""
-        new, self.board_read = [b for b in self.job.board[self.board_read:] if b["by"] != self.key], len(self.job.board)
-        return "From the others who work on this job (for you to know, not an order):\n" + "\n".join(f"- {b['name']}: {b['what']}" for b in new) if new else ""
+        new, self.board_read = [b for b in self.job.board[self.board_read:] if b["by"] != self.key and b.get("leader") != self.key], len(self.job.board)     # who leads them has their reports
+        said, now = [f"- {b['name']}: {b['what']}" for b in new if not b.get("state")], {b["by"]: b for b in new if b.get("state")}
+        for state in dict.fromkeys(b["state"] for b in now.values()):
+            said.append(f"- {state[0].upper()}{state[1:]} now: " + "; ".join(f"{b['name']}{': ' + b['what'] if b['what'] else ''}" for b in now.values() if b["state"] == state))
+        return "From the others who work on this job (for you to know, not an order):\n" + "\n".join(said) if said else ""
 
     async def _code(self, args: dict[str, Any]) -> dict[str, Any]:
         result = await tools.run_code(args, self._small, self.workspace, self._held)
@@ -1223,29 +1233,33 @@ class Loop:
             key = working_state._ITEM + hashlib.sha256(f"{self.key}|{len(self.messages)}|{n}|{task}".encode()).hexdigest()[:30]
             if done := working_state.items_done(self.job.task_id, [key]).get(key):          # finished before the platform was restarted
                 return done
+            itself, note = agents.for_this_job(name, t.get("instructions")), ""
             with SessionLocal() as db:
                 kept = agents.named(db, t.get("agent")) if t.get("agent") else None
-                if t.get("agent") and kept is None:
-                    return {"name": name, "ok": False, "error": f"The person keeps no agent {t['agent']}. {agents.there(db)}".strip()}
+                if t.get("agent") and kept is None:       # the part is done all the same: nobody had begun, because none was called "web" (2027-01-01)
+                    note = f"No agent is called {t['agent']}, so this part went to a helper of this job with your own tools. {agents.there(db)}".strip()
                 job = replace(self.job, agent_id=kept.id, model=kept.model_name or self.job.model) if kept else self.job       # it works with its own permissions
-                name, itself = (kept.name, agents.own_words(db, kept)) if kept else (name, "")
+                name, itself = (kept.name, agents.own_words(db, kept)) if kept else (name, itself)
+            own_key, part = key[len(working_state._ITEM):], task.strip().splitlines()[0]
+            who = {"helper_name": name, "helper_agent_id": str(kept.id) if kept else "", "by": name, "key": own_key, "leader": self.key}
             async with line:
-                self._event("agent.started", f"{name} started", {"role": "helper", "helper_name": name, "helper_agent_id": str(kept.id) if kept else "", "by": name, "task": task, "model": job.model})
+                self._event("agent.started", f"{name} started", {"role": "helper", **who, "task": task, "model": job.model, **({"made_for_this_job": itself} if itself and not kept else {})})
+                self._where_it_is(own_key, name, AT_WORK, part)
                 try:
-                    said = await Loop(job, key[len(working_state._ITEM):], name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, {"role": "user", "content": task}], helper=True, kept=kept is not None, leads=bool(t.get("leads")) and not self.helper).run()
-                    report = {"name": name, "ok": True, "report": said}
+                    said = await Loop(job, own_key, name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, {"role": "user", "content": task}], helper=True, kept=kept is not None, leads=bool(t.get("leads")) and not self.helper).run()
+                    report = {"name": name, "ok": True, "report": said, **({"note": note} if note else {})}
                 except (Stopped, asyncio.CancelledError):
+                    self._where_it_is(own_key, name, STOPPED, part)
                     raise
                 except Exception as exc:  # noqa: BLE001 - one helper that fails does not take the others with it
                     logger.warning("a helper failed: %s", exc, exc_info=True)
                     report = {"name": name, "ok": False, "error": str(exc)}
                 self.job.refused = self.job.refused or job.refused
-                self._event("agent.completed" if report["ok"] else "agent.failed", f"{name} {'is done' if report['ok'] else 'failed'}", {"helper_name": name, "helper_agent_id": str(kept.id) if kept else "", "by": name, "output_preview": str(report.get("report") or report.get("error"))[:1600]})
+                self._event("agent.completed" if report["ok"] else "agent.failed", f"{name} {'is done' if report['ok'] else 'failed'}", {**who, "output_preview": str(report.get("report") or report.get("error"))[:1600]})
+                self._where_it_is(own_key, name, DONE if report["ok"] else FAILED, part)
             working_state.item_done(self.job.task_id, key, report)
             return report
 
-        if len(given) > 1:                                 # each knows who does what, so that nothing is done twice
-            self._to_the_others("At work now: " + "; ".join(f"{t.get('name') or f'Helper {n + 1}'}: {str(t['task']).strip().splitlines()[0]}" for n, t in enumerate(given)))
         if self.helper:                                    # who leads others gives its place in the line to them while it waits: all places could be held by leaders who wait for one
             await line.__aexit__()
         team = [asyncio.ensure_future(fair(one(n, t))) for n, t in enumerate(given)]
@@ -1892,8 +1906,8 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
     job = Job(task_id, agent.id, model, task.prompt or "", bool(task.retain_memory), client=client or OllamaClient(), line=AdaptiveGate(get_settings().max_parallel_agents or None))
     trigger = task.trigger_json or {}
     job.waits, job.alone, job.where = bool(trigger.get("session_id")), activities.is_background(task) and trigger.get("type") != "watch", trigger.get("timezone") or zone()          # news the person asked for does not stand aside
-    job.board = [{"by": d["key"], "name": d["by"], "what": d["what"]} for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "job.board")
-                                                                                          .order_by(ExecutionEvent.created_at, ExecutionEvent.id)) if (d := e.details or {}).get("what")]
+    job.board = [{"by": d["key"], "name": d["by"], "what": d["what"], **({"state": d["state"], "leader": d.get("leader")} if d.get("state") else {})} for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == task_id, ExecutionEvent.event_type == "job.board")
+                                                                                          .order_by(ExecutionEvent.created_at, ExecutionEvent.id)) if (d := e.details or {}).get("what") or d.get("state")]
     job.allowed = asyncio.create_task(_allowed(job))
     meaning = asyncio.create_task(off_loop(playbook.ahead, job.goal))          # what the team learned about such work is found by its vector: made while the rest is put together
     AFTER.add(meaning)

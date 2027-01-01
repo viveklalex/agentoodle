@@ -59,7 +59,8 @@ HELPERS = _spec("helpers", "Spawn parallel sub-agents (fresh context, same tools
                 {"tasks": {"type": "array", "items": {"type": "object", "properties": {
                     "name": {"type": "string", "description": "short helper name"},
                     "task": {"type": "string", "description": "goal, known facts, exact paths/URLs, constraints, and expected report"},
-                    "agent": {"type": "string", "description": "persistent agent name if reusing one"},
+                    "agent": {"type": "string", "description": "only the exact name of an agent the person keeps, as it is listed for you. It is no tool and no kind of helper; leave it out otherwise"},
+                    "instructions": {"type": "string", "description": "for a part that needs a specialist whom nobody kept is: who it is, how it works and what it checks. It is made for this job and gone afterwards; with the agents tool one that will be needed again is kept"},
                     "leads": {"type": "boolean", "description": "true only if this helper should manage its own sub-helpers"}},
                     "required": ["name", "task"]}}}, ["tasks"])
 ASK_FIRST = _spec("ask_first", "Lay something before the person in the middle of the work and wait for their yes. Only when they said that they want to see or decide it first: the plan, a draft, which of several ways. "

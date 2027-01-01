@@ -374,6 +374,39 @@ def test_helpers_start_fresh_work_at_once_and_one_that_fails_takes_nobody_with_i
     got = json.loads(last(model)[0])["reports"]
     assert got[0] == {"name": "A", "ok": True, "report": "report on look at a"} and got[1]["ok"] is False
     assert all(len(s) == 1 and "secret plan" not in str(s) for s in seen)
+    assert _board(job) == {"A": ["at work", "done"], "B": ["at work", "failed"]}
+
+
+def _board(job):
+    """What the board of a job said of each helper, in its order."""
+    out = {}
+    with SessionLocal() as db:
+        for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.task_id == job, ExecutionEvent.event_type == "job.board").order_by(ExecutionEvent.created_at, ExecutionEvent.id)):
+            out.setdefault(e.details["by"], []).append(e.details.get("state"))
+    return out
+
+
+def test_a_part_given_to_an_agent_nobody_has_is_done_by_a_helper_made_for_it(world):
+    """Five helpers were asked for by the name of a tool: none of them began, and the board said that they were at work (2027-01-01)."""
+    heads = {}
+
+    class Team(Model):
+        async def chat(self, messages, **k):
+            if "You are a helper" in messages[0]["content"]:
+                heads[messages[1]["content"]] = messages[0]["content"]
+                return {"content": f"read {messages[1]['content']}"}
+            return await super().chat(messages, **k)
+
+    model = Team([("agents", {"action": "create", "name": "Page reader", "instructions": "Read pages slowly."}),
+                  ("helpers", {"tasks": [{"name": "One", "task": "page 1", "agent": "web"}, {"name": "Two", "task": "page 2", "agent": "page reader"},
+                                         {"name": "Three", "task": "page 3", "instructions": "You read tables only."}]})], "Read.")
+    job = ask("read the pages")
+    assert go(job, model)["final_output"] == "Read."
+    one, two, three = json.loads(last(model)[-1])["reports"]
+    assert one["ok"] and "No agent is called web" in one["note"] and "Page reader" in one["note"]
+    assert two == {"name": "Page reader", "ok": True, "report": "read page 2"} and "Read pages slowly." in heads["page 2"]
+    assert three["ok"] and "You are Three, made for this job" in heads["page 3"] and "You read tables only." in heads["page 3"]
+    assert _board(job) == {"One": ["at work", "done"], "Page reader": ["at work", "done"], "Three": ["at work", "done"]}
 
 
 def test_the_gate_blocks_what_is_suspicious_and_builds_no_way_round(world, monkeypatch):

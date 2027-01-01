@@ -154,6 +154,8 @@ def test_agents_on_one_job_know_what_the_others_found(world):  # noqa: F811
     job = ask("open the box")
     assert go(job, Team([("helpers", {"tasks": [{"name": "L", "task": "Left side\nwith a long list"}, {"name": "R", "task": "Right side"}]})], "Open."))["final_output"] == "Open."
     assert "Left found the key" in heard["Right"] and "Left found the key" not in heard["Left"].split("for_the_others", 1)[0]
-    assert "At work now: L: Left side; R: Right side" in heard["Right"] and heard["Right"].count("Left found the key") == 1
+    told = heard["Right"].split("From the others", 1)[1]
+    assert ("At work now: L: Left side" in told or "Done now: L: Left side" in told) and told.count("Left found the key") == 1, told      # one after the other when the machine has room for one
     with SessionLocal() as db:
-        assert db.query(ExecutionEvent).filter(ExecutionEvent.task_id == job, ExecutionEvent.event_type == "job.board").count() == 2
+        board = [e.details for e in db.query(ExecutionEvent).filter(ExecutionEvent.task_id == job, ExecutionEvent.event_type == "job.board").order_by(ExecutionEvent.created_at)]
+    assert sorted((d["by"], d.get("state") or "") for d in board) == [("L", ""), ("L", "at work"), ("L", "done"), ("R", "at work"), ("R", "done")]

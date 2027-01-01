@@ -2131,3 +2131,13 @@ Harder practice tasks (1 January 2027, from 01:26), each in a new chat without h
 - The quotes again: all right (100 quotes, 50 authors, the first six and a tie), 6 min 7 s, 43 s of it the model. Two minutes went into clicking quotes that have nothing behind them: `collect_items` clicks three, and when none of them does anything it stops, gives the words of all entries and says so (`nothing_behind`; with `start` the others are clicked all the same).
 - The 32 mystery books into Excel: every cell right, 12 min 43 s, 477 s of it the model. The category page did not open within 30 seconds, and `classify_failure` called that an "unexpected interaction failure", not worth a second try: the agent left the browser and read pages one by one for eight minutes, until `collect_items` read all 32 in 13 seconds. It is now `page_slow_to_open`, to be tried once more.
 Tests: `tests/test_ways.py`, `tests/test_sources.py`, page `/late` in `tests/test_ai_browser_pages.py`.
+
+## 16. Overseer, leaders, helpers, standup (1 January 2027, from 11:00)
+What the owner wants: the Overseer leads the whole platform around the clock; every job has a leader who knows everything about its own helpers; agents of every kind can be made and given work; then a standup. Seven phases, each tested, live and pushed before the next.
+
+### 16.1 Phase 1: helpers that begin, and a board that is true
+- In the job of the mystery books the leader asked for five helpers "of the agent web". No agent is called so, none of them began, and the board of the job said "At work now" for all five.
+- `core/loop.py` `_helpers`: an unknown agent name no longer stops a part. It goes to a helper of this job with the tools of its leader, and the report tells the leader so, with the agents there are. `instructions` in a task makes a specialist for this job
+  (`core/agents.py` `for_this_job`); who is needed again is kept with the tool `agents`.
+- The board (`_where_it_is`): a helper stands there as at work when it has begun, and as done, failed or stopped when it has ended. Others read only the latest of each. Events `agent.started`/`completed`/`failed` carry `key` and `leader`.
+Tests: `test_one_loop.py`, `test_collective.py`.

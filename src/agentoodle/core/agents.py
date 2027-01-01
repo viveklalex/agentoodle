@@ -40,6 +40,12 @@ def own_words(db: Session, agent: Agent) -> str:
     return f"You are {agent.name}{f' ({agent.role})' if agent.role else ''}, an agent the person keeps for this kind of work. How you work:\n{agent.system_prompt or agent.description or ''}{skills_prompt(db, agent)}"
 
 
+def for_this_job(name: str, instructions: Any) -> str:
+    """Nobody the person keeps fits a part: then the one who leads says who does it and how. It is there for this job and gone afterwards."""
+    said = str(instructions or "").strip()
+    return f"You are {name}, made for this job. How you work:\n{said}" if said else ""
+
+
 def there(db: Session) -> str:
     from agentoodle.overseer import trust
 
