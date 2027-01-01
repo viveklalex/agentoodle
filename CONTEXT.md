@@ -2231,5 +2231,8 @@ through ONNX Runtime; pronunciation in `sounds.py`).
 **Meeting, measured with the real model and the page (1 January 2027, computer voices):** first word 8 to 17 s after the start, answers mostly 5 to 8 s (two calls after each other had taken 26). In the last check all 7 requests for work became a job and the one mere question did not; one real job given out in
 a meeting was done and its file is there. At first an agent said "Done, saved" though nothing had been done: the answer now begins with the work and with what is not done yet, before the words. Not tested: a meeting with the owner's own voice, and with several at work at once.
 
+**Memory.** The speaking model kept the most it ever needed (the service held 2.9 GB after an evening); now it gives it back after each sentence (`speaking.py: gives_back`): 0.8 GB for the model, as fast. With 15.7 GB in the PC that had helped to grow the page file of Windows to 30 GB and to fill the drive.
+After a restart of the PC Windows brings back the hidden page of the round, without the round and as an empty window: the helper ends it (`host.py: _strays`).
+
 **Learned.** Windows 11 slows programs without a window: reading took 1.7 s instead of 0.8 (`speed.normal` switches that off now, for the helper and its servers too). A window is put on top only while it is in front. A page that a test serves itself counts as foreign, and
 Chrome then blocks its way to localhost. Whisper needs the titles of the jobs to write names rightly ("My Sower" was Mysore). **Cannot:** cloning a voice and feelings in a voice need models of 2.5 to 4.5 GB, more than this PC has room for.

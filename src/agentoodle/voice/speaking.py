@@ -24,6 +24,8 @@ class Speaker:
         o = ort.SessionOptions()
         o.intra_op_num_threads, o.log_severity_level = threads, 3
         self.model = ort.InferenceSession(str(folder / "model.int8.onnx"), o, providers=["CPUExecutionProvider"])
+        self.gives_back = ort.RunOptions()                      # without this it keeps the most it ever needed: 1.3 GB after seven sentences, more the longer it runs; so 0.8 GB, as fast
+        self.gives_back.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
         meta = self.model.get_modelmeta().custom_metadata_map
         self.names = [n.strip() for n in meta["speaker_names"].split(",")]
         self.styles = np.fromfile(folder / "voices.bin", dtype=np.float32).reshape(len(self.names), *STYLES)
@@ -62,7 +64,7 @@ class Speaker:
         ids = [0, *(self.number[s] for s in signs), 0]
         with self.lock:
             made = self.model.run(["audio"], {"tokens": [ids], "style": self.style(voice.get("mix"))[min(len(signs), STYLES[0] - 1)][None].astype(np.float32),
-                                              "speed": np.array([speed / higher], dtype=np.float32)})[0].reshape(-1)
+                                              "speed": np.array([speed / higher], dtype=np.float32)}, self.gives_back)[0].reshape(-1)
         if higher != 1.0:                                       # played faster it is higher; made slower before, it lasts as long as it should
             made = np.interp(np.arange(0, len(made) - 1, higher), np.arange(len(made)), made)
         loud = np.flatnonzero(np.abs(made) > 0.01)

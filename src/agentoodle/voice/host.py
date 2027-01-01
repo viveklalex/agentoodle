@@ -149,6 +149,26 @@ def _give_back(was: int) -> None:
         time.sleep(0.15)
 
 
+def _strays() -> int:
+    """Windows opens the page again after a restart of the computer, without its round: then it is a window nobody asked for, and no new one comes beside it. Ends those of our own profile whose round does not answer."""
+    import re
+    import socket
+
+    said = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' or Name='chrome.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"], capture_output=True, text=True, errors="replace", creationflags=HIDDEN).stdout or ""
+    ended = 0
+    for line in said.splitlines():
+        round_ = re.search(r"voice\.html#orb=(\d+)\.", line)
+        if not round_ or str(DATA / "voice-window").lower() not in line.lower() or " --type=" in line:
+            continue
+        with socket.socket() as s:
+            s.settimeout(0.5)
+            if s.connect_ex(("127.0.0.1", int(round_[1]))) == 0:
+                continue
+        subprocess.run(["taskkill", "/PID", line.split()[0], "/T", "/F"], capture_output=True, creationflags=HIDDEN)
+        ended += 1
+    return ended
+
+
 def _round() -> str:
     """Starts the round and gives back what the page needs to find it."""
     import secrets
@@ -172,6 +192,7 @@ def widget(what: str) -> dict[str, Any]:
     if what == "open" and not h:
         if not (edge := _edge()):
             return {"ok": False, "error": "Neither Edge nor Chrome is installed here; the small window needs one of them."}
+        _strays()
         subprocess.Popen([edge, f"--app={PAGE}/static/voice.html#orb={_round()}", f"--user-data-dir={DATA / 'voice-window'}", "--window-size=520,360", "--window-position=-4000,-4000", "--no-first-run", "--no-default-browser-check", "--disable-sync",
                           "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
                           "--disable-features=msEdgeSidebarV2,Translate,CalculateNativeWinOcclusion", *([os.environ["AGENTOODLE_WIDGET_ARGS"]] if os.environ.get("AGENTOODLE_WIDGET_ARGS") else [])])
@@ -199,7 +220,7 @@ def show(where: str) -> dict[str, Any]:
 
 def at_start() -> None:
     """Called when the helper begins. Only after the person switched it on, and only when the computer has just been started."""
-    if _note().get("widget_at_start") and os.name == "nt" and ctypes.windll.kernel32.GetTickCount64() < 15 * 60 * 1000:
+    if os.name == "nt" and ctypes.windll.kernel32.GetTickCount64() < 15 * 60 * 1000:
         def soon() -> None:
             import urllib.request
 
@@ -209,7 +230,10 @@ def at_start() -> None:
                         break
                 except OSError:
                     time.sleep(5)
-            widget("open")
+            if _note().get("widget_at_start"):
+                widget("open")
+            else:
+                _strays()
         threading.Thread(target=soon, daemon=True, name="voice window").start()
 
 

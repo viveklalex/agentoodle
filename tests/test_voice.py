@@ -239,3 +239,26 @@ def test_the_round_has_a_soft_edge_and_its_buttons_beside_it():
     assert buttons(o.look)[0][2] == "Unmute"
     o.look.update(state="idle")
     assert buttons(o.look)[0][0] == "start"
+
+
+def test_a_page_that_windows_brought_back_without_its_round_is_ended(monkeypatch):
+    import socket
+    from types import SimpleNamespace
+
+    from agentoodle.voice import host
+
+    ended, mine = [], host.DATA / "voice-window"
+    with socket.socket() as there, socket.socket() as gone:
+        there.bind(("127.0.0.1", 0))
+        there.listen()
+        gone.bind(("127.0.0.1", 0))                             # bound, but nobody listens
+        alive, dead = there.getsockname()[1], gone.getsockname()[1]
+        lines = [f"11 msedge.exe --app=x/voice.html#orb={alive}.k --user-data-dir={mine}", f"12 msedge.exe --app=x/voice.html#orb={dead}.k --user-data-dir={mine}",
+                 f"13 msedge.exe --app=x/voice.html#orb={dead}.k --user-data-dir=C:\\other", "14 msedge.exe --profile-directory=Default"]
+
+        def run(command, **_):
+            if command[0] == "taskkill":
+                ended.append(command[2])
+            return SimpleNamespace(stdout="\n".join(lines))
+        monkeypatch.setattr(host.subprocess, "run", run)
+        assert host._strays() == 1 and ended == ["12"]
