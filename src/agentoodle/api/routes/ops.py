@@ -128,13 +128,17 @@ def live(task_id: UUID | None = None, tz: str = "", db: Session = Depends(get_db
 
 
 def live_dashboard(task_id: UUID | None = None, tz: str = "", db: Session | None = None):
+    from agentoodle.overseer.aware import aloud
+
     now = datetime.now(timezone.utc)
     agents = list(db.scalars(select(Agent).order_by(Agent.created_at.asc())))
     plans = list(db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True))))
     # A job that is still going is shown however long ago it began; the rest are the newest ones.
     active_tasks = list(db.scalars(select(Task).where(Task.status.in_(ACTIVE)).order_by(Task.created_at.desc()).limit(100)))
-    tasks = active_tasks + list(db.scalars(select(Task).where(Task.status.not_in(ACTIVE)).order_by(func.coalesce(Task.finished_at, Task.created_at).desc()).limit(20)))
-    active_counts = Counter(dict(db.execute(select(Task.status, func.count()).where(Task.status.in_(ACTIVE)).group_by(Task.status)).all()))
+    talked = [t for t in active_tasks if aloud(t)]                            # something looked up in the middle of a talk is no job
+    active_tasks = [t for t in active_tasks if not aloud(t)]
+    tasks = active_tasks + [t for t in db.scalars(select(Task).where(Task.status.not_in(ACTIVE)).order_by(func.coalesce(Task.finished_at, Task.created_at).desc()).limit(60)) if not aloud(t)][:20]
+    active_counts = Counter(dict(db.execute(select(Task.status, func.count()).where(Task.status.in_(ACTIVE)).group_by(Task.status)).all())) - Counter(t.status for t in talked)
     running_tasks = [task for task in active_tasks if task.status == "running"]
     waiting_for_you = set(db.scalars(select(ApprovalRequest.task_id).where(ApprovalRequest.status == "pending", ApprovalRequest.task_id.in_([t.id for t in active_tasks]))))
 

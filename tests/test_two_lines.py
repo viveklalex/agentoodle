@@ -120,3 +120,16 @@ def test_only_the_object_itself_ends_the_answer():
 def test_as_long_as_all_are_silent_one_more_is_asked(lines):
     go, asked = lines(dead, dead, dead, says("at last"))
     assert asyncio.run(asyncio.wait_for(go(), 5))["message"]["content"] == "at last" and len(asked) == 4
+
+
+def test_who_listens_for_an_answer_does_not_wait_long_for_a_dead_line(lines, monkeypatch):
+    from agentoodle.llm.priority import IN_TALK
+
+    monkeypatch.setattr(ollama, "FIRST", 60.0)
+    monkeypatch.setattr(ollama, "TALK", 0.2)
+    go, asked = lines(dead, says("here"))
+
+    async def heard():
+        IN_TALK.set(True)
+        return await go()
+    assert asyncio.run(asyncio.wait_for(heard(), 3))["message"]["content"] == "here" and len(asked) == 2

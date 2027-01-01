@@ -2238,3 +2238,15 @@ After a restart of the PC Windows brings back the hidden page of the round, with
 
 **Learned.** Windows 11 slows programs without a window: reading took 1.7 s instead of 0.8 (`speed.normal` switches that off now, for the helper and its servers too). A window is put on top only while it is in front. A page that a test serves itself counts as foreign, and
 Chrome then blocks its way to localhost. Whisper needs the titles of the jobs to write names rightly ("My Sower" was Mysore). **Cannot:** cloning a voice and feelings in a voice need models of 2.5 to 4.5 GB, more than this PC has room for.
+
+### 17.1 It talks, it does not take orders: one call hears, judges, thinks, speaks (2 January 2027, 00:45)
+The owner: "it feels like a chatbot"; "always on, not every time we should call them; what is unrelated it should filter out"; "not every question is a task". Before, each spoken sentence ran as a job with the whole instructions for work, knew nothing of the day, and answered "Yeah." in the room.
+- `POST /api/v1/voice/talk` -> `overseer/conversation.py turn`: **one** call of the main model gets who the person is, what was said (whole; where they broke in, what they heard), `aware.going_on` and the sentence, and gives `for_me`, `thought`, `can_say_it_now`, `do`, `say`. Not for it: silence, and nothing is
+  written down. Can be said: said, as a plain chat message, **no job**. Has to be looked up or done: half a sentence at once, and `do` begins as before (`_chat`, `spoken: true`). `thought` comes first on purpose: without it "tomorrow" in a ten day old mail became tomorrow.
+- `overseer/aware.py going_on`: jobs under way, over, planned, what waits for the person, with the day each note was written and what its "tomorrow" was. `aloud(task)`: something looked up in a talk is no job; it is left out of the live page's jobs, the jobs table (`chatcaps/tables.py`, which also leaves out the asking job) and this.
+- `commitments.py _matter`: mails of one subject are one matter; what was answered no longer waits. What the person offered carries their own words and `answered: false`.
+- Switch `wake`: on = only after its name (the rest never leaves the PC); off = it always listens, and **every sentence heard in the room goes as text to the main model** (hosted), which decides. The owner chose off on 2 January 2027. What is not for it is not kept.
+- Talk of others that cuts it off: it stops, and when the sentence was not for it, it goes on from the sentence it was in (`voice.js goOn`).
+- What came of work begun in a talk is **told** (`GET /voice/talk/{task_id}`, `conversation.told`): the agent writes for the screen, and its list was read out line by line. The whole stands in the chat.
+- `llm/priority.py IN_TALK`: a question somebody listens for goes out on a second line after 5 s of silence (`ollama.TALK`), not 30.
+- Known: it takes 3 to 8 s to the first word; explaining, it still likes technical terms; of a mail that says "in 2 days" it once in a while still counts wrongly. Tests: `tests/test_conversation.py`.

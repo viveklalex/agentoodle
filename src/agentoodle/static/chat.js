@@ -965,15 +965,13 @@
     byId('chatBoardTargetWrap').classList.toggle('active', Boolean(id));
   }
 
-  async function sendText(text) {                 // spoken: the same way as typed, and what stood in the field stays there
-    for (let n = 0; state.sending && n < 100; n++) await new Promise(r => setTimeout(r, 100));
-    const input = byId('chatInput'), typed = input.value;
-    input.value = text;
-    const sent = send(null, true);
-    input.value = typed;
-    return sent;
+  function heard(text, got) {                     // said aloud, and answered as one talks (voice.js)
+    if (got.session_id !== state.sessionId) { state.sessionId = got.session_id; localStorage.setItem(SESSION_KEY, got.session_id); state.messages = []; openSession(got.session_id); return; }
+    state.messages.push({ role: 'user', content: text, payload: { spoken: true } }, got.task ? { role: 'assistant', content: '', payload: { kind: 'job', message: '', task: got.task } } : { role: 'assistant', content: got.say, payload: { spoken: true } });
+    renderThread(true); loadSessions(); if (got.task) refresh?.(true);
   }
-  async function send(event, spoken = false) {
+
+  async function send(event) {
     event?.preventDefault();
     const input = byId('chatInput');
     let prompt = input.value.trim();
@@ -996,7 +994,7 @@
       const result = await api('/api/v1/chat', { method: 'POST', body: JSON.stringify({
         prompt, session_id: state.sessionId, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
         retain_memory: true, app_id: byId('chatBoardTarget').value || null,
-        attachment_ids: attachmentIds, ...(spoken ? { spoken: true } : {}),
+        attachment_ids: attachmentIds,
       }) });
       if (result.session_id) {
         state.sessionId = result.session_id;
@@ -1010,12 +1008,11 @@
       return result;
     } catch (error) {
       Object.assign(placeholder, { pending: false, content: '', payload: { kind: 'error', message: error.message } });
-      if (spoken) throw error;
     } finally {
       state.sending = false;
       byId('chatSend').disabled = false;
       renderThread(true);
-      if (!spoken) input.focus();
+      input.focus();
     }
   }
 
@@ -1343,7 +1340,7 @@
   initBrowserHandoverBar();
   window.renderMarkdown = markdown;
   window.AgentoodleTables = { splitPipeRow, isSepLine, parsePipeHeaderHint, parseNumberedPipeRow, detectFilterCol, csvCell, parseCsvMatrix };
-  window.AgentoodleChat = { sendText, syncBoards, newChat, openSession, messageHtml, markdown };
+  window.AgentoodleChat = { heard, session: () => state.sessionId, syncBoards, newChat, openSession, messageHtml, markdown };
   loadSessions().then(() => {
     if (state.sessionId && state.sessions.some(item => item.id === state.sessionId)) openSession(state.sessionId);
     else newChat();

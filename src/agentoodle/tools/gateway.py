@@ -1259,7 +1259,7 @@ class ToolGateway:
                         t.add_file(f, f.name)
                     if args.get("activity"):
                         with SessionLocal() as db:
-                            tables.load_platform(t, db)
+                            tables.load_platform(t, db, args.get("_caller_task_id"))
                     return asked(t)
             with SessionLocal() as db:
                 there = {s.name: tables.Connected(s) for s in tables.connected(db)}

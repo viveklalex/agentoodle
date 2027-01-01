@@ -261,10 +261,10 @@ class Service:
             self.floor.person_waits = False
             if self.state == "processing" and not self.floor.person_speaks:
                 await self.is_("listening" if self.holder and self.holder.ear else "idle")
-        elif kind == "sleep" and page.ear:
+        elif kind == "sleep" and page.ear and self.settings["wake"]:        # always open, it would forget the sentence that has just begun
             page.ear.forget()
-            page.ear.asleep = bool(self.settings["wake"])
-            await self.is_("asleep" if page.ear.asleep else "listening")
+            page.ear.asleep = True
+            await self.is_("asleep")
         elif kind == "wake" and page.ear:
             page.ear.asleep, self.last_talk = False, time.monotonic()
             await self.is_("listening")

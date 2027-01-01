@@ -50,14 +50,18 @@ def _seconds(a: datetime | None, b: datetime | None) -> float | None:
     return round((b - a).total_seconds(), 2) if a and b else None
 
 
-def _platform_rows(db) -> dict[str, list[tuple]]:
+def _platform_rows(db, asker: Any = None) -> dict[str, list[tuple]]:
     from agentoodle.models import Agent, AgentInstance, AgentSchedule, ApprovalRequest, ExecutionEvent, GeneratedApp, Task
+
+    from agentoodle.overseer import aware
 
     people = {a.id: a for a in db.scalars(select(Agent))}
     name = lambda i: people[i].name if i in people else None  # noqa: E731
     jid = lambda i: str(i) if i else None  # noqa: E731
     rows: dict[str, list[tuple]] = {t: [] for t in PLATFORM}
     for t in db.scalars(select(Task)):
+        if str(t.id) == str(asker or "") or aware.aloud(t):
+            continue
         s = _seconds(t.started_at, t.finished_at)
         rows["jobs"].append((str(t.id), (t.prompt or "")[:300], t.status, len(t.agent_ids or []), t.created_at, t.started_at, t.finished_at,
                              round(s / 60, 2) if s is not None else None, t.attempts, (t.error or "")[:300] or None))
@@ -218,8 +222,9 @@ def opened() -> Iterator[Tables]:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def load_platform(tables: Tables, db) -> Tables:
-    for name, rows in _platform_rows(db).items():
+def load_platform(tables: Tables, db, asker: Any = None) -> Tables:
+    """`asker`: the job that asks. It is not among the jobs: "one job is running right now" was the answer being given (2027-01-01)."""
+    for name, rows in _platform_rows(db, asker).items():
         columns = PLATFORM[name]
         tables.add_rows(name, {c: k for c, (k, _) in columns.items()}, rows, {c: note for c, (_, note) in columns.items()})
     return tables

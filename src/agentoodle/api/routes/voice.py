@@ -14,10 +14,10 @@ from sqlalchemy.orm import Session
 
 from agentoodle.api.routes import desktop, notifications
 from agentoodle.config import get_settings
-from agentoodle.db import get_db
+from agentoodle.db import PlatformSession, get_db
 from agentoodle.jobs import team
 from agentoodle.models import Agent, ExecutionEvent, Task
-from agentoodle.overseer import leaders
+from agentoodle.overseer import conversation, leaders
 from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
@@ -303,7 +303,37 @@ def news(since: datetime | None = None, db: Session = Depends(get_db)):
     return {"now": now.isoformat(), "items": out}
 
 
+class Said(BaseModel):
+    text: str = Field(min_length=1)
+    called: bool = False                                   # by its name; without it, it may have been meant for somebody else in the room
+    session_id: UUID | None = None
+    timezone: str | None = Field(None, max_length=80)
+
+
+@router.post("/talk")
+async def talk(payload: Said):
+    """What the open microphone heard. Answered as one talks; what was not meant for it comes back with for_me: false and is not kept."""
+    from agentoodle.activities import ask
+    from agentoodle.api.routes.chat import _chat
+    from agentoodle.schemas import ChatRequest
+
+    async def work(words: str, do: str, session: UUID | None) -> dict[str, Any]:
+        with PlatformSession() as db:
+            got = await _chat(ChatRequest(prompt=words, session_id=session, spoken=True, **({"timezone": payload.timezone} if payload.timezone else {}), context=f"What you understood it as, and told them you go and do: {do}"), db)
+        return {"session_id": got["session_id"], "task": got["task"]}
+    return await conversation.turn(payload.text.strip(), payload.called, payload.session_id, payload.timezone, ask, work)
+
+
+@router.get("/talk/{task_id}")
+async def talk_result(task_id: UUID):
+    """What came of something that was looked up or done in a talk, as one tells it."""
+    from agentoodle.activities import ask
+
+    return {"say": await conversation.told(task_id, ask)}
+
+
 class Spoken(BaseModel):
+    message_id: UUID | None = None
     who: str = Field(max_length=120)
     text: str = ""
     how: str = Field("heard", pattern="^(heard|interrupted)$")
@@ -314,6 +344,8 @@ class Spoken(BaseModel):
 def spoken(payload: Spoken, db: Session = Depends(get_db)):
     """For the record: who was heard with what, and whether the person broke in."""
     add_execution_event(db, "voice.spoken", f"{payload.who} {'was heard' if payload.how == 'heard' else 'was interrupted'}", task_id=payload.task_id, details={"who": payload.who, "text": payload.text, "how": payload.how})
+    if payload.message_id:
+        conversation.heard(db, payload.message_id, payload.text if payload.how == "interrupted" else "")
     db.commit()
     return {"ok": True}
 

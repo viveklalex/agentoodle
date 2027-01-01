@@ -15,7 +15,7 @@ from agentoodle.llm.context import fit as fit_context, fit_tools, reserve
 from agentoodle.config import get_settings
 from agentoodle.llm import llamacpp, registry, usage
 from agentoodle.llm.llamacpp import strict
-from agentoodle.llm.priority import current
+from agentoodle.llm.priority import IN_TALK, current
 from agentoodle.llm.veil import Veil, leaves_computer
 
 
@@ -107,7 +107,7 @@ async def _on_two_lines(client: httpx.AsyncClient, base_url: str, payload: dict[
     usual = sorted(pauses)[int(len(pauses) * 0.95)] if len(pauses) >= 20 else FIRST
     # A second line costs a second request of the quota. So it is opened only when the silence is longer than this model's own pauses are; somebody who sits in front of it waits no longer than that,
     # work in the background gives the first line more time. As long as its ways are not known, it gets the long time.
-    patience, last, longest = min(SILENCE, max(4.0, 1.5 * usual) if len(pauses) >= 20 and current() == "high" else max(FIRST, 1.5 * usual)), perf_counter(), 0.0
+    patience, last, longest = TALK if IN_TALK.get() else min(SILENCE, max(4.0, 1.5 * usual) if len(pauses) >= 20 and current() == "high" else max(FIRST, 1.5 * usual)), perf_counter(), 0.0
 
     def sign() -> None:
         nonlocal last, longest
@@ -143,6 +143,7 @@ async def _on_two_lines(client: httpx.AsyncClient, base_url: str, payload: dict[
         await asyncio.gather(*lines, return_exceptions=True)
 
 
+TALK = 5.0                          # seconds of silence after which the question of somebody who listens for the answer goes out on a second line; they had waited 33 s for one that had died (2027-01-02)
 UNSEEN_FOR = 120.0                  # so long after it could not look at a picture a provider is not sent the next one; each try cost seconds (2026-12-27)
 _unseen: dict[str, float] = {}
 

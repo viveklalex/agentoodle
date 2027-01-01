@@ -13,6 +13,8 @@ import contextvars
 LEVELS = ("high", "normal", "low")
 _current: contextvars.ContextVar[str] = contextvars.ContextVar("llm_priority", default="normal")
 
+IN_TALK: contextvars.ContextVar[bool] = contextvars.ContextVar("llm_in_talk", default=False)      # somebody has just spoken and listens for the answer: seconds of silence are long
+
 
 def current() -> str:
     return _current.get()

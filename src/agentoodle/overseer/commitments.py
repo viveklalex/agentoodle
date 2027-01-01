@@ -5,10 +5,11 @@ questions the Overseer asked agents. No guessing."""
 from __future__ import annotations
 
 import html
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.models import AgentSchedule, IntegrationItem, Task
@@ -23,6 +24,14 @@ def _age(dt: datetime | None, now: datetime) -> str:
     return f"{h:.0f} h" if h < 48 else f"{h / 24:.0f} days"
 
 
+def _matter(i: IntegrationItem) -> str:
+    """What belongs together: a chat; in a mail app, where all lies in one place, what goes by the same subject (a mail from Clarksons stood as waiting for a reply two days after the reply was sent, 2027-01-02)."""
+    if i.container_id and i.container_id != i.namespace:
+        return i.container_id
+    subject = re.sub(r"^((re|fwd?|aw|wg)\s*:\s*)+", "", html.unescape(i.text or "").strip().split("\n", 1)[0].strip().lower())
+    return f"{i.namespace}:{subject}" if subject else i.external_id
+
+
 def collect(db: Session, reply_hours: int = 4, followup_hours: int = 48) -> dict[str, list[dict[str, Any]]]:
     now = datetime.now(timezone.utc)
     on_me: list[dict[str, Any]] = []
@@ -30,8 +39,8 @@ def collect(db: Session, reply_hours: int = 4, followup_hours: int = 48) -> dict
     # --- messages (connected email / chat integrations)
     try:
         last: dict[str, IntegrationItem] = {}
-        for i in db.scalars(select(IntegrationItem).where(IntegrationItem.created_at >= now - timedelta(days=14)).order_by(IntegrationItem.created_at)):
-            last[i.container_id if i.container_id and i.container_id != i.namespace else i.external_id] = i      # in a mail app all lie in one place: each is a matter of its own
+        for i in db.scalars(select(IntegrationItem).where(IntegrationItem.created_at >= now - timedelta(days=14)).order_by(func.coalesce(IntegrationItem.occurred_at, IntegrationItem.created_at))):
+            last[_matter(i)] = i
         for i in last.values():
             when, judged = _aware(i.occurred_at or i.created_at), (i.raw or {}).get("judged") or {}
             if i.direction == "in" and judged and not judged.get("asks"):
@@ -45,7 +54,7 @@ def collect(db: Session, reply_hours: int = 4, followup_hours: int = 48) -> dict
         for i in db.scalars(select(IntegrationItem).where(IntegrationItem.created_at >= now - timedelta(days=14), IntegrationItem.direction == "out")):
             if (promised := (i.raw or {}).get("judged") or {}).get("promises"):
                 when = _aware(i.occurred_at or i.created_at)
-                on_me.append({"kind": "you promised", "who": html.unescape(i.container_name or i.namespace), "where": i.namespace, "what": html.unescape(promised["what"]),
+                on_me.append({"kind": "you promised", "who": html.unescape(i.container_name or i.namespace), "where": i.namespace, "what": html.unescape(promised["what"]), "they_wrote": html.unescape(i.text or ""), **({"answered": False} if last.get(_matter(i)) is i else {}),
                               "since": when.isoformat(), "age": _age(when, now), **({"until": promised["until"]} if promised.get("until") else {})})
     except Exception:  # noqa: BLE001 - no integrations
         db.rollback()

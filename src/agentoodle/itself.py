@@ -25,7 +25,7 @@ SPEC = {"type": "function", "function": {
 # Reading and changing belongs to what these parts of the platform do. Whatever is not named here is not reachable.
 OPEN_PARTS = {"system", "agents", "tasks", "receipts", "versions", "prompt planning", "jobs", "activity and audit", "schedules", "AI Board data sources", "Agentoodle Chat", "lineage dashboard", "global lineage", "AI Boards / dynamic apps",
               "operations", "executions", "workflows", "knowledge", "deliveries", "profile", "notifications", "activities", "together", "voice", "leaders", "meetings", "evomind memory"}
-NEVER = re.compile(r"/(live|progress|stream|upload|permissions|position|use|grant|revoke|keep-team|ticket|start)\b|^POST /api/v1/chat$|^POST /api/v1/tasks/\{task_id\}/run|/profile/memory|/meetings/\{number\}/(next|join|words|say)")
+NEVER = re.compile(r"/(live|progress|stream|upload|permissions|position|use|grant|revoke|keep-team|ticket|start)\b|/voice/(talk|spoken)|^POST /api/v1/chat$|^POST /api/v1/tasks/\{task_id\}/run|/profile/memory|/meetings/\{number\}/(next|join|words|say)")
 _kept: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
 
 

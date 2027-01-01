@@ -76,7 +76,7 @@
   }
 
   // ------------------------------------------------------------------ Profile
-  const SWITCHES = [['on', 'Talk with Agentoodle', 'A microphone in the chat. What you say and what you hear stays on this computer until it is a message.'], ['wake', 'Listen all the time for the name', 'While the microphone is open it waits for the name and throws away everything else unheard. Nothing of it is written down or sent.'],
+  const SWITCHES = [['on', 'Talk with Agentoodle', 'A microphone in the chat. What you say and what you hear stays on this computer until it is a message.'], ['wake', 'Only listen after its name', 'On: it waits for its name; everything else is thrown away on this computer. Off: you just talk. It hears the whole room, and the language model decides what was meant for it: for that the sentences are sent to it as text. What was not meant for it is not answered and not kept.'],
     ['news', 'Tell me important news aloud', 'When a job is done or needs you. Never while you speak.'], ['meeting', 'Meeting on the Agents page', 'You, the Overseer and the leaders of your jobs at one table; each has a workspace.'], ['widget_at_start', 'Small window when Windows starts', 'It floats over other programs and listens also when this page is closed.']];
   async function profile() {
     const section = byId('profileSection'); if (!section) return;

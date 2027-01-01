@@ -115,7 +115,7 @@
     if (m.k === 'sound' || m.k === 'preview') coming = m;
     else if (m.k === 'hold') { out?.suspend(); tell('hold'); }
     else if (m.k === 'go_on') { out?.resume(); tell('go_on'); }
-    else if (m.k === 'stop') { const was = silence(); const heard = was.filter(p => p.began); tell('turn', { turn: m.turn, how: 'interrupted', text: (turns[m.turn]?.heard || []).join(' ') }); if (m.turn && (heard.length || turns[m.turn]?.heard.length)) record(m.turn, 'interrupted'); drop(m.turn); }
+    else if (m.k === 'stop') { const was = silence(); const heard = was.filter(p => p.began); tell('turn', { turn: m.turn, how: 'interrupted', text: (turns[m.turn]?.heard || []).join(' ') }); if (m.turn && (heard.length || turns[m.turn]?.heard.length)) { v.cut = { ...turns[m.turn], turn: m.turn, at: Date.now() }; record(m.turn, 'interrupted'); } drop(m.turn); }
     else if (m.k === 'heard') { tell('turn', { turn: m.turn, how: 'heard' }); record(m.turn, 'heard'); }
     else if (m.k === 'words') { v.words = m.t; tell('words', { text: m.t }); }
     else if (m.k === 'called') { v.words = ''; tell('called'); }
@@ -130,11 +130,12 @@
   // ------------------------------------------------------------------ what is said aloud, and the record of it
   const turns = {};
   on.addEventListener('spoken', e => { const t = turns[e.detail.turn]; if (t && e.detail.text) t.heard.push(e.detail.text); });
-  function say(turn, who, text, { more = false, rank = 'answer', task = null } = {}) {
-    turns[turn] ||= { who: who.name, heard: [], task };
+  function say(turn, who, text, { more = false, rank = 'answer', task = null, message = null } = {}) {
+    turns[turn] ||= { who: who.name, heard: [], all: '', task, message };
+    turns[turn].all += `${text} `;
     send({ k: 'say', turn, who: who.name, t: text, voice: who.sound || who.voice || {}, rank, more });
   }
-  function record(turn, how) { const t = turns[turn]; if (!t) return; delete turns[turn]; if (t.heard.length && !turn.startsWith('meeting:')) call('/api/v1/voice/spoken', 'POST', { who: t.who, text: t.heard.join(' '), how, task_id: t.task }).catch(() => {}); }
+  function record(turn, how) { const t = turns[turn]; if (!t) return; delete turns[turn]; if (t.heard.length && !turn.startsWith('meeting:')) call('/api/v1/voice/spoken', 'POST', { who: t.who, text: t.heard.join(' '), how, task_id: t.task, message_id: t.message }).catch(() => {}); }
   const dropped = new Set();
   function drop(turn) { if (turn) dropped.add(turn); }
 
@@ -146,14 +147,15 @@
     else if (m.whose) v.to = { key: m.whose, at: now };
     else if (v.to && !v.to.stays && now - v.to.at > STAYS) v.to = null;
     const text = (m.whose ? m.rest ?? m.t : m.t).trim();
-    if (!text) { send({ k: 'answered' }); tell('called'); here(); return; }         // only the name: it listens
+    if (!text) { send({ k: 'answered' }); tell('called'); here(); v.named = now; return; }         // only the name: it listens
     if (v.to) {
       const at = (await call('/api/v1/leaders')).leaders.find(l => l.task_id === v.to.task || l.who?.key === v.to.key);
       const task = at?.task_id || v.to.task;
       if (task) { v.to.at = now; return toLeader(task, text); }
       v.to = null;
     }
-    return toOverseer(text);
+    const called = m.whose === 'overseer' || now - (v.named || 0) < 30000; v.named = 0;       // else it may have been meant for somebody else in the room: the Overseer judges that
+    return toOverseer(text, called);
   }
   async function toLeader(task, text) {
     tell('message', { from: 'you', text, task });
@@ -161,16 +163,29 @@
     mark('text'); tell('message', { from: got.who, key: got.key, text: got.answer, task, did: got.did });
     say(`leader:${task}:${Date.now()}`, { name: got.who, sound: got.voice }, got.answer, { task });
   }
-  async function toOverseer(text) {
-    tell('message', { from: 'you', text });
-    let job;
-    if (!SMALL && window.AgentoodleChat?.sendText) job = (await window.AgentoodleChat.sendText(text))?.task?.id;
-    else {
-      v.session ||= await recent();
-      const got = await call('/api/v1/chat', 'POST', { prompt: text, session_id: v.session, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined, spoken: true });
-      v.session = got.session_id; job = got.task?.id;
-    }
-    if (job) follow(job); else send({ k: 'answered' });
+  // What is said while the last is still thought about belongs to it: it goes together in the next turn. Whether it was meant for us at all is judged there (overseer/conversation.py).
+  let waiting = [], talks = false;
+  async function toOverseer(text, called = false) {
+    waiting.push({ text, called }); if (talks) return;
+    talks = true;
+    try { while (waiting.length) { const all = waiting.splice(0); await talk(all.map(a => a.text).join(' '), all.some(a => a.called)); } } finally { talks = false; }
+  }
+  async function talk(text, called) {
+    const chat = !SMALL && window.AgentoodleChat, session_id = chat?.session ? chat.session() : (v.session ||= await recent());
+    const got = await call('/api/v1/voice/talk', 'POST', { text, called, session_id: session_id || null, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined });
+    if (!got.for_me) { send({ k: 'answered' }); send({ k: 'sleep' }); goOn(); return; }      // somebody else was meant: silence (and where it only listens after its name, it waits for that again)
+    v.cut = null; v.session = got.session_id; mark('text'); tell('message', { from: 'you', text });
+    if (got.say) { say(`talk:${got.message_id || got.task?.id}`, overseer(), got.say, { message: got.message_id }); tell('message', { from: overseer().name, key: 'overseer', text: got.say, task: got.task?.id }); }
+    else if (!got.task) send({ k: 'answered' });
+    if (got.task) follow(got.task.id, true);
+    chat?.heard?.(text, got);
+  }
+  function goOn() {                                        // talk with somebody else had cut it off: it says the rest, from the sentence it was in
+    const c = v.cut; v.cut = null; if (!c?.all || Date.now() - c.at > 30000) return;
+    let from = 0; for (const h of c.heard) { const at = c.all.indexOf(h, from); if (at >= 0) from = at; }
+    const turn = `${c.turn}~`, j = Object.values(jobs).find(j => j.turn === c.turn && !j.ends);
+    if (j) j.turn = turn;
+    say(turn, overseer(), c.all.slice(from).trim(), { more: Boolean(j), task: c.task, message: c.message });
   }
   async function recent() {                                // the small window goes on with the chat the person was in last
     const s = (await call('/api/v1/chat/sessions?limit=1'))[0];
@@ -180,11 +195,12 @@
   // The answer is read out while it is written: whole sentences go at once, what the agent does in between is only shown.
   const jobs = {};
   const bare = t => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  function follow(id) { jobs[id] = { by: null, text: '', given: '', turn: `job:${id}`, late: setTimeout(() => ended(id), 15 * 60e3) }; }
+  function follow(id, talk = false) { jobs[id] = { talk, by: null, text: '', given: '', turn: `job:${id}`, late: setTimeout(() => ended(id), 15 * 60e3) }; }
   function flow(m) {
     const j = jobs[m.j]; if (!j) return;
     if (m.k === 'over') return ended(m.j);
     if (m.k === 'step') { j.text = ''; return; }
+    if (j.talk) return;                                      // written for the eyes; what came of it is told when it is there
     j.by ??= m.w; if (m.w !== j.by) return;
     if (m.k === 'again') { j.text = ''; return; }
     if (m.k !== 'say') return;
@@ -199,7 +215,9 @@
     const j = jobs[id]; if (!j || j.ends) return; j.ends = true; clearTimeout(j.late);
     let answer = '', failed = '';
     try { const w = await call(`/api/v1/leaders/${id}`); answer = w.result; failed = w.error; if (!w.over) { j.ends = false; j.late = setTimeout(() => ended(id), 5000); return; } } catch { /* then only what was heard already */ }
-    const rest = (answer || (j.given ? '' : failed ? `That did not work. ${failed}` : 'It is done.')).split(/(?<=[.!?…:])\s+|\n+/);
+   
+    const aloud = j.talk && answer ? (await call(`/api/v1/voice/talk/${id}`).catch(() => ({}))).say || answer : answer;
+    const rest = (aloud || (j.given ? '' : failed ? `That did not work. ${failed}` : 'It is done.')).split(/(?<=[.!?…:])\s+|\n+/);
     for (const s of rest) give(id, s);
     if (j.given && !dropped.has(j.turn)) say(j.turn, overseer(), '', { task: id }); else send({ k: 'answered' });
     tell('message', { from: overseer().name, key: 'overseer', text: answer || failed, task: id }); delete jobs[id];
