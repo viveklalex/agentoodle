@@ -10,7 +10,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
-PAGES = {"home": "the chat", "agents": "agents, and the meeting with the leaders of jobs", "lineage": "who worked with whom on what", "jobs": "all jobs: under way, waiting, done", "schedules": "plans, reminders", "activity": "what the platform does by itself",
+PAGES = {"home": "the chat", "agents": "agents, and the meetings with them (begin one: find)", "lineage": "who worked with whom on what", "jobs": "all jobs: under way, waiting, done", "schedules": "plans, reminders", "activity": "what the platform does by itself",
          "boards": "dashboards and small apps", "together": "messages, what is next, briefings, diary", "knowledge": "sources", "memory": "what is remembered", "tools": "plugins and tools", "models": "models", "versions": "versions of the platform",
          "approvals": "what waits for the person's yes, and who may do what", "overseer": "safety, decisions, sensors", "overseer-live": "live events", "overview": "numbers", "profile": "who the person is, voices, the Overseer's name"}
 SPEC = {"type": "function", "function": {
@@ -24,8 +24,8 @@ SPEC = {"type": "function", "function": {
                                                     "operation": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["action"]}}}
 # Reading and changing belongs to what these parts of the platform do. Whatever is not named here is not reachable.
 OPEN_PARTS = {"system", "agents", "tasks", "receipts", "versions", "prompt planning", "jobs", "activity and audit", "schedules", "AI Board data sources", "Agentoodle Chat", "lineage dashboard", "global lineage", "AI Boards / dynamic apps",
-              "operations", "executions", "workflows", "knowledge", "deliveries", "profile", "notifications", "activities", "together", "voice", "leaders", "evomind memory"}
-NEVER = re.compile(r"/(live|progress|stream|upload|permissions|position|use|grant|revoke|keep-team|ticket|start)\b|^POST /api/v1/chat$|^POST /api/v1/tasks/\{task_id\}/run|/profile/memory")
+              "operations", "executions", "workflows", "knowledge", "deliveries", "profile", "notifications", "activities", "together", "voice", "leaders", "meetings", "evomind memory"}
+NEVER = re.compile(r"/(live|progress|stream|upload|permissions|position|use|grant|revoke|keep-team|ticket|start)\b|^POST /api/v1/chat$|^POST /api/v1/tasks/\{task_id\}/run|/profile/memory|/meetings/\{number\}/(next|join|words|say)")
 _kept: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
 
 

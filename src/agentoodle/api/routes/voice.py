@@ -22,7 +22,7 @@ from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
 from agentoodle.voice import identity, ticket
-from agentoodle.voice.models import LeaderWord, VoiceProfile
+from agentoodle.voice.models import LeaderWord, Meeting, MeetingWord, VoiceProfile
 
 router = APIRouter(prefix="/api/v1/voice", tags=["voice"], dependencies=[Depends(require_api_key)])
 PORT = 8767
@@ -321,13 +321,13 @@ def spoken(payload: Spoken, db: Session = Depends(get_db)):
 @router.get("/records")
 def records(db: Session = Depends(get_db)):
     """What is kept of talking: words, and sound if the person wants that."""
-    return {"words": len(list(db.scalars(select(LeaderWord.id)))), "spoken": len(list(db.scalars(select(ExecutionEvent.id).where(ExecutionEvent.event_type == "voice.spoken")))), "audio": _host("status").get("audio") or {"files": 0, "bytes": 0},
+    return {"words": len(list(db.scalars(select(LeaderWord.id)))) + len(list(db.scalars(select(MeetingWord.id)))), "spoken": len(list(db.scalars(select(ExecutionEvent.id).where(ExecutionEvent.event_type == "voice.spoken")))), "audio": _host("status").get("audio") or {"files": 0, "bytes": 0},
             "settings": identity.settings(db)}
 
 
 @router.delete("/records")
 def delete_records(what: str = "audio", db: Session = Depends(get_db)):
-    """Delete for good what was kept of talking: audio, words (talks with leaders and what was read out), or all."""
+    """Delete for good what was kept of talking: audio, words (talks with leaders, meetings, and what was read out), or all."""
     if what not in ("audio", "words", "all"):
         raise HTTPException(400, "what is audio, words or all.")
     out: dict[str, Any] = {}
@@ -337,6 +337,8 @@ def delete_records(what: str = "audio", db: Session = Depends(get_db)):
         out["audio"] = "deleted"
     if what in ("words", "all"):
         out["words"] = db.execute(delete(LeaderWord)).rowcount
+        out["words"] += db.execute(delete(MeetingWord)).rowcount
+        db.execute(delete(Meeting))
         out["spoken"] = db.execute(delete(ExecutionEvent).where(ExecutionEvent.event_type == "voice.spoken")).rowcount
     record_audit(db, "voice.records_deleted", "voice", what, {})
     db.commit()

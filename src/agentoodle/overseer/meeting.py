@@ -1,0 +1,291 @@
+"""A meeting of the person with their agents (owner, 2027-01-01). Whoever leads a job under way sits there by itself; others can be called in, also those whose work is done.
+
+The Overseer chairs. After each word the model decides who speaks next, or that it is the person's turn, and gives that one its words: from its own record, in its own manner; they are heard in its own voice. One call for
+both (two after each other let the person wait 26 seconds). What the person asks for in the
+meeting becomes a job. A word counts as said only when it was heard: the page says so, and what the person broke into counts as far as it got. The next word is thought of while the one before is still being spoken."""
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from agentoodle.jobs import team
+from agentoodle.models import Agent, AgentInstance, ExecutionEvent, Task
+from agentoodle.overseer import lead, leaders
+from agentoodle.timeutil import aware, iso
+from agentoodle.voice import identity
+from agentoodle.voice.models import Meeting, MeetingWord
+
+logger = logging.getLogger("agentoodle.overseer.meeting")
+Ask = Callable[..., Awaitable[dict[str, Any]]]
+LEFT = timedelta(minutes=30)              # nobody has the meeting open any more: then it is over
+
+TURN = ("You lead a spoken meeting of {person} with their agents. Its chair is {me}, the Overseer, who leads all agents. {manner} You get who is here, each with its manner and its own record (what it does, did, and said), and what was said. "
+        "Decide who speaks now and give that one its words. As in a good meeting: {me} greets in one sentence and begins; those speak who have something to say about the matter, each on what it knows best, and they answer each other; nobody goes round the table "
+        "for its own sake, nothing is said twice. Everybody here was called in by {person}, also those whose own work is over (over): they are here to tell of it. What is only the name of the matter is no order.\n"
+        "{person} comes first: whom they name answers itself; otherwise the one who knows it, or {me}, who can answer for everybody from their records. JSON, in this order:\n"
+        "\"work\": first of all: what {person} asked for in this meeting that somebody has to do (make, write, save, send, look up, compare, change, anything a spoken word alone does not settle) and that is not among the jobs under begun. Each: {{\"task\": the whole task, so "
+        "that it can be understood without the meeting, \"by\": the name of who does it, whom they named or whom it suits, or {me}; one whose work is over takes nothing new}}. It begins as a job the moment you write it here, and only then. Empty when they only asked, told or "
+        "chatted. Never what an agent only proposed.\n"
+        "\"who\": the name of who speaks now, one of those here, or {me}.\n"
+        "\"not_done_yet\": everything asked for in this meeting that has no result yet: all you wrote in work, and each job under begun that is not done. Of these the words that follow can only say that they begin or are under way.\n"
+        "\"text\": what it says, as itself and in its own manner, in the language of {person}: one to three short sentences as one talks; no lists, links or signs, it is heard. Only from its own record and from what was said; where there is nothing it says so "
+        "openly. Never made-up work, numbers or results. In the meeting itself nobody makes, saves, sends or fetches anything; only jobs do. So what was asked for here is done only when its job stands under begun as done; while it is in work above, or under begun "
+        "and not done, it begins or is under way, and the words say that, never that it is done or saved.\n"
+        "\"waits\": true when after this it is for {person} to speak: they are asked something, they were just answered, or what there was to say is said. Agents do not talk on among themselves for long without them.\n"
+        "\"ends\": true only when {person} wants the meeting to end; then {me} says goodbye.\n"
+        "Everything asked for so far has become a job or it has not been done at all.")
+_TURN = {"type": "object", "required": ["work", "who", "not_done_yet", "text", "waits", "ends"], "properties": {
+    "work": {"type": "array", "items": {"type": "object", "required": ["task", "by"], "properties": {"task": {"type": "string"}, "by": {"type": "string"}}}},
+    "who": {"type": "string"}, "not_done_yet": {"type": "array", "items": {"type": "string"}}, "text": {"type": "string"}, "waits": {"type": "boolean"}, "ends": {"type": "boolean"}}}
+MINUTES = ("You are {me}, the Overseer. The meeting with {person} is over. Write what stays of it, in their language, only what was said. JSON: \"title\": what it was about, three to seven words; \"summary\": two to five plain sentences; "
+           "\"agreed\": what was decided or begun, one line each, with who does it; \"open\": only what somebody really asked or raised in the meeting and got no answer to, one line each; mostly empty. Nothing of your own in any of it.")
+_LIST = {"type": "array", "items": {"type": "string"}}
+_MINUTES = {"type": "object", "required": ["title", "summary", "agreed", "open"], "properties": {"title": {"type": "string"}, "summary": {"type": "string"}, "agreed": _LIST, "open": _LIST}}
+
+
+def person(db: Session) -> str:
+    from agentoodle.agents.fundamentals import load_profile
+
+    return str((load_profile(db) or {}).get("name") or "").split(" ")[0] or "the person"
+
+
+# ------------------------------------------------------------------------------------------------ who can come
+def called(name: str) -> str:
+    """A name as one says it."""
+    return " ".join(str(name or "").replace("_", " ").split())
+
+
+def _same(a: str, b: str) -> bool:
+    return called(a).lower() == called(b).lower()
+
+
+def _jobs(db: Session, some: list[Agent]) -> dict[str, list[Task]]:
+    """What each of these led or did itself, the newest first."""
+    of: dict[str, dict[Any, Task]] = {str(a.id): {} for a in some}
+    if not of:
+        return {}
+    took = {}
+    for agent, task in db.execute(select(AgentInstance.agent_id, AgentInstance.task_id).where(AgentInstance.task_id.is_not(None), AgentInstance.agent_id.in_([a.id for a in some]))):
+        took.setdefault(task, set()).add(str(agent))
+    for t in db.scalars(select(Task).order_by(Task.created_at.desc())):
+        if (t.trigger_json or {}).get("type") != "overseer":
+            for number in {(t.trigger_json or {}).get("led_by"), *(t.agent_ids or []), *took.get(t.id, ())} & of.keys():
+                of[number][t.id] = t
+    return {k: list(v.values()) for k, v in of.items()}
+
+
+def _shown(db: Session, some: list[Agent]) -> list[dict[str, Any]]:
+    of, out = _jobs(db, some), []
+    for a in some:
+        i, mine = {**((a.metadata_json or {}).get("identity") or {}), "key": str(a.id), "name": a.name, "role": a.role, "description": a.description, "leads": bool((a.metadata_json or {}).get("leads"))}, of[str(a.id)]
+        now, done = [t for t in mine if t.status in leaders.OPEN and a.status == "active"], [t for t in mine if t.status in team.OVER]
+        out.append({**{k: i.get(k) for k in ("key", "role", "description", "tone", "personality", "hue", "leads")}, "name": called(a.name), "over": a.status != "active", "active": bool(now),
+                    "now": [{"task_id": str(t.id), "title": team.title(t), "state": team.STATES.get(t.status, t.status)} for t in now],
+                    "did": len(done), "last": {"task_id": str(done[0].id), "title": team.title(done[0]), "state": team.STATES.get(done[0].status, done[0].status), "at": iso(done[0].finished_at)} if done else None,
+                    "tools": list(a.allowed_tools or []), "since": iso(a.created_at)})
+    return out
+
+
+def people(db: Session, also: list[str] | None = None) -> list[dict[str, Any]]:
+    """Everybody who can sit there, as the page shows them. `active`: leads or does a job right now. `also`: those who were called in though their work is over."""
+    some = list(db.scalars(select(Agent).where(Agent.is_system.is_(False), Agent.status == "active").order_by(Agent.created_at)))
+    some += [a for k in also or [] if (a := db.get(Agent, UUID(k))) is not None and not a.is_system and a not in some]
+    identity.ensure(db, some)
+    return _shown(db, some)
+
+
+def finished(db: Session) -> list[dict[str, Any]]:
+    """Agents whose work is over, the last one first. They can be called in and tell of it."""
+    some = list(db.scalars(select(Agent).where(Agent.is_system.is_(False), Agent.status != "active").order_by(Agent.created_at.desc())))
+    return sorted((p for p in _shown(db, some) if p["did"]), key=lambda p: p["last"]["at"] or "", reverse=True)
+
+
+def invited(them: list[dict[str, Any]]) -> list[str]:
+    """Who is asked when the person chose nobody: who is at work; else who has done something; else whoever there is."""
+    return [p["key"] for p in them if p["active"]] or [p["key"] for p in them if p["did"]] or [p["key"] for p in them]
+
+
+# ------------------------------------------------------------------------------------------------ the meeting itself
+def now(db: Session) -> Meeting | None:
+    m = db.scalar(select(Meeting).where(Meeting.ended_at.is_(None)).order_by(Meeting.created_at.desc()).limit(1))
+    if m is not None and datetime.now(timezone.utc) - aware(m.seen_at) > LEFT:
+        m.ended_at = m.seen_at
+        db.flush()
+        return None
+    return m
+
+
+def _numbers(some: list[str] | None) -> list[str]:
+    out = []
+    for k in some or []:
+        try:
+            out.append(str(UUID(k)))
+        except ValueError:
+            continue
+    return out
+
+
+def begin(db: Session, topic: str, with_: list[str] | None, page: str) -> Meeting:
+    if (old := now(db)) is not None:
+        old.ended_at = datetime.now(timezone.utc)
+    them = people(db, _numbers(with_))
+    wanted = [k for k in (with_ if with_ is not None else invited(them)) if k in {p["key"] for p in them}]
+    m = Meeting(topic=topic.strip(), people=wanted, page=page)
+    db.add(m)
+    db.flush()
+    return m
+
+
+def _all(db: Session, m: Meeting) -> list[MeetingWord]:
+    return list(db.scalars(select(MeetingWord).where(MeetingWord.meeting_id == m.id).order_by(MeetingWord.number)))
+
+
+def _add(db: Session, m: Meeting, **what: Any) -> MeetingWord:
+    db.flush()
+    w = MeetingWord(meeting_id=m.id, number=max((x.number for x in _all(db, m)), default=0) + 1, **what)
+    db.add(w)
+    db.flush()
+    return w
+
+
+def word(w: MeetingWord) -> dict[str, Any]:
+    return {"id": str(w.id), "key": w.who, "name": w.name, "text": w.text, "how": w.how, "at": iso(w.created_at), **(w.payload or {})}
+
+
+def shown(db: Session, m: Meeting) -> dict[str, Any]:
+    them = {p["key"]: p for p in people(db, m.people)}
+    me = identity.overseer(db)
+    return {"id": str(m.id), "topic": m.topic, "title": m.title, "page": m.page, "began": iso(m.created_at), "ended": iso(m.ended_at), "minutes": m.minutes or {}, "overseer": {k: me.get(k) for k in ("key", "name", "hue", "tone", "personality")},
+            "people": [them[k] for k in m.people or [] if k in them], "words": [word(w) for w in _all(db, m) if w.how in ("said", "heard", "interrupted")]}
+
+
+def _record(db: Session, agent: Agent) -> dict[str, Any]:
+    """What one has in front of it when it speaks: what it leads now, from the log, and what it did, the newest whole."""
+    jobs = _jobs(db, [agent])[str(agent.id)]
+    told = list(dict.fromkeys(d["assistant_text_preview"] for d in db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.agent_id == agent.id, ExecutionEvent.event_type == "llm.response").order_by(ExecutionEvent.created_at.desc()))
+                               if d and d.get("assistant_text_preview")))[:3]
+    under = {j["id"]: {k: v for k, v in j.items() if k not in ("id", "theirs", "leader")} for j in lead.under_way(db, lambda t: any(t.id == x.id for x in jobs), log=True)} if any(t.status in leaders.OPEN for t in jobs) else {}
+    over = [t for t in jobs if t.status in team.OVER]
+    return {"at_work_on": list(under.values()) or "nothing", "jobs_done": len(over),
+            "last": [{"job": t.prompt, "state": t.status, "ended": iso(t.finished_at), "what_came_of_it": (t.result or {}).get("final_output") or t.error or ""} for t in over[:3]] or "nothing yet: no job was ever given to it",
+            "before": [{"job": team.title(t), "state": t.status, "ended": iso(t.finished_at)} for t in over[3:]], **({"what_it_said_last": told} if told else {}), "tools": list(agent.allowed_tools or [])}
+
+
+def _said(m: Meeting, words: list[MeetingWord]) -> list[dict[str, str]]:
+    return [{"who": w.name, "says": w.text, **({"broken_off": "the person began to speak"} if w.how == "interrupted" else {})} for w in words]
+
+
+def _begun(db: Session, words: list[MeetingWord]) -> list[dict[str, Any]]:
+    """The jobs this meeting began, as they stand now."""
+    out = []
+    for j in (j for w in words for j in (w.payload or {}).get("begun") or []):
+        t = db.get(Task, UUID(j["task_id"]))
+        out.append({"task": j["task"], "by": j["by"], **({"state": team.STATES.get(t.status, t.status), **({"what_came_of_it": (t.result or {}).get("final_output") or t.error or ""} if t.status in team.OVER else {})} if t is not None else {})})
+    return out
+
+
+async def next_(number: UUID, page: str, ask: Ask, session: Any = None) -> dict[str, Any] | None:
+    """Who speaks next, with what. None: it was overtaken, because the person said something meanwhile. LookupError: the meeting is over, or goes on in another window."""
+    from agentoodle.db import PlatformSession
+
+    session = session or PlatformSession
+
+    def still(db: Session) -> Meeting:
+        m = db.get(Meeting, number)
+        if m is None or m.ended_at is not None or m.page != page:
+            raise LookupError("This meeting is over, or goes on in another window.")
+        return m
+
+    with session() as db:
+        m = still(db)
+        m.seen_at = datetime.now(timezone.utc)
+        them = {p["key"]: p for p in people(db, m.people)}
+        new = [k for k, p in them.items() if p["active"] and k not in (m.people or []) and k not in (m.sent_away or [])]
+        if new:
+            m.people = [*(m.people or []), *new]                                     # who begins to lead something sits down by itself
+        here, me, name = [them[k] for k in m.people or [] if k in them], identity.overseer(db), person(db)
+        words = [w for w in _all(db, m) if w.how != "dropped"]
+        last, begun = words[-1].number if words else 0, _begun(db, words)
+        agents = {str(a.id): a for a in db.scalars(select(Agent).where(Agent.id.in_([UUID(p["key"]) for p in here])))}
+        seen = {"now": lead._now(), "matter": m.topic or "none was named",
+                "here": [{"name": p["name"], "role": p["role"], "for": p["description"], "manner": identity.words(p), **({"over": True} if p["over"] else {}), "record": _record(db, agents[p["key"]])} for p in here],
+                "other_agents_not_here": [{"name": p["name"], "role": p["role"]} for k, p in them.items() if k not in (m.people or [])], "begun": begun or "no job was begun in this meeting yet", "said": _said(m, words) or "nothing yet, the meeting begins"}
+        db.commit()
+    plan = json.loads((await ask("decision", [{"role": "system", "content": TURN.format(me=me["name"], person=name, manner=identity.words(me))}, {"role": "user", "content": json.dumps(seen, ensure_ascii=False, default=str)}], _TURN)).get("content") or "{}")
+    who = next((p for p in here if _same(p["name"], plan.get("who"))), None)
+    text, waits = str(plan.get("text") or "").strip(), plan.get("waits") is True
+    with session() as db:
+        m = still(db)
+        if any(w.number > last for w in _all(db, m)):
+            return None                                                                   # the person spoke: this is no longer what follows
+        speaker = identity.of(db, db.get(Agent, UUID(who["key"])) if who else None)
+        jobs = [_start(db, m, here, w) for w in plan.get("work") or [] if str(w.get("task") or "").strip()]
+        ends = plan.get("ends") is True and any(w.who == "person" for w in words)
+        w = _add(db, m, who=speaker["key"], name=called(speaker["name"]), text=text or "Please go on.", how="planned", payload={"begun": jobs} if jobs else {})
+        out = {**word(w), "sound": identity.sound(db, speaker), "hue": speaker.get("hue"), "waits": waits or not text, "ends": ends}
+        db.commit()
+        return out
+
+
+def _start(db: Session, m: Meeting, here: list[dict[str, Any]], work: dict[str, Any]) -> dict[str, str]:
+    from agentoodle.core import begin as jobs
+
+    by = next((p for p in here if _same(p["name"], work.get("by")) and not p["over"]), None)
+    t = jobs.job(db, str(work["task"]), trigger={"type": "meeting", "by": "user", "meeting": str(m.id), **({"led_by": by["key"]} if by and by["leads"] else {})}, agent_ids=[by["key"]] if by and not by["leads"] else None)
+    db.flush()
+    return {"task_id": str(t.id), "task": str(work["task"]), "by": by["name"] if by else identity.overseer(db)["name"]}
+
+
+def said(db: Session, m: Meeting, text: str, spoken: bool) -> MeetingWord:
+    """The person speaks. What was thought of but not said yet is dropped."""
+    for w in _all(db, m):
+        if w.how == "planned":
+            w.how = "dropped"
+    m.seen_at = datetime.now(timezone.utc)
+    return _add(db, m, who="person", name=person(db), text=text, how="said", payload={"spoken": True} if spoken else {})
+
+
+def heard(db: Session, m: Meeting, number: UUID, how: str, text: str | None) -> None:
+    w = db.get(MeetingWord, number)
+    if w is None or w.meeting_id != m.id or w.who == "person" or w.how not in ("planned", "dropped"):
+        return
+    if how == "interrupted" and not (text or "").strip():
+        w.how = "dropped"
+    else:
+        w.how, w.text = how, text.strip() if how == "interrupted" and text else w.text
+
+
+async def end(number: UUID, ask: Ask, session: Any = None) -> dict[str, Any]:
+    """It is over at once; what stays of it is written down after that."""
+    from agentoodle.db import PlatformSession
+
+    session = session or PlatformSession
+    with session() as db:
+        m = db.get(Meeting, number)
+        if m is None:
+            raise KeyError("There is no such meeting.")
+        m.ended_at = m.ended_at or datetime.now(timezone.utc)
+        words = [w for w in _all(db, m) if w.how in ("said", "heard", "interrupted")]
+        talk = {"matter": m.topic, "said": _said(m, words), "begun": _begun(db, words)}
+        rule, needed = MINUTES.format(me=identity.overseer(db)["name"], person=person(db)), not m.minutes and any(w.who == "person" for w in words)
+        db.commit()
+    got: dict[str, Any] = {}
+    if needed:
+        try:
+            got = json.loads((await ask("decision", [{"role": "system", "content": rule}, {"role": "user", "content": json.dumps(talk, ensure_ascii=False)}], _MINUTES)).get("content") or "{}")
+        except Exception as exc:  # noqa: BLE001 - what was said is kept word for word
+            logger.warning("the minutes could not be written: %s: %s", type(exc).__name__, str(exc)[:200])
+    with session() as db:
+        m = db.get(Meeting, number)
+        if got:
+            m.title, m.minutes = str(got.get("title") or "")[:200], {k: got.get(k) for k in ("summary", "agreed", "open")}
+        out = shown(db, m)
+        db.commit()
+        return out

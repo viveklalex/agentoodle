@@ -89,9 +89,10 @@ def overseer(db: Session) -> dict[str, Any]:
     return {"name": NAME, "also": [], "say": "", "personality": "", **mine, "key": "overseer"}
 
 
-def ensure(db: Session) -> int:
-    """Everybody who has no voice or tone yet gets them."""
+def ensure(db: Session, also: list[Agent] | None = None) -> int:
+    """Everybody who has no voice or tone yet gets them. `also`: these too, though their work is over."""
     some = list(db.scalars(select(Agent).where(Agent.is_system.is_(False), Agent.status != "retired").order_by(Agent.created_at)))
+    some += [a for a in also or [] if a not in some]
     have = [i for a in some if (i := (a.metadata_json or {}).get("identity"))]
     taken, tones, new = [overseer(db)["voice"], *(i["voice"] for i in have if i.get("voice"))], [i["tone"] for i in have if i.get("tone")], 0
     for a in some:

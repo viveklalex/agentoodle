@@ -270,6 +270,7 @@ class Service:
                 self._silence()
                 self.holder = None
                 await self.is_("idle")
+                await self.all(k="free")
             page.ear = None
         elif kind == "preview":
             sound = await asyncio.to_thread(self.speaker.say, plain(str(m.get("t") or "Hello, this is how I sound."))[:300], m.get("voice") or {})
@@ -342,6 +343,7 @@ class Service:
                 self.holder = None
                 self.floor.person(False, waits=False)
                 await self.is_("idle")
+                await self.all(k="free")
 
     async def run(self, port: int) -> None:
         from websockets.asyncio.server import serve

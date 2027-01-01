@@ -22,7 +22,7 @@ from agentoodle.jobs import team
 from agentoodle.models import Agent, ExecutionEvent, Task
 from agentoodle.timeutil import aware, iso
 from agentoodle.voice import identity
-from agentoodle.voice.models import LeaderWord
+from agentoodle.voice.models import LeaderWord, Meeting, MeetingWord
 
 logger = logging.getLogger("agentoodle.overseer.leaders")
 LONGER = timedelta(seconds=45)           # what takes longer is work somebody leads
@@ -118,6 +118,8 @@ def forget_old(db: Session) -> int:
         return 0
     before = datetime.now(timezone.utc) - timedelta(days=days)
     gone = db.execute(delete(LeaderWord).where(LeaderWord.created_at < before)).rowcount
+    gone += db.execute(delete(MeetingWord).where(MeetingWord.created_at < before)).rowcount
+    db.execute(delete(Meeting).where(Meeting.ended_at < before))
     gone += db.execute(delete(ExecutionEvent).where(ExecutionEvent.event_type == "voice.spoken", ExecutionEvent.created_at < before)).rowcount
     db.commit()
     return gone

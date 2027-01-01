@@ -12,13 +12,13 @@
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const SMALL = document.documentElement.dataset.voiceWindow === 'yes';
   const STAYS = 60000;                                     // so long the talk stays with the leader who was called, without the name being said again
-  const v = { state: 'idle', muted: false, people: {}, me: null, settings: {}, words: '', last: '', who: '', error: '', to: null, session: null, metrics: [] };
+  const v = { state: 'idle', muted: false, people: {}, me: null, settings: {}, words: '', last: '', who: '', error: '', to: null, session: null, meeting: null, metrics: [] };
   const on = new EventTarget();
   const tell = (kind, detail = {}) => on.dispatchEvent(new CustomEvent(kind, { detail }));
   const setState = (state, more = {}) => { Object.assign(v, more); v.state = state; tell('state', { state }); };
   const overseer = () => v.people.overseer || v.me || { name: 'Overseer', sound: {} };
 
-  let door = null, mic = null, micCtx = null, node = null, out = null, ear = null, heard = 0, next = 0, playing = [], coming = null, wanted = false, tries = 0, ready = null;
+  let door = null, mic = null, micCtx = null, node = null, out = null, ear = null, heard = 0, next = 0, playing = [], coming = null, wanted = false, tries = 0, ready = null, lost = false;
   const send = m => { if (door?.readyState === 1) door.send(JSON.stringify(m)); };
 
   // ------------------------------------------------------------------ loudspeaker
@@ -91,8 +91,8 @@
   function closeMic() { if (mic) { mic.getTracks().forEach(t => { t.onended = null; t.stop(); }); } mic = null; node = null; micCtx?.close().catch(() => {}); micCtx = null; }
 
   async function start() {
-    wanted = true;
-    try { const service = await reach(); await openMic(); speaker().resume(); v.muted = false; mic.getTracks().forEach(t => { t.enabled = true; }); send({ k: 'listen', ...service }); news(true); }
+    wanted = true; lost = false;
+    try { const service = await reach(); await openMic(); speaker().resume(); v.muted = false; mic.getTracks().forEach(t => { t.enabled = true; }); send({ k: 'listen', ...service, ...(v.meeting ? { wake: false } : {}) }); news(true); }
     catch (e) { fail(e); throw e; }
   }
   function pause() { wanted = false; silence(); send({ k: 'off' }); closeMic(); news(false); setState('paused'); }
@@ -104,18 +104,19 @@
     await reach(); if (!wanted) setState('idle');
     return new Promise(yes => { const id = Math.random().toString(36).slice(2); const f = e => { if (e.detail.id === id) { on.removeEventListener('learned', f); yes(e.detail); } }; on.addEventListener('learned', f); send({ k: 'learn_name', id, name }); });
   }
-  async function refreshNames() { if (!door || door.readyState !== 1) return; const s = await call('/api/v1/voice/who'); send({ k: 'settings', ...s }); v.people = Object.fromEntries((await call('/api/v1/voice/people')).map(p => [p.key, p])); }
+  async function refreshNames() { if (!door || door.readyState !== 1) return; const s = await call('/api/v1/voice/who'); send({ k: 'settings', ...s, ...(v.meeting ? { wake: false } : {}) }); v.people = Object.fromEntries((await call('/api/v1/voice/people')).map(p => [p.key, p])); }
 
   function hear(m) {
     if (m.k === 'sound' || m.k === 'preview') coming = m;
     else if (m.k === 'hold') { out?.suspend(); tell('hold'); }
     else if (m.k === 'go_on') { out?.resume(); tell('go_on'); }
-    else if (m.k === 'stop') { const was = silence(); const heard = was.filter(p => p.began); if (m.turn && (heard.length || turns[m.turn]?.heard.length)) record(m.turn, 'interrupted'); drop(m.turn); }
-    else if (m.k === 'heard') record(m.turn, 'heard');
+    else if (m.k === 'stop') { const was = silence(); const heard = was.filter(p => p.began); tell('turn', { turn: m.turn, how: 'interrupted', text: (turns[m.turn]?.heard || []).join(' ') }); if (m.turn && (heard.length || turns[m.turn]?.heard.length)) record(m.turn, 'interrupted'); drop(m.turn); }
+    else if (m.k === 'heard') { tell('turn', { turn: m.turn, how: 'heard' }); record(m.turn, 'heard'); }
     else if (m.k === 'words') { v.words = m.t; tell('words', { text: m.t }); }
     else if (m.k === 'called') { v.words = ''; tell('called'); }
     else if (m.k === 'said' || m.k === 'woke') { v.words = ''; tell(m.k, m); clock = { said: performance.now() }; if (m.t || m.whose) said(m).catch(e => { tell('trouble', { text: e.message }); say(`x${Date.now()}`, overseer(), `That did not work. ${e.message}`); }); }
-    else if (m.k === 'taken') { wanted = false; closeMic(); news(false); setState('paused', { error: 'Another window of Agentoodle listens now.' }); }
+    else if (m.k === 'free') { if (SMALL && lost) start().catch(() => {}); }        // the other window is done: it listens again
+    else if (m.k === 'taken') { lost = true; wanted = false; closeMic(); news(false); setState('paused', { error: 'Another window of Agentoodle listens now.' }); }
     else if (m.k === 'learned_name') tell('learned', m);
     else if (m.k === 'error') { v.error = m.t; tell('trouble', { text: m.t }); }
     else if (m.k === 'state') { if (m.state === 'loading' || wanted || m.state === 'speaking') setState(m.state, m.who ? { who: m.who } : {}); }
@@ -128,12 +129,13 @@
     turns[turn] ||= { who: who.name, heard: [], task };
     send({ k: 'say', turn, who: who.name, t: text, voice: who.sound || who.voice || {}, rank, more });
   }
-  function record(turn, how) { const t = turns[turn]; if (!t) return; delete turns[turn]; if (t.heard.length) call('/api/v1/voice/spoken', 'POST', { who: t.who, text: t.heard.join(' '), how, task_id: t.task }).catch(() => {}); }
+  function record(turn, how) { const t = turns[turn]; if (!t) return; delete turns[turn]; if (t.heard.length && !turn.startsWith('meeting:')) call('/api/v1/voice/spoken', 'POST', { who: t.who, text: t.heard.join(' '), how, task_id: t.task }).catch(() => {}); }
   const dropped = new Set();
   function drop(turn) { if (turn) dropped.add(turn); }
 
   // ------------------------------------------------------------------ what the person said
   async function said(m) {
+    if (v.meeting) { send({ k: 'answered' }); return v.meeting(m.t.trim()); }       // in a meeting everything is said to everybody (meet.js)
     const now = Date.now();
     if (m.whose === 'overseer') v.to = null;
     else if (m.whose) v.to = { key: m.whose, at: now };

@@ -21,14 +21,13 @@
   const toggle = () => runs() ? V.stop() : V.start().catch(() => {});
   mic.onclick = toggle; pill.onclick = () => V.mute();
   line.addEventListener('click', e => { const b = e.target.closest('[data-vx]'); if (b?.dataset.vx === 'mute') V.mute(); else if (b) V.stop(); });
-  const words = text => { line.querySelector('.vx-words').textContent = text || ''; const s = byId('mtSaid'); if (s && text) s.textContent = text; };
+  const words = text => { line.querySelector('.vx-words').textContent = text || ''; };
   function draw() {
     const now = v.muted && runs() && v.state !== 'speaking' ? 'muted' : v.state;
     mic.hidden = !v.settings.on; mic.classList.toggle('on', runs()); mic.title = runs() ? 'End the talk' : 'Talk instead of typing'; mic.setAttribute('aria-label', mic.title); mic.setAttribute('aria-pressed', runs());
     line.hidden = !runs() && v.state !== 'error'; line.dataset.state = pill.dataset.state = now; pill.hidden = !runs();
     line.querySelector('b').textContent = pill.lastChild.textContent = V.label(); line.querySelector('[data-vx="mute"]').textContent = v.muted ? 'Unmute' : 'Mute';
     if (v.state === 'error') words(v.error); else if (v.state === 'listening') words(v.to ? `You speak with ${v.people[v.to.key]?.name || 'the leader'}.` : '');
-    table();
   }
   V.on.addEventListener('state', draw); V.on.addEventListener('settings', draw);
   V.on.addEventListener('words', e => words(e.detail.text));
@@ -113,41 +112,15 @@
     catch (e) { box.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; }
   }
 
-  // ------------------------------------------------------------------ the meeting, on the Agents page
-  let there = null, shown = null;
+  let shown = null;                                        // the job whose workspace is open; the meeting itself is in meet.js
   const section = byId('agentsSection');
-  function table() {
-    const card = byId('meetingCard');
-    if (!v.settings.meeting || shown) { if (card) card.hidden = true; return; }
-    if (!there || location.hash.slice(0, 8) !== '#/agents') return;
-    if (!card) { const c = document.createElement('article'); c.className = 'card'; c.id = 'meetingCard'; section.prepend(c); }
-    const c = byId('meetingCard'), now = v.state; c.hidden = false;
-    const speaks = name => now === 'speaking' && v.who === name, to = v.to && (v.to.key || v.to.task);
-    const seat = (p, role, state, line, more = '') => `<button type="button" class="mt-seat${speaks(p.name) ? ' speaks' : ''}${more.includes('hears') ? ' hears' : ''}" ${more.replace('hears', '')}>${face(p)}<b>${esc(p.name)}</b><small>${esc(role)}</small><span class="status-pill">${esc(state)}</span>${line ? `<span class="mt-now">${esc(line)}</span>` : ''}</button>`;
-    const you = { name: window.AgentoodleAppearance?.get?.()?.owner || 'You', hue: 160 };
-    c.innerHTML = `<header class="card-head"><div><h3>Meeting</h3><p>${there.leaders.length ? 'Say a name to talk with that one: “' + esc(there.leaders.find(l => l.who)?.who.name || there.overseer.name) + ', how far are you?” Press one to open its workspace.' : 'Work that takes longer gets a leader, who then sits here.'}</p></div>
-        <div class="toolbar">${v.settings.on ? `<button class="button ${runs() ? 'ghost' : 'primary'} small" type="button" data-mt="mic">${runs() ? 'End the talk' : '🎙 Talk'}</button>${runs() ? `<button class="button ghost small" type="button" data-mt="mute">${v.muted ? 'Unmute' : 'Mute'}</button>` : ''}` : '<span class="muted small">Switch the voice on in <a href="#/profile">Profile</a> to talk.</span>'}</div></header>
-      <div class="mt-grid">${seat(you, 'You', runs() ? (v.muted ? 'muted' : now === 'listening' ? 'you may speak' : 'here') : 'here', '', `disabled ${runs() && !v.muted && now === 'listening' ? 'hears' : ''}`)}
-        ${seat(there.overseer, 'Overseer, leads all jobs', speaks(there.overseer.name) ? 'speaking' : runs() && !to ? { processing: 'thinking', listening: 'listening', asleep: 'waiting for its name' }[now] || 'here' : 'here', '', 'data-mt="overseer"')}
-        ${there.leaders.map(l => seat(l.who || { name: l.title, hue: 220 }, l.who ? (l.who.role || 'Job leader') : 'its leader comes in a moment', speaks(l.who?.name) ? 'speaking' : l.state, `${l.title}${l.waits_for_you.length ? ' · needs your yes' : l.now ? ` · ${l.now}` : ''}${l.helpers.length ? ` · ${l.helpers.length} helper${l.helpers.length > 1 ? 's' : ''}` : ''}`, `data-mt-job="${esc(l.task_id)}"`)).join('')}</div>
-      ${there.free.length ? `<div class="mt-free"><small class="muted">Leading nothing now:</small>${there.free.map(f => `<button type="button" class="vx-pill" ${f.last ? `data-mt-job="${esc(f.last.task_id)}"` : 'disabled'} title="${esc(f.last ? `Last: ${f.last.title}` : f.description || '')}">${face(f, true)}${esc(f.name)}</button>`).join('')}</div>` : ''}
-      ${runs() || v.last ? `<p class="mt-said" id="mtSaid" aria-live="polite">${esc(v.words || v.last || '…')}</p>` : ''}`;
-  }
-  section.addEventListener('click', e => {
-    const b = e.target.closest('[data-mt], [data-mt-job], [data-lw]'); if (!b) return;
-    if (b.dataset.mtJob) location.hash = `#/agents?job=${b.dataset.mtJob}`;
-    else if (b.dataset.mt === 'mic') toggle(); else if (b.dataset.mt === 'mute') V.mute(); else if (b.dataset.mt === 'overseer') navigate('home');
-  });
-  async function meeting() {
-    if (!v.settings.meeting || !location.hash.startsWith('#/agents') || document.hidden || shown) return;
-    try { const got = await call('/api/v1/leaders'); if (JSON.stringify(got) !== JSON.stringify(there)) { there = got; table(); } else if (!byId('meetingCard')) table(); } catch { /* the next look */ }
-  }
+  section.addEventListener('click', e => { if (e.target.closest('[data-mt="mic"]')) toggle(); });
 
   // ------------------------------------------------------------------ the workspace of one leader
   const list = (title, items) => items?.length ? `<p class="small"><b>${title}</b></p><ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : '';
   async function workspace(id) {
     let c = byId('leaderCard');
-    if (!id) { shown = null; c?.remove(); section.querySelectorAll(':scope > .card').forEach(x => { x.hidden = false; }); V.talkTo(null); meeting(); return; }
+    if (!id) { shown = null; c?.remove(); section.querySelectorAll(':scope > .card').forEach(x => { x.hidden = false; }); V.talkTo(null); return; }
     const fresh = shown !== id; shown = id;
     let w; try { w = await call(`/api/v1/leaders/${id}`); } catch (e) { location.hash = '#/agents'; return; }
     if (shown !== id) return;
@@ -187,12 +160,12 @@
   }
   function route() {
     const q = new URLSearchParams(location.hash.split('?')[1] || '');
-    if (location.hash.startsWith('#/agents') && v.settings.meeting) { if (q.get('job')) workspace(q.get('job')); else if (shown) workspace(null); else meeting(); } else if (shown) { shown = null; byId('leaderCard')?.remove(); section.querySelectorAll(':scope > .card').forEach(x => { x.hidden = false; }); V.talkTo(null); }
+    if (location.hash.startsWith('#/agents') && v.settings.meeting) { if (q.get('job')) workspace(q.get('job')); else if (shown) workspace(null); } else if (shown) { shown = null; byId('leaderCard')?.remove(); section.querySelectorAll(':scope > .card').forEach(x => { x.hidden = false; }); V.talkTo(null); }
     if (location.hash.startsWith('#/profile')) profile();
     if (location.hash.startsWith('#/home') && q.get('session')) { window.AgentoodleChat?.openSession(q.get('session')); history.replaceState(null, '', '#/home'); }
   }
   window.addEventListener('hashchange', route);
-  setInterval(() => { if (document.hidden) return; if (shown) { if (!byId('lwVoice')?.innerHTML) workspace(shown); } else meeting(); }, 4000);
-  window.AgentoodleMeeting = { agentVoice };
+  setInterval(() => { if (document.hidden) return; if (shown && !byId('lwVoice')?.innerHTML) workspace(shown); }, 4000);
+  window.AgentoodleMeeting = { agentVoice, shown: () => shown };
   V.load().catch(() => {}).finally(() => { draw(); route(); });
 })();

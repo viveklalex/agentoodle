@@ -2216,7 +2216,10 @@ through ONNX Runtime; pronunciation in `sounds.py`).
 | Registry of voices with versions (`voice_profiles`); a voice described in words is a mixture the model chooses | `api/routes/voice.py` |
 | Work over 45 seconds gets a leader with a name, kept and used again (`trigger_json["led_by"]`) | `overseer/leaders.py` |
 | Talking to a leader beside its work; a change is a new version of the plan (`job.plan`), reaches the work and its helpers at the next step | `overseer/leaders.py: talk, versions` |
-| Meeting and workspace on the Agents page (`#/agents?job=…`), microphone in the chat, Profile card | `static/meeting.js`, `voice.css` |
+| Workspace of a leader on the Agents page (`#/agents?job=…`), microphone in the chat, Profile card | `static/meeting.js`, `voice.css` |
+| The meeting of the person with their agents, on the Agents page, like a video call: tiles, who speaks, captions, people with their record, chat, full screen, minutes | `static/meet.js`, `voice.css` (`.mr-…`) |
+| Who sits there: whoever does a job now; is nobody at work, those who have done something; else all. Anybody can be called in or let go, also agents whose job is over (`/meetings/finished`) | `overseer/meeting.py: people, invited, finished` |
+| How it goes on: one call of the main model per word gives who speaks, its words from its own record, what becomes a job, whether the person's turn is next or the meeting ends. The next word is thought of while this one is spoken; words of the person drop it | `overseer/meeting.py: next_`, `api/routes/meetings.py` |
 | The round that floats over the others: a window of our own with a soft edge, its buttons (Mute, Chat, Open, Close; no Pause, owner 2027-01-01) come out beside it under the pointer | `voice/orb.py` |
 | The page that holds its microphone and loudspeaker (Edge, own profile, beside the screen and not in the task bar; seen only while the browser asks for the microphone). Ends when the round ends | `static/voice.html`, `voice/host.py: widget` |
 | The platform as a tool (`platform`: open a page before the person, find what can be done, do it) and as MCP at `/mcp` (`platform_open`, `platform_find`, `platform_do`). Access, guards and keys are not in it; deleting asks | `itself.py`, `mcp_server.py` |
@@ -2224,6 +2227,9 @@ through ONNX Runtime; pronunciation in `sounds.py`).
 
 **Measured on this PC, through the page, with the voices of Windows (1 January 2027):** whole sentence 1.27 s after the end of speech (wanted 1.5), first sound 0.63 s after the text (1.5), silent 0.29 s after the person begins (0.2, not reached), first words
 0.6 to 0.8 s (0.5, not reached), 2 of 97 words differently written and none wrong ("16GB"). Wake word: 6 of 7 strange voices for "Nova" and "Athena", 7 of 7 for "Overseer", nothing wrongly woken in 6 sentences that sound alike. Not measured: a real microphone, accent, noise, echo.
+
+**Meeting, measured with the real model and the page (1 January 2027, computer voices):** first word 8 to 17 s after the start, answers mostly 5 to 8 s (two calls after each other had taken 26). In the last check all 7 requests for work became a job and the one mere question did not; one real job given out in
+a meeting was done and its file is there. At first an agent said "Done, saved" though nothing had been done: the answer now begins with the work and with what is not done yet, before the words. Not tested: a meeting with the owner's own voice, and with several at work at once.
 
 **Learned.** Windows 11 slows programs without a window: reading took 1.7 s instead of 0.8 (`speed.normal` switches that off now, for the helper and its servers too). A window is put on top only while it is in front. A page that a test serves itself counts as foreign, and
 Chrome then blocks its way to localhost. Whisper needs the titles of the jobs to write names rightly ("My Sower" was Mysore). **Cannot:** cloning a voice and feelings in a voice need models of 2.5 to 4.5 GB, more than this PC has room for.

@@ -14,7 +14,7 @@ from agentoodle.api.routes import jobs as jobs_routes
 from agentoodle.api.routes import agents, approvals, activity, memory, ops, plans, schedules, system, tasks, tools, apps, data_sources, chat, lineage, lineage_dashboard, events, plugins, executions, settings as settings_routes, integrations as integrations_routes, workflows as workflows_routes, web_search as web_search_routes, hitl as hitl_routes, knowledge as knowledge_routes, deliveries as deliveries_routes, desktop as desktop_routes, capabilities as capabilities_routes, profile as profile_routes, notifications as notifications_routes, activities as activities_routes, receipt as receipt_routes, versions as versions_routes, together as together_routes, evomind as evomind_routes
 from agentoodle.api.routes import overseer as overseer_routes
 from agentoodle.api.routes import signin as signin_routes
-from agentoodle.api.routes import leaders as leaders_routes, voice as voice_routes
+from agentoodle.api.routes import leaders as leaders_routes, meetings as meetings_routes, voice as voice_routes
 from agentoodle.api.routes import cognition as cognition_routes
 from agentoodle.api.routes import model_registry as model_registry_routes
 from agentoodle.config import get_settings
@@ -145,6 +145,7 @@ app.include_router(agents.router)
 app.include_router(tasks.router)
 app.include_router(voice_routes.router)
 app.include_router(leaders_routes.router)
+app.include_router(meetings_routes.router)
 app.include_router(receipt_routes.router)
 app.include_router(versions_routes.router)
 app.include_router(plans.router)
