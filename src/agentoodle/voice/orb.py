@@ -19,7 +19,7 @@ import numpy as np
 ROUND, ROOM = 60, 13                                             # the ball, and the room around it for its shadow and glow, at 100 %
 BUTTON, HIGH = 52, 64                                            # of the bar beside it
 ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$")
-RESTS = {"idle", "paused", "error", "gone"}
+RESTS = {"idle", "paused", "error", "gone", "meeting"}
 LIGHT = np.array([[40, 130, 255], [255, 45, 135], [0, 215, 200], [135, 70, 255], [255, 120, 70]], dtype=np.float32) / 255
 # how fast it flows, how far it opens by itself, how much colour (below 0: red), how fast it turns
 HOW = {"listening": (1.0, .34, 1.0, .15), "speaking": (1.7, .42, 1.0, .3), "processing": (2.3, .44, 1.0, 1.9), "loading": (1.5, .26, .7, 1.3), "asleep": (.4, .2, .6, .05), "muted": (0, .16, 0, 0), "error": (.4, .24, -1.0, .05)}
@@ -67,7 +67,7 @@ def picture(px: int, room: int, t: float, turn: float, opened: float, colour: fl
 
 
 def buttons(look: dict[str, Any]) -> list[tuple[str, str, str]]:
-    first = ("start", "\ue768", "Start") if look["state"] in RESTS else ("mute", "\uf781", "Unmute") if look.get("muted") else ("mute", "\ue720", "Mute")
+    first = ("meeting", "\ue716", "Meeting") if look["state"] == "meeting" else ("start", "\ue768", "Start") if look["state"] in RESTS else ("mute", "\uf781", "Unmute") if look.get("muted") else ("mute", "\ue720", "Mute")
     return [first, ("chat", "\ue8bd", "Chat"), ("open", "\ue8a7", "Open"), ("off", "\ue8bb", "Close")]
 
 
@@ -175,7 +175,7 @@ class Orb:
             return None                                          # nothing moves: nothing is drawn
         self.still = seen
         px, room, beside, side = self.sizes()
-        ball = picture(px, room, self.t, self.turn, self.is_[1], self.is_[2], self.loud)
+        ball = picture(px, room, self.t, self.turn, self.is_[1], self.is_[2], self.loud) * (.45 if state == "meeting" else 1)         # in a meeting it is only a shadow of itself
         self.bare = self.shown <= .01
         if self.bare:
             return ball                                          # most of the time: the window is no larger than the ball then
@@ -314,7 +314,7 @@ def window(orb: Orb, door: Door) -> None:
                 user.ReleaseCapture()
                 onto_screen()
                 if not was and orb.look["state"] in RESTS:
-                    door.press("start")
+                    door.press("meeting" if orb.look["state"] == "meeting" else "start")
             elif (on := orb.hit(x, y)) not in ("", "ball", "bar"):
                 door.press(on)
         elif what == 0x0020:

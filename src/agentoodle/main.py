@@ -31,6 +31,14 @@ from agentoodle.observability import configure_logging, configure_tracing
 configure_logging("api")
 
 
+def _platform_as_tool() -> None:
+    """What the platform can do is found by meaning (itself.py, /mcp). What an update brought has no vector yet, and the first who asked did not find it: the calendar was missing (2027-01-02)."""
+    from agentoodle import itself
+    from agentoodle.tools import semantic
+
+    semantic.rank("calendar", [{"name": o["name"], "description": o["description"]} for o in itself.read(app.openapi()).values()], True)
+
+
 def _read_ahead() -> None:
     """What the first look at a page would have to read for seconds after a start (all recorded events, what is installed on the computer) is read before anybody looks."""
     from agentoodle.db import engine
@@ -39,7 +47,7 @@ def _read_ahead() -> None:
     if engine.dialect.name != "postgresql":
         return
     with PlatformSession() as db:
-        for read in (lambda: event_rows.since(db, None), capabilities_routes.statuses):
+        for read in (lambda: event_rows.since(db, None), capabilities_routes.statuses, _platform_as_tool):
             try:
                 read()
             except Exception as exc:  # noqa: BLE001 - then the first look reads it, as before

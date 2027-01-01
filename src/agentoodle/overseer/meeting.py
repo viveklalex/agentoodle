@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -21,14 +22,16 @@ from agentoodle.overseer import at_once, lead, leaders
 from agentoodle.timeutil import aware, iso
 from agentoodle.voice import identity
 from agentoodle.voice.models import Meeting, MeetingWord
+from agentoodle.whereabouts import zone
 
 logger = logging.getLogger("agentoodle.overseer.meeting")
 Ask = Callable[..., Awaitable[dict[str, Any]]]
 LEFT = timedelta(minutes=30)              # nobody has the meeting open any more: then it is over
+AWAY = timedelta(minutes=3)               # the page that held it says nothing any more (it tells every few seconds that it is there): another one may take it up
 
 TURN = ("You lead a spoken meeting of {person} with their agents. Its chair is {me}, the Overseer, who leads all agents. {manner} You get who is here, each with its manner and its own record (what it does, did, and said), and what was said. "
         "Decide who speaks now and give that one its words. As in a good meeting: {me} greets in one sentence and begins; those speak who have something to say about the matter, each on what it knows best, and they answer each other; nobody goes round the table "
-        "for its own sake, nothing is said twice. Everybody here was called in by {person}, also those whose own work is over (over): they are here to tell of it. What is only the name of the matter is no order. Is there an agenda, {me} names it in the first sentence and leads from point to point: each is spoken of by those it concerns, and {me} says what comes next, until all are done; {person} may change it at any time. In a standup each says in turn, from its own record, what it did last, what it does now and what it waits for.\n"
+        "for its own sake, nothing is said twice. Everybody here was called in by {person}, also those whose own work is over (over): they are here to tell of it. What is only the name of the matter is no order. What earlier_meetings left open or agreed and nobody spoke of yet, {me} asks for where it belongs to the matter, once. Is there an agenda, {me} names it in the first sentence and leads from point to point: each is spoken of by those it concerns, and {me} says what comes next, until all are done; {person} may change it at any time. In a standup each says in turn, from its own record, what it did last, what it does now and what it waits for.\n"
         "{person} comes first: whom they name answers itself; otherwise the one who knows it, or {me}, who can answer for everybody from their records. JSON, in this order:\n"
         "{at_once}"
         "\"work\": what {person} asked for in this meeting that somebody has to do (make, write, save, send, look up, compare, change, anything a spoken word alone does not settle) and that is not among the jobs under begun. Each: {{\"task\": the whole task, so "
@@ -117,11 +120,37 @@ def invited(them: list[dict[str, Any]]) -> list[str]:
 # ------------------------------------------------------------------------------------------------ the meeting itself
 def now(db: Session) -> Meeting | None:
     m = db.scalar(select(Meeting).where(Meeting.ended_at.is_(None)).order_by(Meeting.created_at.desc()).limit(1))
-    if m is not None and datetime.now(timezone.utc) - aware(m.seen_at) > LEFT:
-        m.ended_at = m.seen_at
-        db.flush()
-        return None
+    gone = datetime.now(timezone.utc) - aware(m.seen_at) if m is not None else AWAY
+    if gone > LEFT:
+        m.ended_at = m.seen_at                                                        # its minutes are written by `tidy`
+        m = None
+    elif m is not None and m.page and gone > AWAY:
+        m.page = ""
+    db.flush()
     return m
+
+
+def held(db: Session, last: int = 5, days: int = 30) -> list[dict[str, Any]]:
+    """What the last meetings came to: so that nobody has to be told again what was agreed."""
+    since, here = datetime.now(timezone.utc) - timedelta(days=days), ZoneInfo(zone())
+    rows = [m for m in db.scalars(select(Meeting).where(Meeting.ended_at.is_not(None), Meeting.created_at > since).order_by(Meeting.created_at.desc())) if (m.minutes or {}).get("summary")][:last]
+    return [{"title": m.title or m.topic, "on": aware(m.created_at).astimezone(here).strftime("%a %d %b %H:%M"), "with": [called(a.name) for k in m.people or [] if (a := db.get(Agent, UUID(k))) is not None],
+             **{k: v for k, v in (m.minutes or {}).items() if v}} for m in rows]
+
+
+async def tidy(ask: Ask, session: Any = None) -> int:
+    """Writes the minutes of meetings that ended without them: the window was closed, another one began, the model did not answer. (scheduler.py)"""
+    from agentoodle.db import PlatformSession
+
+    session, now_ = session or PlatformSession, datetime.now(timezone.utc)
+    with session() as db:
+        now(db)
+        late = [m.id for m in db.scalars(select(Meeting).where(Meeting.ended_at.is_not(None), Meeting.ended_at > now_ - timedelta(days=1), Meeting.ended_at < now_ - timedelta(minutes=2)))
+                if not m.minutes and any(w.who == "person" for w in _all(db, m))]
+        db.commit()
+    for number in late:
+        await end(number, ask, session)
+    return len(late)
 
 
 def _numbers(some: list[str] | None) -> list[str]:
@@ -228,7 +257,7 @@ async def next_(number: UUID, page: str, ask: Ask, session: Any = None) -> dict[
         agents = {str(a.id): a for a in db.scalars(select(Agent).where(Agent.id.in_([UUID(p["key"]) for p in here])))}
         seen = {"now": lead._now(), "matter": m.topic or "none was named", **({"agenda": m.agenda} if m.agenda else {}),
                 "here": [{"name": p["name"], "role": p["role"], "for": p["description"], "manner": identity.words(p), **({"over": True} if p["over"] else {}), "record": _record(db, agents[p["key"]])} for p in here],
-                "other_agents_not_here": [{"name": p["name"], "role": p["role"]} for k, p in them.items() if k not in (m.people or [])], "begun": begun or "no job was begun in this meeting yet", "said": _said(m, words) or "nothing yet, the meeting begins"}
+                "other_agents_not_here": [{"name": p["name"], "role": p["role"]} for k, p in them.items() if k not in (m.people or [])], "earlier_meetings": held(db, 3) or "none", "begun": begun or "no job was begun in this meeting yet", "said": _said(m, words) or "nothing yet, the meeting begins"}
         db.commit()
 
     async def think(more: dict[str, Any]) -> dict[str, Any]:

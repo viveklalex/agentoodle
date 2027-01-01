@@ -2262,3 +2262,13 @@ What was lacking: the Overseer said "removed" and "they are gone" while nothing 
 - The scheduler calls `calendar.tell` each round: a notice 15 minutes before (`remind`) and when it begins (bell, pop-up, spoken news), and a card with Join on every page. A meeting never begins by itself; one nobody came to is `missed`.
 - The agenda goes with the meeting (`meetings.agenda`) and the Overseer leads through it.
 - Columns added to a table that exists must be listed in `db._ensure_compat_columns`; `create_all` only makes new tables.
+
+### 17.3 One microphone in a meeting, and what was still missing (2027-01-02, 01:45)
+
+- **The ball rests during a meeting.** `GET /api/v1/meetings/on` (`on`: a page holds the meeting; `waits`: its window is closed or loading again). `static/voice.js`: every window but the meeting's closes its microphone, says nothing, and shows the state `meeting` ("In your meeting"); the ball is pale and its first button opens the meeting. Pressing Start elsewhere does not take the microphone from the meeting. Afterwards it listens again only if it did before, and a muted one comes back muted.
+- The ball tries again by itself when the speech service or the helper had just restarted; not where the person has to allow the microphone.
+- **Meetings**: a page that is loaded again joins again at once (`/away` on leaving frees the meeting; without it, after three minutes of silence). A meeting nobody closed gets its minutes all the same: `meeting.tidy`, scheduler job `minutes-of-meetings`, every two minutes. `meeting.held` gives the last meetings' minutes to the Overseer (`meetings_held`) and to the next meeting (`earlier_meetings`), so open points are asked for. Removed agents are not seated in a planned meeting.
+- **By voice** (`at_once.py`): `remind`, `cancel_reminder`, `stop_job`, `be_quiet` (voice setting `quiet_until`: only what is critical is spoken until then), `stop_listening` (mutes the microphone after the answer; not offered in a meeting).
+- **Calendar**: Reminder button; reminders are made, changed and cancelled there (`/api/v1/calendar/reminders`).
+- **Found at the first question**: `main._platform_as_tool` makes the vectors of all operations at start; before, what an update brought was not found by `/mcp` and the platform tool the first time. In the typed chat "set up a meeting" had become a reminder; the tool descriptions now tell the two apart.
+- Tested live with a fake microphone and typed sentences, not with the owner's own voice.

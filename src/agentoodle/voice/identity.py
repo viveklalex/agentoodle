@@ -5,6 +5,7 @@ the word that wakes the microphone."""
 from __future__ import annotations
 
 import random
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -20,7 +21,7 @@ VOICES = [*(f"af_{n}" for n in ("heart", "bella", "nicole", "aoede", "kore", "sa
 TONES = ["warm and calm", "brisk and to the point", "cheerful and light", "thoughtful, weighing things", "dry, with a little humour", "precise and factual", "encouraging", "relaxed and plain", "lively and curious",
          "quiet and careful", "confident and clear", "friendly and a bit formal", "gentle and patient", "energetic", "matter-of-fact", "kind and attentive"]
 WHO, SETTINGS = "overseer_identity", "voice"
-SET = {"on": False, "wake": False, "news": True, "widget_at_start": False, "keep_audio_days": 0, "keep_words_days": 0, "meeting": False}      # 0 days: no sound is kept; the words are kept for good
+SET = {"on": False, "wake": False, "news": True, "widget_at_start": False, "keep_audio_days": 0, "keep_words_days": 0, "meeting": False, "quiet_until": ""}      # 0 days: no sound is kept; the words are kept for good
 NAME = "Overseer"
 
 
@@ -44,6 +45,13 @@ def settings(db: Session, change: dict[str, Any] | None = None) -> dict[str, Any
         now.update({k: type(SET[k])(v) for k, v in change.items() if k in SET and v is not None})
         _put(db, SETTINGS, now)
     return now
+
+
+def quiet(db: Session) -> datetime | None:
+    """Until when it speaks only when it is spoken to, and of what cannot wait."""
+    until = settings(db)["quiet_until"]
+    when = datetime.fromisoformat(until) if until else None
+    return when if when and when > datetime.now(timezone.utc) else None
 
 
 def _sounds_like(v: dict[str, Any]) -> tuple[str, int]:

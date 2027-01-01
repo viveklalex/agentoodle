@@ -2,8 +2,8 @@
 // the way of a typed message: the same chat, the same history, each message once. Used by the whole page and by the small window (voice.html).
 (() => {
   const keyOf = () => document.getElementById('apiKey')?.value || '';
-  async function call(path, method = 'GET', body) {
-    const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', ...(keyOf() ? { 'X-API-Key': keyOf() } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  async function call(path, method = 'GET', body, more = {}) {
+    const r = await fetch(path, { ...more, method, headers: { 'Content-Type': 'application/json', ...(keyOf() ? { 'X-API-Key': keyOf() } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const text = await r.text(); let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch { data = { detail: text }; }
     if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${r.status}`);
@@ -81,7 +81,8 @@
   async function reach() {                                 // just started or just updated, it may need a moment
     for (let n = 0; ; n++) { try { return await connect(); } catch (e) { if (n >= 3 || !/reached|ended/.test(e.message)) throw e; await new Promise(r => setTimeout(r, 1200)); } }
   }
-  function fail(error) { wanted = false; closeMic(); setState('error', { error: error.message }); }
+  let hurt = 0;                                            // when to try again what broke by itself; not where the person has to allow something
+  function fail(error) { hurt = /permission|[Nn]o microphone|microphone is gone/.test(error.message) ? 0 : Math.max(hurt, Date.now() + 4000); wanted = false; closeMic(); setState('error', { error: error.message }); }
 
   async function openMic() {
     if (mic) return;
@@ -95,13 +96,34 @@
   }
   function closeMic() { if (mic) { mic.getTracks().forEach(t => { t.onended = null; t.stop(); }); } mic = null; node = null; micCtx?.close().catch(() => {}); micCtx = null; }
 
-  async function start() {
-    wanted = true; lost = false;
-    try { const service = await reach(); await openMic(); speaker().resume(); v.muted = false; mic.getTracks().forEach(t => { t.enabled = true; }); send({ k: 'listen', ...service, ...(v.meeting ? { wake: false } : {}) }); news(true); }
+  // While the person sits in a meeting the Overseer is there: only the page of the meeting listens and speaks. Every other microphone rests, and the one that was open opens again when the meeting is over, muted if it was muted.
+  let rests = false, again = false, other = false, until = 0, watch = null;
+  function aloud() {                                       // opened without a click, a browser may keep a page silent: then it is said, and one click is enough
+    setTimeout(() => { if (!wanted || out?.state !== 'suspended' || playing.length) return; window.AgentoodleUI?.toast?.('Click once anywhere on this page, so that the browser lets it speak.', 'info'); addEventListener('pointerdown', () => out?.resume(), { once: true }); }, 1200);
+  }
+  async function inMeeting() { if (v.meeting) return false; try { const m = await call('/api/v1/meetings/on'); if (!m.on && m.waits && rests && !until) until = Date.now() + 8000; if (!m.waits && !m.on) until = 0; return m.on; } catch { return rests; } }          // loaded again, it is there in a moment
+  function rest(back = wanted || lost) {
+    if (rests) return; again = back; other = lost; v.wasMuted = back && v.muted; rests = true; lost = false; wanted = false; silence(); send({ k: 'off' }); closeMic(); news(false); setState('meeting', { error: '' }); watches();
+  }
+  function watches() { watch ||= setInterval(look, 2500); }
+  async function look() {
+    const on = await inMeeting(); if (on) until = 0;
+    if (on && !rests && (wanted || lost)) return rest();
+    if (SMALL && hurt && v.state === 'error' && !on && Date.now() > hurt) { hurt = Date.now() + 15000; return start({ muted: v.muted }).catch(() => {}); }          // the service or the helper had just started again
+    if (on || !rests || Date.now() < until) return;
+    until = 0; rests = false; if (!SMALL) { clearInterval(watch); watch = null; }
+    if (again && other) { lost = true; setState('paused', { error: 'Another window of Agentoodle listens now.' }); } else if (again) start({ muted: v.wasMuted }).catch(() => {}); else setState('idle');
+  }
+  if (SMALL) watches();
+
+  async function start({ muted = false } = {}) {
+    if (v.meeting) rests = false; else if (await inMeeting()) { rests = false; return rest(SMALL); }
+    wanted = true; lost = false; rests = false;
+    try { const service = await reach(); await openMic(); speaker().resume(); aloud(); v.muted = muted; mic.getTracks().forEach(t => { t.enabled = !muted; }); send({ k: 'listen', ...service, ...(v.meeting ? { wake: false } : {}) }); news(true); }
     catch (e) { fail(e); throw e; }
   }
   function pause() { wanted = false; silence(); send({ k: 'off' }); closeMic(); news(false); setState('paused'); }
-  function stop() { wanted = false; silence(); send({ k: 'off' }); closeMic(); news(false); door?.close(); door = null; ready = null; v.to = null; setState('idle'); }
+  function stop() { hurt = 0; wanted = false; rests = false; lost = false; silence(); send({ k: 'off' }); closeMic(); news(false); door?.close(); door = null; ready = null; v.to = null; setState('idle'); }
   function mute(yes = !v.muted) { v.muted = yes; mic?.getTracks().forEach(t => { t.enabled = !yes; }); tell('state', { state: v.state }); }
   function quiet() { silence(); send({ k: 'quiet' }); }
   async function preview(voice, text) { await reach(); speaker().resume(); send({ k: 'preview', voice, t: text }); if (!wanted) setState('idle'); }
@@ -120,17 +142,18 @@
     else if (m.k === 'words') { v.words = m.t; tell('words', { text: m.t }); }
     else if (m.k === 'called') { v.words = ''; tell('called'); }
     else if (m.k === 'said' || m.k === 'woke') { v.words = ''; tell(m.k, m); clock = { said: performance.now() }; if (m.t || m.whose) said(m).catch(e => { tell('trouble', { text: e.message }); say(`x${Date.now()}`, overseer(), `That did not work. ${e.message}`); }); }
-    else if (m.k === 'free') { if (SMALL && lost) start().catch(() => {}); }        // the other window is done: it listens again
-    else if (m.k === 'taken') { lost = true; wanted = false; closeMic(); news(false); setState('paused', { error: 'Another window of Agentoodle listens now.' }); }
+    else if (m.k === 'free') { other = false; if (SMALL && lost) start({ muted: v.wasMuted }).catch(() => {}); }        // the other window is done: it listens again
+    else if (m.k === 'taken') { if (rests) return; v.wasMuted = v.muted; lost = true; wanted = false; closeMic(); news(false); setState('paused', { error: 'Another window of Agentoodle listens now.' }); }
     else if (m.k === 'learned_name') tell('learned', m);
     else if (m.k === 'error') { v.error = m.t; tell('trouble', { text: m.t }); }
-    else if (m.k === 'state') { if (m.state === 'loading' || wanted || m.state === 'speaking') setState(m.state, m.who ? { who: m.who } : {}); }
+    else if (m.k === 'state') { if (!rests && !lost && (m.state === 'loading' || wanted || m.state === 'speaking')) setState(m.state, m.who ? { who: m.who } : {}); }
   }
 
   // ------------------------------------------------------------------ what is said aloud, and the record of it
   const turns = {};
   on.addEventListener('spoken', e => { const t = turns[e.detail.turn]; if (t && e.detail.text) t.heard.push(e.detail.text); });
   function say(turn, who, text, { more = false, rank = 'answer', task = null, message = null } = {}) {
+    if (rests) return;                                     // it stands in the chat; nobody talks into a meeting
     turns[turn] ||= { who: who.name, heard: [], all: '', task, message };
     turns[turn].all += `${text} `;
     send({ k: 'say', turn, who: who.name, t: text, voice: who.sound || who.voice || {}, rank, more });
@@ -175,6 +198,9 @@
     const got = await call('/api/v1/voice/talk', 'POST', { text, called, session_id: session_id || null, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined });
     if (!got.for_me) { send({ k: 'answered' }); send({ k: 'sleep' }); goOn(); return; }      // somebody else was meant: silence (and where it only listens after its name, it waits for that again)
     v.cut = null; v.session = got.session_id; mark('text'); tell('message', { from: 'you', text });
+    const did = what => (got.did || []).some(d => d.ok && d.what === what);
+    if (SMALL && did('meet_now')) { until = Date.now() + 25000; rest(true); }          // the meeting opens in its own window and speaks there
+    if (did('stop_listening')) { const shut = () => { on.removeEventListener('quiet', shut); clearTimeout(late); mute(true); }, late = setTimeout(shut, 9000); on.addEventListener('quiet', shut); }
     if (got.say) { say(`talk:${got.message_id || got.task?.id}`, overseer(), got.say, { message: got.message_id }); tell('message', { from: overseer().name, key: 'overseer', text: got.say, task: got.task?.id }); }
     else if (!got.task) send({ k: 'answered' });
     if (got.task) follow(got.task.id, true);
@@ -250,7 +276,7 @@
       if (!wanted) return;
       try {
         const first = !since, got = await call(`/api/v1/voice/news${first ? '' : `?since=${encodeURIComponent(since)}`}`); since = got.now; if (first) return;
-        for (const n of got.items) { if (jobs[n.task_id]) continue; tell('news', n); if (v.settings.news !== false && n.rank !== 'informational') say(`news:${n.id}`, { name: n.who, sound: n.voice }, n.text, { rank: n.rank, task: n.task_id }); }
+        for (const n of got.items) { if (jobs[n.task_id]) continue; tell('news', n); if (v.settings.news !== false && n.rank !== 'informational' && (!v.meeting || n.rank === 'critical')) say(`news:${n.id}`, { name: n.who, sound: n.voice }, n.text, { rank: n.rank, task: n.task_id }); }
         refreshNamesIfNew(got.items);
       } catch { /* asked again in a moment */ }
     }, 4000);
@@ -258,8 +284,8 @@
   let namesAt = 0;
   function refreshNamesIfNew() { if (Date.now() - namesAt > 15000) { namesAt = Date.now(); refreshNames().catch(() => {}); } }       // leaders come and go
 
-  const SAYS = { idle: 'Voice is off', loading: 'Getting ready…', listening: 'Listening', asleep: 'Waiting for its name', processing: 'Thinking…', speaking: 'Speaking', interrupted: 'Listening', paused: 'Paused', error: 'Something is wrong' };
-  const label = () => v.muted && v.state !== 'speaking' && !['idle', 'paused', 'error'].includes(v.state) ? 'Microphone muted' : v.state === 'asleep' ? `Say “${overseer().name}”` : v.state === 'speaking' && v.who ? `${v.who} speaks` : SAYS[v.state] || v.state;
+  const SAYS = { idle: 'Voice is off', loading: 'Getting ready…', listening: 'Listening', asleep: 'Waiting for its name', processing: 'Thinking…', speaking: 'Speaking', interrupted: 'Listening', paused: 'Paused', meeting: 'In your meeting', error: 'Something is wrong' };
+  const label = () => v.muted && v.state !== 'speaking' && !['idle', 'paused', 'error', 'meeting'].includes(v.state) ? 'Microphone muted' : v.state === 'asleep' ? `Say “${overseer().name}”` : v.state === 'speaking' && v.who ? `${v.who} speaks` : SAYS[v.state] || v.state;
   async function load() { const got = await call('/api/v1/voice'); v.settings = got.settings; v.me = got.me; v.service = got.service; tell('settings'); return got; }
   window.AgentoodleVoice = { v, on, call, esc, start, stop, pause, mute, quiet, preview, learn, say, load, label, level, refreshNames, overseer, toLeader, active: () => wanted, talkTo: to => { v.to = to ? { at: Date.now(), stays: true, ...to } : null; } };
 })();

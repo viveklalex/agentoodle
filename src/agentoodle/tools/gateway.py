@@ -248,7 +248,7 @@ class ToolGateway:
                     "urgency": {"type": "string", "enum": ["normal", "high"]}}, "required": ["message"]}}},
             "reminder": {"type": "function", "function": {
                 "name": "reminder",
-                "description": "Reminders that fire at a time without any agent running: action=create (message, when as local date-time YYYY-MM-DDTHH:MM computed from the current time you were given, or repeat_cron for recurring; optional record_id/app_id/task_title to link it to a task so it is skipped if the task is already done), list, or cancel (reminder_id). The person gets a desktop pop-up and a bell notification.",
+                "description": "Tells the person something at a time; a meeting with agents is not this but a meeting in the calendar (tool platform, find: plan a meeting). Reminders that fire at a time without any agent running: action=create (message, when as local date-time YYYY-MM-DDTHH:MM computed from the current time you were given, or repeat_cron for recurring; optional record_id/app_id/task_title to link it to a task so it is skipped if the task is already done), list, or cancel (reminder_id). The person gets a desktop pop-up and a bell notification.",
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["create", "list", "cancel"]},
                     "message": {"type": "string"}, "when": {"type": "string", "description": "local date-time, e.g. 2026-12-09T17:00"},

@@ -19,6 +19,7 @@ SPEC = {"type": "function", "function": {
                     f"- open: shows them a page at once (`page`: {', '.join(PAGES)}), or with `job` (its number) what a job does or brought.\n"
                     "- find: what can be looked up or changed here; `what` in your own words. It tells the operations with what each needs.\n"
                     "- do: carries one of them out (`operation` as find wrote it, `arguments` with what stands in its path, its query and its body together).\n"
+                    "The calendar is here: a meeting with their agents (set up a meeting, a standup at ten) is planned, moved, cancelled and begun with find and do, with a title and a short agenda; a reminder is no meeting. Work that is to run at a time is a schedule.\n"
                     "A job somebody else leads is changed through its leader (find: talk to the leader). What you show is on their screen: say in a sentence what it is, and do not read it out."),
     "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["open", "find", "do"]}, "page": {"type": "string", "enum": list(PAGES)}, "job": {"type": "string"}, "what": {"type": "string"},
                                                     "operation": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["action"]}}}
@@ -28,7 +29,7 @@ OPEN_PARTS = {"system", "agents", "tasks", "receipts", "versions", "prompt plann
               "tools", "plugins", "integrations", "cognition", "web-search"}
 # What works on how the platform itself is built and connected is in reach too, but each change waits for the person. Sending, signing in, access, keys, models and what stands in mails and chats (each agent has its own right to those) are not: for those there are ways with their own guard.
 BUILT = re.compile(r"/api/v1/(tools|plugins|skills|custom-tools|integrations|cognition|web-search)\b")
-NEVER = re.compile(r"/(live|progress|stream|upload|permissions|position|use|grant|revoke|keep-team|ticket|start)\b|/voice/(talk|spoken)|^POST /api/v1/chat$|^POST /api/v1/tasks/\{task_id\}/run|/profile/memory|/(send|execute|connect|install|import|custom|autonomy|fs|providers|restore|access|owner-channel|hand|items|extract|graph|lineage|history|recall|context|entities)\b|^POST /api/v1/custom-tools|^PUT /api/v1/web-search|/meetings/\{number\}/(next|join|words|say)")
+NEVER = re.compile(r"/(live|progress|stream|upload|permissions|position|use|grant|revoke|keep-team|ticket|start)\b|/voice/(talk|spoken)|^POST /api/v1/chat$|^POST /api/v1/tasks/\{task_id\}/run|/profile/memory|/(send|execute|connect|install|import|custom|autonomy|fs|providers|restore|access|owner-channel|hand|items|extract|graph|lineage|history|recall|context|entities)\b|^POST /api/v1/custom-tools|^PUT /api/v1/web-search|/meetings/\{number\}/(next|join|words|say|away)")
 _kept: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
 
 

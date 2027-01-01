@@ -135,6 +135,15 @@ def _purge_memory() -> None:
         logger.warning("EvoMind consolidation failed: %s", exc)
 
 
+def _write_minutes() -> None:
+    import asyncio
+
+    from agentoodle.activities import ask
+    from agentoodle.overseer import meeting
+
+    asyncio.run(meeting.tidy(ask))
+
+
 def run() -> None:
     init_db()
     with PlatformSession() as db:
@@ -154,6 +163,8 @@ def run() -> None:
     from agentoodle.governance import stopped_by_supervisor
 
     from agentoodle.evomind.house import round_ as keep_the_memory
+
+    scheduler.add_job(_write_minutes, trigger=IntervalTrigger(minutes=2), id="minutes-of-meetings", replace_existing=True, max_instances=1, coalesce=True)
 
     scheduler.add_job(keep_the_memory, trigger=IntervalTrigger(minutes=5), id="keep-the-memory", replace_existing=True, max_instances=1, coalesce=True)
     from agentoodle.perception.connect import round_ as take_in

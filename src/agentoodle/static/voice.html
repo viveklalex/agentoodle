@@ -7,12 +7,12 @@
 <body class="vw">
 <!-- The microphone and the loudspeaker of the round on the desktop (voice/orb.py). This page is kept out of sight; it is seen only while the browser asks whether it may use the microphone. -->
 <main><b>Agentoodle voice</b><p id="vwWords" role="status">Allow the microphone, and this window goes away: the round at the edge of the screen takes its place.</p></main>
-<script src="/static/voice.js?v=6"></script>
+<script src="/static/voice.js?v=10"></script>
 <script>
 (async () => {
   const V = window.AgentoodleVoice, name = document.title, [port, key] = location.hash.replace('#orb=', '').split('.');
   let round = null, text = '', gone = 0, before = '';
-  const rests = () => ['idle', 'paused', 'error'].includes(V.v.state);
+  const rests = () => ['idle', 'paused', 'error', 'meeting'].includes(V.v.state);
   const look = (always = false) => {
     if (round?.readyState !== 1) return;
     const now = JSON.stringify({ state: V.v.state, muted: V.v.muted, level: Math.round(V.level() * 50) / 50, name: V.v.state === 'speaking' && V.v.who ? V.v.who : V.overseer().name, says: V.v.state === 'speaking' ? 'speaks' : V.label(), text });
@@ -25,6 +25,7 @@
     mute: () => V.mute(),
     chat: () => open(V.v.session ? `#/home?session=${V.v.session}` : '#/home'),
     open: () => open('#/home'),
+    meeting: () => open('#/agents'),
     off: async () => { V.stop(); try { await V.call('/api/v1/voice/widget', 'POST', { what: 'off' }); } finally { window.close(); } },
   };
   function join(tries = 0) {

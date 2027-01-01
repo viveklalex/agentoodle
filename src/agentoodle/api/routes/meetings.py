@@ -1,6 +1,7 @@
 """Meetings of the person with their agents: who can come, hold one, what was said, what stays of it."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -53,13 +54,23 @@ def _on(db: Session, number: UUID) -> Meeting:
 
 
 @router.get("/now")
-def now(db: Session = Depends(get_db)):
-    """The meeting that is on, if there is one, and everybody who could be called, with what each does and did."""
+def now(page: str = "", db: Session = Depends(get_db)):
+    """The meeting that is on, if there is one, and everybody who could be called, with what each does and did. `page`: the one that holds it says so that it is still there."""
     m, them, me = meeting.now(db), meeting.people(db), identity.overseer(db)
+    if m is not None and page and m.page == page:
+        m.seen_at = datetime.now(timezone.utc)
     out = {"meeting": meeting.shown(db, m) if m else None, "overseer": {k: me.get(k) for k in ("key", "name", "hue", "tone", "personality")}, "people": them, "invited": meeting.invited(them),
            "earlier": [{"id": str(x.id), "title": x.title or x.topic or "Meeting", "at": iso(x.created_at)} for x in db.scalars(select(Meeting).where(Meeting.ended_at.is_not(None)).order_by(Meeting.created_at.desc())) if x.minutes]}
     db.commit()
     return out
+
+
+@router.get("/on")
+def on(db: Session = Depends(get_db)):
+    """Whether the person sits in a meeting just now. Then the Overseer is there, and no other microphone of the platform listens. `waits`: its window is closed or is being loaded again."""
+    m = meeting.now(db)
+    db.commit()
+    return {"on": bool(m and m.page), "waits": bool(m and not m.page)}
 
 
 @router.get("/finished")
@@ -89,9 +100,19 @@ def one(number: UUID, db: Session = Depends(get_db)):
 def join(number: UUID, payload: Here, db: Session = Depends(get_db)):
     """The meeting goes on in this window."""
     m = _on(db, number)
-    m.page = payload.page
+    m.page, m.seen_at = payload.page, datetime.now(timezone.utc)
     db.commit()
     return meeting.shown(db, m)
+
+
+@router.post("/{number}/away")
+def away(number: UUID, payload: Here, db: Session = Depends(get_db)):
+    """The window that held it was closed or loaded again. The meeting waits half an hour for the person."""
+    m = db.get(Meeting, number)
+    if m is not None and m.ended_at is None and m.page == payload.page:
+        m.page = ""
+        db.commit()
+    return {"ok": True}
 
 
 @router.post("/{number}/next")

@@ -54,7 +54,7 @@
   }
   function draw(jump) {
     const [first, n] = span(), html = `<div class="cal-top"><h2>${svg(CAL).replace('<svg', '<svg fill="none" stroke="currentColor" stroke-width="2"')}Calendar</h2>
-        <button type="button" class="cal-btn" data-do="now">${svg(CAM)}<span class="wide">Meet now</span></button><button type="button" class="cal-btn prime" data-do="new">${svg(PLUS)}<span class="wide">New meeting</span></button></div>
+        <button type="button" class="cal-btn" data-do="now">${svg(CAM)}<span class="wide">Meet now</span></button><button type="button" class="cal-btn" data-do="remind">${svg('M6 10a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 21h4')}<span class="wide">Reminder</span></button><button type="button" class="cal-btn prime" data-do="new">${svg(PLUS)}<span class="wide">New meeting</span></button></div>
       <div class="cal-bar"><button type="button" class="cal-btn" data-do="today">${svg(CAL)}Today</button><button type="button" class="cal-btn" data-do="back" aria-label="Earlier">${svg('M15 5l-7 7 7 7')}</button><button type="button" class="cal-btn" data-do="on" aria-label="Later">${svg('M9 5l7 7-7 7')}</button><span class="cal-range" aria-live="polite">${esc(range(first, n))}</span>
         <div class="cal-kinds">${Object.entries(KINDS).map(([k, t]) => `<button type="button" class="k-${k}" data-kind="${k}" aria-pressed="${!S.off.has(k)}"><i></i>${t}</button>`).join('')}</div>
         <select data-do="view" aria-label="View">${Object.entries(VIEWS).map(([k, t]) => `<option value="${k}"${k === S.view ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
@@ -81,7 +81,7 @@
     const list = (t, l, o) => l?.length ? `<h4>${t}</h4><${o || 'ul'}>${l.map(x => `<li>${esc(x)}</li>`).join('')}</${o || 'ul'}>` : '';
     pop.innerHTML = `<header><i></i><h3>${esc(i.title)}</h3><button type="button" class="x" data-p="x" aria-label="Close">×</button></header><p>${esc(when)}${i.times ? `, ${i.times} times this day` : ''}</p>${i.repeats ? `<p>${esc(often(i.repeats))}</p>` : ''}${i.status === 'missed' ? '<p>Nobody came to it.</p>' : ''}
       ${who.length ? `<h4>With</h4><div class="cal-who">${who.map(p => `<span><i>${esc((p.name || '?')[0].toUpperCase())}</i>${esc(p.name)}${p.gone ? ' (removed)' : ''}</span>`).join('')}</div>` : ''}${m.summary ? `<h4>What was said</h4><p>${esc(m.summary)}</p>` : ''}${list('Agreed', m.agreed)}${list('Still open', m.open)}${i.kind === 'held' && m.summary ? '' : list('Agenda', i.agenda, 'ol')}${i.about ? `<h4>What is done</h4><p>${esc(i.about)}</p>` : ''}
-      <div class="cal-acts">${i.kind === 'meeting' ? `<button type="button" class="cal-btn prime" data-p="join">${svg(CAM)}${d - Date.now() > 15 * MIN ? 'Start now' : 'Join'}</button><button type="button" class="cal-btn" data-p="edit">Edit</button><button type="button" class="cal-btn bad" data-p="cancel">Cancel meeting</button>` : i.kind === 'held' ? '<button type="button" class="cal-btn" data-p="again">Meet again</button>' : `<a class="cal-btn" href="#/schedules">Open in Scheduled</a><button type="button" class="cal-btn bad" data-p="stop">${i.repeats ? 'Stop it' : 'Cancel it'}</button>`}</div>`;
+      <div class="cal-acts">${i.kind === 'meeting' ? `<button type="button" class="cal-btn prime" data-p="join">${svg(CAM)}${d - Date.now() > 15 * MIN ? 'Start now' : 'Join'}</button><button type="button" class="cal-btn" data-p="edit">Edit</button><button type="button" class="cal-btn bad" data-p="cancel">Cancel meeting</button>` : i.kind === 'held' ? '<button type="button" class="cal-btn" data-p="again">Meet again</button>' : `${i.kind === 'reminder' ? '<button type="button" class="cal-btn" data-p="change">Edit</button>' : '<a class="cal-btn" href="#/schedules">Open in Scheduled</a>'}<button type="button" class="cal-btn bad" data-p="stop">${i.repeats ? 'Stop it' : 'Cancel it'}</button>`}</div>`;
     document.body.append(pop); by?.classList.add('sel');
     const r = by?.getBoundingClientRect() || { left: innerWidth / 2, right: innerWidth / 2, top: 140 }, w = pop.offsetWidth, h = pop.offsetHeight;
     pop.style.left = `${Math.max(12, r.right + 8 + w < innerWidth ? r.right + 8 : r.left - w - 8 > 0 ? r.left - w - 8 : (innerWidth - w) / 2)}px`; pop.style.top = `${Math.max(12, Math.min(r.top, innerHeight - h - 12))}px`; pop.querySelector('.cal-acts .cal-btn')?.focus();
@@ -91,8 +91,10 @@
         if (what === 'join') { shut(); return await join(i.id); }
         if (what === 'edit') { shut(); return form({ ...i }); }
         if (what === 'again') { shut(); return form({ title: i.title, people: i.people, agenda: m.open?.length ? m.open : i.agenda, start: null }); }
-        if (what === 'stop') { if (!await AgentoodleUI.confirm(`Stop “${i.title}”? It can be switched on again under Jobs, Scheduled.`)) return; await api(`/api/v1/schedules/${i.schedule}/disable`, { method: 'POST' }); }
-        if (what === 'cancel') { const only = i.repeats ? await which('Cancel') : ''; if (only === null) return; if (!i.repeats && !await AgentoodleUI.confirm(`Cancel “${i.title}”?`)) return; await call(`/meetings/${i.id}/cancel`, 'POST', only ? { only: i.start } : {}); }
+        if (what === 'change') { shut(); return remind(i); }
+        if (what === 'stop' && i.kind === 'reminder') { if (!await AgentoodleUI.confirm(`Cancel the reminder “${i.title}”?`, { confirmLabel: 'Cancel reminder', cancelLabel: 'Keep it' })) return; await call(`/reminders/${i.schedule}/cancel`, 'POST', {}); }
+        else if (what === 'stop') { if (!await AgentoodleUI.confirm(`Stop “${i.title}”? It can be switched on again under Jobs, Scheduled.`)) return; await api(`/api/v1/schedules/${i.schedule}/disable`, { method: 'POST' }); }
+        if (what === 'cancel') { const only = i.repeats ? await which('Cancel') : ''; if (only === null) return; if (!i.repeats && !await AgentoodleUI.confirm(`Cancel “${i.title}”?`, { confirmLabel: 'Cancel meeting', cancelLabel: 'Keep it' })) return; await call(`/meetings/${i.id}/cancel`, 'POST', only ? { only: i.start } : {}); }
         shut(); await load();
       } catch (x) { AgentoodleUI.toast?.(x.message, 'error'); }
     };
@@ -142,6 +144,21 @@
     d.addEventListener('close', () => d.remove()); document.body.append(d); d.showModal(); f.elements.title.focus();
   }
 
+  function remind(i = {}) {
+    const old = i.schedule, start = i.start ? new Date(i.start) : new Date(Math.ceil((Date.now() + 5 * MIN) / (30 * MIN)) * 30 * MIN), kinds = [['', 'Once'], ['* * *', 'Every day'], ['* * 1-5', 'Every weekday (Mon – Fri)'], ['week', 'Every week']], row = !i.repeats ? '' : /\* \* \*$/.test(i.repeats) ? '* * *' : /1-5$/.test(i.repeats) ? '* * 1-5' : /^\d+ \d+ \* \* \d$/.test(i.repeats) ? 'week' : 'same';
+    if (row === 'same') kinds.push(['same', often(i.repeats)]);
+    const d = document.createElement('dialog'); d.className = 'cal-form'; d.style.width = 'min(460px, calc(100vw - 24px))';
+    d.innerHTML = `<form method="dialog"><header><h3>${old ? 'Change reminder' : 'New reminder'}</h3><button type="button" class="cal-btn" data-f="x">Close</button></header><div class="in"><label>Remind me of<input name="title" maxlength="900" required placeholder="What" value="${esc(i.title || '')}"></label>
+      <div class="row"><label>Day<input type="date" name="day" required value="${typed(start).slice(0, 10)}"></label><label>Time<input type="time" name="time" required value="${typed(start).slice(11)}"></label><label>Repeat<select name="repeats">${kinds.map(([k, t]) => `<option value="${k}"${k === row ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label></div><p class="wrong" role="alert" hidden></p></div><footer><button type="submit" class="cal-btn prime">Save</button></footer></form>`;
+    const f = d.querySelector('form'), v = n => f.elements[n].value; d.onclick = e => { if (e.target.closest('[data-f=x]')) d.close(); }; d.onclose = () => d.remove();
+    f.onsubmit = async e => {
+      e.preventDefault(); const b = f.querySelector('[type=submit]'), at = new Date(`${v('day')}T${v('time')}`), r = v('repeats'); b.disabled = true;
+      const body = { message: v('title').trim(), when: typed(at), repeats: r === 'same' ? i.repeats : r && `${at.getMinutes()} ${at.getHours()} ${r === 'week' ? `* * ${at.getDay()}` : r}` };
+      try { await call(old ? `/reminders/${old}` : '/reminders', old ? 'PUT' : 'POST', body); d.close(); S.off.delete('reminder'); S.at = at; await load(true); } catch (x) { const p = d.querySelector('.wrong'); p.textContent = x.message; p.hidden = false; b.disabled = false; }
+    };
+    document.body.append(d); d.showModal(); f.elements.title.focus();
+  }
+
   // ------------------------------------------------------------------ the mouse: choose a time, move a meeting
   const minute = (day, y) => Math.max(0, Math.min(1425, Math.round((y - day.getBoundingClientRect().top) * 60 / HOUR / 15) * 15)), at = (day, m) => { const d = new Date(Number(day.dataset.day)); d.setHours(0, m, 0, 0); return d; };
   root.addEventListener('pointerdown', e => {
@@ -168,7 +185,7 @@
     if (it) { const i = find(it.dataset.it); return i && open(i, it); } shut();
     if (go) { S.at = new Date(Number(go.dataset.go)); S.view = 'day'; keep(); return load(true); }
     if (kind) { const k = kind.dataset.kind; S.off.has(k) ? S.off.delete(k) : S.off.add(k); keep(); return draw(); }
-    if (what === 'new') return form(); if (what === 'now') return form({}, true); if (what === 'today') { S.at = new Date(); return load(true); }
+    if (what === 'new') return form(); if (what === 'now') return form({}, true); if (what === 'remind') return remind(); if (what === 'today') { S.at = new Date(); return load(true); }
     if (what) { const s = what === 'on' ? 1 : -1; S.at = S.view === 'month' ? new Date(S.at.getFullYear(), S.at.getMonth() + s, 1) : plus(S.at, s * (S.view === 'day' ? 1 : 7)); return load(true); }
     if (cell) { const d = new Date(Number(cell.dataset.cell)); d.setHours(9); form({ start: d }); }
   });

@@ -2,7 +2,7 @@
 // What changes the look of a page is there only when the person has switched it on in Profile.
 (() => {
   const V = window.AgentoodleVoice, { v, call, esc } = V, byId = id => document.getElementById(id);
-  const runs = () => !['idle', 'paused', 'error'].includes(v.state);
+  const runs = () => !['idle', 'paused', 'error', 'meeting'].includes(v.state);
   const face = (p, small) => `<span class="mt-face${small ? ' small' : ''}" style="--h:${Number(p.hue ?? 265)}" aria-hidden="true">${esc((p.name || '?').trim()[0]?.toUpperCase())}</span>`;
   const time = t => t ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
 

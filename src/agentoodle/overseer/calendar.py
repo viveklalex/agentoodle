@@ -156,7 +156,7 @@ def begin(db: Session, p: PlannedMeeting, page: str = "") -> Meeting:
     on = meeting.now(db)
     if on is not None and on.id == p.meeting_id:
         return on
-    keys = [k for k in p.people if (a := db.get(Agent, UUID(k))) is not None] if p.people else [x["key"] for x in meeting.people(db)]
+    keys = [k for k in p.people if (a := db.get(Agent, UUID(k))) is not None and a.status == "active"] if p.people else [x["key"] for x in meeting.people(db)]
     m = meeting.begin(db, p.title, keys, page, p.agenda)
     p.meeting_id = m.id
     if p.repeats:
@@ -236,7 +236,7 @@ def tell(db: Session, now: datetime | None = None) -> int:
                 p.status = "missed"
             continue
         if now >= start and p.told != f"{what} begins":
-            p.told, title, left = f"{what} begins", "Your meeting begins now", 0
+            p.told, title, left = f"{what} begins", "Your meeting begins now" if now < start + timedelta(minutes=2) else "Your meeting waits for you", 0
         elif p.remind and start > now >= start - timedelta(minutes=p.remind) and not p.told.startswith(what):
             p.told, left = f"{what} comes", max(1, round((start - now).total_seconds() / 60))
             title = f"Meeting in {left} {'minute' if left == 1 else 'minutes'}"

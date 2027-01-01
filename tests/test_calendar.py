@@ -138,3 +138,57 @@ def test_what_did_not_work_is_put_right_and_done_before_it_is_spoken_of(client):
         return {"say": "It is not done." if more["note"] == at_once.WORDS else "Done", "at_once": [w]}
     got, did = asyncio.run(at_once.by_hand({"say": "Done", "at_once": [w]}, stubborn, PlatformSession))
     assert got["say"] == "It is not done." and len(did) == 1
+
+
+def test_reminders_jobs_and_quiet_by_hand_and_by_click(client):
+    from uuid import uuid4
+
+    from agentoodle.models import Task
+    from agentoodle.voice import identity
+
+    do = lambda **w: asyncio.run(at_once.carry_out([{"which": "", "could_also_be": [], **w}], PlatformSession))[0]  # noqa: E731
+    with PlatformSession() as db:
+        for s in db.scalars(select(AgentSchedule).where(AgentSchedule.execution_mode == "notify")):
+            s.enabled = False
+        db.commit()
+    at = _in(hours=5)
+    assert do(what="remind", title="Call Ravi", when=at.strftime("%Y-%m-%dT%H:%M"))["ok"] and "Ask" in do(what="remind", title="Call")["error"]
+    got = client.post("/api/v1/calendar/reminders", json={"message": "Water", "when": at.strftime("%Y-%m-%dT%H:%M"), "repeats": f"{at.minute} {at.hour} * * *"}).json()
+    with PlatformSession() as db:
+        there = {p["what"]: p for p in aware.going_on(db)["planned"] if p["kind"] == "reminder"}
+    assert len(there) == 2 and client.put(f"/api/v1/calendar/reminders/{got['reminder_id']}", json={"message": "Water the plants", "when": at.strftime("%Y-%m-%dT%H:%M")}).status_code == 200
+    assert do(what="cancel_reminder", which="Water the plants")["ok"] and do(what="cancel_reminder", which="Call Ravi")["ok"] and not do(what="cancel_reminder", which="Call Ravi")["ok"]
+    assert client.post("/api/v1/calendar/reminders", json={"message": "x", "when": "2020-01-01T10:00"}).status_code == 422
+    number = uuid4()
+    with PlatformSession() as db:
+        db.add(Task(id=number, prompt="Look at laptops", status="queued"))
+        db.commit()
+    assert do(what="stop_job", which=str(number))["ok"] and not do(what="stop_job", which=str(number))["ok"]
+    assert do(what="be_quiet", minutes=30)["ok"]
+    with PlatformSession() as db:
+        assert identity.quiet(db) and aware.going_on(db)["you_keep_quiet_until"]
+    with PlatformSession() as db:
+        db.add(ExecutionEvent(event_type="notify", message="m", details={"title": "A thing", "message": "m"}))
+        db.commit()
+    assert {n["rank"] for n in client.get("/api/v1/voice/news").json()["items"]} == {"informational"}
+    assert do(what="be_quiet", minutes=0)["ok"]
+    with PlatformSession() as db:
+        assert identity.quiet(db) is None
+
+
+def test_who_was_removed_does_not_come(client):
+    from agentoodle.services import agents as staff
+
+    with PlatformSession() as db:
+        a = Agent(name="cal_gone", role="r", description="d", system_prompt="x", lifecycle_type="persistent")
+        db.add(a)
+        db.flush()
+        key, writer = str(a.id), str(db.scalar(select(Agent.id).where(Agent.name == "cal_writer")))
+        db.commit()
+    p = client.post("/api/v1/calendar/meetings", json={"title": "Two", "starts_at": _in(hours=1).isoformat(), "people": [key, writer]}).json()
+    with PlatformSession() as db:
+        from uuid import UUID
+
+        staff.remove(db, db.get(Agent, UUID(key)))
+        db.commit()
+    assert [x["key"] for x in client.post(f"/api/v1/calendar/meetings/{p['id']}/begin", json={}).json()["people"]] == [writer]

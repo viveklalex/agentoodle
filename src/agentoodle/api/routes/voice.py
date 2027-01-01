@@ -286,7 +286,7 @@ def news(since: datetime | None = None, db: Session = Depends(get_db)):
     """What happened since then, with who tells it and how much it matters. An answer somebody waits for is not among it: it is spoken as the answer."""
     now = datetime.now(timezone.utc)
     rows = db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type.in_(notifications.KINDS), ExecutionEvent.created_at > (since or now - timedelta(seconds=10))).order_by(ExecutionEvent.created_at).limit(50))
-    out, me = [], identity.overseer(db)
+    out, me, quiet = [], identity.overseer(db), identity.quiet(db)
     for e in rows:
         task = db.get(Task, e.task_id) if e.task_id else None
         trigger = (task.trigger_json or {}) if task else {}
@@ -298,7 +298,7 @@ def news(since: datetime | None = None, db: Session = Depends(get_db)):
         title = team.title(task) if task else ""
         n = notifications.describe(e, title)
         text = {"task.completed": f"{title} is done.", "task.failed": f"{title} did not work out.", "approval.pending": f"I need your yes for {title}.", "hitl.requested": f"I need your yes for {title}."}.get(e.event_type) or n["body"]
-        out.append({"id": n["id"], "at": n["at"], "rank": _rank(n), "who": who["name"], "key": who["key"], "voice": identity.sound(db, who), "text": text, "task_id": n["task_id"], "open": n["open"]})
+        out.append({"id": n["id"], "at": n["at"], "rank": _rank(n) if not quiet or _rank(n) == "critical" else "informational", "who": who["name"], "key": who["key"], "voice": identity.sound(db, who), "text": text, "task_id": n["task_id"], "open": n["open"]})
     db.commit()
     return {"now": now.isoformat(), "items": out}
 

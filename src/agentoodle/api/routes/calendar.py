@@ -12,8 +12,10 @@ from sqlalchemy.orm import Session
 
 from agentoodle.db import PlatformSession, get_db
 from agentoodle.overseer import calendar, meeting
+from agentoodle.scheduling import reminders
 from agentoodle.security import require_api_key
 from agentoodle.voice.models import PlannedMeeting
+from agentoodle.whereabouts import zone
 
 router = APIRouter(prefix="/api/v1/calendar", tags=["calendar"], dependencies=[Depends(require_api_key)])
 
@@ -114,6 +116,41 @@ def begin(number: UUID, payload: Here, db: Session = Depends(get_db)):
     """Hold a planned meeting now. It goes on on the Agents page."""
     p = _one(db, number)
     return meeting.shown(db, _done(db, lambda: calendar.begin(db, p, payload.page)))
+
+
+class Remind(BaseModel):
+    message: str = Field(min_length=1, max_length=900)
+    when: str = Field("", description="the person's local time as 2027-01-03T18:00; not needed when it repeats")
+    repeats: str = Field("", description="a cron expression in the person's time; empty: once")
+
+
+def _reminded(db: Session, got: dict[str, Any]) -> dict[str, Any]:
+    if not got.get("ok"):
+        db.rollback()
+        raise HTTPException(422, got.get("error") or "That did not work.")
+    db.commit()
+    return got
+
+
+@router.post("/reminders", status_code=201)
+def remind(payload: Remind, db: Session = Depends(get_db)):
+    """Remind the person of something at a time, once or again and again."""
+    return _reminded(db, reminders.create(db, payload.message, payload.when or None, payload.repeats or None, zone()))
+
+
+@router.put("/reminders/{number}")
+def change_reminder(number: UUID, payload: Remind, db: Session = Depends(get_db)):
+    """Change a reminder: its words or its time."""
+    got = reminders.create(db, payload.message, payload.when or None, payload.repeats or None, zone())
+    if got.get("ok") and not (gone := reminders.cancel(db, str(number))).get("ok"):
+        got = gone
+    return _reminded(db, got)
+
+
+@router.post("/reminders/{number}/cancel")
+def cancel_reminder(number: UUID, db: Session = Depends(get_db)):
+    """Cancel a reminder."""
+    return _reminded(db, reminders.cancel(db, str(number)))
 
 
 AGENDA = ("You are {me}, who leads the agents of {person}. They plan a meeting with agents and have given its title. Write what is to be talked about, in their language: two to five points, a few words each, in the order that makes sense, out of what these agents did, do and are for, and what waits for a "

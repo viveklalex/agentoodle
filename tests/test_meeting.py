@@ -146,3 +146,36 @@ def test_the_overseer_sends_out_and_removes_itself_and_says_so_only_when_it_is_s
     asyncio.run(meeting.next_(number, "a", _says({**turn(text="Priya is back."), "at_once": [{"what": "bring_back_agent", "which": "Priya"}]}, turn(), asked=asked)))
     with PlatformSession() as db:
         assert "Priya" in [a.name for a in agents.kept(db)]
+
+
+def test_it_waits_when_the_window_is_gone_and_its_minutes_are_written_all_the_same(client):
+    from datetime import datetime, timedelta, timezone
+
+    from agentoodle.voice.models import Meeting
+
+    on, asked = lambda: client.get("/api/v1/meetings/on").json()["on"], []
+    m = client.post("/api/v1/meetings", json={"topic": "Laptops", "with": [_key("Priya")]}).json()
+    number = UUID(m["id"])
+    assert not on()                                                                       # nobody sits in it yet: the ball still listens
+    client.post(f"/api/v1/meetings/{number}/join", json={"page": "a"})
+    client.post(f"/api/v1/meetings/{number}/say", json={"text": "We take the blue one."})
+    assert on() and client.post(f"/api/v1/meetings/{number}/away", json={"page": "b"}) and on()
+    client.post(f"/api/v1/meetings/{number}/away", json={"page": "a"})
+    assert not on() and client.get("/api/v1/meetings/now").json()["meeting"]["id"] == m["id"]      # loaded again: it goes on
+    client.post(f"/api/v1/meetings/{number}/join", json={"page": "c"})
+
+    def since(field, minutes):
+        with PlatformSession() as db:
+            setattr(db.get(Meeting, number), field, datetime.now(timezone.utc) - timedelta(minutes=minutes))
+            db.commit()
+    since("seen_at", 5)
+    assert client.get("/api/v1/meetings/now?page=x").json()["meeting"]["page"] == ""          # the program was ended hard: after three minutes it is free
+    since("seen_at", 40)
+    assert client.get("/api/v1/meetings/now").json()["meeting"] is None
+    asyncio.run(meeting.tidy(_says({"title": "Laptops", "summary": "The blue one is taken.", "agreed": ["Blue"], "open": ["The price"]})))
+    asyncio.run(meeting.tidy(_says()))                                                    # once
+    with PlatformSession() as db:
+        assert meeting.held(db)[0]["open"] == ["The price"]
+    n = client.post("/api/v1/meetings", json={"with": [_key("Priya")], "page": "a"}).json()
+    asyncio.run(meeting.next_(UUID(n["id"]), "a", _says(turn(text="What did the price come to?"), asked=asked)))
+    assert json.loads(asked[0][1]["content"])["earlier_meetings"][0]["agreed"] == ["Blue"]

@@ -169,12 +169,14 @@
     if (!v.settings.meeting) { if (!M) byId('meetingCard')?.remove(); return; }
     if (document.hidden && !M || !M && !location.hash.startsWith('#/agents')) return;
     try {
-      const got = await call('/api/v1/meetings/now'); all = got;
+      const got = await call(`/api/v1/meetings/now${M ? `?page=${PAGE}` : ''}`); all = got;
       if (!M) { if (got.meeting && !got.meeting.page && !document.hidden) return enter(await call(`/api/v1/meetings/${got.meeting.id}/join`, 'POST', { page: PAGE })); return lobby(); }     // an agent was asked to begin one while talking
       if (!got.meeting || got.meeting.id !== M.id || got.meeting.page !== PAGE) return leave();
       if (JSON.stringify(got.meeting.people) !== JSON.stringify(M.people)) { M.people = got.meeting.people; seats(); } else who();
     } catch { /* the next look */ }
   }
   window.addEventListener('hashchange', () => look()); V.on.addEventListener('settings', () => look()); setInterval(() => look(), 5000);
+  // Closed or loaded again: the meeting is free at once, and whoever opens the Agents page goes on with it.
+  window.addEventListener('pagehide', () => { if (M) call(`/api/v1/meetings/${M.id}/away`, 'POST', { page: PAGE }, { keepalive: true }).catch(() => {}); });
   window.AgentoodleMeet = { said, state: () => M, look };
 })();

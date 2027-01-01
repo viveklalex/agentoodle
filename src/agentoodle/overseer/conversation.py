@@ -89,7 +89,7 @@ async def turn(text: str, called: bool, session: UUID | None, timezone_: str | N
     if not (called or got.get("for_me") is True) or not (say or do):
         return {"for_me": False}
     if do:
-        return {"for_me": True, "say": say, **await work(text, do, session)}
+        return {"for_me": True, "say": say, "did": did, **await work(text, do, session)}
     with PlatformSession() as db:
         if session is None:
             made = ChatSession(title=text[:80])
@@ -102,7 +102,7 @@ async def turn(text: str, called: bool, session: UUID | None, timezone_: str | N
         db.add(answer)
         db.get(ChatSession, session).updated_at = now
         db.commit()
-        return {"for_me": True, "say": say, "session_id": str(session), "message_id": str(answer.id)}
+        return {"for_me": True, "say": say, "did": did, "session_id": str(session), "message_id": str(answer.id)}
 
 
 TELL = ("You are {me} and talk aloud with {person}. {manner} They asked for something, you went and had it done, and now it is there. Tell them what came of it, in their language, as one tells it across a table: what it means for what they wanted comes first, then only what matters for it, in one to four short whole "
