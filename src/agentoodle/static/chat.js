@@ -214,6 +214,7 @@
   const wsFile = p => '/api/v1/deliveries/files?path=' + encodeURIComponent(p.replace(/&amp;/g, '&'));
   function mdInline(raw) {
     return esc(raw)
+      .replace(/&lt;br\s*\/?&gt;/gi, '<br>')            // the only way to begin a new line in a table cell
       .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, '<img class="md-img" src="$2" alt="$1" loading="lazy">')
       // Images in the agent workspace (screenshots/…, outputs/…) or inside AGENTOODLE_OUTPUT_DIR (mapped safely server-side).
       .replace(/!\[([^\]]*)\]\(((?![a-z]{2,}:|\/)[^)\s]+\.(?:png|jpe?g|gif|webp))\)/gi,
