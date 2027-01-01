@@ -45,12 +45,12 @@ def _job(prompt, minutes, *events, **more):
 class Said:
     """The leaders and the Overseer, as a model."""
     def __init__(self, say=None, leader=None):
-        self.say, self.leader, self.asked, self.given = say or [], leader, [], None
+        self.say, self.leader, self.asked, self.given, self.not_so = say or [], leader, [], None, []
 
     async def __call__(self, role, messages, schema="json"):
         if schema is lead._OVERSEER:
             self.given = json.loads(messages[1]["content"])["jobs"]
-            return {"content": json.dumps({"summary": "All goes well.", "say": self.say})}
+            return {"content": json.dumps({"not_so": self.not_so, "summary": "All goes well.", "say": self.say})}
         self.asked.append(messages)
         if self.leader:
             raise self.leader
@@ -141,3 +141,17 @@ def test_a_leader_has_no_say_in_the_job_of_another(world):
     go(ask("end them", agent_ids=[number]), model)
     there, ended, told = (json.loads(x) for x in last(model)[-3:])
     assert there["jobs"] == [] and not ended["ok"] and not told["ok"] and task(other)[0] == "running"
+
+
+def test_what_still_runs_is_not_done_whatever_the_leader_says():
+    """Its only program still ran, and it reported four finished runs, the last with a time to come (2027-01-01, job ef074048)."""
+    call = {"by": "Agentoodle", "tool": "code", "arguments": {"code": "wait"}}
+    job = _job("note four times", 11, ("tool.started", {**call, "arguments": {"code": "first"}}), ("tool.completed", {**call, "arguments": {"code": "first"}, "result_preview": "08:50:37"}), ("tool.started", call))
+    said = Said()
+    said.not_so = [{"job": str(job), "what": "One of four is done; the second runs."}]
+    assert _look(said)["standup"] == 1
+    record = said.given[0]["record"]
+    assert [f["result"] for f in record["finished"]] == ["08:50:37"] and [r["with"] for r in record["running"]] == [{"code": "wait"}]
+    assert '"running"' in said.asked[0][-1]["content"] and "not done" in said.asked[0][-1]["content"]
+    kept = _events(job, "job.update")[0]["standup"]
+    assert kept["done"] == "One of four is done; the second runs." and kept["next"] == "write"

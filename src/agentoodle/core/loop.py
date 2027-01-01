@@ -1195,10 +1195,10 @@ class Loop:
                 activities.tell(db, other.id, what, by="overseer")
                 db.commit()
                 return {"ok": True, "told": str(other.id), "note": "Its leader hears it before the next step."}
-            jobs = lead.under_way(db, sees, but=self.job.task_id)
+            jobs = lead.under_way(db, sees, but=self.job.task_id, log=args["action"] == "standup")
         if args["action"] == "jobs":
             return {"ok": True, "jobs": jobs}
-        return {"ok": True, "leaders": await lead.hold(jobs, activities.ask)} if jobs else {"ok": True, "leaders": [], "note": "Nothing else is under way just now."}
+        return {"ok": True, "leaders": await lead.hold(jobs, activities.ask), "note": "Hold what each says against its record. What still runs there has given no result: it is not done, whatever the leader says."} if jobs else {"ok": True, "leaders": [], "note": "Nothing else is under way just now."}
 
     async def _schedule(self, args: dict[str, Any]) -> dict[str, Any]:
         if args.get("action") in {"jobs", "standup", "tell"}:

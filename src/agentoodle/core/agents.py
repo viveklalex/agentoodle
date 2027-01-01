@@ -34,7 +34,7 @@ SPEC = {"type": "function", "function": {
 
 LIVES = {"kept": "persistent", "chat": "session", "job": "task"}
 REMEMBERS, ACTS = ("always", "job", "never"), ("freely", "asks", "reads")
-HOW = {"asks": "\n\nThe person decides on each change you make: the platform shows it to them at the moment you make it, and it is done only after their yes. So make it when it is right, with the tool; that is how you ask them. Asked in words as well, they would be asked twice.",
+HOW = {"asks": "\n\nHow you ask: by making the change. Call the tool that makes it; the platform holds the call, shows the person exactly what would change and runs it only after their yes. Nothing is changed before that, so you need no confirmation to make the call, and all that is said above about asking, confirming or approval is done by it. A question in words instead ends your work with nothing done, and they are asked twice.",
        "reads": "\n\nYou only look: nothing you do changes anything, and a tool that would is refused."}
 ONLY_FOR = "only_for"              # the number of the job or chat a temporary agent is there for
 
