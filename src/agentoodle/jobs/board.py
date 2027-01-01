@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentoodle.jobs import live as live_work
-from agentoodle.jobs import service, watch
+from agentoodle.jobs import service, team, watch
 from agentoodle.models import AgentSchedule, ApprovalRequest, ExecutionEvent, Task, WorkflowTemplate
 from agentoodle.services import job_rows
 from agentoodle.timeutil import aware
@@ -269,7 +269,7 @@ def open_card(db: Session, number: str) -> dict[str, Any] | None:
         parts = db.scalars(select(Task).where(Task.trigger_json["parent_task_id"].as_string() == str(t.id)).order_by(Task.created_at))
         out.update(title=card["title"], kind=card["kind"], state=card["state"], words=card["words"], column=card["column"], who=card["who"], now=card.get("now"), run=str(t.id), status=t.status, task=t.prompt, error=t.error, created=card.get("created"),
                    started=card.get("started"), ended=card.get("ended"), took=card.get("took"), steps=card.get("steps"), chat=(t.trigger_json or {}).get("session_id"),
-                   parts=[{"id": str(p.id), "title": _line(p.prompt, 120), "status": p.status} for p in parts])
+                   team=team.rows(team.of(db, [t])[t.id]), parts=[{"id": str(p.id), "title": _line(p.prompt, 120), "status": p.status} for p in parts])
     if plan is not None:
         kind, names = kind_of(plan), {str(i): n for i, n in db.execute(select(AgentSchedule.id, AgentSchedule.name))}
         when, _ = _plan_words(plan, kind, None, names)

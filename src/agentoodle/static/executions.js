@@ -7,7 +7,8 @@
   const byId = id => document.getElementById(id);
   const esc = v => escapeHtml(named(v));
   const state = { card: null, about: null, run: null, detail: null, tab: 'job', stepFilter: 'all', live: new Map(), full: false };
-  const chip = s => `<span class="status-chip s-${esc(String(s || '').replace(/[^a-z_]/gi, ''))}">${esc(String(s || '').replace(/_/g, ' '))}</span>`;
+  const chip = (s, words) => `<span class="status-chip s-${esc(String(s || '').replace(/[^a-z_]/gi, ''))}">${esc(String(words || s || '').replace(/_/g, ' '))}</span>`;
+  const TEAM_STATE = { 'at work': 'running', done: 'completed', stopped: 'cancelled', stopping: 'cancel_requested', waiting: 'queued', paused: 'blocked', 'waiting for you': 'awaiting_approval' };
   const TRIG_ICON = { chat: '💬', workflow: '☰', cli: '⌨', schedule: '⏱', watch: '👁', api: '⇄', mcp: '⚙', integration: '⇆', run_now: '▶' };
   const KIND_ICON = { decision: '⚖', plan: '☰', agent: '◉', model: '✳', tool: '⚙', permission: '🛡', memory: '◈', job: '▣', board: '▦', other: '•' };
   function dur(a, b) {
@@ -89,6 +90,7 @@
       <section class="ex-part"><h4>What it does</h4><p class="ex-task">${esc(words)}</p>${a.expects ? `<p class="muted">${esc(a.expects)}</p>` : ''}${p ? planHtml(p) : ''}
         ${!p && a.created ? `<dl class="ex-facts">${fact('Asked', esc(when(a.created)))}${fact('Finished', esc(when(a.ended)))}</dl>` : ''}</section>
       ${(a.places || []).length ? `<section class="ex-part"><h4>Who looks after what</h4><ul class="ex-runs">${a.places.map(w => `<li><div>${chip(w.state)}<span>${esc(w.name)}</span><small>${esc(w.note)}</small><small>${esc(when(w.last))}</small></div></li>`).join('')}</ul></section>` : ''}
+      ${run && (a.team || []).length ? `<section class="ex-part"><h4>Team</h4><ul class="ex-runs ex-team">${a.team.map(w => `<li><div style="padding-left:${w.level * 18}px">${w.state ? chip(TEAM_STATE[w.state] || w.state, w.state) : ''}<span>${escapeHtml(w.name)}</span><small>${esc(w.note)}</small></div></li>`).join('')}</ul></section>` : ''}
       ${run && WORKS.includes(st) ? `<section class="ex-part"><h4>Now</h4><ol class="ex-doing" id="exDoing">${doing()}</ol></section>` : ''}
       ${run && OVER.includes(st) ? '<section class="ex-part"><h4>Result</h4><div id="exResult"><p class="muted">Loading…</p></div></section>' : ''}
       ${(a.parts || []).length ? `<section class="ex-part"><h4>Parts</h4><ul class="ex-runs">${a.parts.map(x => `<li><button type="button" data-ex-card="run:${esc(x.id)}">${chip(x.status)}<span>${esc(x.title)}</span></button></li>`).join('')}</ul></section>` : ''}

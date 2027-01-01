@@ -10,6 +10,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from agentoodle.api.routes.lineage import _job_summary, _tool_server, helpers_of
+from agentoodle.jobs import team as job_team
 from agentoodle.api.routes.ops import _as_number
 from agentoodle.db import get_db
 from agentoodle.models import Agent, AgentSchedule, ApprovalRequest, AuditLog, ChatSession, ExecutionCheckpoint, ExecutionEvent, Task
@@ -155,12 +156,12 @@ def execution_detail(task_id: UUID, db: Session = Depends(get_db)):
                                                          AuditLog.resource_id.in_([str(a.id) for a in team] or ["-"])))
                             .order_by(AuditLog.created_at).limit(800)))
     approvals = list(db.scalars(select(ApprovalRequest).where(ApprovalRequest.task_id == task.id)))
-    leader = _leader(task, team)
+    leader, led = _leader(task, team), job_team.of(db, [task])[task.id]["leader"]
     traces = sorted({s["trace_id"] for s in steps if s.get("trace_id")})
     return {
         "id": str(task.id), "prompt": task.prompt, "status": task.status, "error": task.error, "trigger": trig,
         "title": (_job_summary(task) if task.plan_json else {"title": task.prompt[:120]})["title"],
-        "leader": {"id": str(leader.id), "name": leader.name} if leader else None,
+        "leader": {"id": str(leader.id), "name": leader.name} if leader else {"id": led["agent_id"], "name": led["name"]},
         "agents": [{"id": str(a.id), "name": a.name, "role": a.role, "status": a.status, "lifecycle": a.lifecycle_type,
                     "parent": names.get(a.parent_agent_id) if a.parent_agent_id else "Agentoodle"} for a in team],
         "created_at": task.created_at, "started_at": task.started_at, "finished_at": task.finished_at, "attempts": task.attempts,

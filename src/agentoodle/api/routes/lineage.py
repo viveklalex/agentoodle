@@ -154,6 +154,7 @@ def plan_of(task: Task, helpers: dict[UUID, list[dict]] | None = None) -> dict:
             if hname:
                 named[hname] = d
         helper_nodes = []
+        keys = {d.get("key"): n for n, d in named.items() if d.get("key")}
         for n, d in named.items():
             real_id = str(d.get("helper_agent_id") or "").strip()
             aid = real_id if real_id and real_id not in lead else (HELPER + n)
@@ -162,7 +163,7 @@ def plan_of(task: Task, helpers: dict[UUID, list[dict]] | None = None) -> dict:
                 "agent_id": aid,
                 "name": n,
                 "role": "helper",
-                "parent_key": lead[0] if lead else None,
+                "parent_key": keys.get(d.get("leader")) or (lead[0] if lead else None),
                 "lifecycle_type": "persistent" if real_id else "helper",
                 "description": d.get("task") or "",
             })

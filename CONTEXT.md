@@ -2140,4 +2140,11 @@ What the owner wants: the Overseer leads the whole platform around the clock; ev
 - `core/loop.py` `_helpers`: an unknown agent name no longer stops a part. It goes to a helper of this job with the tools of its leader, and the report tells the leader so, with the agents there are. `instructions` in a task makes a specialist for this job
   (`core/agents.py` `for_this_job`); who is needed again is kept with the tool `agents`.
 - The board (`_where_it_is`): a helper stands there as at work when it has begun, and as done, failed or stopped when it has ended. Others read only the latest of each. Events `agent.started`/`completed`/`failed` carry `key` and `leader`.
+- Tried live (job 1d26ce3e, 56 seconds): four helpers began and ended, and the board said so. The checker had begun together with those it was to check; the tool `helpers` now says that all of one call begin at once and who needs findings comes in a later call.
 Tests: `test_one_loop.py`, `test_collective.py`.
+
+### 16.2 Phase 2: the chain of command
+- `jobs/team.py` `of(db, tasks)`: for each job its title, leader and helpers with their state, read from the events of the job; no table of its own. A kept agent leads under its own name. Where the job was given to the main agent, it leads that one job in the Overseer's
+  name as "Leader of <title>". The title is how the request begins, or what the leader says itself with `lead_as` when it calls helpers (`trigger_json.lead_as`). A short question costs no step more.
+- The side panel of a job shows the team: Overseer, leader, helpers, helpers of helpers. `GET /jobs/card/run:<id>` has `team`; `GET /executions/<id>` now has a leader for every job.
+Tests: `test_team.py`.

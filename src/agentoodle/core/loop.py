@@ -226,6 +226,14 @@ def _most(said: Any) -> int:
     return max((_most(v) for v in said.values()), default=0) if isinstance(said, dict) else 0
 
 
+def _named(task_id: UUID, lead_as: Any) -> None:
+    from agentoodle.jobs import team
+
+    with SessionLocal() as db:
+        team.name_it(db, task_id, lead_as)
+        db.commit()
+
+
 def _helpers_left(task_id: UUID) -> int | None:
     from agentoodle.governance import helpers_left
 
@@ -1225,6 +1233,8 @@ class Loop:
         given, line = [t for t in args.get("tasks") or [] if isinstance(t, dict) and str(t.get("task") or "").strip()], self.job.line
         if not given:
             return {"ok": False, "error": "tasks is a list of {name, task}."}
+        if args.get("lead_as") and not self.helper:
+            await off_loop(_named, self.job.task_id, args["lead_as"])
         if (left := await off_loop(_helpers_left, self.job.task_id)) is not None and len(given) > left:
             return {"ok": False, "error": f"This work was allowed for few agents: {left or 'no'} more may join. Do it yourself" + (", or give the most separate part to them." if left else ".")}
 
