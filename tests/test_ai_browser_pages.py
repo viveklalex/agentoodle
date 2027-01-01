@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from agentoodle.ai_browser import interaction
 from agentoodle.ai_browser.config import AIBrowserConfig
 from agentoodle.ai_browser.manager import BrowserManager
 from agentoodle.ai_browser.operations import AIBrowserOperations, address
@@ -361,13 +362,14 @@ def test_a_page_without_a_picture_can_be_clicked_and_its_file_has_a_short_name(t
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    async def never(_page) -> bool:
+    async def never(_page, _most) -> bool:
         return False
 
     async def run() -> None:
         mgr = BrowserManager(AIBrowserConfig(profile_dir=tmp_path / "p", download_dir=tmp_path / "d", workspace_dir=tmp_path / "w"))
         ops = AIBrowserOperations(mgr)
         monkeypatch.setattr(ops, "_draws", never)
+        monkeypatch.setattr(interaction, "drawn", never)
         me = {"agent_id": "me"}
         try:
             await ops.navigate(f"http://127.0.0.1:{server.server_address[1]}/dated", **me)
@@ -375,6 +377,13 @@ def test_a_page_without_a_picture_can_be_clicked_and_its_file_has_a_short_name(t
             did = await ops.click("#send", **me)
             assert did["ok"] and "without_picture" in did["method"] and "name=Asha" in (await ops.get_url(**me))["url"], did
             said = await ops.get_visible_text(**me)
+            # a list that loads as one scrolls: without pictures the page hears nothing of the scrolling from the browser; ten of a hundred were "all" (2027-01-01)
+            await mgr.context.add_init_script("addEventListener('scroll', e => { if (e.isTrusted) e.stopImmediatePropagation(); }, true)")
+            await ops.run_steps([{"name": "navigate", "arguments": {"url": f"http://127.0.0.1:{server.server_address[1]}/lazy"}}], **me)
+            got = await ops.scroll_to_load(item_selector=".entry", max_seconds=40, **me)
+            assert got["item_count"] == 30 and got["stop_reason"] == "not_drawn" and got["has_more_possible"] and "note" in got, got
+            entries = await ops.collect_items(item_selector=".entry", max_items=2, **me)
+            assert entries["succeeded"] == 2, entries
             assert re.fullmatch(r"_browser_data/text_[a-z]{4}\.json", said["data_path"]) and "Second page" in (tmp_path / "w" / said["data_path"]).read_text(encoding="utf-8")
         finally:
             await mgr.shutdown()

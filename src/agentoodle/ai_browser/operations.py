@@ -21,6 +21,7 @@ from agentoodle.ai_browser.interaction import (
     click_coordinates,
     detect_modals,
     drag_and_drop as smooth_drag_and_drop,
+    drawn,
     get_scroll_info,
     scroll_to_load as lazy_scroll_to_load,
     smooth_click_element,
@@ -225,16 +226,37 @@ class AIBrowserOperations:
         )
         return result
 
-    @staticmethod
-    async def _draws(page: Any) -> bool:
-        """Wait until the page is drawn, one picture soon after the other. One that was just opened, in a browser that was just started or on a busy computer, had no picture for up to 15 seconds; a click waits for it to hold
-        still, and ran into their time limit (2027-01-01). Once it is drawn this takes some milliseconds."""
-        try:
-            await asyncio.wait_for(page.evaluate("() => new Promise(done => { let last = 0; const f = t => { if (last && t - last < 250) done(true); else { last = t; requestAnimationFrame(f); } }; requestAnimationFrame(f); })"), 6)
-            return True
-        except Exception:  # noqa: BLE001 - the step itself tells what is the matter
-            logger.info("a page was not drawn before a step")
-            return False
+    async def _press(self, page: Any, loc: Any, primary: float) -> str:
+        """One click. The mouse waits for the page to hold still, which one without a picture never does; there the element itself is pressed. "" or how it was done instead."""
+        if await self._draws(page, 6):
+            try:
+                await loc.click(timeout=primary)
+                return ""
+            except Exception as exc:  # noqa: BLE001
+                told = str(exc)
+                if "performing click" in told or not told.rstrip().endswith("visible, enabled and stable"):
+                    raise                                      # it is covered, hidden or not to be used, or it was pressed already
+            if await self._draws(page, 2):                     # the pictures had stopped for a moment
+                await loc.click(timeout=primary)
+                return ""
+        await loc.evaluate("el => { el.scrollIntoView({block: 'center'}); el.click(); }", timeout=primary)
+        return "+without_picture"
+
+    _draws = staticmethod(drawn)
+
+    async def _into(self, page: Any, loc: Any, act: Any) -> Any:
+        """Put something into a field. The browser looks at it picture by picture first; without a picture it is enough that the field is there and may be changed."""
+        limit = self.manager.config.action_timeout_ms
+        usable = lambda: loc.evaluate("el => { const r = el.getBoundingClientRect(); return el.isConnected && r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' && !el.matches(':disabled') && !el.readOnly; }", timeout=1500)  # noqa: E731
+        if await self._draws(page, 3):
+            try:
+                return await act(timeout=limit)
+            except Exception:  # noqa: BLE001
+                if not await usable():
+                    raise
+        elif not await usable():
+            return await act(timeout=limit)                    # tells what is the matter with it
+        return await act(timeout=limit, force=True)
 
     async def _doing(self, tab: ManagedTab, agent_id: str, step: Any, most: float = 1.0) -> dict[str, Any]:
         """Do a step and tell what it changed. The answer to a click often comes a moment later: it is waited for up to a second, and not at all once something changed."""
@@ -302,7 +324,7 @@ class AIBrowserOperations:
             tab = await self._tab(tab_id, agent_id, mutate=True, fresh=True)
             async with tab.lock:
                 page, here = tab.page, str(tab.page.url or "")
-                if not here.startswith("about:") and _same(here, target):
+                if not here.startswith("about:") and _same(here, target) and await page.evaluate("document.readyState") != "loading":      # one that did not get through is opened anew
                     seen = self.manager.record_url(agent_id, here)
                     return {"ok": True, "tab_id": tab.tab_id, "url": here, "title": await page.title(), "already_on_url": True, "skipped_reload": True, "verified": True,
                             **({"already_read_in_task": True} if seen["already_read"] else {})}
@@ -519,7 +541,6 @@ class AIBrowserOperations:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                drawn = await self._draws(tab.page)
                 loc, method, more = await self._resolve_click_target(tab, sel)
                 if loc is None:
                     return {"ok": False, "tab_id": tab.tab_id, "selector": sel, **more}
@@ -535,15 +556,12 @@ class AIBrowserOperations:
 
                 async def step() -> None:
                     nonlocal method
-                    if not drawn and clicks == 1:              # the mouse waits for the page to hold still, which one without a picture never does; the element itself can be pressed
-                        method = f"{method}+without_picture"
-                        await loc.evaluate("el => { el.scrollIntoView({block: 'center'}); el.click(); }", timeout=primary)
-                    elif clicks == 2:
+                    if clicks == 2:
                         await loc.dblclick(timeout=primary)
                     elif human_like:
                         method = f"{method}+{(await smooth_click_element(tab.page, loc, timeout_ms=primary)).get('method') or 'smooth_mouse'}"
                     else:
-                        await loc.click(timeout=primary)
+                        method += await self._press(tab.page, loc, primary)
 
                 try:
                     did = await self._doing(tab, agent_id, step)
@@ -610,7 +628,7 @@ class AIBrowserOperations:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
                 loc = await self._field(tab.page, selector)
-                await loc.fill(value, timeout=self.manager.config.action_timeout_ms)
+                await self._into(tab.page, loc, lambda **how: loc.fill(value, **how))
                 try:
                     if await loc.evaluate("el => /^(text|search|tel|url|email|password|number)$/.test(el.type)", timeout=1500):
                         await loc.press("Shift", timeout=1500)     # many fields, calendars above all, only take notice of what is written when a key goes up
@@ -706,7 +724,7 @@ class AIBrowserOperations:
                 fits = [o for o in options if str(value) in o] or [o for o in options if wanted in (o[0].lower(), o[1].lower())] or [o for o in options if wanted and wanted in o[1].lower()]
                 if len(fits) != 1 and not (fits and str(value) in fits[0]):
                     return {"ok": False, "tab_id": tab.tab_id, "error": f"{len(fits) or 'None'} of the entries fit{'' if fits else 's'} {value!r}.", "options": [o[1] or o[0] for o in fits or options]}
-                chosen = await loc.select_option(value=fits[0][0], timeout=self.manager.config.action_timeout_ms)
+                chosen = await self._into(tab.page, loc, lambda **how: loc.select_option(value=fits[0][0], **how))
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector, "selected": chosen, "label": fits[0][1], "verified": chosen == [fits[0][0]]}
 
         return await self._audit_run("select_option", _go, agent_id=agent_id, tab_id=tab_id)
@@ -799,8 +817,12 @@ class AIBrowserOperations:
         "scroll_to_load", "scroll_into_view", "drag_and_drop", "wait_for", "answer_dialog", "get_visible_text", "get_dom_snapshot", "get_accessibility_tree", "get_links", "get_forms", "collect_items", "screenshot")}}
     _ALSO = {"selector": ("target", "ref", "selector_or_ref"), "value": ("text",), "text": ("value",)}
 
+    @staticmethod
+    def _op(raw: dict[str, Any]) -> str:
+        return next((v.strip() for k in ("op", "action", "tool", "name") if isinstance(v := raw.get(k), str) and v.strip()), "")
+
     async def _step(self, raw: dict[str, Any], tab_id: str, agent_id: str) -> dict[str, Any]:
-        op = str(raw.get("op") or raw.get("action") or "").strip().lower().removeprefix("browser_")
+        op = self._op(raw).lower().removeprefix("browser_")
         if op == "wait" and not any(raw.get(k) for k in ("text", "selector", "url_contains")):
             seconds = max(0.0, float(raw["seconds"] if raw.get("seconds") is not None else 0.5))
             await asyncio.sleep(seconds)
@@ -844,7 +866,7 @@ class AIBrowserOperations:
             active = str((r.get("new_tab") or {}).get("tab_id") or r.get("tab_id") or active)
             if r.get("closed_tab_id"):
                 active = ""
-            results.append({"step": at, "op": str(raw.get("op") or raw.get("action") or ""), **{k: v for k, v in r.items() if k not in {"untrusted_content", "security_note"}}})
+            results.append({"step": at, "op": self._op(raw), **{k: v for k, v in r.items() if k not in {"untrusted_content", "security_note"}}})
             if not r.get("ok"):
                 fail = str(r.get("error") or "it did not work")
                 break
@@ -1103,9 +1125,9 @@ class AIBrowserOperations:
                     continue
                 before = (await pages.text(page)).strip()
                 loc = (await self._list_of(page, '[data-ab-item="1"]')).first
-                await loc.scroll_into_view_if_needed(timeout=4000)
+                await loc.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})", timeout=4000)
                 boxes = len(await detect_modals(page))
-                did = await self._doing(tab, agent_id, lambda: loc.click(timeout=min(self.manager.config.action_timeout_ms, 5000)), most=2.0 + settle)
+                did = await self._doing(tab, agent_id, lambda: self._press(page, loc, min(self.manager.config.action_timeout_ms, 5000)), most=2.0 + settle)
                 if did.get("new_tab", {}).get("tab_id"):
                     other = self.manager.tabs.get(did["new_tab"]["tab_id"])
                     rec.update(ok=True, detail_mode="new_tab", detail_url=str(other.page.url or ""), detail_text=await pages.settled(other.page, ARRIVES, settle, whole=True))
@@ -1270,7 +1292,7 @@ class AIBrowserOperations:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await (await self._locate_best(tab.page, selector)).scroll_into_view_if_needed(timeout=self.manager.config.action_timeout_ms)
+                await (await self._locate_best(tab.page, selector)).evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})", timeout=self.manager.config.action_timeout_ms)
                 return {"ok": True, "tab_id": tab.tab_id, "selector": selector}
 
         return await self._audit_run("scroll_into_view", _go, agent_id=agent_id, tab_id=tab_id)

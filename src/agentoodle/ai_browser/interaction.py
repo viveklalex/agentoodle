@@ -17,6 +17,16 @@ def _ease_in_out(t: float) -> float:
     return 4 * t * t * t if t < 0.5 else 1 - math.pow(-2 * t + 2, 3) / 2
 
 
+async def drawn(page: Any, most: float) -> bool:
+    """Wait until the page is drawn, one picture soon after the other, for `most` seconds. Right after the start, on a computer without free memory, a page had none for over a minute: a click waits for it
+    to hold still, a list that loads as one scrolls does not notice the scrolling, and both only ran out of time (2027-01-01). Once it is drawn this takes some milliseconds."""
+    try:
+        return bool(await asyncio.wait_for(page.evaluate("""() => new Promise(done => { let last = 0;
+            const f = t => { if (last && t - last < 250) done(true); else { last = t; requestAnimationFrame(f); } }; requestAnimationFrame(f); })"""), most))
+    except Exception:  # noqa: BLE001 - the step itself tells what is the matter
+        return False
+
+
 async def smooth_move_mouse(
     page: Any,
     to_x: float,
@@ -47,7 +57,7 @@ async def smooth_move_mouse(
 
 async def smooth_click_element(page: Any, locator: Any, *, timeout_ms: int = 15000, button: str = "left") -> dict[str, Any]:
     """Scroll element into view, move smoothly to its center, and click."""
-    await locator.scroll_into_view_if_needed(timeout=timeout_ms)
+    await locator.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})", timeout=timeout_ms)
     box = await locator.bounding_box(timeout=timeout_ms)
     if box and box.get("width", 0) > 0 and box.get("height", 0) > 0:
         cx = box["x"] + box["width"] * 0.5
@@ -167,6 +177,11 @@ async def get_scroll_info(page: Any, *, container_selector: str = "") -> dict[st
 
 LOOK = 6                       # lines of what was loaded that are shown, the first and the last of them
 PATIENCE = 10.0                # seconds a page may still be asking for more at its end, before that is taken for something that never answers
+
+
+_SCROLLED = """sel => { let c = null; try { c = sel && document.querySelector(sel); } catch (e) {}
+  const all = c ? [c] : [...document.querySelectorAll('div, main, section, ul, [role="feed"], [role="list"]')].filter(e => e.scrollTop > 0);
+  for (const e of [...all, document]) e.dispatchEvent(new Event('scroll', {bubbles: e === document})); }"""
 
 
 async def scroll_to_load(
@@ -338,6 +353,9 @@ async def scroll_to_load(
                 break
             last_target = await _step_scroll()
             scrolls_done += 1
+            blind = not await drawn(page, 1.0)
+            if blind:                                       # the browser tells a page that it was scrolled only with the next picture
+                await page.evaluate(_SCROLLED, container_selector or "")
             await asyncio.sleep(pause)
             cur = await _probe()
             hit = _hit_optional(cur)
@@ -351,14 +369,14 @@ async def scroll_to_load(
                 stood, place = int(cur.get("place") or 0) == place, int(cur.get("place") or 0)
                 if stable_rounds >= 3 and (cur.get("at_bottom") or stood):
                     ends_at = ends_at or time.perf_counter()
-                    if any(n > 0 for n in asked_for.values()) and time.perf_counter() - ends_at < PATIENCE:
+                    if (blind or any(n > 0 for n in asked_for.values())) and time.perf_counter() - ends_at < PATIENCE:
                         continue                            # the next part is on its way
                     if not again:                           # some pages ask for more only when their end comes into view anew
                         again, stable_rounds = True, 1
                         await _step_scroll(up=True)
                         await asyncio.sleep(pause)
                         continue
-                    stop_reason = "reached_bottom" if cur.get("at_bottom") else "content_stabilized"
+                    stop_reason = "not_drawn" if blind else "reached_bottom" if cur.get("at_bottom") else "content_stabilized"
                     break
             else:
                 stable_rounds, ends_at, again = 0, 0.0, False
@@ -386,5 +404,6 @@ async def scroll_to_load(
         "item_count": int(cur.get("item_count") or 0),
         "at_bottom": at_bottom,
         "stop_reason": stop_reason,
-        "has_more_possible": stop_reason in {"max_scrolls", "max_seconds"},
+        **({"note": "The browser does not draw this page at the moment, so the page may not have noticed that it was scrolled, and this need not be all of it. Call this again; if nothing more comes, load the page anew."} if stop_reason == "not_drawn" else {}),
+        "has_more_possible": stop_reason in {"max_scrolls", "max_seconds", "not_drawn"},
     }
