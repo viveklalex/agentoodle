@@ -37,6 +37,7 @@ from agentoodle.db import LightSession, SessionLocal, released
 from agentoodle.hitl import controller as hitl
 from agentoodle.integrations.mcp_bridge import mcp_bridge
 from agentoodle.jobs import watch
+from agentoodle.jobs.service import find as find_job
 from agentoodle.hitl import supervisor
 from agentoodle.lifecycle.manager import lifecycle_manager
 from agentoodle.llm import llamacpp
@@ -274,6 +275,7 @@ def _said_to(task_id: UUID) -> list[dict[str, Any]]:
 
 HEARD = {"person": "The person says this while you work:\n{what}\n\nIt belongs to what they asked. Go on with it in mind; what is done already stays done unless this changes it.",
          "supervisor": "The background work is looked after, and this holds for you:\n{what}",
+         "overseer": "The Overseer, who leads all jobs and sees the others too, says to you:\n{what}\n\nWhat the person asked stays your work, whole.",
          "": "Somebody who watches the background work has looked at your steps:\n{what}\n\nThey may be wrong. If it helps, go on in that way."}
 AT_WORK, DONE, FAILED, STOPPED, WAITING = "at work", "done", "failed", "stopped", "waiting"      # where a helper is, as the board of its job says it
 A_WHILE = 30.0                                              # seconds of fetching pages before the agent hears how far it is
@@ -1177,7 +1179,32 @@ class Loop:
             self._event("memory.written", f"{self.name} changed the memory", {"arguments": args, "ok": result.get("ok")})
         return result
 
+    async def _lead(self, args: dict[str, Any]) -> dict[str, Any]:
+        """What is under way, a standup of it, and a word to one of the leaders."""
+        from agentoodle.overseer import lead
+
+        with SessionLocal() as db:
+            me = db.get(Agent, self.job.agent_id)
+            sees = lambda t: access.sees_job(db, me, t, self.job.task_id)  # noqa: E731
+            if args["action"] == "tell":
+                what, other = str(args.get("task") or "").strip(), find_job(db, str(args.get("id") or ""))
+                if other is None or not sees(other) or not what:
+                    return {"ok": False, "error": "tell needs the id of a job under way (action jobs shows them) and in task what its leader is to know."}
+                if other.status != "running" or other.id == self.job.task_id:
+                    return {"ok": False, "error": f"The job is {other.status}: nobody is there to hear it." if other.status != "running" else "This is your own job."}
+                activities.tell(db, other.id, what, by="overseer")
+                db.commit()
+                return {"ok": True, "told": str(other.id), "note": "Its leader hears it before the next step."}
+            jobs = lead.under_way(db, sees, but=self.job.task_id)
+        if args["action"] == "jobs":
+            return {"ok": True, "jobs": jobs}
+        return {"ok": True, "leaders": await lead.hold(jobs, activities.ask)} if jobs else {"ok": True, "leaders": [], "note": "Nothing else is under way just now."}
+
     async def _schedule(self, args: dict[str, Any]) -> dict[str, Any]:
+        if args.get("action") in {"jobs", "standup", "tell"}:
+            result = await self._lead(args)
+            self._log("schedule", args, result)
+            return result
         begun: dict[str, Any] = {}
         if args.get("action") == "create":
             await _reviewed(str(args.get("task") or ""), self.job.task_id)
@@ -1190,6 +1217,8 @@ class Loop:
             task = db.get(Task, self.job.task_id)
             if args.get("action") != "list" and ((task.trigger_json or {}).get("read_only") or gate.ACTS.get() == "reads"):
                 return {"ok": False, "error": "This job may only read. Say in your answer what you would plan."}
+            if args.get("action") in {"pause", "resume", "end"} and (other := find_job(db, str(args.get("id") or ""))) is not None and not access.sees_job(db, db.get(Agent, self.job.agent_id), other, self.job.task_id):
+                return {"ok": False, "error": "Another leader's job. You hold, go on with and end those you or your helpers lead."}
             who = agents.named(db, args["agent"]) if args.get("agent") else None
             if args.get("action") == "create" and args.get("agent") and who is None:
                 return {"ok": False, "error": f"The person keeps no agent {args['agent']}; a plan needs one that is kept. {agents.there(db)}".strip()}

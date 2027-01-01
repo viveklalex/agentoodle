@@ -499,6 +499,9 @@ class Brain:
         from agentoodle.together import run_forever as together
 
         self._together = asyncio.create_task(together())        # when the person was last there, what it should do for them now, and the diary
+        from agentoodle.overseer.lead import forever as lead
+
+        self._leads = asyncio.create_task(lead())               # every job under way, the standup, and a word to a leader who does not get on
         self._learning = asyncio.create_task(learn_forever())   # from each job soon after it is over, so that the next one like it knows
         while True:
             try:
@@ -514,17 +517,15 @@ _last_prune_at: float = 0.0
 
 
 async def attend() -> None:
-    """One round for the owner: job updates, new entries in their apps, what they showed by words and decisions, and once a day the old copies of events."""
+    """One round for the owner: answers of jobs they asked for elsewhere, new entries in their apps, what they showed by words and decisions, and once a day the old copies of events."""
     import time
 
     from agentoodle import ahead
     from agentoodle.agents import owner_model
     from agentoodle.api.routes.overseer import prune_overseer_copies
-    from agentoodle.jobs.updates import tell
     from agentoodle.overseer import hands, watch
 
     async def updates(db: Session) -> None:
-        tell(db)
         hands.bring_back(db)
 
     async def retention(db: Session) -> None:

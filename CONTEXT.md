@@ -2165,4 +2165,14 @@ Tests: `test_memory_access.py`.
 - Held to by the platform: a temporary one is retired when its job is over or its chat deleted, and its name is free again; `lives` kept keeps it. Called twice in one job it goes on with its earlier talk. Without memory it is given none, has no memory tool and nothing of it is recorded.
   `gate.acting`: who helps an agent is never freer than that one. What a kept agent does as a helper is now recorded as its own work, so its leader sees it.
 - The fixed end of an agent's run after 30 to 480 minutes is gone; a run ends with its job (`lifecycle/manager.py` `clean_up`).
+- Tried live (job b438ed54, 33 seconds): an agent for one chat, without memory, only reading, did two tasks right.
 Tests: `test_agent_kinds.py`.
+
+### 16.5 Phases 5 and 6: the Overseer leads, and the standup (`overseer/lead.py`)
+- `look` runs every minute in the Overseer, all day. It reads every job under way (`under_way`: leader, helpers, steps, what it waits for) without asking a model. A model is asked only when a standup is due or a leader goes round in circles (the very same call failed three times since the last look).
+- Due: after 10, 20, 40 … minutes of a job, and after half of that when several jobs of the person run at once. Short jobs cost nothing.
+- `hold`: each leader answers from its own talk (`working_state`) what is done, next, blocked, needed from the person, and what others could use. It is asked beside its work, which does not stop. `together`: the Overseer puts that next to the record, and where they differ the record counts.
+  The person gets one short word for all jobs (thread job-updates, the bell), and a leader gets a word where it helps (`job.told` by overseer): another way, or that another has it already. It never stops what the person asked for and allows nothing: the guard stays separate.
+- Without the model the record speaks (`jobs/updates.py` `line`). Work the platform gave itself is followed as before (`updates.tell`).
+- In the chat: the tool `schedule` has `jobs` (who leads, who helps, how far), `standup` (asks all leaders now) and `tell` (a word to a leader). A leader sees, holds and ends only jobs it may see. The side panel of a running job shows its last standup.
+Tests: `test_lead.py`.

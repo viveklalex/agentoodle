@@ -239,6 +239,13 @@ def search(db: Session, words: str, limit: int = 100) -> list[dict[str, Any]]:
     return sorted(_runs(db, job_rows.jobs(db, Task.id.in_(rows))), key=lambda c: c.get("created") or "", reverse=True)
 
 
+def _standup(db: Session, t: Task) -> dict[str, Any] | None:
+    """What its leader last said of it (overseer/lead.py)."""
+    row = db.execute(select(ExecutionEvent.created_at, ExecutionEvent.details).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type.in_(("job.update", "job.looked_at"))).order_by(ExecutionEvent.created_at.desc()).limit(1)).first()
+    says = ((row[1] or {}).get("standup") or {}) if row else {}
+    return {"at": _iso(row[0]), **{k: str(says[k]) for k in ("done", "next", "blocked", "needs") if says.get(k)}} if says else None
+
+
 def open_card(db: Session, number: str) -> dict[str, Any] | None:
     """What a card is: its definition, how it stands, and its runs."""
     what, _, raw = number.partition(":")
@@ -269,7 +276,7 @@ def open_card(db: Session, number: str) -> dict[str, Any] | None:
         parts = db.scalars(select(Task).where(Task.trigger_json["parent_task_id"].as_string() == str(t.id)).order_by(Task.created_at))
         out.update(title=card["title"], kind=card["kind"], state=card["state"], words=card["words"], column=card["column"], who=card["who"], now=card.get("now"), run=str(t.id), status=t.status, task=t.prompt, error=t.error, created=card.get("created"),
                    started=card.get("started"), ended=card.get("ended"), took=card.get("took"), steps=card.get("steps"), chat=(t.trigger_json or {}).get("session_id"),
-                   team=team.rows(team.of(db, [t])[t.id]), parts=[{"id": str(p.id), "title": _line(p.prompt, 120), "status": p.status} for p in parts])
+                   standup=_standup(db, t), team=team.rows(team.of(db, [t])[t.id]), parts=[{"id": str(p.id), "title": _line(p.prompt, 120), "status": p.status} for p in parts])
     if plan is not None:
         kind, names = kind_of(plan), {str(i): n for i, n in db.execute(select(AgentSchedule.id, AgentSchedule.name))}
         when, _ = _plan_words(plan, kind, None, names)

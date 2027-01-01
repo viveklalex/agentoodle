@@ -46,7 +46,7 @@ def places() -> int:
 
 
 UNHEARD = timedelta(minutes=30)          # longer than any step is silent
-SAID_OF_IT = ("job.update", "notify")    # what the platform says about a job is no sign that somebody works on it
+SAID_OF_IT = ("job.update", "job.looked_at", "job.told", "notify")    # what the platform says about a job is no sign that somebody works on it
 OFFLINE = "The language model cannot be reached just now. The job waits and goes on by itself as soon as it answers."
 
 

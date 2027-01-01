@@ -169,8 +169,7 @@ def test_the_owners_word_decides():
 def test_a_new_mail_does_not_wait_behind_the_news_of_the_world(monkeypatch):
     """Rounds of minutes run beside the others, one of a kind at a time, and one that fails takes nothing along (2026-12-23)."""
     from agentoodle.agents import owner_model
-    from agentoodle.jobs import updates
-    from agentoodle.overseer import brain, watch
+    from agentoodle.overseer import brain, hands, watch
 
     done = []
 
@@ -178,7 +177,7 @@ def test_a_new_mail_does_not_wait_behind_the_news_of_the_world(monkeypatch):
         done.append(name)
         if fails:
             raise RuntimeError("away")
-    monkeypatch.setattr(updates, "tell", lambda db: done.append("updates"))
+    monkeypatch.setattr(hands, "bring_back", lambda db: done.append("updates"))
     monkeypatch.setattr(watch, "look", lambda db: went(db, "look", True))
     monkeypatch.setattr(watch, "learn", lambda db: went(db, "learn"))
     monkeypatch.setattr(owner_model, "learn", lambda db: went(db, "owner"))

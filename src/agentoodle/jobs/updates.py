@@ -48,28 +48,43 @@ def text(task: Task, s: dict[str, Any], minutes: float) -> str:
     return line + (f" Now: {s['now']}." if s["now"] else "")
 
 
-def tell(db: Session, now: datetime | None = None) -> int:
-    """Called by the Overseer. Returns how many updates were said."""
+def line(title: str, record: dict[str, Any]) -> str:
+    """One job in a line, from the record alone (overseer/lead.py)."""
+    waits = ", ".join(record.get("waits_for_the_person") or [])
+    return (f"“{title}”: {_minutes(record.get('minutes') or 0)} so far, {record.get('steps') or 0} step{'' if record.get('steps') == 1 else 's'} taken."
+            + (f" Waiting for your answer: {waits}." if waits else f" Now: {record['now']}." if record.get("now") else ""))
+
+
+def due(db: Session, task: Task, now: datetime | None = None, first: float = FIRST_MINUTES) -> float:
+    """After how many minutes of its own work a word from this job is due now; 0 when none is."""
     from agentoodle.activities import aside
+
+    now = now or datetime.now(timezone.utc)
+    started = db.scalar(select(ExecutionEvent.created_at).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == "task.started").order_by(ExecutionEvent.created_at).limit(1))
+    if started is None:
+        return 0
+    waited, waits = aside(db, task.id)
+    if waits:                                                             # it does nothing now, on purpose: that is no news
+        return 0
+    started, minutes = _aware(started), ((now - _aware(started)).total_seconds() - waited) / 60
+    last = db.scalar(select(ExecutionEvent.created_at).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == "job.update",
+                                                             ExecutionEvent.created_at >= started).order_by(ExecutionEvent.created_at.desc()).limit(1))
+    at = first
+    while last and at <= (_aware(last) - started).total_seconds() / 60:       # the next one after the last word, not after the number of them:
+        at *= 2                                                               # after a pause of the platform the missed ones came one a minute
+    return minutes if minutes >= at else 0
+
+
+def tell(db: Session, now: datetime | None = None, tasks: list[Task] | None = None) -> int:
+    """What the record says of jobs that take long, without asking anybody. Returns how many updates were said."""
     from agentoodle.overseer.models import OverseerMessage
     from agentoodle.services.execution_events import add_execution_event
 
-    now, n = now or datetime.now(timezone.utc), 0
-    for task in db.scalars(select(Task).where(Task.status == "running").limit(50)):
+    n = 0
+    for task in db.scalars(select(Task).where(Task.status == "running")).all() if tasks is None else tasks:
+        if not (minutes := due(db, task, now)):
+            continue
         s = state(db, task)
-        if s["started"] is None:
-            continue
-        waited, waits = aside(db, task.id)
-        if waits:                                                         # it does nothing now, on purpose: that is no news
-            continue
-        minutes = ((now - s["started"]).total_seconds() - waited) / 60
-        last = db.scalar(select(ExecutionEvent.created_at).where(ExecutionEvent.task_id == task.id, ExecutionEvent.event_type == "job.update",
-                                                                 ExecutionEvent.created_at >= s["started"]).order_by(ExecutionEvent.created_at.desc()).limit(1))
-        due = FIRST_MINUTES
-        while last and due <= (_aware(last) - s["started"]).total_seconds() / 60:     # the next one after the last word, not after the number of them:
-            due *= 2                                                                  # after a pause of the platform the missed ones came one a minute
-        if minutes < due:
-            continue
         message = text(task, s, minutes)
         add_execution_event(db, "job.update", message, task_id=task.id, details={"minutes": round(minutes), "steps": s["steps"]})
         if (task.trigger_json or {}).get("type") != "overseer":           # its own investigations are followed on their page

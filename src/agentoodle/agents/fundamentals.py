@@ -56,7 +56,7 @@ def open_work_text(db, own=None, limit: int = 6) -> str:
     lines = [f"- job {str(t.id)[:8]} ({t.status.replace('_', ' ')}): {title(t.prompt)}" for t in there]
     lines += [f"- repeats by itself ({s.cron_expression}): {title(s.name)}" for s in schedules]
     return ("WHAT ELSE GOES ON (other work, done by others at the same time. None of it is yours: your work is only what the person writes to you below. "
-            "It stands here so that you know of it when they ask; memory, action \"jobs\", tells more of a job by its number):\n" + "\n".join(lines)) if lines else ""
+            "It stands here so that you know of it when they ask; memory, action \"jobs\", tells more of a job by its number; schedule, action \"jobs\" or \"standup\", who leads each and how far it is):\n" + "\n".join(lines)) if lines else ""
 
 
 def their_folder() -> str:

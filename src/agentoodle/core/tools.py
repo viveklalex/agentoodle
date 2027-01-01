@@ -73,8 +73,9 @@ ASK_FIRST = _spec("ask_first", "Lay something before the person in the middle of
 SCHEDULE = _spec("schedule", "Work that an agent like you does later, again and again, or the moment something happens, also when this chat is closed (a plain reminder is the reminder of `message`).\n"
                  "- create: `task` complete in itself, with what the person wants to hear of and how, and exactly one of: `watch` (as soon as something changes: \"tell me when\", \"keep an eye on\"; costs nothing while nothing changes, so better than looking by a plan; "
                  "`once` ends it when they were told), `cron` (fixed times: minute hour day month weekday), `at` (once: 2026-12-31T18:00), `pause` (never ends: begins anew so many seconds after it was done).\n"
-                 "- list: plans and saved workflows. stop: switch off a plan by `id`. run: start it now. jobs: what is at work or waits. pause, resume, end: hold, go on with or stop a job by `id`.",
-                 {"action": {"type": "string", "enum": ["create", "list", "stop", "run", "jobs", "pause", "resume", "end"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
+                 "- list: plans and saved workflows. stop: switch off a plan by `id`. run: start it now. jobs: what is at work or waits, who leads it, who helps and how far it is. standup: each of these leaders says now what is done, what comes next, what holds it up and what it needs. "
+                 "tell: say `task` to the leader of the job `id`. pause, resume, end: hold, go on with or stop a job by `id`.",
+                 {"action": {"type": "string", "enum": ["create", "list", "stop", "run", "jobs", "standup", "tell", "pause", "resume", "end"]}, "name": {"type": "string"}, "task": {"type": "string"}, "cron": {"type": "string"}, "at": {"type": "string"},
                   "agent": {"type": "string", "description": "the exact name of an agent the person keeps who shall do it; left out: one like you"},
                   "watch": {"type": "object", "description": "Trigger source to monitor (checked immediately).", "properties": {
                       "repository": {"type": "string", "description": "git clone URL"},
@@ -608,9 +609,6 @@ def schedule(
         row.enabled = False
         db.commit()
         return {"ok": True, "stopped": row.name}
-    if action == "jobs":
-        rows = db.scalars(select(Task).where(Task.status.in_((*jobs.ACTIVE, "blocked"))).order_by(Task.created_at.desc()))
-        return {"ok": True, "jobs": [{"id": str(t.id), "asked": t.prompt, "state": "paused" if t.status == "blocked" else t.status, "since": t.created_at.isoformat(timespec="minutes")} for t in rows]}
     if action in {"pause", "resume", "end"}:
         job = jobs.find(db, str(args.get("id") or ""))
         if job is None:
@@ -631,7 +629,7 @@ def schedule(
         db.commit()
         return {"ok": True, "started": (flow or plan).name, "job": str(job.id), "note": "It works by itself and reports to the person; memory, action jobs, shows how far it is."}
     if action != "create":
-        return {"ok": False, "error": "action is one of: create, list, stop, run, jobs, pause, resume, end."}
+        return {"ok": False, "error": "action is one of: create, list, stop, run, jobs, standup, tell, pause, resume, end."}
     task, cron, at, tz = str(args.get("task") or "").strip(), str(args.get("cron") or "").strip(), str(args.get("at") or "").strip(), str(args.get("timezone") or "").strip() or zone()
     if not task or not (cron or at or args.get("watch") or args.get("pause")):
         return {"ok": False, "error": "create needs task, and one of watch, cron, at, pause."}
