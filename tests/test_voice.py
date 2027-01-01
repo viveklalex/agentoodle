@@ -262,3 +262,26 @@ def test_a_page_that_windows_brought_back_without_its_round_is_ended(monkeypatch
             return SimpleNamespace(stdout="\n".join(lines))
         monkeypatch.setattr(host.subprocess, "run", run)
         assert host._strays() == 1 and ended == ["12"]
+
+
+def test_only_the_name_means_it_listens_and_does_not_think():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agentoodle.voice import server
+
+    async def go():
+        s, told = server.Service("t" * 20), []
+
+        async def tell(**m):
+            told.append(m)
+        page = SimpleNamespace(tell=tell, ear=SimpleNamespace(asleep=False, words=""))
+        s.holder = page
+        s.pages = [page]
+        await s._heard(page, {"k": "said", "t": "Overseer.", "whose": "overseer", "rest": ""})
+        assert s.state == "listening" and not s.floor.person_waits
+        await s._heard(page, {"k": "said", "t": "Overseer, what is new?", "whose": "overseer", "rest": "what is new?"})
+        assert s.state == "processing" and s.floor.person_waits
+        await s.message(page, {"k": "answered"})
+        assert s.state == "listening" and not s.floor.person_waits
+    asyncio.run(go())

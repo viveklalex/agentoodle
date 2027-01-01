@@ -173,9 +173,10 @@ class Service:
                 return await self._go_on(page)
             if self.held:
                 await self._stop(page)
-            self.floor.person(False, waits=bool(e["t"]))
+            asked = bool(e["rest"] if kind == "said" and e.get("whose") else e["t"])        # only the name: nothing to think about, it listens
+            self.floor.person(False, waits=asked)
             await page.tell(**e)
-            await self.is_("processing" if e["t"] else "listening")
+            await self.is_("processing" if asked else "listening")
         elif kind == "nothing":
             if self.held:
                 return await self._go_on(page)
@@ -258,6 +259,8 @@ class Service:
             self.floor.drop(str(m.get("turn") or ""))
         elif kind == "answered":                               # the work is done and there was nothing to say
             self.floor.person_waits = False
+            if self.state == "processing" and not self.floor.person_speaks:
+                await self.is_("listening" if self.holder and self.holder.ear else "idle")
         elif kind == "sleep" and page.ear:
             page.ear.forget()
             page.ear.asleep = bool(self.settings["wake"])

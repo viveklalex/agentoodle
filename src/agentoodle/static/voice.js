@@ -40,6 +40,11 @@
     setTimeout(() => { if (playing.includes(one)) { one.began = true; v.who = one.who; v.last = one.text; tell('spoken', one); mark('sound'); } }, begins);
     s.onended = () => { playing = playing.filter(p => p !== one); if (!playing.length) tell('quiet'); };
   }
+  function here() {                                          // called by its name alone: a soft tone says that it listens
+    const ctx = speaker(), at = ctx.currentTime + 0.02, loud = ctx.createGain(); loud.connect(ear); loud.gain.setValueAtTime(0.0001, at);
+    for (const [hz, from] of [[587, 0], [880, 0.1]]) { const o = ctx.createOscillator(); o.frequency.value = hz; o.connect(loud); o.start(at + from); o.stop(at + from + (from ? 0.25 : 0.1)); }
+    loud.gain.exponentialRampToValueAtTime(0.12, at + 0.03); loud.gain.exponentialRampToValueAtTime(0.0001, at + 0.34);
+  }
   function silence() { const was = playing; playing = []; was.forEach(p => { try { p.s.stop(); } catch { /* it had ended */ } }); next = 0; out?.state === 'suspended' && out.resume(); return was; }
 
   // how long it took, for the targets of the document
@@ -141,7 +146,7 @@
     else if (m.whose) v.to = { key: m.whose, at: now };
     else if (v.to && !v.to.stays && now - v.to.at > STAYS) v.to = null;
     const text = (m.whose ? m.rest ?? m.t : m.t).trim();
-    if (!text) { send({ k: 'answered' }); tell('called'); return; }                 // only the name: it listens
+    if (!text) { send({ k: 'answered' }); tell('called'); here(); return; }         // only the name: it listens
     if (v.to) {
       const at = (await call('/api/v1/leaders')).leaders.find(l => l.task_id === v.to.task || l.who?.key === v.to.key);
       const task = at?.task_id || v.to.task;
