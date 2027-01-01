@@ -9,6 +9,7 @@ import ipaddress
 import json
 import logging
 import re
+import secrets
 import time
 import uuid
 from pathlib import Path
@@ -107,11 +108,17 @@ class AIBrowserOperations:
 
     def _write_data_file(self, prefix: str, payload: dict[str, Any]) -> str:
         """Keep everything that was read as a file in the shared workspace, so that programs read it there and it need not pass through a model.
-        Returns the path as the workspace knows it (`_browser_data/<file>.json`)."""
+        Returns the path as the workspace knows it (`_browser_data/<file>.json`). The name is short: of text_1798770389_79e7cf an agent made another one when it wrote it down, and read three pages anew (2027-01-01)."""
         self.manager.config.ensure_dirs()
-        fname = f"{prefix}_{int(time.time())}_{uuid.uuid4().hex[:6]}.json"
-        (self.manager.config.data_dir / fname).write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-        return f"_browser_data/{fname}"
+        said = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+        while True:
+            fname = f"{prefix}_{''.join(secrets.choice('abcdefghkmnpqrstuvwxyz') for _ in range(4))}.json"
+            try:
+                with (self.manager.config.data_dir / fname).open("x", encoding="utf-8") as f:
+                    f.write(said)
+                return f"_browser_data/{fname}"
+            except FileExistsError:
+                continue
 
     # ------------------------------------------------------------------ Finding an element
     @staticmethod
@@ -219,13 +226,15 @@ class AIBrowserOperations:
         return result
 
     @staticmethod
-    async def _draws(page: Any) -> None:
+    async def _draws(page: Any) -> bool:
         """Wait until the page is drawn, one picture soon after the other. One that was just opened, in a browser that was just started or on a busy computer, had no picture for up to 15 seconds; a click waits for it to hold
         still, and ran into their time limit (2027-01-01). Once it is drawn this takes some milliseconds."""
         try:
-            await asyncio.wait_for(page.evaluate("() => new Promise(done => { let last = 0; const f = t => { if (last && t - last < 250) done(true); else { last = t; requestAnimationFrame(f); } }; requestAnimationFrame(f); })"), 15)
+            await asyncio.wait_for(page.evaluate("() => new Promise(done => { let last = 0; const f = t => { if (last && t - last < 250) done(true); else { last = t; requestAnimationFrame(f); } }; requestAnimationFrame(f); })"), 6)
+            return True
         except Exception:  # noqa: BLE001 - the step itself tells what is the matter
-            logger.info("a page was not drawn before a step", exc_info=True)
+            logger.info("a page was not drawn before a step")
+            return False
 
     async def _doing(self, tab: ManagedTab, agent_id: str, step: Any, most: float = 1.0) -> dict[str, Any]:
         """Do a step and tell what it changed. The answer to a click often comes a moment later: it is waited for up to a second, and not at all once something changed."""
@@ -510,7 +519,7 @@ class AIBrowserOperations:
         async def _go() -> dict[str, Any]:
             tab = await self._tab(tab_id, agent_id, mutate=True)
             async with tab.lock:
-                await self._draws(tab.page)
+                drawn = await self._draws(tab.page)
                 loc, method, more = await self._resolve_click_target(tab, sel)
                 if loc is None:
                     return {"ok": False, "tab_id": tab.tab_id, "selector": sel, **more}
@@ -526,7 +535,10 @@ class AIBrowserOperations:
 
                 async def step() -> None:
                     nonlocal method
-                    if clicks == 2:
+                    if not drawn and clicks == 1:              # the mouse waits for the page to hold still, which one without a picture never does; the element itself can be pressed
+                        method = f"{method}+without_picture"
+                        await loc.evaluate("el => { el.scrollIntoView({block: 'center'}); el.click(); }", timeout=primary)
+                    elif clicks == 2:
                         await loc.dblclick(timeout=primary)
                     elif human_like:
                         method = f"{method}+{(await smooth_click_element(tab.page, loc, timeout_ms=primary)).get('method') or 'smooth_mouse'}"

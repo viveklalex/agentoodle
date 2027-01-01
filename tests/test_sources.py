@@ -140,3 +140,23 @@ def test_data_typed_into_a_program_that_is_not_what_was_read_is_found():
     assert sources.retyped(listed.format(1993), read) == {} and len(sources.retyped(listed.format(1994), read)["rows"]) == 1
     # a program that loads its data, and one that has nothing to do with what was read
     assert sources.retyped("import json\nrows = json.load(open(p))\nsizes = (3, 4, 5)", read) == {} and sources.retyped("x = [1, 2, 3]", []) == {}
+
+
+def test_a_saved_file_that_is_named_wrongly_is_answered_with_those_that_are_there(tmp_path, monkeypatch):
+    """The name of a saved page was copied with a slip, and three pages were opened anew (2027-01-01)."""
+    from types import SimpleNamespace
+
+    from agentoodle.core import loop
+
+    (tmp_path / "_browser_data").mkdir()
+    (tmp_path / "_browser_data" / "text_akmz.json").write_text("{}", encoding="utf-8")
+    me = loop.Loop.__new__(loop.Loop)
+    me.workspace, me.job = tmp_path, SimpleNamespace(made=["_browser_data/text_akmz.json", "outputs/a.csv"])
+
+    async def run_code(args, *_):
+        return {"ok": False, "error": "No such file"}
+
+    monkeypatch.setattr(loop.tools, "run_code", run_code)
+    said = asyncio.run(me._code({"program": "open('_browser_data/text_akmx.json'); open('_browser_data/text_akmz.json')"}))["not_there"]
+    assert said["files"] == ["_browser_data/text_akmx.json"] and said["saved_in_this_job"] == ["_browser_data/text_akmz.json"]
+    assert "not_there" not in asyncio.run(me._code({"program": "open('_browser_data/text_akmz.json')"}))

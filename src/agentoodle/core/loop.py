@@ -1066,6 +1066,9 @@ class Loop:
 
     async def _code(self, args: dict[str, Any]) -> dict[str, Any]:
         result = await tools.run_code(args, self._small, self.workspace, self._held)
+        if result.get("ok") is False and (gone := [p for p in dict.fromkeys(re.findall(r"_browser_data/[\w.-]+", str(args.get("program") or ""))) if not (self.workspace / p).is_file()]):
+            result["not_there"] = {"files": gone, "saved_in_this_job": [p for p in self.job.made if p.startswith("_browser_data/") and (self.workspace / p).is_file()],
+                                   "note": "No file has the name you wrote. Those this job has saved are named here, in the order in which they were read."}
         if result.get("ok") is not False and (apart := await self._against_read(sources.retyped, str(args.get("program") or ""))):
             self._event("table.loose", "Data typed into a program is not what was read; the agent is told", {"found": "\n".join(apart["rows"])})
             result["typed_and_not_what_you_read"] = apart

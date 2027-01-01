@@ -353,3 +353,33 @@ def test_a_form_is_not_sent_with_a_field_the_page_changed(tmp_path: Path):
         asyncio.run(run())
     finally:
         server.shutdown()
+
+
+@pytest.mark.skipif(not _chrome_stable_present(), reason="Google Chrome Stable not installed")
+def test_a_page_without_a_picture_can_be_clicked_and_its_file_has_a_short_name(tmp_path: Path, monkeypatch):
+    """On a computer without free memory a page was not drawn, and every click on it ran into its time limit (2027-01-01)."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    async def never(_page) -> bool:
+        return False
+
+    async def run() -> None:
+        mgr = BrowserManager(AIBrowserConfig(profile_dir=tmp_path / "p", download_dir=tmp_path / "d", workspace_dir=tmp_path / "w"))
+        ops = AIBrowserOperations(mgr)
+        monkeypatch.setattr(ops, "_draws", never)
+        me = {"agent_id": "me"}
+        try:
+            await ops.navigate(f"http://127.0.0.1:{server.server_address[1]}/dated", **me)
+            await ops.fill("#name", "Asha", **me)
+            did = await ops.click("#send", **me)
+            assert did["ok"] and "without_picture" in did["method"] and "name=Asha" in (await ops.get_url(**me))["url"], did
+            said = await ops.get_visible_text(**me)
+            assert re.fullmatch(r"_browser_data/text_[a-z]{4}\.json", said["data_path"]) and "Second page" in (tmp_path / "w" / said["data_path"]).read_text(encoding="utf-8")
+        finally:
+            await mgr.shutdown()
+
+    try:
+        asyncio.run(run())
+    finally:
+        server.shutdown()
