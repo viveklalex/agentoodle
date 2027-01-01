@@ -35,6 +35,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
+if "OPENBLAS_NUM_THREADS" not in os.environ:          # numpy sets aside 480 MB for threads that this helper never uses; only for itself, what it starts for an agent may use them all
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    with contextlib.suppress(ImportError):
+        import numpy  # noqa: F401
+    del os.environ["OPENBLAS_NUM_THREADS"]
+
 from agentoodle import speed
 from agentoodle.cua_setup import DOCS, INSTALL_SOURCES, SYSTEM, InstallJob, desktop_session, locate_driver
 

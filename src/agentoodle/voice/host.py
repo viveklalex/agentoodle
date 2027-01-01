@@ -18,6 +18,8 @@ NEEDS = {"speaking": "kokoro/model.int8.onnx", "hearing along": "zipformer-en/to
 PAGE = os.environ.get("AGENTOODLE_PAGE") or "http://localhost:8001"
 TITLE, ASKS = "Agentoodle voice", "may it use the microphone?"
 PORT = 8767
+# Measured 2027-01-01: numpy sets aside 480 MB for threads nobody here uses; whisper needs 190 MB instead of 1160 without MKL, understands the same and takes 0.08 s longer for a sentence
+SPARING = {"OPENBLAS_NUM_THREADS": "1", "CT2_USE_MKL": "0"}
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _lock = threading.Lock()
 
@@ -78,7 +80,7 @@ def start(token: str) -> dict[str, Any]:
             time.sleep(0.5)
         exe = Path(sys.executable).with_name("pythonw.exe")
         made = subprocess.Popen([str(exe if exe.exists() else sys.executable), "-m", "agentoodle.voice.server", "--port", str(PORT)], cwd=str(Path(__file__).resolve().parents[2]),
-                                env={**os.environ, "DESKTOP_HOST_TOKEN": token, "PYTHONPATH": str(Path(__file__).resolve().parents[2])}, creationflags=HIDDEN)
+                                env={**os.environ, **SPARING, "DESKTOP_HOST_TOKEN": token, "PYTHONPATH": str(Path(__file__).resolve().parents[2])}, creationflags=HIDDEN)
         _note(pid=made.pid, code=_code())
         for _ in range(60):
             if _answers():
@@ -178,7 +180,7 @@ def _round() -> str:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     key, exe, src = secrets.token_urlsafe(24), Path(sys.executable).with_name("pythonw.exe"), str(Path(__file__).resolve().parents[2])
-    subprocess.Popen([str(exe if exe.exists() else sys.executable), "-m", "agentoodle.voice.orb"], cwd=src, env={**{k: v for k, v in os.environ.items() if k != "DESKTOP_HOST_TOKEN"}, "AGENTOODLE_ORB_PORT": str(port), "AGENTOODLE_ORB_KEY": key, "PYTHONPATH": src}, creationflags=HIDDEN)
+    subprocess.Popen([str(exe if exe.exists() else sys.executable), "-m", "agentoodle.voice.orb"], cwd=src, env={**{k: v for k, v in os.environ.items() if k != "DESKTOP_HOST_TOKEN"}, **SPARING, "AGENTOODLE_ORB_PORT": str(port), "AGENTOODLE_ORB_KEY": key, "PYTHONPATH": src}, creationflags=HIDDEN)
     return f"{port}.{key}"
 
 
