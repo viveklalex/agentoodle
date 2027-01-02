@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from agentoodle import speed
-from agentoodle.voice import ticket
+from agentoodle.voice import languages, ticket
 from agentoodle.voice.floor import Floor
 from agentoodle.voice.sounds import plain, sentences
 
@@ -49,7 +49,7 @@ class Service:
         self.holder: Page | None = None
         self.models = self.speaker = self.names = None
         self.ready: asyncio.Task | None = None
-        self.settings: dict[str, Any] = {"wake": False, "names": [], "say": {}, "hints": "", "keep_audio_days": 0}
+        self.settings: dict[str, Any] = {"wake": False, "names": [], "say": {}, "hints": "", "keep_audio_days": 0, "language": languages.USUAL}
         self.more = asyncio.Event()
         self.plays_until, self.saying, self.held = 0.0, "", 0.0
         self.last_page = self.last_talk = time.monotonic()
@@ -92,7 +92,7 @@ class Service:
             self.holder.ear = None
         if self.holder is not page:
             self._silence()
-        page.ear = Ear(self.models, self.names, lambda: self.settings["hints"])
+        page.ear = Ear(self.models, self.names, lambda: self.settings["hints"], lambda: languages.of(self.settings["language"])["hears"])
         page.ear.asleep = bool(self.settings["wake"])
         self.holder = page
         await self.is_("asleep" if page.ear.asleep else "listening")
@@ -168,6 +168,9 @@ class Service:
                 await self._stop(page)
             if not self.held:
                 await page.tell(k="words", t=e["t"])
+        elif kind == "ahead":
+            if not self.held:                                 # not sure yet that it is all: only for thinking
+                await page.tell(**e)
         elif kind in ("said", "woke"):
             if self.held and not self._words_of(e["t"]):
                 return await self._go_on(page)
@@ -199,7 +202,7 @@ class Service:
             w.writeframes((sound * 32767).astype("int16").tobytes())
 
     def _words_of(self, text: str) -> bool:
-        said, own = re.findall(r"[a-z']+", text.lower()), set(re.findall(r"[a-z']+", self.saying.lower()))
+        said, own = re.findall(r"[^\W\d_]+(?:'\w+)?", text.lower()), set(re.findall(r"[a-z']+", self.saying.lower()))
         return bool(said) and sum(w not in own for w in said) * 2 > len(said)
 
     # ------------------------------------------------------------------ the loudspeaker
@@ -253,7 +256,8 @@ class Service:
             await self.listen(page)
         elif kind == "say":
             text = str(m.get("t") or "")
-            if self.floor.ask(str(m.get("turn") or ""), str(m.get("who") or ""), sentences(plain(text)), m.get("voice") or {}, str(m.get("rank") or "answer"), m.get("more") is not True):
+            new = str(m.get("turn") or "") not in self.floor.turns
+            if self.floor.ask(str(m.get("turn") or ""), str(m.get("who") or ""), sentences(plain(text), new), m.get("voice") or {}, str(m.get("rank") or "answer"), m.get("more") is not True):
                 self.more.set()
         elif kind == "quiet":                                  # mute, or the person pressed stop
             was = self._silence()
@@ -284,8 +288,19 @@ class Service:
             sound = await asyncio.to_thread(self.speaker.say, plain(str(m.get("t") or "Hello, this is how I sound."))[:300], m.get("voice") or {})
             await page.tell(k="preview", id=m.get("id"), s=round(len(sound) / 24000, 2))
             await page.door.send(sound.tobytes())
+        elif kind == "check":                                  # the Models page: says something, reads it, and tells how long both took
+            await page.tell(k="checked", id=m.get("id"), **await asyncio.to_thread(self._check))
         elif kind == "learn_name":                             # says the name in many voices and listens to what it understands
             await page.tell(k="learned_name", id=m.get("id"), **await asyncio.to_thread(self._learn, str(m.get("name") or "")))
+
+    def _check(self) -> dict[str, Any]:
+        import numpy as np
+
+        a = time.monotonic()
+        said = self.speaker.say("Good morning, this is a short test of hearing and speaking.", {"mix": {self.speaker.names[0]: 1}})
+        b = time.monotonic()
+        heard = self.models.read(np.interp(np.arange(0, len(said), 1.5), np.arange(len(said)), said / 32768).astype(np.float32), "", ["en"])
+        return {"heard": heard, "speaks_ms": round((b - a) * 1000), "hears_ms": round((time.monotonic() - b) * 1000), **self.models.runs}
 
     def _learn(self, name: str) -> dict[str, Any]:
         """A name nobody trained a recognizer for: what does it write when somebody says it? Each of those counts as the name from then on."""

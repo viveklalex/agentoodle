@@ -40,7 +40,7 @@ def _job(name, status="completed", **more):
 def _says(*replies, asked=None):
     left = list(replies)
 
-    async def ask(role, messages, schema="json"):
+    async def ask(role, messages, schema="json", on_text=None):
         if asked is not None:
             asked.append(messages)
         got = left.pop(0)

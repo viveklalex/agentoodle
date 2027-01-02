@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.models import Agent, PlatformSetting
+from agentoodle.voice import languages
 from agentoodle.voice.models import VoiceProfile
 
 VOICES = [*(f"af_{n}" for n in ("heart", "bella", "nicole", "aoede", "kore", "sarah", "nova", "sky", "alloy", "jessica", "river")),
@@ -21,7 +22,7 @@ VOICES = [*(f"af_{n}" for n in ("heart", "bella", "nicole", "aoede", "kore", "sa
 TONES = ["warm and calm", "brisk and to the point", "cheerful and light", "thoughtful, weighing things", "dry, with a little humour", "precise and factual", "encouraging", "relaxed and plain", "lively and curious",
          "quiet and careful", "confident and clear", "friendly and a bit formal", "gentle and patient", "energetic", "matter-of-fact", "kind and attentive"]
 WHO, SETTINGS = "overseer_identity", "voice"
-SET = {"on": False, "wake": False, "news": True, "widget_at_start": False, "keep_audio_days": 0, "keep_words_days": 0, "meeting": False, "quiet_until": ""}      # 0 days: no sound is kept; the words are kept for good
+SET = {"on": False, "wake": False, "news": True, "widget_at_start": False, "keep_audio_days": 0, "keep_words_days": 0, "meeting": False, "quiet_until": "", "language": languages.USUAL}      # 0 days: no sound is kept; the words are kept for good
 NAME = "Overseer"
 
 

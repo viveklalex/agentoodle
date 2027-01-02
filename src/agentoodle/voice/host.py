@@ -262,6 +262,10 @@ def run(op: str, body: dict[str, Any], token: str) -> dict[str, Any]:
         return {"ok": True, "widget_at_start": _note(widget_at_start=bool(body.get("on")))["widget_at_start"]}
     if op == "show":
         return show(str(body.get("open") or ""))
+    if op == "models":
+        from agentoodle.voice import store
+
+        return store.run(body)
     if op == "delete_audio":
         return audio(delete=True)
     return {"ok": False, "error": "There is no such thing to do."}

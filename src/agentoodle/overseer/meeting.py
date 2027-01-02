@@ -21,7 +21,7 @@ from agentoodle.jobs import team
 from agentoodle.models import Agent, AgentInstance, ExecutionEvent, Task
 from agentoodle.overseer import at_once, lead, leaders
 from agentoodle.timeutil import aware, iso
-from agentoodle.voice import identity
+from agentoodle.voice import identity, languages
 from agentoodle.voice.models import Meeting, MeetingWord
 from agentoodle.whereabouts import here as here_
 from agentoodle.whereabouts import zone
@@ -43,7 +43,7 @@ TURN = ("You lead a spoken meeting of {person} with their agents. Its chair is {
         "chatted. Never what an agent only proposed.\n"
         "\"who\": the name of who speaks now, one of those here, or {me}.\n"
         "\"not_done_yet\": everything asked for in this meeting that has no result yet: all you wrote in work, and each job under begun that is not done. Of these the words that follow can only say that they begin or are under way.\n"
-        "\"text\": what it says, as itself and in its own manner, in the language of {person}: one to three short sentences as one talks; no lists, links or signs, it is heard. Only from its own record and from what was said; where there is nothing it says so "
+        "\"text\": what it says, as itself and in its own manner, in the language of {person} ({language}): one to three short sentences as one talks; no lists, links or signs, it is heard. Only from its own record and from what was said; where there is nothing it says so "
         "openly. Never made-up work, numbers or results. Beside what stands in at_once, in the meeting itself nobody makes, saves, sends or fetches anything; only jobs do. So what was asked for here is done only when its job stands under begun as done; while it is in work above, or under begun "
         "and not done, it begins or is under way, and the words say that, never that it is done or saved.\n"
         + at_once.CLAIM +
@@ -265,6 +265,7 @@ async def next_(number: UUID, page: str, ask: Ask, session: Any = None) -> dict[
         if new:
             m.people = [*(m.people or []), *new]                                     # who begins to lead something sits down by itself
         here, me, name = [them[k] for k in m.people or [] if k in them], identity.overseer(db), person(db)
+        language = languages.of(identity.settings(db)["language"])["says"]
         words = [w for w in _all(db, m) if w.how != "dropped"]
         last, begun = words[-1].number if words else 0, _begun(db, words)
         new_words = [w.text for w in words[max((n for n, w in enumerate(words) if w.who != "person"), default=-1) + 1:]]
@@ -276,7 +277,7 @@ async def next_(number: UUID, page: str, ask: Ask, session: Any = None) -> dict[
         db.commit()
 
     async def think(more: dict[str, Any]) -> dict[str, Any]:
-        how = TURN.format(me=me["name"], person=name, manner=identity.words(me), at_once=at_once.words(name, "work", True) if asked else f'"at_once": stays empty now: {name} has said nothing new.\n')
+        how = TURN.format(language=language, me=me["name"], person=name, manner=identity.words(me), at_once=at_once.words(name, "work", True) if asked else f'"at_once": stays empty now: {name} has said nothing new.\n')
         return json.loads((await ask("decision", [{"role": "system", "content": how}, {"role": "user", "content": json.dumps({**seen, **more}, ensure_ascii=False, default=str)}], _TURN)).get("content") or "{}")
 
     asked = bool(words) and words[-1].who == "person"                    # only what they have just said is carried out, never what the matter or an agent says

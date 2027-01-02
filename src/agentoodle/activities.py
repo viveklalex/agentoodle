@@ -587,11 +587,12 @@ def nobody_waits_now() -> bool:
         return nobody_waits(db)
 
 
-async def ask(role: str, messages: list[dict[str, Any]], schema: Any = "json") -> dict[str, Any]:
+async def ask(role: str, messages: list[dict[str, Any]], schema: Any = "json", on_text: Any = None) -> dict[str, Any]:
+    """`on_text`: gets the answer while it is written, each time all of it so far."""
     from agentoodle.llm.ollama import OllamaClient
     from agentoodle.llm.roles import role_model
 
-    return await OllamaClient().chat(messages, model=role_model(role), temperature=0.1, response_format=schema)
+    return await OllamaClient().chat(messages, model=role_model(role), temperature=0.1, response_format=schema, on_text=on_text)
 
 
 async def step(db: Session, chat: Any = ask) -> dict[str, Any]:

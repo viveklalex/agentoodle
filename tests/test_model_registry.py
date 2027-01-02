@@ -153,3 +153,41 @@ def test_registry_api_registers_uses_and_never_returns_the_key(monkeypatch):
         app.dependency_overrides.pop(require_api_key, None)
         registry._cache = (0.0, registry.empty())
         registry._apply(registry.empty())
+
+
+def test_while_a_service_refuses_one_tries_for_all_and_who_talks_goes_first(monkeypatch):
+    """Thirteen background questions that each asked again every few seconds kept the service refusing, and the person waited (2027-01-02)."""
+    from test_conversation import PlatformSession  # noqa: F401 - makes the tables
+
+    import agentoodle.db as dbmod
+    from agentoodle.models import PlatformSetting
+
+    clock = [1000.0]
+    monkeypatch.setattr(registry, "_own_session_ok", lambda: True)
+    monkeypatch.setattr(dbmod, "SessionLocal", PlatformSession)
+    monkeypatch.setattr(registry.time, "time", lambda: clock[0])
+    dbmod.Base.metadata.create_all(PlatformSession.kw["bind"])
+    with PlatformSession() as db:
+        if row := db.get(PlatformSetting, "llm_rate:busy"):
+            db.delete(row)
+            db.commit()
+    ask = lambda priority="low", talks=False: registry._try_take("busy", 40, priority, talks)  # noqa: E731
+    assert ask() == ask() == 0.0
+    registry.turned_away("busy")
+    assert 2.9 < ask() <= 3.0 and ask("high", True) == 0.0                                     # who talks may always try
+    clock[0] += 3.1
+    assert ask() > 4                                                                            # and the others stand aside until it is answered
+    clock[0] += 8
+    assert ask() == 0.0 and ask() > 0                                                           # then one tries for all
+    for _ in range(7):
+        registry.turned_away("busy")
+    clock[0] += 8.1
+    assert ask() > 20 and ask("high") == 0.0                                                    # the pauses grow, but not for somebody who waits in the chat
+    clock[0] += 31
+    assert ask() == 0.0
+    registry._taken_again("busy")
+    assert ask() == ask() == 0.0
+    clock[0] += 61
+    for _ in range(100):                                                                        # refused because the model had no room: no call of ours was used
+        assert ask("high", True) == 0.0
+        registry.turned_away("busy", True)

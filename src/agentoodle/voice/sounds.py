@@ -11,6 +11,8 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from pathlib import Path
 
+from agentoodle.voice import indic
+
 STRESS = "ˈˌ"
 VOWELS = set("aeiouæɑɒɔəɛɜɪʊʌAIOWYᵊᵻ")
 RULES = "said-by-letters.json"
@@ -151,6 +153,8 @@ class Sounds:
             self.word.cache_clear()
 
     def _word(self, word: str) -> tuple[str, ...]:
+        if indic.LETTERS.fullmatch(word):
+            return indic.word(word)
         w = word.lower().replace("’", "'")
         if (told := self.own.get(w)) and told.lower() != w:
             return tuple(s for part in re.findall(r"[a-z]+", told.lower()) for s in self._word(part))
@@ -236,17 +240,21 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"([.!?,:;])\s*[.,]+(?=\s|$)", r"\1", t)).strip()
 
 
-SENTENCE = re.compile(r"(?<=[.!?…])[\"')\]]*\s+|(?<=[:;])\s+")
+SENTENCE = re.compile(r"(?<=[.!?…।])[\"')\]]*\s+|(?<=[:;])\s+")
 MARKS = {".", ",", "!", "?", ";", ":", "…", "—"}
 
 
 BREATH, INSIDE = 110, re.compile(r"[,;:](?=\s)|\s[—–-](?=\s)|—")
 
 
-def sentences(text: str) -> list[str]:
-    """One breath after the other. A long one is taken apart where one breathes in it: a sentence is heard only when all of it is made, and a long one took five seconds."""
+def sentences(text: str, begins: bool = False) -> list[str]:
+    """One breath after the other. A long one is taken apart where one breathes in it: a sentence is heard only when all of it is made, and a long one took five seconds.
+    `begins`: somebody waits for the first word; so the first breath is a short one, where the sentence has a place for it."""
     out: list[str] = []
     for s in SENTENCE.split(text):
+        if begins and not out and len(s) > 40 and (cut := next((m for m in INSIDE.finditer(s) if 10 <= m.end() <= 60 and len(s) - m.end() >= 12), None)):
+            out.append(s[:cut.end()].strip())
+            s = s[cut.end():]
         while len(s) > BREATH and (cut := next((m for m in INSIDE.finditer(s) if m.end() >= 36 and len(s) - m.end() >= 24), None)):
             out.append(s[:cut.end()].strip())
             s = s[cut.end():]
@@ -260,9 +268,13 @@ def sentences(text: str) -> list[str]:
 
 def signs(sounds: Sounds, sentence: str) -> list[str]:
     out: list[str] = []
-    for part in re.findall(r"[A-Za-z]+(?:['’][A-Za-z]+)?|[.,!?;:…—]|[–-]", sentence):
-        if part in MARKS:
-            out.append(part)
+    for part in re.findall(rf"{indic.LETTERS.pattern}|[A-Za-z]+(?:['’][A-Za-z]+)?|[.,!?;:…—।]|[–-]", sentence.replace("॥", "।")):
+        if part == "।" or part in MARKS:
+            out.append("." if part == "।" else part)
+        elif indic.LETTERS.match(part):
+            if out and out[-1] != " ":
+                out.append(" ")
+            out += sounds.word(part)
         elif part[0].isalpha():
             pieces = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z'’]+|[A-Z]", part) if re.search(r"[a-z][A-Z]", part) else [part]      # OpenAI, GitHub
             for piece in pieces:

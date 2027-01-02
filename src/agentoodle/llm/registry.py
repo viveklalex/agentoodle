@@ -192,6 +192,7 @@ def refused(target: Target) -> bool:
 def answered(target: Target) -> None:
     """The model works (again)."""
     _refused.pop((target.provider, target.model), None)
+    _taken_again(target.provider)
 
 
 def _serving(data: dict[str, Any], target: Target | None, now: float | None = None) -> Target | None:
@@ -331,9 +332,49 @@ def describe() -> str:
 # --------------------------------------------------------------------------- shared requests-per-minute budget
 _SHARE = {"high": 1.0, "normal": 0.85, "low": 0.6}
 _local: dict[str, deque] = {}
+# NVIDIA is overloaded in waves: then it takes one call of ten, whatever its size, and refuses the others within 0.3 s (HTTP 429, measured 2027-01-02). Thirteen background questions, each asking again every few seconds,
+# used up the 44 tries of a minute, and whoever had spoken got a try every ten or twenty seconds. So while it refuses, only one of all programs tries, after pauses that grow, until a talk is answered the others stand
+# aside, and what was refused because the model itself had no room is no call that was used.
+LONGEST = {"high": 5.0, "normal": 30.0, "low": 30.0}            # seconds between two tries while it refuses
+ASIDE = 8.0                                                     # seconds after the question of somebody who talks in which nobody else asks
+_was_busy: set[str] = set()
 
 
-def _try_take(pid: str, rpm: int, priority: str) -> float:
+def _pause(n: int, priority: str) -> float:
+    return min(LONGEST.get(priority, 30.0), 3.0 * 1.6 ** (n - 1))
+
+
+def _change(pid: str, how: Any) -> None:
+    from sqlalchemy import select
+
+    from agentoodle.db import SessionLocal
+    from agentoodle.models import PlatformSetting
+    try:
+        if not _own_session_ok():
+            return
+        with SessionLocal() as db:
+            row = db.scalar(select(PlatformSetting).where(PlatformSetting.key == f"llm_rate:{pid}"[:80]).with_for_update())
+            if row is not None:
+                row.value = how(dict(row.value or {}))
+                db.commit()
+    except Exception:  # noqa: BLE001 - only this process knows it then
+        logger.debug("the state of %s could not be kept", pid, exc_info=True)
+
+
+def turned_away(pid: str, no_room: bool = False) -> None:
+    """The service said "not now" (HTTP 429): all programs hear of it. `no_room`: the model is overloaded, it is not our limit."""
+    _was_busy.add(pid)
+    now = time.time()
+    _change(pid, lambda v: {**v, "no": min(8, int(v.get("no") or 0) + 1) if now - float(v.get("no_at") or 0) < 60 else 1, "no_at": now, **({"t": (v.get("t") or [])[:-1]} if no_room else {})})
+
+
+def _taken_again(pid: str) -> None:
+    if pid in _was_busy:
+        _was_busy.discard(pid)
+        _change(pid, lambda v: {k: x for k, x in v.items() if k not in ("no", "no_at")})
+
+
+def _try_take(pid: str, rpm: int, priority: str, talks: bool = False) -> float:
     """Take one request from the provider's budget. 0 = taken; >0 = seconds until one may be free.
     The window is kept in the database so every process shares it."""
     limit = max(1, int(rpm * _SHARE.get(priority, 0.85)))
@@ -353,7 +394,19 @@ def _try_take(pid: str, rpm: int, priority: str) -> float:
                 return 0.0
             stamps = sorted(t for t in (row.value or {}).get("t", []) if now - t < 60)
             if len(stamps) < limit:
-                row.value = {"t": [*stamps, now]}
+                state = {k: v for k, v in (row.value or {}).items() if k != "t"}
+                if talks:
+                    state["talk"] = now
+                elif (wait := ASIDE - (now - float(state.get("talk") or 0))) > 0:
+                    db.rollback()
+                    return wait
+                elif state.get("no"):
+                    _was_busy.add(pid)
+                    if now - float(state["no_at"]) < 60 and (wait := _pause(int(state["no"]), priority) - (now - float(state["no_at"]))) > 0:
+                        db.rollback()
+                        return wait
+                    state["no_at"] = now                         # this one tries; the others wait for what comes of it
+                row.value = {**state, "t": [*stamps, now]}
                 db.commit()
                 return 0.0
             db.rollback()
@@ -372,10 +425,10 @@ async def take(target: Target | None, max_wait: float = 600.0) -> None:
     """Wait for room in the provider's per-minute budget (no budget set = no wait)."""
     if not target or not target.rpm:
         return
-    from agentoodle.llm.priority import current
+    from agentoodle.llm.priority import IN_TALK, current
     waited = 0.0
     while waited < max_wait:
-        wait = await asyncio.to_thread(_try_take, target.provider, target.rpm, current())
+        wait = await asyncio.to_thread(_try_take, target.provider, target.rpm, current(), IN_TALK.get())
         if wait <= 0:
             return
         step = min(wait, 5.0)

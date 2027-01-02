@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0a0d14">
   <title>Agentoodle · Agent Control Plane</title>
   <link rel="icon" href="/static/agentoodle-logo.png">
-  <link rel="stylesheet" href="/static/style.css?v=143">
+  <link rel="stylesheet" href="/static/style.css?v=145">
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/static/overseer.css?v=131">
   <link rel="stylesheet" href="/static/theme.css?v=129">
@@ -265,6 +265,15 @@
               </div>
               <div id="regMKinds" class="reg-kinds"></div>
               <div class="row-end"><p id="regModelMsg" class="form-message"></p><button id="regLoadList" class="button ghost small" type="button">Load provider's models</button><button id="regSaveModel" class="button primary small" type="button">Add model</button></div>
+            </details>
+            <h4 class="reg-h" id="speechModels">Hearing and speaking</h4>
+            <p class="muted small" id="spNote">The speech models run on this computer. Nothing you say leaves it.</p>
+            <div class="table-wrap"><table class="data-table reg-table"><thead><tr><th>Model</th><th>Job</th><th>Languages</th><th>Size</th><th>Licence</th><th>Status</th><th></th></tr></thead><tbody id="spModels"><tr><td colspan="7" class="empty-note">Loading…</td></tr></tbody></table></div>
+            <div class="row-end"><p id="spMsg" class="form-message" role="status"></p><button id="spTest" class="button ghost small" type="button">Test hearing and speaking</button></div>
+            <details class="reg-add"><summary>Find another hearing model</summary>
+              <div class="form-grid"><label class="field">Search Hugging Face, or paste a model's address<input id="spWords" placeholder="small, medium, Hindi, or who/name"></label></div>
+              <div class="row-end"><p id="spFindMsg" class="form-message" role="status"></p><button id="spFind" class="button primary small" type="button">Search</button></div>
+              <div class="table-wrap"><table class="data-table reg-table" id="spFoundTable" hidden><thead><tr><th>Model</th><th>Languages</th><th>Size</th><th>Licence</th><th>Downloads</th><th></th></tr></thead><tbody id="spFound"></tbody></table></div>
             </details>
           </article>
         </section>
@@ -571,8 +580,9 @@
   <script src="/static/together.js?v=132"></script>
   <script src="/static/versions.js?v=129"></script>
   <script src="/static/palette.js?v=2"></script>
-  <script src="/static/voice.js?v=10"></script>
-  <script src="/static/meeting.js?v=3"></script>
+  <script src="/static/voice.js?v=14"></script>
+  <script src="/static/speech-models.js?v=2"></script>
+  <script src="/static/meeting.js?v=5"></script>
   <script src="/static/meet.js?v=5"></script>
   <script src="/static/calendar.js?v=5"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>

@@ -2286,3 +2286,27 @@ Calendar, meetings, talking, ball, Profile, chat and all 22 pages with their tab
 - **Pages**: `#/integrations` leads to Plugins & tools and loads it (`showRoute` refreshes that page); a tab pressed before all is there waits; nothing sticks out on a phone or on Capabilities. Read aloud: `excel_news_writer` as three words, 3.15.3 as a version.
 - A test script that starts Chrome must not be wrapped in `timeout`: the browser is ended first and it looks as if the page had crashed.
 - Not tried: the owner's own voice, a real room with noise.
+
+### 17.5 Indian English, other languages, a quicker answer, speech models one can choose, and speaking up by itself (2027-01-02, 10:45)
+
+- **Hearing**: Whisper large v3 turbo (int8, 814 MB, `voice-models/whisper-turbo`) reads whole sentences on the graphics card (`hearing.Models._chosen`; CUDA comes from the folder of llama.cpp or Ollama, `_graphics`); without
+  room or card base.en on the processor as before. 60 clips of real Indian English lectures (NPTEL, 1187 words, one channel): wrong words 9.9 % before, 5.7 % now, 4.5 % with names as a hint. A sentence takes 0.45 s instead of 0.57. It
+  takes 950 MB of the 4 GB card. `hangs`: "explain what an index is" is a whole sentence, "the reason is" is not.
+- **Language** (`voice/languages.py`, switch `language`, chosen in Profile, "Language we talk in"): English of India, the US and the UK, Hindi, Hindi and English mixed; Kannada, Tamil, Telugu and Malayalam are understood less well, answered in
+  English, and not measured. It goes into every prompt that speaks (talk, told, meeting, leaders, unasked). Hindi is spoken by Kokoro: `voice/indic.py` turns the scripts of India into its signs, and a Hindi voice is mixed in for
+  such a sentence (`speaking._at_home`); read back by Whisper 2 % of the letters were wrong.
+- **Voice**: "Jarvis-like" (bm_daniel .5, bm_george .3, bm_lewis .2) is kept in the registry and is the Overseer's; "Jarvis-like, deeper" lies beside it. They imitate nobody: they are mixtures of Kokoro's British men.
+- **Quicker**: in a moment of silence the sentence is read and `/talk/ahead` begins to think (`conversation.Thought`, does and keeps nothing until the same sentence comes, dropped when the person goes on); `/talk` with `flow` gives the answer in
+  lines while it is written, and what can be heard is said at once (`begun`; `claimed` stands before `say`, so a deed is never said before it is done); the first breath is short; what stays the same stands first in the prompt.
+  Is the model silent for 1.8 s, the same model is asked once more and the first answer that can be heard counts.
+- **NVIDIA refuses in waves** (HTTP 429, `nvcf-error-source: upstream_status`): then it takes one or two calls of ten, small or large, and the pace of asking does not matter (1 s: in after 28 and 4 s; 8 s: after 26 and 18 s). Thirteen background
+  questions that each asked again had used up all 44 tries of a minute. Now (`registry._try_take`, `turned_away`) only one of all programs tries while it refuses, after pauses that grow to 30 s (5 s for somebody who waits), all stand aside for 8 s
+  after the question of somebody who talks, and a refused call is no used one. Who talks is asked for every second; after the third refusal it says so (`languages.WAIT`, line `busy`).
+- **Speech models on the Models page** ("Hearing and speaking", `voice/store.py` in the desktop helper, `static/speech-models.js`, `GET/POST /api/v1/voice/models`): the five models with job, size, licence, source; choose the one that reads, download,
+  stop, delete (never one that is needed or in use), search Hugging Face for other Whisper models in the form of CTranslate2, test. Fixed version, every large file checked against its SHA-256, goes on where it broke off, needs 1 GB spare.
+- **It speaks up by itself** (`overseer/unasked.py`): reminders, approvals and finished jobs were spoken, but the briefing, a full drive that paused all jobs and news of connected apps were only shown. Now the Overseer weighs each (`weigh`), knowing the
+  person and what goes on, and says in its own words what matters now, or keeps silent; what happened while nobody listened for 20 minutes is weighed as one. What it decided and why stands in the event `voice.unasked`, so "tell me more about that" works.
+  Switch: "Tell me important news aloud"; silent while it was told to be quiet.
+- **Paused**: whoever lost the microphone to another window listens again by itself when that one lets go; only the ball did. A question to the speech service that was just begun anew is asked again (`voice.js asked`).
+- Measured from the end of the person's sentence to the first spoken word, through the page: before 6.5 to 7.5 s, now about 5 s (4.4 to 6.2), of which 0.9 s is being sure that they have finished, 0.6 s the voice, and the rest the hosted model. In a wave of
+  refusals it is as long as the wave. The other real way to be quicker is the same model at another, paid host.

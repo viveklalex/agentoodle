@@ -2220,3 +2220,5 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 .mm-source.failing .mm-dot, .mm-source.silent .mm-dot { background: var(--red); }
 .mm-source.off { color: var(--text-2); }
 .mm-parts { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+#spModels progress { width: 130px; height: 6px; accent-color: #10b981; }
+#spModels .nowrap { white-space: nowrap; }

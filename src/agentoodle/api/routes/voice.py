@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -17,11 +20,11 @@ from agentoodle.config import get_settings
 from agentoodle.db import PlatformSession, get_db
 from agentoodle.jobs import team
 from agentoodle.models import Agent, ExecutionEvent, Task
-from agentoodle.overseer import conversation, leaders
+from agentoodle.overseer import conversation, leaders, unasked
 from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
-from agentoodle.voice import identity, ticket
+from agentoodle.voice import identity, languages, ticket
 from agentoodle.voice.models import LeaderWord, Meeting, MeetingWord, VoiceProfile
 
 router = APIRouter(prefix="/api/v1/voice", tags=["voice"], dependencies=[Depends(require_api_key)])
@@ -32,7 +35,7 @@ _shown: dict[str, bool] = {}
 def _host(op: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
     if not get_settings().desktop_host_url:
         return {"ok": False, "error": "The voice needs the desktop helper on this computer (scripts/desktop-host.ps1)."}
-    said = desktop.host_call("POST", f"/voice/{op}", body or {})
+    said = desktop.host_call("POST", f"/voice/{op}", body or {}, 60 if op == "models" else 10)
     return said if isinstance(said, dict) and "unreachable" not in said else {"ok": False, "error": (said or {}).get("unreachable") if isinstance(said, dict) else "no answer"}
 
 
@@ -51,7 +54,7 @@ def for_the_service(db: Session) -> dict[str, Any]:
     everybody, now = people(db), identity.settings(db)
     at_work = {str(a.id): t for t in db.scalars(select(Task).where(Task.status.in_(leaders.OPEN)).order_by(Task.created_at)) if (a := leaders.led_by(db, t)) is not None}
     names = [{"key": p["key"], "name": p["name"], "also": p["also"] or []} for p in everybody if p["key"] == "overseer" or p["key"] in at_work]
-    return {"wake": now["wake"], "names": names, "say": {p["name"]: p["say"] for p in everybody if p["say"]}, "hints": ", ".join(dict.fromkeys([*(n["name"] for n in names), "Agentoodle"])) + "." + "".join(f" {team.title(t)}." for t in at_work.values()), "keep_audio_days": now["keep_audio_days"]}
+    return {"wake": now["wake"], "names": names, "say": {p["name"]: p["say"] for p in everybody if p["say"]}, "hints": ", ".join(dict.fromkeys([*(n["name"] for n in names), "Agentoodle"])) + "." + "".join(f" {team.title(t)}." for t in at_work.values()), "keep_audio_days": now["keep_audio_days"], "language": now["language"]}
 
 
 @router.get("")
@@ -59,7 +62,7 @@ def voice(db: Session = Depends(get_db)):
     """The switches of the voice, whether it runs, and the Overseer's name."""
     me = _person(db, identity.overseer(db))
     db.commit()
-    return {"settings": identity.settings(db), "me": me, "service": _host("status")}
+    return {"settings": identity.settings(db), "me": me, "service": _host("status"), "languages": [{"code": k, "name": v["name"], "hello": v.get("hello", "")} for k, v in languages.LANGUAGES.items()]}
 
 
 @router.post("/start")
@@ -88,6 +91,7 @@ class Switches(BaseModel):
     news: bool | None = Field(None, description="important news is spoken without being asked for")
     meeting: bool | None = None
     widget_at_start: bool | None = Field(None, description="the small window opens when Windows starts")
+    language: str | None = Field(None, max_length=10, description="in which language one talks: " + ", ".join(f"{k} {v['name']}" for k, v in languages.LANGUAGES.items()))
     keep_audio_days: int | None = Field(None, ge=0, le=3650, description="0: no sound is ever kept")
     keep_words_days: int | None = Field(None, ge=0, le=3650, description="talks with leaders; 0: for good")
 
@@ -96,12 +100,41 @@ class Switches(BaseModel):
 def set_switches(payload: Switches, db: Session = Depends(get_db)):
     """Change the switches of the voice."""
     given = payload.model_dump(exclude_none=True)
+    if given.get("language", languages.USUAL) not in languages.LANGUAGES:
+        raise HTTPException(422, f"There is no language {given['language']}. There are: {', '.join(languages.LANGUAGES)}.")
     if "widget_at_start" in given and not (said := _host("at_start", {"on": given["widget_at_start"]})).get("ok"):
         raise HTTPException(503, said.get("error"))
     out = identity.settings(db, given)
     record_audit(db, "voice.settings", "voice", "voice", given)
     db.commit()
     return out
+
+
+class SpeechModel(BaseModel):
+    what: str = Field("list", pattern="^(list|find|fetch|stop|choose|remove)$")
+    key: str = Field("", max_length=200)
+    repo: str = Field("", max_length=200, description="a model on Hugging Face: who/name")
+    words: str = Field("", max_length=200, description="what to look for on Hugging Face")
+
+
+@router.get("/models")
+def speech_models():
+    """The speech models of this computer: which hear and speak, how large they are, and what is being fetched."""
+    if not (said := _host("models", {"what": "list"})).get("ok"):
+        raise HTTPException(503, said.get("error") or "The desktop helper did not answer.")
+    return said
+
+
+@router.post("/models")
+def change_speech_models(payload: SpeechModel, db: Session = Depends(get_db)):
+    """Look for recognizers on Hugging Face, fetch one, stop fetching, choose the one that reads what is said, or delete one from this computer."""
+    said = _host("models", payload.model_dump())
+    if not said.get("ok"):
+        raise HTTPException(409, said.get("error") or "That did not work.")
+    if payload.what in ("fetch", "choose", "remove"):
+        record_audit(db, f"voice.model_{payload.what}", "voice", payload.key or payload.repo, {})
+        db.commit()
+    return said
 
 
 @router.get("/people")
@@ -282,12 +315,19 @@ def _rank(n: dict[str, Any]) -> str:
 
 
 @router.get("/news")
-def news(since: datetime | None = None, db: Session = Depends(get_db)):
-    """What happened since then, with who tells it and how much it matters. An answer somebody waits for is not among it: it is spoken as the answer."""
+def news(later: BackgroundTasks, since: datetime | None = None, db: Session = Depends(get_db)):
+    """What happened since then, with who tells it and how much it matters. An answer somebody waits for is not among it: it is spoken as the answer.
+    What has no rank of its own is weighed by the Overseer (overseer/unasked.py); is it worth saying, it comes with one of the next answers."""
+    from agentoodle.activities import ask
+
     now = datetime.now(timezone.utc)
-    rows = db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type.in_(notifications.KINDS), ExecutionEvent.created_at > (since or now - timedelta(seconds=10))).order_by(ExecutionEvent.created_at).limit(50))
-    out, me, quiet = [], identity.overseer(db), identity.quiet(db)
+    rows = db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type.in_({*notifications.KINDS, unasked.KIND}), ExecutionEvent.created_at > (since or now - timedelta(seconds=10))).order_by(ExecutionEvent.created_at).limit(50))
+    out, me, quiet, weigh, on = [], identity.overseer(db), identity.quiet(db), [], identity.settings(db)["news"]
     for e in rows:
+        if e.event_type == unasked.KIND:
+            if (say := (e.details or {}).get("say")) and not quiet:
+                out.append({"id": str(e.id), "at": e.created_at.isoformat(), "rank": "important", "who": me["name"], "key": me["key"], "voice": identity.sound(db, me), "text": say, "task_id": None, "open": None})
+            continue
         task = db.get(Task, e.task_id) if e.task_id else None
         trigger = (task.trigger_json or {}) if task else {}
         if e.event_type == "notify" and (e.details or {}).get("source") == "agent" or trigger.get("type") == "overseer" and e.event_type.startswith("task."):
@@ -299,6 +339,13 @@ def news(since: datetime | None = None, db: Session = Depends(get_db)):
         n = notifications.describe(e, title)
         text = {"task.completed": f"{title} is done.", "task.failed": f"{title} did not work out.", "approval.pending": f"I need your yes for {title}.", "hitl.requested": f"I need your yes for {title}."}.get(e.event_type) or n["body"]
         out.append({"id": n["id"], "at": n["at"], "rank": _rank(n) if not quiet or _rank(n) == "critical" else "informational", "who": who["name"], "key": who["key"], "voice": identity.sound(db, who), "text": text, "task_id": n["task_id"], "open": n["open"]})
+        if e.event_type == "notify" and _rank(n) == "informational":
+            weigh.append(e.id)
+    if on and not quiet:
+        if away := unasked.heard_until(db, now):              # nobody listened for a while: all of that time as one
+            weigh = [e.id for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type.in_(notifications.KINDS), ExecutionEvent.created_at > away).order_by(ExecutionEvent.created_at)) if (e.details or {}).get("source") != "agent"]
+        if weigh := unasked.new(weigh):
+            later.add_task(unasked.weigh, weigh, away, ask)
     db.commit()
     return {"now": now.isoformat(), "items": out}
 
@@ -308,6 +355,19 @@ class Said(BaseModel):
     called: bool = False                                   # by its name; without it, it may have been meant for somebody else in the room
     session_id: UUID | None = None
     timezone: str | None = Field(None, max_length=80)
+    flow: bool = Field(False, description="the answer comes as lines of JSON while it is written: {say}, each time all that can be heard so far; {busy} when the service of the model refuses and it takes longer; at the end {done}")
+
+
+@router.post("/talk/ahead", status_code=202)
+async def talk_ahead(payload: Said):
+    """What the open microphone heard so far, in a moment of silence. Thinking begins; nothing is done or kept until the same sentence comes to /talk."""
+    from agentoodle.activities import ask
+
+    conversation.ahead(payload.text.strip(), payload.called, payload.session_id, payload.timezone, ask)
+    return {"ok": True}
+
+
+_talks: set[asyncio.Task] = set()
 
 
 @router.post("/talk")
@@ -321,7 +381,24 @@ async def talk(payload: Said):
         with PlatformSession() as db:
             got = await _chat(ChatRequest(prompt=words, session_id=session, spoken=True, **({"timezone": payload.timezone} if payload.timezone else {}), context=f"What you understood it as, and told them you go and do: {do}"), db)
         return {"session_id": got["session_id"], "task": got["task"]}
-    return await conversation.turn(payload.text.strip(), payload.called, payload.session_id, payload.timezone, ask, work)
+    said = (payload.text.strip(), payload.called, payload.session_id, payload.timezone, ask, work)
+    if not payload.flow:
+        return await conversation.turn(*said)
+    comes: asyncio.Queue[dict[str, str] | None] = asyncio.Queue()
+    with PlatformSession() as db:
+        wait = languages.of(identity.settings(db)["language"])["wait"]
+    run = asyncio.create_task(conversation.turn(*said, tell=lambda say: comes.put_nowait({"say": say}), busy=lambda: comes.put_nowait({"busy": wait})))
+    _talks.add(run)                                           # it goes on to its end, also when the page is closed
+    run.add_done_callback(lambda r: (_talks.discard(r), comes.put_nowait(None)))
+
+    async def lines():
+        while (line := await comes.get()) is not None:
+            yield json.dumps(line, ensure_ascii=False) + "\n"
+        try:
+            yield json.dumps({"done": jsonable_encoder(run.result())}, ensure_ascii=False) + "\n"
+        except Exception as exc:  # noqa: BLE001 - the page says it
+            yield json.dumps({"error": str(getattr(exc, "detail", "") or exc)}, ensure_ascii=False) + "\n"
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
 @router.get("/talk/{task_id}")

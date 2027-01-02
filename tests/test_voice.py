@@ -190,7 +190,7 @@ class _Heard:
     def is_ready(self, s): return False
     def get_result(self, s): return self.words
 
-    def read(self, sound, names=""):
+    def read(self, sound, names="", hears=None):
         self.reads += 1
         return self.text
 
@@ -306,3 +306,66 @@ def test_a_sentence_right_at_the_start_has_quiet_before_it():
     ear = hearing.Ear(SimpleNamespace(along=along, noticing=lambda: notices), SimpleNamespace(find=lambda *a, **k: None))
     ear.feed((np.ones(n, dtype=np.int16) * 9000).tobytes())
     assert len(got[0]) >= 0.4 * hearing.RATE and not got[0][:-n].any() and got[0][-n:].all()
+
+
+def test_what_was_said_is_told_in_a_moment_of_silence_and_read_in_the_language_chosen():
+    """The thinking begins before it is sure that nothing more comes; going on speaking, it is told anew."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from agentoodle.voice import hearing
+
+    got, n, languages = [], hearing.STEP, []
+    loud = [True]
+    along = SimpleNamespace(create_stream=lambda: SimpleNamespace(accept_waveform=lambda rate, x: None), is_ready=lambda s: False, get_result=lambda s: "what is new")
+
+    def read(sound, names="", hears=None):
+        languages.append(hears)
+        return "What is new?"
+    ear = hearing.Ear(SimpleNamespace(along=along, read=read, noticing=lambda: SimpleNamespace(accept_waveform=lambda x: None, is_speech_detected=lambda: loud[0], empty=lambda: True)),
+                      SimpleNamespace(find=lambda *a, **k: None), hears=lambda: ["hi"])
+
+    def hear(seconds, speaks):
+        loud[0], out = speaks, []
+        for _ in range(int(seconds * hearing.RATE / n)):
+            out += ear.feed(np.ones(n, dtype=np.int16).tobytes())
+            if ear.reading is not None:
+                ear.reading.result(5)
+        return [e["k"] for e in out if e["k"] in ("ahead", "said")]
+    assert hear(0.5, True) == [] and hear(0.3, False) == ["ahead"]
+    assert hear(0.5, True) == [] and hear(1.2, False) == ["ahead", "said"] and languages == [["hi"], ["hi"]]
+
+
+def test_hindi_is_pronounced_from_its_letters():
+    from agentoodle.voice import indic, languages, sounds
+
+    assert ["".join(indic.word(w)) for w in ("क्या", "करना", "तैयार", "हूँ", "हिंदी")] == ["kjˈaː", "kəɾnˈaː", "tɛːjˈaːɾ", "hˈu\u0303ː", "hɪndˈiː"]
+    assert sounds.sentences("नमस्ते। Report तैयार है।") == ["नमस्ते।", "Report तैयार है।"]
+    assert languages.of("nothing")["name"] == "English (India)" and all(v["hears"] and v["says"] for v in languages.LANGUAGES.values())
+
+
+def test_the_first_breath_of_an_answer_is_short():
+    from agentoodle.voice.sounds import sentences
+
+    said = "Your interview is on Thursday, at four in the afternoon, and the report is ready. Shall I open it?"
+    assert sentences(said, True)[0] == "Your interview is on Thursday," and len(sentences(said)) == 2 and " ".join(sentences(said, True)) == said
+    assert sentences("Good morning, Vivek. All is quiet.", True) == ["Good morning, Vivek.", "All is quiet."]
+
+
+def test_when_a_sentence_hangs():
+    from agentoodle.voice.hearing import hangs
+
+    assert all(hangs(t) for t in ("The reason is", "I want to", "What is", "remind me and", "Open the..."))
+    assert not any(hangs(t) for t in ("Explain what a database index is.", "Tell me where the report is", "How are you?", "Open the calendar."))
+
+
+def test_the_page_speaks_only_with_ranks_the_service_knows():
+    """"One moment, the model is overloaded" was thrown away in silence, because the page called it urgent (2027-01-02)."""
+    import re
+    from pathlib import Path
+
+    from agentoodle.voice.floor import RANK
+
+    page = (Path(__file__).parents[1] / "src/agentoodle/static/voice.js").read_text(encoding="utf-8")
+    assert set(re.findall(r"rank: '(\w+)'", page)) <= set(RANK) and "critical" in re.findall(r"rank: '(\w+)'", page)

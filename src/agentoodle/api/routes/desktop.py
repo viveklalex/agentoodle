@@ -61,13 +61,13 @@ def register_driver(driver: str) -> None:
 
 
 # ----------------------------------------------------------------------------- status / actions
-def host_call(method: str, path: str, body: Any = None) -> dict[str, Any]:
+def host_call(method: str, path: str, body: Any = None, timeout: float = 10) -> dict[str, Any]:
     """Docker installs: ask the desktop host helper (runs on the real desktop) about or to install the CUA Driver."""
     import httpx
 
     settings = get_settings()
     try:
-        response = httpx.request(method, settings.desktop_host_url.rstrip("/") + path, timeout=10, json=body,
+        response = httpx.request(method, settings.desktop_host_url.rstrip("/") + path, timeout=timeout, json=body,
                                  headers={"Authorization": f"Bearer {settings.desktop_host_token}"})
     except httpx.HTTPError as exc:
         return {"unreachable": f"The desktop host helper is not reachable at {settings.desktop_host_url} ({type(exc).__name__}). "

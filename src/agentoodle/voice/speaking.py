@@ -10,11 +10,11 @@ from typing import Any
 
 import numpy as np
 
-from agentoodle.voice import sounds
+from agentoodle.voice import indic, sounds
 
 RATE = 24000
 STYLES = (510, 256)
-REST = {".": 0.32, "!": 0.32, "?": 0.36, ":": 0.26, ";": 0.24, ",": 0.14, "…": 0.45}         # seconds of silence after a breath
+REST = {".": 0.32, "!": 0.32, "?": 0.36, ":": 0.26, ";": 0.24, ",": 0.14, "…": 0.45, "।": 0.32}         # seconds of silence after a breath
 
 
 class Speaker:
@@ -54,16 +54,24 @@ class Speaker:
         whole = sum(w for _, w in parts)
         return sum(self.styles[i] * (w / whole) for i, w in parts)
 
+    @staticmethod
+    def _at_home(mix: dict[str, float] | None) -> dict[str, float]:
+        """Hindi spoken by a voice that only learned English is not understood; with a voice of Hindi in it, it is, and still sounds like the same person."""
+        own = mix or {"af_heart": 1.0}
+        man = sum(w for n, w in own.items() if n[1:2] == "m") * 2 > sum(own.values())
+        return {"hm_psi" if man else "hf_alpha": 0.6, **{n: 0.4 * w / sum(own.values()) for n, w in own.items()}}
+
     def say(self, sentence: str, voice: dict[str, Any]) -> np.ndarray:
         """One breath, as whole numbers of 16 bits at 24 kHz. Nothing when there is nothing to pronounce in it."""
         signs = [s for s in sounds.signs(self.sounds(str(voice.get("accent") or "")), sentence) if s in self.number][:508]
         if not any(s.isalpha() for s in signs):
             return np.zeros(0, dtype=np.int16)
+        mix = self._at_home(voice.get("mix")) if indic.LETTERS.search(sentence) else voice.get("mix")
         higher = 2.0 ** (max(-6.0, min(6.0, float(voice.get("pitch") or 0))) / 12)
         speed = max(0.6, min(1.6, float(voice.get("speed") or 1.0)))
         ids = [0, *(self.number[s] for s in signs), 0]
         with self.lock:
-            made = self.model.run(["audio"], {"tokens": [ids], "style": self.style(voice.get("mix"))[min(len(signs), STYLES[0] - 1)][None].astype(np.float32),
+            made = self.model.run(["audio"], {"tokens": [ids], "style": self.style(mix)[min(len(signs), STYLES[0] - 1)][None].astype(np.float32),
                                               "speed": np.array([speed / higher], dtype=np.float32)}, self.gives_back)[0].reshape(-1)
         if higher != 1.0:                                       # played faster it is higher; made slower before, it lasts as long as it should
             made = np.interp(np.arange(0, len(made) - 1, higher), np.arange(len(made)), made)

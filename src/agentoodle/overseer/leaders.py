@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from agentoodle.jobs import team
 from agentoodle.models import Agent, ExecutionEvent, Task
 from agentoodle.timeutil import aware, iso
-from agentoodle.voice import identity
+from agentoodle.voice import identity, languages
 from agentoodle.voice.models import LeaderWord, Meeting, MeetingWord
 
 logger = logging.getLogger("agentoodle.overseer.leaders")
@@ -229,7 +229,7 @@ async def talk(task_id: UUID, text: str, spoken: bool, ask: Ask, session: Any = 
         db.commit()
         earlier = [{"role": "user" if w["who"] == "person" else "assistant", "content": w["text"]} for w in words(db, task_id)[:-1]]
         over, me = task.status in team.OVER, identity.words(who)
-        aloud, ear = (", aloud", EAR) if spoken else ("", "")
+        aloud, ear = (", aloud", f"{EAR} ({languages.of(identity.settings(db)['language'])['says']})") if spoken else ("", "")
         if over:
             messages = [*earlier, {"role": "user", "content": OVER.format(name=who["name"], role=f", {who.get('role')}" if who.get("role") else "", me=me, aloud=aloud, ear=ear, asked=task.prompt, state=task.status,
                                                                          result=(task.result or {}).get("final_output") or task.error or "nothing was kept", text=text)}]

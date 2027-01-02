@@ -37,6 +37,7 @@
 
   // ------------------------------------------------------------------ one voice: used for the Overseer in Profile and for each agent in its settings
   const KIND = { af: 'woman, American', am: 'man, American', bf: 'woman, British', bm: 'man, British' };
+  const hello = name => (v.languages?.find(l => l.code === v.settings.language)?.hello || 'Hello, I am {name}. This is how I sound.').replace('{name}', name);
   const nice = n => `${n[3].toUpperCase()}${n.slice(4)} (${KIND[n.slice(0, 2)]})`;
   function voiceForm(box, p, registry, after) {
     const s = p.sound, strongest = Object.entries(s.mix).sort((a, b) => b[1] - a[1]), mixed = strongest.length > 1;
@@ -60,8 +61,8 @@
     box.querySelectorAll('[data-vb]').forEach(b => { b.onclick = async () => {
       const does = b.dataset.vb; b.disabled = true;
       try {
-        if (does === 'hear') { say('Getting ready…'); await V.preview(recipe(), `Hello, I am ${q('[data-vi="name"]').value}. This is how I sound.`); say(''); }
-        if (does === 'another') { const got = await change({ another: true }); voiceForm(box, got, registry, after); after?.(got); V.preview(got.sound, `Hello, I am ${got.name}.`).catch(e => say(e.message)); return; }
+        if (does === 'hear') { say('Getting ready…'); await V.preview(recipe(), hello(q('[data-vi="name"]').value)); say(''); }
+        if (does === 'another') { const got = await change({ another: true }); voiceForm(box, got, registry, after); after?.(got); V.preview(got.sound, hello(got.name)).catch(e => say(e.message)); return; }
         if (does === 'keep') { const k = await call('/api/v1/voice/voices', 'POST', { name: `${q('[data-vi="name"]').value}'s voice`, recipe: recipe() }); registry.voices.push(k); say(`Kept as “${k.name}”.`); }
         if (does === 'save') {
           const n = q('[data-vv]').value, r = recipe(), kept = n.startsWith('profile:') && registry.voices.find(k => `profile:${k.id}` === n), same = kept && ['speed', 'pitch', 'pause'].every(k => kept.recipe[k] === r[k]);
@@ -77,7 +78,7 @@
 
   // ------------------------------------------------------------------ Profile
   const SWITCHES = [['on', 'Talk with Agentoodle', 'A microphone in the chat. What you say and what you hear stays on this computer until it is a message.'], ['wake', 'Only listen after its name', 'On: it waits for its name; everything else is thrown away on this computer. Off: you just talk. It hears the whole room, and the language model decides what was meant for it: for that the sentences are sent to it as text. What was not meant for it is not answered and not kept.'],
-    ['news', 'Tell me important news aloud', 'When a job is done or needs you. Never while you speak.'], ['meeting', 'Meeting on the Agents page', 'You, the Overseer and the leaders of your jobs at one table; each has a workspace.'], ['widget_at_start', 'Small window when Windows starts', 'It floats over other programs and listens also when this page is closed.']];
+    ['news', 'Tell me important news aloud', 'When a job is done or needs you, and what the Overseer thinks you should know now. Never while you speak.'], ['meeting', 'Meeting on the Agents page', 'You, the Overseer and the leaders of your jobs at one table; each has a workspace.'], ['widget_at_start', 'Small window when Windows starts', 'It floats over other programs and listens also when this page is closed.']];
   async function profile() {
     const section = byId('profileSection'); if (!section) return;
     let card = byId('voiceCard');
@@ -87,6 +88,7 @@
       const [now, registry, kept] = await Promise.all([V.load(), call('/api/v1/voice/voices'), call('/api/v1/voice/records')]);
       const s = now.settings, gone = now.service.ok === false ? now.service.error : now.service.missing?.length ? `Not on this computer: ${now.service.missing.join(', ')}.` : '';
       body.innerHTML = `${gone ? `<p class="widget-error">${esc(gone)}</p>` : ''}<div id="vxMe"></div><div class="lw-part vx-set" style="margin-top:14px">${SWITCHES.map(([k, l, d]) => `<label class="vx-check"><input type="checkbox" data-vw="${k}" ${s[k] ? 'checked' : ''}><span>${l}<small>${d}</small></span></label>`).join('')}
+          <div class="vx-row"><label>Language we talk in<select data-vl>${now.languages.map(l => `<option value="${esc(l.code)}" ${s.language === l.code ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label></div>
           <div class="vx-row"><button class="small-button" type="button" data-vx="window">${now.service.window ? 'Close the small window' : 'Open the small window'}</button></div></div>
         <div class="lw-part vx-set"><div class="vx-row"><label>Keep the sound of what I say<select data-vk="keep_audio_days">${[[0, 'Never'], [1, '1 day'], [7, '7 days'], [30, '30 days'], [365, '1 year']].map(([d, l]) => `<option value="${d}" ${s.keep_audio_days === d ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <label>Keep the words of talks with leaders<select data-vk="keep_words_days">${[[0, 'For good'], [7, '7 days'], [30, '30 days'], [365, '1 year']].map(([d, l]) => `<option value="${d}" ${s.keep_words_days === d ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
@@ -96,6 +98,7 @@
       voiceForm(byId('vxMe'), now.me, registry, async (got, renamed) => { if (!renamed) return; msg(`Learning how “${got.name}” is heard…`); const heard = await V.learn(got.name); await call('/api/v1/voice/people/overseer', 'PUT', { also: heard.also }); await V.refreshNames(); msg(`It now answers to “${got.name}”.${heard.woke < heard.of * 0.7 ? ` It heard it in ${heard.woke} of ${heard.of} voices; another name may wake it more surely.` : ''}`); });
       body.querySelectorAll('[data-vw]').forEach(i => { i.onchange = async () => { try { v.settings = await call('/api/v1/voice/settings', 'PUT', { [i.dataset.vw]: i.checked }); await V.refreshNames(); draw(); if (i.dataset.vw === 'on' && !i.checked) V.stop(); msg('Saved.'); } catch (e) { i.checked = !i.checked; msg(e.message); } }; });
       body.querySelectorAll('[data-vk]').forEach(i => { i.onchange = async () => { try { v.settings = await call('/api/v1/voice/settings', 'PUT', { [i.dataset.vk]: Number(i.value) }); await V.refreshNames(); msg('Saved.'); } catch (e) { msg(e.message); } }; });
+      body.querySelector('[data-vl]').onchange = async e => { const i = e.target, was = v.settings.language; try { v.settings = await call('/api/v1/voice/settings', 'PUT', { language: i.value }); await V.refreshNames(); msg('Saved.'); } catch (x) { i.value = was; msg(x.message); } };
       body.querySelectorAll('[data-vx]').forEach(b => { b.onclick = async () => {
         const what = b.dataset.vx;
         try {

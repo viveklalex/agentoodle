@@ -127,10 +127,20 @@
   function mute(yes = !v.muted) { v.muted = yes; mic?.getTracks().forEach(t => { t.enabled = !yes; }); tell('state', { state: v.state }); }
   function quiet() { silence(); send({ k: 'quiet' }); }
   async function preview(voice, text) { await reach(); speaker().resume(); send({ k: 'preview', voice, t: text }); if (!wanted) setState('idle'); }
-  async function learn(name) {                             // what the recogniser writes when somebody says this name
-    await reach(); if (!wanted) setState('idle');
-    return new Promise(yes => { const id = Math.random().toString(36).slice(2); const f = e => { if (e.detail.id === id) { on.removeEventListener('learned', f); yes(e.detail); } }; on.addEventListener('learned', f); send({ k: 'learn_name', id, name }); });
+  async function asked(what, comes) {                      // a question to the speech service itself; was it just begun anew (another model), the question is lost with the old line and asked once more
+    for (let n = 0; n < 2; n++) {
+      await reach(); if (!wanted) setState('idle');
+      const line = door, id = Math.random().toString(36).slice(2);
+      const got = await new Promise(yes => {
+        const over = r => { on.removeEventListener(comes, f); line.removeEventListener('close', gone); yes(r); }, f = e => { if (e.detail.id === id) over(e.detail); }, gone = () => over(null);
+        on.addEventListener(comes, f); line.addEventListener('close', gone); send({ ...what, id });
+      });
+      if (got) return got;
+    }
+    throw new Error('The speech service went away.');
   }
+  const learn = name => asked({ k: 'learn_name', name }, 'learned');         // what the recogniser writes when somebody says this name
+  const check = () => asked({ k: 'check' }, 'checked');                      // the Models page: says something to itself and tells how long it took
   async function refreshNames() { if (!door || door.readyState !== 1) return; const s = await call('/api/v1/voice/who'); send({ k: 'settings', ...s, ...(v.meeting ? { wake: false } : {}) }); v.people = Object.fromEntries((await call('/api/v1/voice/people')).map(p => [p.key, p])); }
 
   function hear(m) {
@@ -140,11 +150,13 @@
     else if (m.k === 'stop') { const was = silence(); const heard = was.filter(p => p.began); tell('turn', { turn: m.turn, how: 'interrupted', text: (turns[m.turn]?.heard || []).join(' ') }); if (m.turn && (heard.length || turns[m.turn]?.heard.length)) { v.cut = { ...turns[m.turn], turn: m.turn, at: Date.now() }; record(m.turn, 'interrupted'); } drop(m.turn); }
     else if (m.k === 'heard') { tell('turn', { turn: m.turn, how: 'heard' }); record(m.turn, 'heard'); }
     else if (m.k === 'words') { v.words = m.t; tell('words', { text: m.t }); }
+    else if (m.k === 'ahead') ahead(m).catch(() => {});
     else if (m.k === 'called') { v.words = ''; tell('called'); }
     else if (m.k === 'said' || m.k === 'woke') { v.words = ''; tell(m.k, m); clock = { said: performance.now() }; if (m.t || m.whose) said(m).catch(e => { tell('trouble', { text: e.message }); say(`x${Date.now()}`, overseer(), `That did not work. ${e.message}`); }); }
-    else if (m.k === 'free') { other = false; if (SMALL && lost) start({ muted: v.wasMuted }).catch(() => {}); }        // the other window is done: it listens again
+    else if (m.k === 'free') { other = false; if (lost) setTimeout(() => lost && start({ muted: v.wasMuted }).catch(() => {}), SMALL ? 0 : 600); }        // the other window is done: it listens again; were it two, the large one comes last and has it
     else if (m.k === 'taken') { if (rests) return; v.wasMuted = v.muted; lost = true; wanted = false; closeMic(); news(false); setState('paused', { error: 'Another window of Agentoodle listens now.' }); }
     else if (m.k === 'learned_name') tell('learned', m);
+    else if (m.k === 'checked') tell('checked', m);
     else if (m.k === 'error') { v.error = m.t; tell('trouble', { text: m.t }); }
     else if (m.k === 'state') { if (!rests && !lost && (m.state === 'loading' || wanted || m.state === 'speaking')) setState(m.state, m.who ? { who: m.who } : {}); }
   }
@@ -158,7 +170,7 @@
     turns[turn].all += `${text} `;
     send({ k: 'say', turn, who: who.name, t: text, voice: who.sound || who.voice || {}, rank, more });
   }
-  function record(turn, how) { const t = turns[turn]; if (!t) return; delete turns[turn]; if (t.heard.length && !turn.startsWith('meeting:')) call('/api/v1/voice/spoken', 'POST', { who: t.who, text: t.heard.join(' '), how, task_id: t.task, message_id: t.message }).catch(() => {}); }
+  function record(turn, how) { const t = turns[turn]; if (!t) return; delete turns[turn]; if (t.heard.length && !turn.startsWith('meeting:')) Promise.resolve(t.message).then(message_id => call('/api/v1/voice/spoken', 'POST', { who: t.who, text: t.heard.join(' '), how, task_id: t.task, message_id })).catch(() => {}); }
   const dropped = new Set();
   function drop(turn) { if (turn) dropped.add(turn); }
 
@@ -193,15 +205,43 @@
     talks = true;
     try { while (waiting.length) { const all = waiting.splice(0); await talk(all.map(a => a.text).join(' '), all.some(a => a.called)); } } finally { talks = false; }
   }
+  const inChat = async () => { const chat = !SMALL && window.AgentoodleChat; return (chat?.session ? chat.session() : (v.session ||= await recent())) || null; };
+  const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  // In a moment of silence, before it is sure that the sentence is over: the Overseer begins to think. Nothing is done with it until the sentence comes (talk); do they go on, the thought is dropped.
+  async function ahead(m) {
+    const text = (m.whose ? m.rest ?? m.t : m.t).trim(), now = Date.now();
+    if (!text || v.meeting || rests || talks || waiting.length || m.whose && m.whose !== 'overseer' || !m.whose && v.to && (v.to.stays || now - v.to.at <= STAYS)) return;
+    await call('/api/v1/voice/talk/ahead', 'POST', { text, called: m.whose === 'overseer' || now - (v.named || 0) < 30000, session_id: await inChat(), timezone: zone() });
+  }
+  async function flowing(path, body, each, busy) {                // an answer that is read while it is written: a line of JSON for what can be heard so far, the last one holds all
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(keyOf() ? { 'X-API-Key': keyOf() } : {}) }, body: JSON.stringify({ ...body, flow: true }) });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(typeof d.detail === 'string' ? d.detail : `HTTP ${r.status}`); }
+    const reader = r.body.getReader(), words = new TextDecoder();
+    for (let rest = ''; ;) {
+      const { done, value } = await reader.read(); rest += done ? '' : words.decode(value, { stream: true });
+      const all = rest.split('\n'); rest = all.pop();
+      for (const l of all) { const m = JSON.parse(l); if (m.error) throw new Error(m.error); if (m.done) return m.done; if (m.busy) busy?.(m.busy); else each(m.say); }
+      if (done) throw new Error('The answer broke off.');
+    }
+  }
   async function talk(text, called) {
-    const chat = !SMALL && window.AgentoodleChat, session_id = chat?.session ? chat.session() : (v.session ||= await recent());
-    const got = await call('/api/v1/voice/talk', 'POST', { text, called, session_id: session_id || null, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined });
+    const chat = !SMALL && window.AgentoodleChat, session_id = await inChat(), turn = `talk:${Date.now()}`;
+    let given = '', known; const message = new Promise(yes => { known = yes; });
+    const got = await flowing('/api/v1/voice/talk', { text, called, session_id, timezone: zone() }, all => {
+      if (!given) { v.cut = null; mark('text'); }
+      const more = all.slice(given.length); given = all; if (!dropped.has(turn)) say(turn, overseer(), more, { message, more: true });
+    }, wait => { tell('trouble', { text: wait }); if (called) say(`wait:${Date.now()}`, overseer(), wait, { rank: 'critical' }); }).finally(() => setTimeout(known, 0));
+    known(got.message_id || null);
     if (!got.for_me) { send({ k: 'answered' }); send({ k: 'sleep' }); goOn(); return; }      // somebody else was meant: silence (and where it only listens after its name, it waits for that again)
-    v.cut = null; v.session = got.session_id; mark('text'); tell('message', { from: 'you', text });
+    if (!given) { v.cut = null; mark('text'); } v.session = got.session_id; tell('message', { from: 'you', text });
     const did = what => (got.did || []).some(d => d.ok && d.what === what);
     if (SMALL && did('meet_now')) { until = Date.now() + 25000; rest(true); }          // the meeting opens in its own window and speaks there
     if (did('stop_listening')) { const shut = () => { on.removeEventListener('quiet', shut); clearTimeout(late); mute(true); }, late = setTimeout(shut, 9000); on.addEventListener('quiet', shut); }
-    if (got.say) { say(`talk:${got.message_id || got.task?.id}`, overseer(), got.say, { message: got.message_id }); tell('message', { from: overseer().name, key: 'overseer', text: got.say, task: got.task?.id }); }
+    if (got.say) {
+      const rest = got.say.startsWith(given) ? got.say.slice(given.length) : ` ${got.say}`;          // asked on two lines, it may have been another answer that came first
+      if (!dropped.has(turn)) say(turn, overseer(), rest, { message }); else if (v.cut?.turn === turn) v.cut.all = got.say;
+      tell('message', { from: overseer().name, key: 'overseer', text: got.say, task: got.task?.id });
+    }
     else if (!got.task) send({ k: 'answered' });
     if (got.task) follow(got.task.id, true);
     chat?.heard?.(text, got);
@@ -286,6 +326,6 @@
 
   const SAYS = { idle: 'Voice is off', loading: 'Getting ready…', listening: 'Listening', asleep: 'Waiting for its name', processing: 'Thinking…', speaking: 'Speaking', interrupted: 'Listening', paused: 'Paused', meeting: 'In your meeting', error: 'Something is wrong' };
   const label = () => v.muted && v.state !== 'speaking' && !['idle', 'paused', 'error', 'meeting'].includes(v.state) ? 'Microphone muted' : v.state === 'asleep' ? `Say “${overseer().name}”` : v.state === 'speaking' && v.who ? `${v.who} speaks` : SAYS[v.state] || v.state;
-  async function load() { const got = await call('/api/v1/voice'); v.settings = got.settings; v.me = got.me; v.service = got.service; tell('settings'); return got; }
-  window.AgentoodleVoice = { v, on, call, esc, start, stop, pause, mute, quiet, preview, learn, say, load, label, level, refreshNames, overseer, toLeader, active: () => wanted, talkTo: to => { v.to = to ? { at: Date.now(), stays: true, ...to } : null; } };
+  async function load() { const got = await call('/api/v1/voice'); v.settings = got.settings; v.languages = got.languages; v.me = got.me; v.service = got.service; tell('settings'); return got; }
+  window.AgentoodleVoice = { v, on, call, esc, start, stop, pause, mute, quiet, preview, learn, check, say, load, label, level, refreshNames, overseer, toLeader, active: () => wanted, talkTo: to => { v.to = to ? { at: Date.now(), stays: true, ...to } : null; } };
 })();

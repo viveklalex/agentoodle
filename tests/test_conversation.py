@@ -27,7 +27,7 @@ def client():
 def model(monkeypatch):
     asked, replies = [], []
 
-    async def ask(role, messages, schema="json"):
+    async def ask(role, messages, schema="json", on_text=None):
         asked.append(json.loads(messages[1]["content"]))
         return {"content": json.dumps(replies.pop(0))}
     monkeypatch.setattr(activities, "ask", ask)
@@ -162,3 +162,90 @@ def test_it_never_goes_to_work_in_silence(client, model):
     replies += [{"for_me": True, "at_once": [], "do": "Look up the newest Python", "say": ""}, {"for_me": True, "do": "", "say": "I'll look that up."}]
     got = client.post("/api/v1/voice/talk", json={"text": "Which Python is the newest?", "called": True}).json()
     assert got["say"] == "I'll look that up." and got["task"]
+
+
+def test_what_can_be_heard_of_an_answer_that_is_still_written():
+    from agentoodle.overseer.conversation import begun
+
+    head = '{"for_me": true, "thought": "they asked \\"say\\": \\"x. \\"", "at_once": [], "can_say_it_now": true, "do": "", "claimed": [], "say": "'
+    assert begun(head[:60], True) == "" and begun(head + "Good morning", True) == ""
+    assert begun(head + "Good morning. You have tw", True) == "Good morning."
+    assert begun(head + 'He said \\"go\\". Then \\u09', True) == 'He said "go".' and begun(head + "नमस्ते। आज", True) == "नमस्ते।"
+    assert begun(head + 'Good morning."}', True) == "Good morning."
+    assert begun(head.replace("true", "false", 1) + "Not for you. Or", False) == ""                 # talk of others
+    assert begun(head.replace('"at_once": []', '"at_once": [{"what": "remove_agent"}]') + "She is gone. Now", True) == ""          # first the deed, then the word
+    assert begun(head.replace('"claimed": []', '"claimed": ["remind"]') + "I will remind you. So", True) == ""
+
+
+def test_it_thinks_while_the_person_is_silent_and_does_nothing_until_the_sentence_is_there(client, monkeypatch):
+    """The sentence that comes takes the thought that is on its way; another sentence drops it. The answer is given while it is written."""
+    import asyncio
+
+    from agentoodle.overseer import conversation as c
+
+    asked, begun_, go = [], [], asyncio.Event()
+
+    async def ask(role, messages, schema="json", on_text=None):
+        heard = json.loads(messages[1]["content"])["just_heard"]
+        asked.append(heard)
+        said = json.dumps({"for_me": True, "thought": "t", "at_once": [], "can_say_it_now": True, "do": "", "claimed": [], "say": f"First {heard}. Second."})
+        on_text(said[:-9])
+        await go.wait()
+        on_text(said)
+        return {"content": said}
+
+    async def run():
+        before, told = _count(ChatMessage), []
+        c.ahead("one", True, None, "UTC", ask)
+        c.ahead("one", True, None, "UTC", ask)
+        await asyncio.sleep(0.05)
+        assert asked == ["one"] and _count(ChatMessage) == before
+        talk = asyncio.create_task(c.turn("one", True, None, "UTC", ask, None, told.append))
+        await asyncio.sleep(0.05)
+        assert told == ["First one."] and asked == ["one"]
+        go.set()
+        got = await talk
+        assert got["say"] == "First one. Second." == told[-1] and _count(ChatMessage) == before + 2
+        go.clear()
+        c.ahead("two", True, None, "UTC", ask)
+        await asyncio.sleep(0.05)
+        dropped = c._next
+        go.set()
+        assert (await c.turn("two and more", True, None, "UTC", ask, None))["say"].startswith("First two and more") and dropped.run.cancelled()
+    asyncio.run(run())
+
+
+def test_the_answer_comes_in_lines_and_in_the_language_that_was_chosen(client, model, monkeypatch):
+    seen = []
+    ask = activities.ask
+
+    async def look(role, messages, schema="json", on_text=None):
+        seen.append(messages[0]["content"])
+        return await ask(role, messages, schema, on_text)
+    monkeypatch.setattr(activities, "ask", look)
+    assert client.put("/api/v1/voice/settings", json={"language": "xx"}).status_code == 422
+    assert client.put("/api/v1/voice/settings", json={"language": "hi"}).json()["language"] == "hi" and client.get("/api/v1/voice/who").json()["language"] == "hi"
+    model[1].append({"for_me": True, "at_once": [], "do": "", "say": "ठीक है।"})
+    lines = [json.loads(x) for x in client.post("/api/v1/voice/talk", json={"text": "कैसे हो?", "called": True, "flow": True}).text.splitlines()]
+    assert lines[-1]["done"]["say"] == "ठीक है।" and "Devanagari" in seen[0]
+    client.put("/api/v1/voice/settings", json={"language": "en-IN"})
+    assert "hi-en" in [x["code"] for x in client.get("/api/v1/voice").json()["languages"]]
+
+
+def test_when_the_model_hangs_it_is_asked_once_more_and_the_first_that_speaks_counts(client, monkeypatch):
+    import asyncio
+
+    from agentoodle.overseer import conversation as c
+
+    monkeypatch.setattr(c, "SILENT", 0.1)
+    calls = []
+
+    async def ask(role, messages, schema="json", on_text=None):
+        calls.append(1)
+        if len(calls) == 1:
+            await asyncio.sleep(30)
+        said = json.dumps({"for_me": True, "thought": "t", "at_once": [], "can_say_it_now": True, "do": "", "claimed": [], "say": "I am here. Go on."})
+        on_text(said)
+        return {"content": said}
+    told = []
+    assert asyncio.run(asyncio.wait_for(c.turn("hello", True, None, "UTC", ask, None, told.append), 5))["say"] == "I am here. Go on." == told[-1] and len(calls) == 2

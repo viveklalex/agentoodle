@@ -156,11 +156,11 @@ TURN, REFUSED_FOR = 2.0, 240.0      # a model that refuses (HTTP 429) is asked a
 _TURNS: dict[str, float] = {}
 
 
-async def _next_turn(target: Any) -> None:
+async def _next_turn(target: Any, refusals: int = 1) -> None:
     """A service that is overloaded refuses in thirty milliseconds and takes a question whenever it has a moment. Pauses that grew to 45 seconds slept through those moments: 65 of the 74 seconds
     of "open WhatsApp" were pauses (2026-12-27). So it is asked at an even pace instead, and all who wait take turns, so that waiting never uses up the calls of a minute."""
-    name, now = f"{target.provider}/{target.model}", perf_counter()
-    mine = _TURNS[name] = max(now + TURN / 2, _TURNS.get(name, 0.0) + TURN)
+    name, now, pace = f"{target.provider}/{target.model}", perf_counter(), TURN / 2 if IN_TALK.get() and refusals <= 40 else TURN        # somebody listens for the answer
+    mine = _TURNS[name] = max(now + pace / 2, _TURNS.get(name, 0.0) + pace)
     await asyncio.sleep(mine - now + (0 if current() == "high" else 3 * TURN if current() == "normal" else 6 * TURN))
 
 
@@ -384,7 +384,8 @@ class OllamaClient:
                     attempt, refusals = attempt - 1, refusals + 1         # it says no at once and means "not now": no fault of the question
                     if refusals == 3 and (told := llamacpp.BUSY.get()):
                         told()
-                    await _next_turn(target)
+                    await asyncio.to_thread(registry.turned_away, target.provider, exc.response.headers.get("nvcf-error-source") == "upstream_status")
+                    await _next_turn(target, refusals)
                     continue
                 if exc.response.status_code >= 500 and 1 < attempt < attempts and len(payload["messages"]) > 1 and any(m.get("images") for m in payload["messages"]):
                     # The service cannot look at pictures just now: go on with everything else that is known. (A lone question about a picture has nothing else.)
