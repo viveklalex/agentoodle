@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.models import Agent, PlatformSetting
-from agentoodle.voice import languages
+from agentoodle.voice import faces as _faces, languages
 from agentoodle.voice.models import VoiceProfile
 
 VOICES = [*(f"af_{n}" for n in ("heart", "bella", "nicole", "aoede", "kore", "sarah", "nova", "sky", "alloy", "jessica", "river")),
@@ -153,7 +153,7 @@ def find(db: Session, who: str) -> Agent | None:
     return None if got.is_system else got
 
 
-CHANGEABLE = ("voice", "tone", "personality", "say", "also", "hue")
+CHANGEABLE = ("voice", "tone", "personality", "say", "also", "hue", "face")
 
 
 def change(db: Session, who: str, what: dict[str, Any]) -> dict[str, Any]:
@@ -163,6 +163,12 @@ def change(db: Session, who: str, what: dict[str, Any]) -> dict[str, Any]:
     new = {k: what[k] for k in CHANGEABLE if what.get(k) is not None}
     if "voice" in new and not (new["voice"] or {}).get("profile"):
         new["voice"] = clean({**sound(db, now), **new["voice"]})
+    if "face" in new:
+        from agentoodle.voice import faces
+
+        new["face"] = faces.clean(new["face"], now.get("face"))
+        if any(faces.number({**o, "seed": 0}) == faces.number({**new["face"], "seed": 0}) for o in faces.others(db, now["key"])):
+            raise ValueError("Somebody else looks exactly like that already. Change one thing more.")
     name = " ".join(str(what.get("name") or "").split())[:60]
     if name and name.lower() != now["name"].lower():
         if any(a.name.lower() == name.lower() for a in db.scalars(select(Agent).where(Agent.status != "retired"))) or agent is not None and name.lower() == overseer(db)["name"].lower():
@@ -183,8 +189,8 @@ def change(db: Session, who: str, what: dict[str, Any]) -> dict[str, Any]:
 
 
 NAMES = ("Each of `agents` works for one person and is to be called as a person is called; what it does is its position. Go through all of them, one by one, `agent` as it stands. \"is_called\": what its name is now: \"person\", a name people give their children (Mira, Omar), or \"work\", a position, a task, a tool, a "
-         "description or an abbreviation (IT Manager, Budget Analyst, Hiring Worker). \"name\": for \"person\" the same as it is; for \"work\" a new one, one first name that is easy to say and to hear, from any part of the world, that goes with its voice (woman or man) and sounds unlike each of `taken` and the others you give. \"position\": what it does, in one to four words, as it stands in `position`; where that is a sentence or says nothing (specialist), a short one from its name and `does`.")
-_NAMES = {"type": "object", "required": ["names"], "properties": {"names": {"type": "array", "items": {"type": "object", "required": ["agent", "is_called", "name", "position"], "properties": {"agent": {"type": "string"}, "is_called": {"type": "string", "enum": ["person", "work"]}, "name": {"type": "string"}, "position": {"type": "string"}}}}}}
+         "description or an abbreviation (IT Manager, Budget Analyst, Hiring Worker). \"name\": for \"person\" the same as it is; for \"work\" a new one, one first name that is easy to say and to hear, from any part of the world, that goes with its voice (woman or man) and sounds unlike each of `taken` and the others you give. \"position\": what it does, in one to four words, as it stands in `position`; where that is a sentence or says nothing (specialist), a short one from its name and `does`. Who has `keeps_its_name` keeps it: \"person\", and the same name. " + _faces.SIGNED + _faces.ASKED)
+_NAMES = {"type": "object", "required": ["names"], "properties": {"names": {"type": "array", "items": {"type": "object", "required": ["agent", "is_called", "name", "position", "sign", "face"], "properties": {"agent": {"type": "string"}, "is_called": {"type": "string", "enum": ["person", "work"]}, "name": {"type": "string"}, "position": {"type": "string"}, "sign": {"type": "string"}, "face": _faces.FACE}}}}}
 
 
 def everybody(db: Session) -> list[Agent]:
@@ -195,24 +201,35 @@ def everybody(db: Session) -> list[Agent]:
 
 
 async def name_them(session: Any, ask: Any) -> list[str]:
-    """"Security" is a position and no name (owner, 2027-01-02): everybody gets a name of its own, once, unless the person gave one, whoever made it and for however long. Everything it has belongs to its number, so nothing else changes."""
+    """"Security" is a position and no name (owner, 2027-01-02): everybody gets a name of its own and a face that goes with it, once, unless the person gave one, whoever made it and for however long. Everything it has belongs to its number, so nothing else changes."""
     from agentoodle.core import agents, structure
 
+    mine_of = lambda a: (a.metadata_json or {}).get("identity") or {}  # noqa: E731
+    bare_of = lambda a: not mine_of(a).get("face") or mine_of(a).get("signed_as") != its.get(a.id, "")  # noqa: E731 - the sign stands for the position: with another one it is asked for again
     with session() as db:
         its = agents.positions(db)
-        new = [a for a in everybody(db) if not (a.metadata_json or {}).get("named_by")]
-        asked = {"agents": [{"agent": a.name, "position": its.get(a.id, ""), "does": a.description or "", "voice": "woman" if _sounds_like(sound(db, of(db, a)))[0][1:2] == "f" else "man"} for a in new], "taken": [overseer(db)["name"], *(a.name for a in everybody(db) if a not in new)]}
+        new = [a for a in everybody(db) if not (a.metadata_json or {}).get("named_by") or bare_of(a)]
+        me = overseer(db)
+        asked = {"agents": [{"agent": a.name, "position": its.get(a.id, ""), "does": a.description or "", "voice": "woman" if _sounds_like(sound(db, of(db, a)))[0][1:2] == "f" else "man", **({"keeps_its_name": True} if (a.metadata_json or {}).get("named_by") else {})} for a in new]
+                 + ([{"agent": me["name"], "position": "Overseer", "does": "leads all the others and talks with the person", "voice": "woman" if _sounds_like(sound(db, me))[0][1:2] == "f" else "man", "keeps_its_name": True}] if not me.get("face") else []), "taken": [me["name"], *(a.name for a in everybody(db) if a not in new or (a.metadata_json or {}).get("named_by"))]}
         db.commit()
-    if not new:
+    if not asked["agents"]:
         return []
     said = json.loads((await ask("decision", [{"role": "system", "content": NAMES}, {"role": "user", "content": json.dumps(asked, ensure_ascii=False)}], _NAMES)).get("content") or "{}")
     said, out = {structure.bare(n.get("agent")): n for n in said.get("names") or []}, []
+    faced = 0
     with session() as db:
+        if not (me := overseer(db)).get("face"):
+            _put(db, WHO, {**_value(db, WHO), "face": _faces.unlike(_faces.clean((said.get(structure.bare(me["name"])) or {}).get("face")), _faces.others(db, "overseer"))})
+            faced += 1
         for a in everybody(db):
-            if a.id not in {n.id for n in new} or structure.bare(a.name) not in said or (a.metadata_json or {}).get("named_by"):
+            named = (a.metadata_json or {}).get("named_by")
+            if a.id not in {n.id for n in new} or structure.bare(a.name) not in said and not named:
                 continue
-            n, was = said[structure.bare(a.name)], a.name
-            if n.get("is_called") != "person":
+            n, was = said.get(structure.bare(a.name)) or {}, a.name
+            if named:
+                pass
+            elif n.get("is_called") != "person":
                 if structure.bare(name := str(n.get("name") or "")) in ("", structure.bare(was), structure.bare(its.get(a.id))):
                     continue                                # asked again next time
                 try:
@@ -224,7 +241,13 @@ async def name_them(session: Any, ask: Any) -> list[str]:
                 out.append(f"{was}: {name}")
             else:
                 a.metadata_json = {**(a.metadata_json or {}), "named_by": "itself"}
+            if bare_of(a):                                  # together with the name, so that it fits it
+                mine, have = of(db, a)["voice"], a.metadata_json["identity"]
+                a.metadata_json = {**a.metadata_json, "identity": {**have, "sign": _faces.sign(n.get("sign")) or have.get("sign") or "", "signed_as": its.get(a.id, ""), "face": have.get("face") or _faces.unlike(_faces.clean(n.get("face") or {"looks": "woman" if _sounds_like(clean(mine))[0][1:2] == "f" else "man"}), _faces.others(db, str(a.id)))}}
+                faced += 1
         db.commit()
+    if faced or out:
+        _faces.tell()
     return out
 
 

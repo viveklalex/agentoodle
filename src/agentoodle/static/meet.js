@@ -8,12 +8,14 @@
   };
   const icon = (n, off) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n]}"/>${off ? '<path d="M3.300 4.700l1.400-1.400 16 16-1.400 1.400z"/>' : ''}</svg>`;
   const time = t => t ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '', day = t => t ? new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '';
-  const face = (p, small) => `<span class="mr-face${small ? ' small' : ''}" style="--h:${Number(p.hue ?? [...(p.name || '')].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 360, 7))}" aria-hidden="true">${esc((p.name || '?').replace(/_/g, ' ').trim()[0]?.toUpperCase())}</span>`;
+  const face = (p, small) => AgentoodleFace.html(p, small ? 'small' : '');
   const calls = p => esc((p.name || '').replace(/_/g, ' '));
   const owner = () => ({ key: 'person', name: window.AgentoodleAppearance?.get?.()?.owner || 'You', hue: 160, role: 'You' });
   const does = p => p.now?.length ? `Now: ${p.now.map(n => n.title).join(', ')}` : p.last ? `Last: ${p.last.title} (${p.last.state}, ${day(p.last.at)})` : p.key === 'overseer' ? 'Leads all agents and chairs the meeting' : p.key === 'person' ? '' : 'No job done yet';
   const fits = p => seek.toLowerCase().split(/\s+/).every(w => `${p.name} ${p.role || ''} ${p.description || ''} ${p.last?.title || ''}`.toLowerCase().includes(w));
   async function earlier() { if (!over) over = await call('/api/v1/meetings/finished'); }
+  // At work: has a job now. Available: has worked already. Idle: has had nothing to do yet.
+  const stands = p => p.now?.length ? ['work', 'At work'] : p.key === 'overseer' || p.did ? ['free', 'Available'] : ['idle', 'Idle'];
   const is = p => p.now?.length ? p.now[0].state : p.did ? `${p.did} ${p.did === 1 ? 'job' : 'jobs'} done` : 'free';
 
   let all = null, over = null, seek = '', M = null, picked = null, side = 'people', mine = false, left = null;
@@ -21,7 +23,7 @@
   // ------------------------------------------------------------------ how the meeting goes on
   const show = m => ({ ...m, turn: null, cur: null, ahead: null, waits: false, gen: 0, thinks: false, caption: null, done: null });
   async function enter(m) {
-    M = show(m); left = null; side = innerWidth > 900 ? 'people' : ''; room(); V.v.meeting = said;
+    M = show(m); left = null; side = innerWidth > 900 ? 'people' : ''; room(); card().scrollIntoView({ block: 'start' }); V.v.meeting = said;
     const last = m.words[m.words.length - 1], goes = !last || last.key === 'person', at = M;
     if (goes) { at.thinks = true; at.ahead = ask(at); at.ahead.catch(() => {}); draw(); }                                   // thought of while the voice gets ready
     if (v.settings.on && !V.active()) { mine = true; try { await V.start(); } catch { /* then it is written */ } } else if (V.active()) V.refreshNames().catch(() => {});      // the name need not be said here
@@ -92,7 +94,7 @@
     const html = `<header class="card-head"><div><h3>Meeting</h3><p>${on ? 'A meeting is on.' : busy ? `${busy === 1 ? 'One of your agents is' : `${busy} of your agents are`} at work and ${busy === 1 ? 'sits' : 'sit'} in the meeting. Call in others as you like.` : 'Nobody leads a job just now. Choose whom you want to call in.'}</p></div>
         <div class="toolbar">${on ? '<button class="button primary" type="button" data-mr="join">Join</button>' : ''}</div></header>
       ${left?.writes ? '<p class="muted">The Overseer writes down what was agreed…</p>' : left ? `<div class="mr-minutes"><h4>${esc(left.title || 'The last meeting')}</h4><p>${esc(left.minutes.summary)}</p>${[['Agreed', left.minutes.agreed], ['Still open', left.minutes.open], ['Seen differently', left.minutes.differing]].map(([t, l]) => l?.length ? `<b>${t}</b><ul>${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '').join('')}</div>` : ''}
-      ${on ? '' : `<div class="mr-pick">${[all.overseer, ...them, ...(over || []).filter(p => picked.has(p.key) && !them.some(x => x.key === p.key))].map(p => { const fixed = p.key === 'overseer', yes = fixed || picked.has(p.key); return `<label class="mr-one${yes ? ' yes' : ''}"><input type="checkbox" data-mr-pick="${esc(p.key)}" ${yes ? 'checked' : ''} ${fixed ? 'disabled' : ''}>${face(p, true)}<span><b data-who="${esc(p.key)}">${calls(p)}</b><small>${esc(fixed ? 'Chairs the meeting' : p.role || p.description || '')}</small><small>${esc(does(p))}</small></span></label>`; }).join('')}</div>
+      ${on ? '' : `<div class="mr-pick">${[all.overseer, ...them, ...(over || []).filter(p => picked.has(p.key) && !them.some(x => x.key === p.key))].map(p => { const fixed = p.key === 'overseer', yes = fixed || picked.has(p.key), [at, says] = stands(p); return `<label class="mr-one${yes ? ' yes' : ''}"><input type="checkbox" data-mr-pick="${esc(p.key)}" ${yes ? 'checked' : ''} ${fixed ? 'disabled' : ''}>${face(p)}<b><i data-sign="${esc(p.key)}" aria-hidden="true">${esc(AgentoodleFace.sign(p.key))}</i><span data-who="${esc(p.key)}">${calls(p)}</span></b><small class="mr-place">${esc(fixed ? 'Overseer' : [p.position || p.role, p.department].filter(Boolean).join(', '))}</small><small class="mr-did">${esc(does(p))}</small><span class="mr-is ${at}">${says}</span></label>`; }).join('')}</div>
       <details class="mr-over" data-mr-over><summary>Call in an agent whose job is done</summary><input type="search" data-mr-seek placeholder="Name or what it did" aria-label="Search" value="${esc(seek)}"><div class="mr-list">${over ? finishedOnes() : '<p class="muted">Loading…</p>'}</div></details>
       <form class="mr-begin"><input id="mrTopic" placeholder="What is it about? (may stay empty)" aria-label="What the meeting is about" value="${esc(typed)}"><button class="button primary" type="submit">Start meeting</button></form>
       <p class="muted small">${v.settings.on ? 'You talk with them through the microphone, or type. Speak whenever you like: they stop at once.' : 'The voice is switched off in <a href="#/profile">Profile</a>: you read along and type.'}</p>

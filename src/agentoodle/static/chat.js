@@ -450,7 +450,7 @@
         ? `${message.live.text ? `<div class="msg-text">${markdown(message.live.text)}</div>` : ''}<div class="typing"><i></i><i></i><i></i><span>${esc(message.live.phase || 'Thinking…')}${message.live.text ? '' : '…'}</span></div>`
         : '<div class="typing"><i></i><i></i><i></i><span>Thinking…</span></div>')
       : (message.payload?.kind === 'error' ? '' : `<div class="msg-text">${markdown(message.content)}</div>`);
-    return `<div class="msg assistant"><div class="msg-avatar" aria-hidden="true">✳</div>
+    return `<div class="msg assistant">${AgentoodleFace.html({ key: 'overseer', name: 'Agentoodle' }, 'msg-avatar')}
       <div class="msg-body"><div class="msg-name">Agentoodle${message.payload?.watch_name ? ` <span class="msg-watch">👁 ${esc(message.payload.watch_name)}</span>` : ''}</div>${body}${message.pending ? '' : payloadHtml(message)}</div></div>`;
   }
 
@@ -559,7 +559,7 @@
   function hear(m) {
     window.dispatchEvent(new CustomEvent('agentoodle:live', { detail: m }));       // one line to the platform for the whole page: jobs.js listens too
     if (m.k === 'chat' && m.j === state.sessionId && !state.sending) openSession(m.j);
-    if (m.k === 'board' || m.k === 'chat' || m.k === 'ui' || m.k === 'room') return;
+    if (!['all', 'over', 'again', 'step', 'think', 'say'].includes(m.k)) return;       // no piece of a job's work
     if (m.k === 'all') {
       Object.entries(m.jobs).forEach(([id, items]) => { liveOf(id).items = items; changed.add(id); });
     } else if (m.k === 'over') {
@@ -611,7 +611,7 @@
     const scheduleNode = (graph.nodes || []).find(node => node.type === 'job')?.schedule;
     const agentRows = agents.map(node => `
       <div class="job-agent depth-${Math.min(node.depth || 1, 3)}" data-agent-trace="${esc(node.id.replace('agent:', ''))}" role="button" tabindex="0" title="Open agent trace">
-        <span class="job-agent-dot s-${esc(node.status)}"></span>
+        <span class="job-agent-dot s-${esc(node.status)}"></span>${AgentoodleFace.html({ key: node.agent_id, name: node.label }, 'tiny')}
         <div class="job-agent-main"><strong${node.agent_id ? ` data-who="${esc(node.agent_id)}"` : ''}>${esc(node.label)}</strong>
           <small>${esc(node.type.replace('_', '-'))} · ${esc(node.role || '')} · ${esc(node.lifecycle || '')}${node.tools_requested?.length ? ` · ${node.tools_requested.length} tools` : ''}</small>
           ${node.activity ? `<small class="job-agent-activity">${esc(node.activity)}</small>` : ''}</div>

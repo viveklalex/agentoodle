@@ -169,7 +169,7 @@
       const now = all.filter(a => a.status !== 'retired'), done = all.filter(a => a.status === 'retired');
       const shown = everyone ? all : now;
       el.innerHTML = `<div class="mm-bar"><p class="muted small">Every agent has these ten memories. Click a number to read them.</p>${done.length ? `<button type="button" class="small-button" id="mmEveryone">${everyone ? 'Hide' : 'Show'} ${many(done.length, 'agent')} of finished jobs</button>` : ''}</div>
-        ${shown.map(a => `<article class="card mm-agent" data-agent="${esc(a.id)}"><header class="card-head"><div><h3>${nice(a.name)}</h3><p>${nice(a.role)}</p></div><button type="button" class="small-button" data-mm-agent>Open the agent</button></header>${tenHtml(a)}${record(a.record)}<div class="mm-list"></div></article>`).join('')}`;
+        ${shown.map(a => `<article class="card mm-agent" data-agent="${esc(a.id)}"><header class="card-head">${AgentoodleFace.html({ key: a.id, name: a.name }, 'small')}<div><h3>${nice(a.name)}</h3><p>${nice(a.role)}</p></div><button type="button" class="small-button" data-mm-agent>Open the agent</button></header>${tenHtml(a)}${record(a.record)}<div class="mm-list"></div></article>`).join('')}`;
       byId('mmEveryone')?.addEventListener('click', () => { everyone = !everyone; agents(el); });
       el.querySelectorAll('.mm-agent').forEach(c => { wireTen(c, c.dataset.agent); c.querySelector('[data-mm-agent]').addEventListener('click', () => window.openAgentTrace?.(c.dataset.agent)); });
     } catch (e) { el.innerHTML = `<p class="widget-error">${esc(e.message)}</p>`; }

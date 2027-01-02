@@ -3,7 +3,7 @@
   const { call, esc } = window.AgentoodleVoice, section = document.getElementById('agentsSection');
   let S = null, unit = '', level = '', drawn = '';
   const said = n => esc((n || '').replace(/_/g, ' ')), by = id => S.people.find(p => p.id === id), dep = id => S.departments.find(d => d.id === id);
-  const face = p => `<span class="mr-face small" style="--h:${Number(p.hue ?? [...p.name].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 360, 7))}" aria-hidden="true">${esc(p.name.replace(/_/g, ' ').trim()[0]?.toUpperCase() || '?')}</span>`;
+  const face = p => AgentoodleFace.html({ key: p.id, name: p.name, hue: p.hue }, 'small');
   const shows = p => (!level || p.level === level);
   const under = id => { const out = new Set([id]); for (let n = 0; n !== out.size;) { n = out.size; S.departments.forEach(d => out.has(d.within) && out.add(d.id)); } return out; };
 
@@ -25,7 +25,7 @@
     const tops = S.departments.filter(d => unit ? d.id === unit : !d.within), none = S.people.filter(p => !p.department), owner = window.AgentoodleAppearance?.get?.()?.owner || 'You', placed = none.filter(p => p.position || p.reports_to || p.team.length);
     const html = `<header class="card-head"><div><h3>Structure</h3><p>${S.departments.length ? 'Who belongs where, and who reports to whom. Press a name to change it, or say it in Chat or by voice.' : 'Give your agents departments, levels and positions. Say it in Chat or by voice, for example “create a design department with a lead and two workers”, or begin here.'}</p></div>
       <div class="toolbar">${S.departments.length ? `<select data-st-unit aria-label="Department"><option value="">All departments</option>${S.departments.map(d => `<option value="${esc(d.id)}" ${d.id === unit ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>` : ''}${S.levels.length ? `<select data-st-level aria-label="Level"><option value="">All levels</option>${S.levels.map(l => `<option ${l === level ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>` : ''}<button type="button" class="button secondary" data-st="new">New department</button></div></header>
-      ${S.departments.length ? `${unit ? '' : `<div class="st-top"><span>${esc(owner)}</span><i></i><span class="st-lead">${esc(S.overseer)}<small>leads everybody</small></span></div>`}<div class="st-boxes">${tops.map(d => box(d)).join('')}</div>
+      ${S.departments.length ? `${unit ? '' : `<div class="st-top"><span>${esc(owner)}</span><i></i><span class="st-lead">${AgentoodleFace.html({ key: 'overseer', name: S.overseer }, 'small')}${esc(S.overseer)}<small>leads everybody</small></span></div>`}<div class="st-boxes">${tops.map(d => box(d)).join('')}</div>
       ${!unit && none.length ? `<details class="st-none" ${placed.length ? 'open' : ''}><summary>In no department (${none.length})</summary>${tree(none)}</details>` : ''}` : ''}`;
     if (html === drawn && c.innerHTML) return; drawn = html; c.innerHTML = html;
   }

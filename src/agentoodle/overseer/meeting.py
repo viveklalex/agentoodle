@@ -115,7 +115,7 @@ def _shown(db: Session, some: list[Agent]) -> list[dict[str, Any]]:
     for a in some:
         i, mine = {**((a.metadata_json or {}).get("identity") or {}), "key": str(a.id), "name": a.name, "role": a.role, "description": a.description, "leads": bool((a.metadata_json or {}).get("leads"))}, of[str(a.id)]
         now, done = [t for t in mine if t.status in leaders.OPEN and a.status == "active"], [t for t in mine if t.status in team.OVER]
-        out.append({**{k: i.get(k) for k in ("key", "role", "description", "tone", "personality", "hue", "leads")}, "name": called(a.name), "place": structure.words(see.place(a.id), see.department(a.id)), "over": a.status != "active", "active": bool(now),
+        out.append({**{k: i.get(k) for k in ("key", "role", "description", "tone", "personality", "hue", "leads")}, "name": called(a.name), "place": structure.words(see.place(a.id), see.department(a.id)), "position": getattr(see.place(a.id), "position", ""), "department": getattr(see.department(a.id), "name", ""), "over": a.status != "active", "active": bool(now),
                     "now": [{"task_id": str(t.id), "title": team.title(t), "state": team.STATES.get(t.status, t.status)} for t in now],
                     "did": len(done), "last": {"task_id": str(done[0].id), "title": team.title(done[0]), "state": team.STATES.get(done[0].status, done[0].status), "at": iso(done[0].finished_at)} if done else None,
                     "tools": list(a.allowed_tools or []), "since": iso(a.created_at)})

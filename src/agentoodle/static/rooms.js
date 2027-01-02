@@ -7,7 +7,7 @@
   const here = () => location.hash.startsWith('#/rooms'), bare = t => String(t || '').toLowerCase().replace(/[_-]+/g, ' ').trim(), toast = (t, k = 'error') => AgentoodleUI.toast?.(t, k);
   const clock = t => { const d = new Date(t), now = new Date(), day = d.toDateString() === now.toDateString() ? '' : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} `; return day + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
   const hue = (key, name) => S.room?.people.find(p => p.key === key)?.hue ?? (key === 'person' ? 250 : [...name].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 360, 7));
-  const face = (key, name, more = '') => `<span class="mr-face small" style="--h:${Number(hue(key, name))}" aria-hidden="true"${more}>${esc((name || '?').replace(/_/g, ' ').trim()[0]?.toUpperCase() || '?')}</span>`;
+  const face = (key, name) => AgentoodleFace.html({ key, name, hue: hue(key, name) }, 'small');
   const whom = (key, name) => ['person', 'overseer'].includes(key) ? `<b>${key === 'person' ? 'You' : esc(name)}</b>` : `<button type="button" class="rm-name" data-who="${esc(key)}">${esc(name)}</button>`;
   const set = (at, html) => { const el = root.querySelector(at); if (!el || S.drawn[at] === html && el.innerHTML) return false; S.drawn[at] = html; el.innerHTML = html; return true; };
 

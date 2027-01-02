@@ -200,7 +200,7 @@
       const ini = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || '?').slice(0, 2)).toUpperCase();
       const why = ['waiting', 'awaiting_human', 'retrying', 'blocked', 'skipped', 'timed_out', 'cancelled', 'failed'].includes(node.status) && node.state_reason;
       return `<div class="lc-orb" title="${esc(why || node.activity || node.description || '')}">
-          <span class="lc-ring"></span><span class="lc-ini">${esc(ini)}</span>
+          <span class="lc-ring"></span>${AgentoodleFace.known(node.agent_id, node.label) ? AgentoodleFace.html({ key: node.agent_id, name: node.label }) : `<span class="lc-ini">${esc(ini)}</span>`}
           ${node.type === 'leader' ? '<span class="lc-crown" title="Leads this job">★</span>' : ''}
           ${tools.size ? `<span class="lc-badge" title="${tools.size} tools · ${calls} calls">⚙${tools.size}</span>` : ''}
           ${node.tools_pending?.length ? `<span class="lc-badge warn" title="Awaiting tool approval">🛡</span>` : ''}
@@ -371,7 +371,7 @@
     const mem = node.memory || {};
     const events = (node.recent_events || []).slice().reverse().map(e => `<li><time>${esc(formatTime(e.at))}</time><span>${esc(e.message)}</span></li>`).join('');
     return `<p class="ins-eyebrow">${esc(KIND_LABEL[node.type])}</p>
-      <div class="ins-title"><h3>${esc(node.label)}</h3>${chip(node.status)}</div>
+      <div class="ins-title">${AgentoodleFace.html({ key: node.agent_id, name: node.label }, 'small')}<h3>${esc(node.label)}</h3>${chip(node.status)}</div>
       <p class="ins-desc">${esc(node.description || '')}</p>
       <div class="ins-now"><span>Doing now</span><p>${esc(node.activity || 'Waiting to start')}</p>${node.activity_at ? `<small>${esc(when(node.activity_at))}</small>` : ''}</div>
       <div class="ins-grid">
@@ -629,7 +629,7 @@
     const d = drawer.data;
     if (!d) return;
     const a = d.agent;
-    byId('drawerTitle').textContent = a.name;
+    byId('drawerTitle').innerHTML = `${AgentoodleFace.html({ key: a.id, name: a.name }, 'small')}<span>${esc(a.name)}</span>`;
     byId('drawerSub').innerHTML = `${esc(a.role)} · ${esc(a.lifecycle)} · ${chip(a.status)}${a.is_system ? ' · <b>system</b>' : ''}`;
     document.querySelectorAll('#agentDrawer [data-drawer-tab]').forEach(tab => tab.classList.toggle('active', tab.dataset.drawerTab === drawer.tab));
     let html = '';

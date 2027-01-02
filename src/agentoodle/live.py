@@ -171,7 +171,7 @@ class Ear:
 
     def heard(self, m: dict[str, Any]) -> None:
         with self._lock:
-            if m["k"] in {"board", "chat", "ui"}:
+            if m["k"] not in {"step", "think", "say", "again", "over"}:       # no piece of a job's work, a page only has to hear of it: board, chat, ui, room, faces
                 pass
             elif m["k"] == "over":
                 self.jobs.pop(m["j"], None)

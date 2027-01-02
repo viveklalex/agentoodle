@@ -24,7 +24,7 @@ from agentoodle.overseer import conversation, invitations, leaders, unasked
 from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
-from agentoodle.voice import identity, languages, ticket
+from agentoodle.voice import faces, identity, languages, ticket
 from agentoodle.voice.models import LeaderWord, Meeting, MeetingWord, VoiceProfile
 
 router = APIRouter(prefix="/api/v1/voice", tags=["voice"], dependencies=[Depends(require_api_key)])
@@ -40,7 +40,7 @@ def _host(op: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 def _person(db: Session, i: dict[str, Any]) -> dict[str, Any]:
-    return {**{k: i.get(k) for k in ("key", "name", "role", "description", "tone", "personality", "say", "also", "hue", "leads")}, "voice": i.get("voice") or {}, "sound": identity.sound(db, i)}
+    return {**{k: i.get(k) for k in ("key", "name", "role", "description", "tone", "personality", "say", "also", "hue", "leads", "face")}, "voice": i.get("voice") or {}, "sound": identity.sound(db, i)}
 
 
 def people(db: Session) -> list[dict[str, Any]]:
@@ -152,6 +152,7 @@ class Person(BaseModel):
     say: str | None = Field(None, max_length=120, description="how the name is said, written as it sounds: vih vake")
     also: list[str] | None = Field(None, description="what the recogniser writes when it hears the name")
     hue: int | None = Field(None, ge=0, le=359)
+    face: dict[str, Any] | None = Field(None, description="how its face looks; only what changes, in words: {looks: woman|man, skin, hair, colour (of the hair), eyes, beard, glasses, hat, headset, top, mouth, ground}. GET /api/v1/faces/people/{who} tells what there is and gives six other faces")
     voice: dict[str, Any] | None = Field(None, description="{mix, speed, pitch, pause, accent}, or {profile} for one of the kept voices")
     described: str | None = Field(None, max_length=1000, description="how the voice is to be, in words: deeper, slower, a calm older man")
     another: bool | None = Field(None, description="draw a new voice by chance; it stays from then on")
@@ -178,6 +179,8 @@ async def change(who: str, payload: Person, db: Session = Depends(get_db)):
         raise HTTPException(409, str(exc)) from exc
     record_audit(db, "voice.identity", "agent", out["key"], {k: v for k, v in what.items() if k != "also"})
     db.commit()
+    if what.keys() & {"face", "name", "hue"}:
+        faces.tell()
     return {**_person(db, out), **({"cannot": cannot} if cannot else {})}
 
 

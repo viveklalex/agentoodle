@@ -466,10 +466,6 @@ table { width: 100%; border-collapse: collapse; }
 .registry-card .source-row-actions { margin-top: auto; width: 100%; padding-top: 2px; }
 #agentEarlier { margin-top: 14px; display: inline-flex; width: auto; }
 .registry-card:hover { border-color: var(--border-2); transform: translateY(-1px); }
-.registry-avatar { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-size: 17px; background: var(--blue-soft); color: var(--blue); flex: none; }
-.registry-card:nth-child(4n+2) .registry-avatar { background: var(--green-soft); color: var(--green); }
-.registry-card:nth-child(4n+3) .registry-avatar { background: var(--amber-soft); color: var(--amber); }
-.registry-card:nth-child(4n) .registry-avatar { background: var(--violet-soft); color: var(--violet); }
 .registry-info { flex: 1 1 150px; min-width: 0; }
 .registry-info strong { display: block; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .registry-info small { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
@@ -659,10 +655,10 @@ table { width: 100%; border-collapse: collapse; }
   max-width: 78%; background: var(--surface-3); border: 1px solid var(--border); padding: 10px 14px;
   border-radius: 16px 16px 4px 16px; font-size: 14.5px; line-height: 1.55; overflow-wrap: anywhere;
 }
-.msg-avatar {
-  flex: 0 0 30px; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
-  background: var(--grad); color: #fff; font-size: 15px; margin-top: 2px;
-}
+.msg-avatar.mr-face { flex: 0 0 36px; width: 36px; height: 36px; font-size: 15px; }
+.registry-card .card-face { width: 48px; font-size: 1.2rem; }
+.lc-orb .mr-face { position: absolute; inset: 3px; width: auto; }
+.who-face { padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; } .who-face:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; } .who-face .mr-face { width: 72px; font-size: 1.8rem; }
 .msg-body { flex: 1; min-width: 0; display: grid; gap: 10px; }
 .msg-name { font-size: 12px; font-weight: 600; color: var(--muted); }
 .msg-text { font-size: 14.5px; line-height: 1.62; color: var(--text); overflow-wrap: anywhere; }
@@ -2227,8 +2223,8 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 .st-top { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 4px 0 16px; color: var(--text-2); font-size: 13px; }
 .st-top > span { padding: 8px 14px; border: 1px solid var(--border-2); border-radius: 999px; background: var(--surface-2); }
 .st-top > i { width: 28px; height: 1px; background: var(--border-2); }
-.st-lead { color: var(--text); font-weight: 600; }
-.st-lead small { margin-left: 8px; color: var(--muted); font-weight: 400; }
+.st-lead { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 600; } .st-top > .st-lead { padding: 6px 16px 6px 6px; }
+.st-lead small { color: var(--muted); font-weight: 400; }
 .st-boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 14px; align-items: start; }
 .st-box { padding: 14px; border: 1px solid var(--border-2); border-radius: var(--r); background: var(--surface-2); min-width: 0; }
 .st-box.in { margin-top: 12px; padding: 12px; background: var(--surface); }

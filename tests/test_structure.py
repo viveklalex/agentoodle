@@ -321,12 +321,15 @@ def test_everybody_in_the_structure_gets_a_name_of_its_own_once_and_keeps_all_it
         asked.append(json.loads(messages[1]["content"]))
         return {"content": json.dumps({"names": [{"agent": was[0], "is_called": "work", "name": "Mateo"}, {"agent": was[1], "is_called": "work", "name": "ottilie"}]})}
     assert asyncio.run(identity.name_them(PlatformSession, ask)) == [f"{was[0]}: Mateo"]
-    assert {a["agent"] for a in asked[0]["agents"]} == set(was) and all(a["voice"] in ("woman", "man") for a in asked[0]["agents"]) and "Ottilie" in asked[0]["taken"]
+    assert {a["agent"] for a in asked[0]["agents"] if not a.get("keeps_its_name")} == set(was) and all(a["voice"] in ("woman", "man") for a in asked[0]["agents"]) and "Ottilie" in asked[0]["taken"]
     with PlatformSession() as db:
         see = structure._Picture(db)
         assert see.agents[numbers[0]].name == "Mateo" and see.boss(numbers[1]).id == numbers[0] and see.agents[numbers[1]].name == was[1]        # the name was taken: another one next time
     asyncio.run(identity.name_them(PlatformSession, ask))
-    assert [a["agent"] for a in asked[1]["agents"]] == [was[1]]
+    assert [a["agent"] for a in asked[1]["agents"]] == [was[1]]                            # the others have their face now too
+    with PlatformSession() as db:
+        mine = [(db.get(type(boss), n).metadata_json or {})["identity"].get("face") for n in numbers]
+        assert mine[0] and mine[2] and not mine[1] and identity.overseer(db)["face"]        # a face comes with the name
 
 
 def test_the_small_profile(client):
@@ -355,7 +358,7 @@ def test_names_for_everybody_also_outside_departments_and_an_old_name_still_find
         number, other = one.id, given.id
 
     async def ask(role, messages, schema="json"):
-        assert [a["agent"] for a in json.loads(messages[1]["content"])["agents"]] == ["sheet_news_writer"]
+        assert [a["agent"] for a in json.loads(messages[1]["content"])["agents"] if not a.get("keeps_its_name")] == ["sheet_news_writer"]
         return {"content": json.dumps({"names": [{"agent": "sheet_news_writer", "is_called": "work", "name": "Anouk", "position": "Sheet News Writer"}]})}
     assert asyncio.run(identity.name_them(PlatformSession, ask)) == ["sheet_news_writer: Anouk"]
     with PlatformSession() as db:

@@ -3,7 +3,7 @@
 (() => {
   const V = window.AgentoodleVoice, { v, call, esc } = V, byId = id => document.getElementById(id);
   const runs = () => !['idle', 'paused', 'error', 'meeting'].includes(v.state);
-  const face = (p, small) => `<span class="mt-face${small ? ' small' : ''}" style="--h:${Number(p.hue ?? 265)}" aria-hidden="true">${esc((p.name || '?').trim()[0]?.toUpperCase())}</span>`;
+  const face = (p, small) => AgentoodleFace.html({ key: p.key, name: p.name, hue: p.hue }, small ? 'small' : '');
   const time = t => t ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
 
   // ------------------------------------------------------------------ the chat: a microphone beside the field, and a line that says what is heard
@@ -43,6 +43,7 @@
     const s = p.sound, strongest = Object.entries(s.mix).sort((a, b) => b[1] - a[1]), mixed = strongest.length > 1;
     const slider = (k, l, low, high, step) => `<label>${l} <span data-of="${k}">${s[k]}</span><input type="range" data-vs="${k}" min="${low}" max="${high}" step="${step}" value="${s[k]}"></label>`;
     box.innerHTML = `<div class="vx-set">
+      <div class="vx-row fc-row">${face(p)}<button class="small-button" type="button" data-vb="face">Another face</button></div>
       <div class="vx-row"><label>Name<input data-vi="name" maxlength="60" value="${esc(p.name)}"></label>
         <label>Say the name like this <input data-vi="say" maxlength="120" value="${esc(p.say)}" placeholder="as it sounds, e.g. vih vake"></label>
         <label>Tone<input data-vi="tone" list="vxTones" maxlength="300" value="${esc(p.tone)}"></label><datalist id="vxTones">${registry.tones.map(t => `<option>${esc(t)}</option>`).join('')}</datalist></div>
@@ -62,6 +63,7 @@
       const does = b.dataset.vb; b.disabled = true;
       try {
         if (does === 'hear') { say('Getting ready…'); await V.preview(recipe(), hello(q('[data-vi="name"]').value)); say(''); }
+        if (does === 'face') return AgentoodleFace.choose(p.key);
         if (does === 'another') { const got = await change({ another: true }); voiceForm(box, got, registry, after); after?.(got); V.preview(got.sound, hello(got.name)).catch(e => say(e.message)); return; }
         if (does === 'keep') { const k = await call('/api/v1/voice/voices', 'POST', { name: `${q('[data-vi="name"]').value}'s voice`, recipe: recipe() }); registry.voices.push(k); say(`Kept as “${k.name}”.`); }
         if (does === 'save') {
