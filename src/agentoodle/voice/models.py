@@ -87,4 +87,6 @@ class PlannedMeeting(Base):
     told: Mapped[str] = mapped_column(String(80), default="")               # what was told already, of which time
     status: Mapped[str] = mapped_column(String(16), default="planned")      # planned, held, missed, cancelled
     meeting_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    asked: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)        # an agent called it (overseer/invitations.py): by, why, decide, sent
+    answer: Mapped[str] = mapped_column(String(16), default="")             # of the person to that: open, yes, no; empty: they planned it themselves
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

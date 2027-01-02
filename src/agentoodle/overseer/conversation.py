@@ -38,7 +38,7 @@ TALK = ("You are {me}, who leads all agents of {person}'s platform and talks wit
         "they mean those of this platform (jobs_under_way, jobs_over), not employment, unless you two were just talking about finding employment.\n"
         "{at_once}"
         "\"can_say_it_now\": whether you can answer well at once from what stands here, from what you know, or by thinking: how things are going, what comes next, a sum, an explanation, an opinion, small talk. False when something has to be looked up or done first, as what may have changed since you "
-        "learned it, or is not known here: that is never guessed. To ask them something, which one they mean or a time, is saying: true.\n"
+        "learned it, or is not known here: that is never guessed. To ask them something, which one they mean or a time, is saying: true. Did they want several things in one breath and one of them is work, it is false: what you can answer stands in \"say\", the work in \"do\". What they asked for is done, never asked about again (shall I do that?).\n"
         "\"do\": only when you cannot say it now: what has to be looked up, opened, made, changed, sent, planned or remembered for it, as a whole request in words that can be understood without this talk; else empty. Never to ask them something, and nothing that hangs on an answer of theirs you still wait for. You have everything for it: the web, their files, mails and apps, the browser, programs, memory, the pages of "
         "this platform, and helpers.\n"
         + at_once.CLAIM[:-1] + " It stands before your words, so settle it first.\n"
@@ -213,8 +213,8 @@ async def turn(text: str, called: bool, session: UUID | None, timezone_: str | N
         if called or got.get("for_me") is True:
             got, did = await at_once.by_hand(got, think, PlatformSession)
             got = {**got, "for_me": True}
-            if not all(d["ok"] for d in did):                # what was not carried out waits for their answer; as a job it went and removed the agent that had just been asked about (2027-01-02)
-                got["do"] = ""
+            if got.get("do") and any(d.get("ask") for d in did):      # it waits for their answer; as a job it went and removed the agent that had just been asked about (2027-01-02)
+                got = {**await think({"just_tried": did, "note": at_once.WORDS}), "do": "", "for_me": True}
             if not str(got.get("say") or "").strip():
                 got = {**got, "say": (await think({"just_tried": did or "nothing", "note": f"Your say was empty, and {name} hears nothing. You go and do this: {got.get('do') or 'nothing'}. Only the words are wanted now; at_once and claimed stay empty."})).get("say") or ""}
     IN_TALK.set(False)

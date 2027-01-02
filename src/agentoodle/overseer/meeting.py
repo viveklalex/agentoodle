@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentoodle.core import agents as core
+from agentoodle.core import structure
 from agentoodle.jobs import team
 from agentoodle.models import Agent, AgentInstance, ExecutionEvent, Task
 from agentoodle.overseer import at_once, lead, leaders
@@ -58,6 +59,17 @@ MINUTES = ("You are {me}, the Overseer. The meeting with {person} is over. Write
 _LIST = {"type": "array", "items": {"type": "string"}}
 _MINUTES = {"type": "object", "required": ["title", "summary", "open", "agreed"], "properties": {"title": {"type": "string"}, "summary": {"type": "string"}, "open": _LIST, "agreed": _LIST}}
 
+AMONG = ("Agents of {person} meet among themselves, without {person}. {by} called it, {me}, the Overseer, chairs. You get who is here, each with its place, its manner and its own record, the matter, and the points to settle. Write what they say to each other until the points are settled or it is clear what keeps them from it. "
+         "Each speaks only from its own record and from what was said here; where somebody does not know a thing, it says so. Somebody objects where there is a real reason to; nobody agrees for the sake of agreeing, nothing is said twice, and no work, number or result is made up. Nothing is carried out in the meeting: what follows from it is done after it. "
+         "What only {person} can decide (money, messages to people outside, what cannot be undone, their own plans and tastes) they do not decide; it goes to them with what the agents would advise. JSON, in the language of {person} ({language}):\n"
+         "\"said\": each word in its order: \"who\", one of those here or {me}, and \"text\", one to four sentences.\n"
+         "\"summary\": two to five plain sentences. \"agreed\": what was decided, one line each: what, who decided it, why, and who does what next. \"open\": what stays undecided and what is missing for it.\n"
+         "\"for_the_person\": what {person} has to decide, one line each with the advice; mostly empty.\n"
+         "\"worth_telling\": one or two sentences to {person} when what came of it matters to them now, else empty.")
+_AMONG = {"type": "object", "required": ["said", "summary", "agreed", "open", "for_the_person", "worth_telling"], "properties": {
+    "said": {"type": "array", "items": {"type": "object", "required": ["who", "text"], "properties": {"who": {"type": "string"}, "text": {"type": "string"}}}},
+    "summary": {"type": "string"}, "agreed": _LIST, "open": _LIST, "for_the_person": _LIST, "worth_telling": {"type": "string"}}}
+
 
 def person(db: Session) -> str:
     from agentoodle.agents.fundamentals import load_profile
@@ -91,11 +103,11 @@ def _jobs(db: Session, some: list[Agent]) -> dict[str, list[Task]]:
 
 
 def _shown(db: Session, some: list[Agent]) -> list[dict[str, Any]]:
-    of, out = _jobs(db, some), []
+    of, out, see = _jobs(db, some), [], structure._Picture(db)
     for a in some:
         i, mine = {**((a.metadata_json or {}).get("identity") or {}), "key": str(a.id), "name": a.name, "role": a.role, "description": a.description, "leads": bool((a.metadata_json or {}).get("leads"))}, of[str(a.id)]
         now, done = [t for t in mine if t.status in leaders.OPEN and a.status == "active"], [t for t in mine if t.status in team.OVER]
-        out.append({**{k: i.get(k) for k in ("key", "role", "description", "tone", "personality", "hue", "leads")}, "name": called(a.name), "over": a.status != "active", "active": bool(now),
+        out.append({**{k: i.get(k) for k in ("key", "role", "description", "tone", "personality", "hue", "leads")}, "name": called(a.name), "place": structure.words(see.place(a.id), see.department(a.id)), "over": a.status != "active", "active": bool(now),
                     "now": [{"task_id": str(t.id), "title": team.title(t), "state": team.STATES.get(t.status, t.status)} for t in now],
                     "did": len(done), "last": {"task_id": str(done[0].id), "title": team.title(done[0]), "state": team.STATES.get(done[0].status, done[0].status), "at": iso(done[0].finished_at)} if done else None,
                     "tools": list(a.allowed_tools or []), "since": iso(a.created_at)})
@@ -157,6 +169,16 @@ async def tidy(ask: Ask, session: Any = None) -> int:
     return len(late)
 
 
+def meant(db: Session, name: str) -> list[str]:
+    """A department, a level or a position, where an agent's name was expected: those who stand there."""
+    if some := structure.who(db, name):
+        return [str(a.id) for a in some]
+    if (d := structure.find(db, name)) is not None:
+        raise ValueError(f"Nobody is in {d.name} yet.")
+    there = structure.all_of(db)
+    raise ValueError(f"There is no agent {name} here{', and no department, level or position of that name' if there else ''}. There are: {', '.join(called(x.name) for x in core.kept(db)) or 'none'}{'; departments: ' + ', '.join(d.name for d in there) if there else ''}.")
+
+
 def _numbers(db: Session, some: list[str] | None) -> list[str]:
     """Agents by their number or their name. A name was passed over in silence, and "a meeting with Sofia" was one with everybody (2027-01-02)."""
     out = []
@@ -166,9 +188,7 @@ def _numbers(db: Session, some: list[str] | None) -> list[str]:
         except ValueError:
             if str(k).strip().lower() in ("overseer", identity.overseer(db)["name"].lower()):
                 continue                                      # chairs every meeting
-            if (a := core.find(db, k)) is None:
-                raise ValueError(f"There is no agent {k!r} here. There are: {', '.join(called(x.name) for x in core.kept(db)) or 'none'}.") from None
-            out.append(str(a.id))
+            out += [str(a.id)] if (a := core.find(db, k)) is not None else meant(db, str(k))
     return list(dict.fromkeys(out))
 
 
@@ -272,7 +292,7 @@ async def next_(number: UUID, page: str, ask: Ask, session: Any = None) -> dict[
         agents = {str(a.id): a for a in db.scalars(select(Agent).where(Agent.id.in_([UUID(p["key"]) for p in here])))}
         seen = {"now": lead._now(), "all_agents_there_are": [called(a.name) for a in core.kept(db)], "these_agents_exist_no_longer": [f"{called(a.name)}, taken out {here_(a.updated_at)}" for a in core.away(db)] or "none",
                 "matter": m.topic or "none was named", **({"agenda": m.agenda} if m.agenda else {}),
-                "here": [{"name": p["name"], "role": p["role"], "for": p["description"], "manner": identity.words(p), **({"over": True} if p["over"] else {}), "record": _record(db, agents[p["key"]])} for p in here],
+                **({"departments": its} if (its := structure.at_hand(db)) else {}), "here": [{"name": p["name"], "role": p["role"], **({"place": p["place"]} if p["place"] else {}), "for": p["description"], "manner": identity.words(p), **({"over": True} if p["over"] else {}), "record": _record(db, agents[p["key"]])} for p in here],
                 "other_agents_not_here": [{"name": p["name"], "role": p["role"]} for k, p in them.items() if k not in (m.people or [])], "earlier_meetings": held(db, 3) or "none", "new_words": new_words or "nothing new", "begun": begun or "no job was begun in this meeting yet", "said": _said(m, words) or "nothing yet, the meeting begins"}
         db.commit()
 
@@ -356,5 +376,45 @@ async def end(number: UUID, ask: Ask, session: Any = None) -> dict[str, Any]:
         if got:
             m.title, m.minutes = str(got.get("title") or "")[:200], {k: got.get(k) for k in ("summary", "agreed", "open")}
         out = shown(db, m)
+        db.commit()
+        return out
+
+
+async def among(by: str, topic: str, with_: list[str], points: list[str], ask: Ask, session: Any = None) -> dict[str, Any]:
+    """Agents meet without the person, called by one of them. It is held in one go, kept word for word with its minutes like every meeting, and what came of it goes back to who called it."""
+    from agentoodle.db import PlatformSession
+    from agentoodle.services.execution_events import add_execution_event
+
+    session = session or PlatformSession
+    with session() as db:
+        caller, me = core.find(db, by), identity.overseer(db)
+        if caller is None and by.strip().lower() not in ("overseer", me["name"].lower()):
+            raise ValueError(f"Say who calls the meeting: there is no agent {by}.")
+        keys = _numbers(db, [*([caller.name] if caller else []), *with_])
+        if len(keys) < (1 if caller is None else 2):
+            raise ValueError("A meeting needs somebody else. Name agents, departments or levels.")
+        agents = {str(a.id): a for a in db.scalars(select(Agent).where(Agent.id.in_([UUID(k) for k in keys]), Agent.status == "active"))}
+        here, name = [p for p in people(db) if p["key"] in agents], person(db)
+        seen = {"now": lead._now(), "matter": topic, "points": points or "none were named", "called_by": called(caller.name) if caller else me["name"], **({"departments": its} if (its := structure.at_hand(db)) else {}),
+                "here": [{"name": p["name"], "role": p["role"], **({"place": p["place"]} if p["place"] else {}), "for": p["description"], "manner": identity.words(p), "record": _record(db, agents[p["key"]])} for p in here], "earlier_meetings": held(db, 3) or "none"}
+        rule = AMONG.format(person=name, by=seen["called_by"], me=me["name"], language=languages.of(identity.settings(db)["language"])["says"])
+        began = datetime.now(timezone.utc)
+        db.commit()
+    got = json.loads((await ask("decision", [{"role": "system", "content": rule}, {"role": "user", "content": json.dumps(seen, ensure_ascii=False, default=str)}], _AMONG)).get("content") or "{}")
+    said_ = [w for w in got.get("said") or [] if str(w.get("text") or "").strip()]
+    if not said_:
+        raise RuntimeError("The meeting came to nothing: the model gave no answer. Call it again later.")
+    with session() as db:
+        m = Meeting(topic=topic.strip(), title=topic.strip()[:200], people=[p["key"] for p in here], page="", agenda=points or None, created_at=began, ended_at=datetime.now(timezone.utc),
+                    minutes={k: got.get(k) for k in ("summary", "agreed", "open")} | {"called_by": seen["called_by"], **({"for_the_person": got["for_the_person"]} if got.get("for_the_person") else {})})
+        db.add(m)
+        db.flush()
+        for w in said_:
+            who = next((p for p in here if _same(p["name"], w.get("who"))), None)
+            _add(db, m, who=who["key"] if who else "overseer", name=who["name"] if who else me["name"], text=w["text"].strip(), how="said")
+        if tell := " ".join(x for x in (str(got.get("worth_telling") or "").strip(), f"For you to decide: {'; '.join(got['for_the_person'])}" if got.get("for_the_person") else "") if x):
+            title = f"{seen['called_by']} met with {', '.join(p['name'] for p in here if p['name'] != seen['called_by'])}"
+            add_execution_event(db, "notify", f"{title}: {tell}", level="warning", details={"title": title, "message": tell, "source": "calendar", "open": "#/calendar", "urgency": "high" if got.get("for_the_person") else "normal"})
+        out = {"meeting": str(m.id), "said": [{"who": w["who"], "text": w["text"]} for w in said_], **(m.minutes or {})}
         db.commit()
         return out

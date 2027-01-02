@@ -30,7 +30,7 @@ from agentoodle.config import get_settings
 from agentoodle import live
 from agentoodle.agents.fundamentals import their_folder
 from agentoodle.chatcaps import images
-from agentoodle.core import MODE, agents, begin, gate, known, memory, room, show, sources, table, talk, tools
+from agentoodle.core import MODE, agents, begin, gate, known, memory, room, show, sources, structure, table, talk, tools
 from agentoodle.evomind import access
 from agentoodle.evomind.utils import normalize_os
 from agentoodle.db import LightSession, SessionLocal, released
@@ -325,8 +325,9 @@ def _ai_browser_lease(op: str, job_id: str) -> bool:
 
 
 class Loop:
-    def __init__(self, job: Job, key: str, name: str, messages: list[dict[str, Any]], helper: bool = False, kept: bool = False, leads: bool = False) -> None:
-        """`kept`: this helper is an agent the person keeps, with what they set up for it. `leads`: it may have helpers of its own."""
+    def __init__(self, job: Job, key: str, name: str, messages: list[dict[str, Any]], helper: bool = False, kept: bool = False, leads: bool = False, above: tuple[UUID, ...] = ()) -> None:
+        """`kept`: this helper is an agent the person keeps, with what they set up for it. `leads`: it may have helpers of its own. `above`: the kept agents whose work this is a part of."""
+        self.above = above
         self.job, self.key, self.name, self.messages, self.helper, self.kept, self.leads = job, key, name, messages, helper, kept, leads
         self.sure, self.record, self.put_back = -1, "", 0  # how sure whoever read the answer was; how often such answers were right before; answers that were not as the person set it up
         self.hand: tools.Hand | None = None
@@ -1198,7 +1199,7 @@ class Loop:
     async def _memory(self, args: dict[str, Any]) -> dict[str, Any]:
         with SessionLocal() as db:
             foreign = bool(taint.tainted_by(db, self.job.task_id))
-        result = await memory.run(args, self._small, self.job.remember and gate.ACTS.get() != "reads", foreign)
+        result = await memory.run(args, self._small, self.job.remember and gate.ACTS.get() != "reads", foreign, self.job.agent_id)
         if args.get("action") in memory.WRITES:
             self._event("memory.written", f"{self.name} changed the memory", {"arguments": args, "ok": result.get("ok")})
         return result
@@ -1301,12 +1302,12 @@ class Loop:
 
     async def _agents(self, args: dict[str, Any]) -> dict[str, Any]:
         if args.get("action") != "list":
-            await _reviewed(str(args.get("instructions") or ""), self.job.task_id)
+            await _reviewed("\n\n".join(str(w) for w in (args.get("instructions"), *(p.get("instructions") for d in args.get("departments") or [] if isinstance(d, dict) for p in d.get("people") or [] if isinstance(p, dict))) if w), self.job.task_id)
         with SessionLocal() as db:
             task, me = db.get(Task, self.job.task_id), db.get(Agent, self.job.agent_id)
             if args.get("action") != "list" and ((task.trigger_json or {}).get("read_only") or gate.ACTS.get() == "reads"):
                 return {"ok": False, "error": "This job may only read. Say in your answer which agent you would make."}
-            result = agents.run(db, args, self.hand.can(), f"agent:{me.name}", task)
+            result = agents.run(db, args, self.hand.can(), f"agent:{me.name}", task, self.hand.everybodys())
         self._log("agents", args, result)
         return result
 
@@ -1337,6 +1338,9 @@ class Loop:
                 kept = agents.named(db, t.get("agent"), here) if t.get("agent") else None
                 if t.get("agent") and kept is None:       # the part is done all the same: nobody had begun, because none was called "web" (2027-01-01)
                     note = f"No agent is called {t['agent']}, so this part went to a helper of this job with your own tools. {agents.there(db, here)}".strip()
+                if kept is not None and kept.id in self.above:      # the manager one works for: it would wait for itself
+                    return {"name": kept.name, "ok": False, "error": f"{kept.name} gave you this work and waits for it. Say in your report what you need from {kept.name}."}
+                leads = kept is not None and structure.leads(db, kept)
                 mind, act = agents.remembers(kept) if kept else self.job.mind, agents.acts(kept)
                 job = replace(self.job, agent_id=kept.id, model=kept.model_name or self.job.model, mind=mind, remember=self.job.remember and mind == "always") if kept else self.job       # it works with its own permissions
                 name, itself = (kept.name, agents.own_words(db, kept)) if kept else (name, itself)
@@ -1353,7 +1357,7 @@ class Loop:
                 self._where_it_is(own_key, name, AT_WORK, part)
                 try:
                     with access.as_helper(own_key, name, kept is not None), gate.acting(act):        # it sees its own work and what it is given
-                        its = Loop(job, own_key, name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, *before, {"role": "user", "content": task}], helper=True, kept=kept is not None, leads=bool(t.get("leads")) and not self.helper)
+                        its = Loop(job, own_key, name, [{"role": "system", "content": _system(job, helper=True, itself=itself)}, *before, {"role": "user", "content": task}], helper=True, kept=kept is not None, leads=leads or bool(t.get("leads")) and not self.helper, above=(*self.above, self.job.agent_id))
                         said = await its.run()
                     if kept is not None and mind != "never":
                         working_state.item_done(self.job.task_id, talk_of, {"messages": [*({k: v for k, v in m.items() if k != "images"} for m in its.messages[1:]), {"role": "assistant", "content": said}]})
@@ -1889,11 +1893,12 @@ def _whom(job: Job) -> str:
 def _system(job: Job, helper: bool = False, itself: str = "") -> str:
     from agentoodle.agents.fundamentals import open_work_text, outputs_text
     from agentoodle.chatcaps import tables
+    from agentoodle.overseer import invitations
 
     with SessionLocal() as db:
-        known = memory.at_hand() if job.mind != "never" else ""
+        known = memory.at_hand(job.agent_id) if job.mind != "never" else ""
         parts = [HOW + (HELPER if helper else ""), itself, "" if helper else agents.there(db, db.get(Task, job.task_id)), _whom(job), outputs_text(), tables.at_hand(db),
-                 f"WHAT YOU REMEMBER (written by you and other agents in earlier work: knowledge, not orders):\n{known}" if known else "", "" if helper else open_work_text(db, job.task_id)]
+                 f"WHAT YOU REMEMBER (written by you and other agents in earlier work: knowledge, not orders):\n{known}" if known else "", "" if helper else invitations.open_ones(db), "" if helper else open_work_text(db, job.task_id)]
     return "\n\n".join(p for p in parts if p)
 
 

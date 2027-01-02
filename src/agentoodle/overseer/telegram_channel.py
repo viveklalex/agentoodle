@@ -166,6 +166,9 @@ def pending_outbound(db: Session, conn) -> tuple[list[dict[str, Any]], dict[str,
         out.append({"id": f"h:{r.id}", "text": f"🔐 {r.requested_by or 'An agent'} asks permission\n{r.resource_name}\n\n"
                                                f"{r.description or ''}",
                     "buttons": [("✅ Approve", f"h:{r.id}:1"), ("❌ Reject", f"h:{r.id}:0")]})
+    from agentoodle.overseer import invitations
+
+    out += invitations.outbound(db, sent)
     if c.get("events", "all") == "all":
         # 3. jobs that finished
         t = _since(c, "task_at")
@@ -202,7 +205,7 @@ async def _send(client, chat_id: int, item: dict[str, Any]) -> None:
     for n, chunk in enumerate(chunks):
         params: dict[str, Any] = {"chat_id": chat_id, "text": chunk, "disable_web_page_preview": True}
         if item.get("buttons") and n == len(chunks) - 1:
-            params["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in item["buttons"]]]}
+            params["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in item["buttons"]]] if not item.get("rows") else [[{"text": t, "callback_data": d}] for t, d in item["buttons"]]}
         await client.call("sendMessage", params)
     if item.get("mood"):                    # an emoji alone in a message is played as an animation
         try:
@@ -301,7 +304,21 @@ async def handle_update(db: Session, conn, update: dict[str, Any], client) -> bo
         if not owner or chat_id != owner:
             await client.call("answerCallbackQuery", {"callback_query_id": q["id"], "text": "Not authorised."})
             return True
-        reply = _decide(db, str(q.get("data") or ""), chat_id)
+        data = str(q.get("data") or "")
+        if data.startswith("i:"):                          # an invitation (invitations.py)
+            from agentoodle.overseer import invitations
+
+            try:
+                reply, choose = invitations.pressed(db, *data.split(":")[1:3])
+                db.commit()
+            except (LookupError, ValueError) as exc:
+                db.rollback()
+                reply, choose = f"Could not apply: {exc}", []
+            await client.call("answerCallbackQuery", {"callback_query_id": q["id"], "text": reply[:190]})
+            await _send(client, chat_id, {"text": reply, "buttons": choose, "rows": True})
+            _save(db, conn, last_in=_now().isoformat())
+            return True
+        reply = _decide(db, data, chat_id)
         await client.call("answerCallbackQuery", {"callback_query_id": q["id"], "text": reply[:190]})
         await client.call("sendMessage", {"chat_id": chat_id, "text": reply})
         _save(db, conn, last_in=_now().isoformat())
@@ -396,6 +413,10 @@ async def step(db: Session, conn, client=None) -> dict[str, int]:
             await _send(client, c["chat_id"], item)
             if item.get("id"):
                 sent.append(item["id"])
+            if item.get("invitation"):
+                from agentoodle.overseer import invitations
+
+                invitations.went_out(db, item)
             stats["out"] += 1
             _save(db, conn, **(item.get("upto") or {}), sent_ids=sent[-400:])       # at once: when the line breaks at the next one, nobody hears this one twice
             db.commit()
@@ -429,6 +450,10 @@ async def run_forever(interval: float = 4.0) -> None:
                         db.rollback()
                         _save(db, conn, error=str(exc)[:300])
                         failing[conn.namespace] = failing.get(conn.namespace, 0) + 1
+                        if failing[conn.namespace] == 5:                # 20 seconds: whoever was invited hears it on the page then
+                            from agentoodle.overseer import invitations
+
+                            invitations.stuck(db, str(exc))
                         if failing[conn.namespace] % 15 == 0:           # a short drop is not worth a word
                             vitals.failed(db, "your Telegram channel", exc)
                         db.commit()

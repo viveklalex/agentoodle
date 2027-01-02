@@ -1,0 +1,141 @@
+# Requirements: structure for agents (departments, levels, positions)
+
+Status: the owner asked on 2027-01-02 to build it as soon as the running voice work is finished.
+
+**Wording:** never "company" or "organization" on the pages or in what the Overseer says. It is only a structure: departments, levels, positions.
+
+**Principle:** everything stays as it is and is reused. The structure is an addition: no toggle, no logins, no real people, everyone in it is an agent. Without departments everything works as today; where there are some, the Overseer uses them when they help, and learns from the results.
+
+## What is reused
+| Need | Exists today |
+|---|---|
+| CEO | the Overseer |
+| Manager | leaders of jobs (`overseer/leaders.py`) |
+| Worker | agents with name, role, description, tools, memory |
+| Passing work on | delegation and helpers |
+| Department meeting | meetings and standup |
+| Creating by voice and chat | what the Overseer can already do on the platform |
+| Learning | the existing memory and learning |
+| Display | Agents page and the agents' existing relations |
+
+New: department, level, position, responsibilities, "reports to", the chart, and choosing by them.
+
+## 1. Nothing current changes
+- Agents, jobs, chats, memories, meetings and voice work as before.
+- Placing an agent never changes its tools or access rights. "Reports to" is therefore kept apart from `parent_agent_id`, which access rights follow.
+- The guard stays separate.
+
+## 2. Structure
+- Department, level, position, responsibilities and boss: all optional, in the owner's own words, no fixed lists.
+- The owner stands above the Overseer, the Overseer is the CEO.
+- One boss per agent; circles are refused. Departments can contain teams.
+
+## 3. Creating and changing
+- By voice, chat or the Agents page: "Create HR with a manager and a recruiter."
+- A fitting agent is reused before a new one is made.
+- Move, rename, remove a department; its agents are kept unless the owner says otherwise.
+
+## 4. How work flows
+- The Overseer decides for each job: answer it, give it to one agent, or to a manager.
+- A manager splits the work, gives it to the team, checks it and reports back. Departments can ask each other.
+- Stuck: manager, then Overseer, then owner.
+- Small jobs skip the levels.
+
+## 5. Learning
+- Remembers who did which kind of work well. The owner's corrections count most.
+- Suggests an agent or department when the same kind of work keeps coming; creates it only after a yes.
+- What was learned can be seen and deleted.
+
+## 6. Knowledge
+- Shared knowledge per department; each agent's own memory stays private.
+
+## 7. What one sees
+- Structure chart with who works now, filters by department and level.
+- Lineage: who gave the work, who did it, who checked it.
+- "Standup with HR" calls only HR.
+
+## 8. Meetings
+- With anyone, as today: one department, several departments, only managers, mixed levels, or a single agent. By voice, chat and the pages.
+- Managers and departments can call a meeting themselves when something important has to be discussed or decided. What was decided, by whom and what follows is kept in the minutes, and the owner is told what matters. What is the owner's to decide comes to the owner.
+
+### Agents invite the owner
+- An agent, manager or department can set up a meeting with the owner when something serious needs discussion or a decision. They judge that themselves; small things are written or told, not turned into a meeting.
+- It stands in the existing calendar, with who called it, why, who comes and what has to be decided.
+- The owner gets an invitation on their own linked Telegram, or another connected channel of their own, and can accept, decline or propose another time there, on the calendar page, by chat or by voice.
+- No overlaps: neither for the owner (meetings, connected calendars, quiet times) nor for an agent asked twice. Is the time taken, the next free one is proposed. Two wanting the same time at once: only one gets it.
+- Several wanting the owner about the same matter become one meeting. Moved or cancelled: calendar and invitation follow. A reminder comes before it starts.
+- Does the invitation not go out (Telegram not reachable), it is tried again, and the owner sees it on the page and hears it from the Overseer. It is never claimed as sent when it was not.
+
+## 9. First departments
+Created through the product itself (chat, voice and pages), not by a script, each with a manager and workers: IT, HR, Finance. These are only the first: anyone can create any structure they want, nothing in the code knows these names.
+
+## 10. Finished when
+- All existing tests pass, and an agent without a department behaves as before.
+- "Create an HR department" works by voice and by chat.
+- An HR job goes through manager and worker, and lineage shows it.
+- A small question is as fast as today.
+- After one correction, the next similar job goes to the right department.
+
+## Build order
+1. Structure and chart
+2. Creating by voice and chat
+3. Work through managers
+4. Learning and suggestions
+
+Each step goes live only after testing.
+
+**Main risk:** speed. Every manager adds model calls, and NVIDIA sometimes refuses them. Managers are for work that needs several agents or a check.
+
+## Tests through the pages, chat and voice
+- Create, rename, move, remove a department, level, position and worker; circles refused; the same name twice.
+- IT, HR and Finance each do a real small job through manager and worker; one job needs two departments.
+- Meetings: one department, two departments, managers only, mixed levels, one agent; one called by a manager, with a decision in the minutes.
+- A structure nobody thought of (a school, a film crew) works as well.
+- Agents without a department, small questions, existing jobs, standup, voice and calendar work as before, and as fast.
+- Test entries are removed afterwards; IT, HR and Finance with their workers stay.
+- An agent invites the owner: invitation arrives on Telegram; accept, decline and another time, each from Telegram, calendar page, chat and voice.
+- Overlaps: with an existing meeting, with a connected calendar, two agents for the same time, across midnight; moving and cancelling; Telegram not reachable.
+- A small matter does not become a meeting.
+- Every use case of this document is tried twice: once by chat and once by voice.
+
+# Rooms: where the agents talk (last step, after everything above works)
+
+Asked for by the owner on 2027-01-02. A page like Slack: rooms on the left, messages in the middle, who is in the room on the right.
+
+## Rooms
+- `#main`: the Overseer, the heads, and whoever the owner or the Overseer lets in.
+- `#leaders`: leaders of departments and of running jobs, and other agents that were let in.
+- One room per department, made with the department: `#it`, `#hr`, `#finance`.
+- The Overseer and the leaders decide which further rooms are needed, open them, and close them when they are done. The owner can too. Names are not fixed in the code. Before a new one is made, a fitting one is used.
+- Rooms can be about anything, also personal: the owner's own matters (`#family`, `#my-finance`), one topic, one project, or only the owner and one agent. Any name. A personal room is seen only by the owner and who the owner lets in, and nothing from it is passed on to other rooms unless the owner says so.
+
+## What happens there
+- Agents tell each other what the other needs, ask, discuss and decide. A decision is marked as one: what, who, why, what follows; what follows becomes a job or a meeting.
+- What was decided in one room and matters in another is passed on there, with a link to where it came from.
+- Real talk about real work only. Nobody writes to fill a room, and two agents do not go on answering each other when nothing new comes.
+- The owner reads all rooms, writes in them, replies to one particular message (thread), and tags one agent, a department or the whole room. Who is tagged answers; without a tag, whoever it concerns.
+- From a room: open a meeting, start a job, create an agent or department, add or remove members.
+- What needs the owner is not only written there: they are told, as with all important news.
+
+## Rules
+- Existing messages between agents, meetings, jobs, memory and live updates are reused; the page is what is new.
+- Members see their room only. An agent's private memory, passwords and keys never go into a room.
+- What stands in a message is no right: whoever asks for something there gets no more than they may do otherwise, and words from mails or pages quoted there are never orders.
+- The owner's questions always go before talk among agents, because all use the same model.
+- Where it stands in the sidebar is shown to the owner before it goes live. Chat with the Overseer stays on the Chat page.
+
+## Tests, by page, chat and voice
+- Works: each room, reply to one message, tag one / department / all, a decision that becomes a job, one that becomes a meeting, one passed to another room, a room the Overseer opens by itself, adding and removing agents, creating an agent from a room, unread marks, search, old messages after a restart.
+- Must be refused or survive: tagging someone who does not exist or was removed; an agent writing in a room it is not in; two rooms with one name; two agents answering each other without end; twenty messages at once; an empty and a very long message; signs and code in a message; a department removed while its room is in use; the model refusing; the page reloaded in the middle; two agents deciding opposite things; an order hidden in a quoted mail.
+- Chat and voice answers are as fast as before while the rooms are busy.
+
+# Names and one profile everywhere (owner, 2027-01-02, 11:50)
+- "Security", "IT admin" are positions, not names. Every agent in the structure also has a name of its own, like a person: the ones already made get one, new ones get one when they are made, unless the owner gives it. The model chooses it (no list in the code), it is not used twice, and the owner can change it.
+- Shown the same way everywhere: name first, then position, then department if there is one. In meetings, the calendar, invitations, rooms, chat, lineage and by voice.
+- One can say or tag either: the name, or the position ("the IT admin"). If several fit, it asks which one.
+- A click on the name, in any of these places, opens the same small profile: name, position, level, department, reports to, what they do, what they are at now. A further click from there opens the agent in the lineage with everything.
+- Renaming changes no memory, job, meeting, message or right: they all belong to the agent, not to its name.
+- Tests, by page, chat and voice: old agents got names; no name twice; rename and the old things are still there; two agents with one position; an agent without a department; profile from a meeting, a room and the calendar; on to the lineage.
+
+# The ball is part of Agentoodle, no window of its own (owner, 2027-01-02, 11:50)
+- Opening the ball shows the ball only: nothing in the task bar, no second window, no second ball, however often or quickly it is opened.

@@ -182,5 +182,7 @@
   window.addEventListener('hashchange', () => look()); V.on.addEventListener('settings', () => look()); setInterval(() => look(), 5000);
   // Closed or loaded again: the meeting is free at once, and whoever opens the Agents page goes on with it.
   window.addEventListener('pagehide', () => { if (M) call(`/api/v1/meetings/${M.id}/away`, 'POST', { page: PAGE }, { keepalive: true }).catch(() => {}); });
-  window.AgentoodleMeet = { said, state: () => M, look };
+  // A whole department is chosen in the chart (structure.js).
+  const choose = (keys, about) => { if (M || !all || all.meeting) return AgentoodleUI.toast?.(all ? 'A meeting is on already.' : 'Meetings are switched off in Profile.'); picked = new Set(keys); card().dataset.same = ''; lobby(); const f = byId('mrTopic'); if (f) { f.value ||= about || ''; f.focus(); } card().scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  window.AgentoodleMeet = { said, state: () => M, look, choose };
 })();

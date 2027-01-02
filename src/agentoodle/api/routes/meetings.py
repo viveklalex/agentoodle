@@ -79,6 +79,13 @@ def finished(db: Session = Depends(get_db)):
     return meeting.finished(db)
 
 
+class Among(BaseModel):
+    by: str = Field(description="your own name: who calls the meeting")
+    topic: str = Field(min_length=1, max_length=200)
+    with_: list[str] = Field(alias="with", description="names of agents, departments or levels")
+    points: list[str] = Field(default_factory=list, description="what has to be settled, one line each")
+
+
 def _known(db: Session, some: list[str] | None) -> list[str] | None:
     try:
         return None if some is None else meeting._numbers(db, some)
@@ -92,6 +99,19 @@ def begin(payload: Begin, db: Session = Depends(get_db)):
     m = meeting.begin(db, payload.topic, _known(db, payload.with_), payload.page)
     db.commit()
     return meeting.shown(db, m)
+
+
+@router.post("/among-agents")
+async def among(payload: Among):
+    """Agents, leaders and departments meet among themselves, without the person, to talk something over and decide it. Gives back what was said and decided; the work that follows is then done by who called it. What the person has to decide goes to them."""
+    from agentoodle.activities import ask
+
+    try:
+        return await meeting.among(payload.by, payload.topic, payload.with_, payload.points, ask)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @router.get("/{number}")

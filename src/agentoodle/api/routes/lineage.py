@@ -185,6 +185,32 @@ def _job_summary(task: Task, helpers: dict[UUID, list[dict]] | None = None) -> d
     }
 
 
+def _given_by(db: Session, task: Task) -> str:
+    """Who gave the work: the person, a plan, an agent or the Overseer."""
+    begun = task.trigger_json or {}
+    try:
+        above = db.get(Agent, UUID(str(begun["parent_agent_id"]))) if begun.get("parent_agent_id") else None
+    except ValueError:
+        above = None
+    if above is not None:
+        return above.name
+    if task.schedule_id and (plan := db.get(AgentSchedule, task.schedule_id)) is not None:
+        return f"the plan {plan.name}"
+    return {"user": "you", "overseer": "the Overseer"}.get(str(begun.get("by") or ""), str(begun.get("by") or "the platform"))
+
+
+def _checked(events: list[ExecutionEvent]) -> list[dict]:
+    """Who held the work against what was asked: a second reader, the one who had given a part, the person."""
+    out = []
+    for e in events:
+        d = e.details or {}
+        if e.event_type == "answer.read_over":
+            out.append({"by": "a second reader", "what": str(d.get("found") or "") or "it holds together", "at": e.created_at})
+        elif e.event_type == "answer.rated":
+            out.append({"by": "you", "what": e.message, "at": e.created_at})
+    return out
+
+
 def _schedule_info(task: Task) -> dict | None:
     from sqlalchemy.orm import object_session
 
@@ -398,6 +424,12 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
     console = [{"at": e.created_at, "type": e.event_type, "level": e.level, "message": e.message,
                 "agent": names.get(str(e.agent_id)) if e.agent_id else None,
                 "agent_id": str(e.agent_id) if e.agent_id else None} for e in events[-200:]]
+    from agentoodle.core import structure
+
+    see = structure._Picture(db)
+    for n in nodes:
+        if (a := agents.get(str(n.get("agent_id") or ""))) is not None:
+            n["place"] = structure.words(see.place(a.id), see.department(a.id))
     agent_nodes = [n for n in nodes if n["type"] in {"leader", "assistant", "sub_assistant"}]
     label_of = {n["id"]: n["label"] for n in nodes}
     for n in agent_nodes:
@@ -418,7 +450,7 @@ def job_graph(task_id: UUID, db: Session = Depends(get_db)):
         "mcp_servers": sorted({srv for n in agent_nodes for srv in n.get("mcp_servers", [])}),
         "shared_work_nodes": shared_work,
     }
-    return {"job": _job_summary(task), "nodes": nodes, "edges": edges, "events": console, "totals": totals,
+    return {"job": {**_job_summary(task), "given_by": _given_by(db, task), "checked": _checked(events)}, "nodes": nodes, "edges": edges, "events": console, "totals": totals,
             # The job's answer, first page. Nothing is ever dropped: a longer answer is fetched page by
             # page from /jobs/{id}/result (the chat card's "Load more").
             "result_preview": _final_output(task)[:RESULT_PAGE] if isinstance(task.result, dict) else None,

@@ -49,10 +49,16 @@ def _people(db: Session, keys: list[str] | None) -> list[dict[str, str]]:
     return [{"key": k, "name": meeting.called(some[k].name), "gone": some[k].status != "active"} for k in keys or [] if k in some]
 
 
+def _invitation(p: PlannedMeeting) -> dict[str, Any] | None:
+    from agentoodle.overseer import invitations
+
+    return invitations.shown(p)
+
+
 def shown(db: Session, p: PlannedMeeting, at: datetime | None = None) -> dict[str, Any]:
     start = aware(at or p.starts_at)
     return {"id": str(p.id), "kind": "meeting", "title": p.title, "start": iso(start), "end": iso(start + timedelta(minutes=p.minutes)), "minutes": p.minutes, "agenda": p.agenda or [], "people": _people(db, p.people), "everybody": not p.people,
-            "repeats": p.repeats, "remind": p.remind, "status": p.status, "meeting": str(p.meeting_id) if p.meeting_id else None}
+            "repeats": p.repeats, "remind": p.remind, "status": p.status, "meeting": str(p.meeting_id) if p.meeting_id else None, "invitation": _invitation(p)}
 
 
 def _beside(db: Session, p: PlannedMeeting) -> list[dict[str, str]]:
@@ -176,7 +182,9 @@ def begin(db: Session, p: PlannedMeeting, page: str = "") -> Meeting:
     if on is not None and on.id == p.meeting_id:
         return on
     keys = [k for k in p.people if (a := db.get(Agent, UUID(k))) is not None and a.status == "active"] if p.people else [x["key"] for x in meeting.people(db)]
-    m = meeting.begin(db, p.title, keys, page, p.agenda)
+    asked = p.asked or {}
+    m = meeting.begin(db, p.title, keys, page, [*([f"Why {asked['by']} called this meeting: {asked.get('why')}"] if asked.get("by") else []), *(p.agenda or []), *(f"To decide by the person: {d}" for d in asked.get("decide") or [])])
+    p.answer = "yes" if p.answer else ""
     p.meeting_id = m.id
     if p.repeats:
         _go_on(p, max(aware(p.starts_at), _now()) if aware(p.starts_at) - _now() < timedelta(hours=1) else _now())
@@ -231,7 +239,8 @@ def items(db: Session, first: datetime, last: datetime) -> list[dict[str, Any]]:
 def ahead(db: Session, days: int = 14) -> list[dict[str, Any]]:
     """The planned meetings of the next days, as the Overseer has them at hand while it talks."""
     here = ZoneInfo(zone())
-    return [{"number": p["id"], "title": p["title"], "begins": local(p["start"]).astimezone(here).strftime("%a %d %b %Y %H:%M"), "minutes": p["minutes"], "with": [x["name"] for x in p["people"]] or "everybody", **({"repeats": p["repeats"]} if p["repeats"] else {}), **({"agenda": p["agenda"]} if p["agenda"] else {})}
+    return [{"number": p["id"], "title": p["title"], "begins": local(p["start"]).astimezone(here).strftime("%a %d %b %Y %H:%M"), "minutes": p["minutes"], "with": [x["name"] for x in p["people"]] or "everybody", **({"repeats": p["repeats"]} if p["repeats"] else {}), **({"agenda": p["agenda"]} if p["agenda"] else {}),
+             **({"called_by": i["by"], "why": i["why"], "to_decide": i["decide"], "their_answer": "not given yet" if i["answer"] == "open" else i["answer"]} if (i := p["invitation"]) else {})}
             for p in sorted(_planned(db, _now() - LATE, _now() + timedelta(days=days)), key=lambda p: p["start"]) if p["status"] == "planned"]
 
 

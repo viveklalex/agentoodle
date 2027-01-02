@@ -151,10 +151,19 @@ def test_who_is_asked_which_one_they_mean_has_begun_nothing(client, model):
     """"Which agent should I remove?" it asked, and a job went and removed one meanwhile (2027-01-02)."""
     _, replies = model
     deed = {"what": "remove_agent", "which": "Tulip", "could_also_be": ["Sofia"]}
-    replies += [{"for_me": True, "at_once": [deed], "do": "", "say": "Removed."}, {"for_me": True, "at_once": [], "do": "Ask which agent they want removed", "say": "Which one, Tulip or Sofia?"}]
+    replies += [{"for_me": True, "at_once": [deed], "do": "", "say": "Removed."}, {"for_me": True, "at_once": [], "do": "Remove the agent they mean", "say": "I am removing it."}, {"for_me": True, "do": "", "say": "Which one, Tulip or Sofia?"}]
     before = _count(Task)
     got = client.post("/api/v1/voice/talk", json={"text": "remove the agent tool up", "called": True}).json()
     assert got["say"] == "Which one, Tulip or Sofia?" and _count(Task) == before and "task" not in got
+
+
+def test_what_is_more_than_a_deed_goes_to_work_and_is_not_only_said(client, model):
+    """"Creating the HR department now", it said, and nobody did (2027-01-02): what its hands could not do it had given away as work, and that was dropped."""
+    _, replies = model
+    deed = {"what": "arrange", "which": "HR", "could_also_be": [], "departments": []}
+    replies += [{"for_me": True, "at_once": [deed], "do": "", "say": "It is there."}, {"for_me": True, "at_once": [], "do": "Create a department HR with a manager and two workers", "say": "I begin with it now."}]
+    got = client.post("/api/v1/voice/talk", json={"text": "make a department HR with a manager and two workers", "called": True}).json()
+    assert got["say"] == "I begin with it now." and got["task"]
 
 
 def test_it_never_goes_to_work_in_silence(client, model):

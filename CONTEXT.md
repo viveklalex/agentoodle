@@ -2310,3 +2310,23 @@ Calendar, meetings, talking, ball, Profile, chat and all 22 pages with their tab
 - **Paused**: whoever lost the microphone to another window listens again by itself when that one lets go; only the ball did. A question to the speech service that was just begun anew is asked again (`voice.js asked`).
 - Measured from the end of the person's sentence to the first spoken word, through the page: before 6.5 to 7.5 s, now about 5 s (4.4 to 6.2), of which 0.9 s is being sure that they have finished, 0.6 s the voice, and the rest the hosted model. In a wave of
   refusals it is as long as the wave. The other real way to be quicker is the same model at another, paid host.
+
+### 17.6 Departments, levels and positions; agents call meetings and invite the person (2027-01-02)
+
+Asked for in `docs/ORGANIZATION_REQUIREMENTS.md` (written down by a session beside this one, in the owner's words). Without a department everything works as before; no page and no agent says "company" or "organization".
+
+- **Structure** (`core/structure.py`, tables `departments` and `agent_places`, `api/routes/structure.py`, card "Structure" on the Agents page, `static/structure.js`): departments with teams in them, level, position, duties and who reports to whom.
+  All words are the person's own, nothing in the code knows a name or a level. "Reports to" is apart from `parent_agent_id`, because rights follow that one. Circles and two bosses are refused, everything is checked before anything is written, a
+  removed department leaves its agents. Made by chat and voice (tool `agents`: arrange, remove_department; by voice `at_once`, with new agents as a job), or on the page.
+- **Work in it**: who has people under it leads them inside a job whoever called it (`structure.leads`; the depth follows the structure), nobody hands work back up to who waits for it (`Loop.above`). Small work skips the levels: the Overseer judges.
+  Each agent reads its place, its people and the other departments in its own words (`own_place`). The lineage shows who gave the work, where one stands, and who checked it.
+- **Shared knowledge**: each department has a document `departments/<name>.md` in the encrypted memory, read and written by its people, those above and the teams in it, and the Overseer; others are refused (`core/memory.py`, `_mine`).
+  Private memories stay private. It stands with the other documents on the memory pages, where it can be read and deleted.
+- **Proposals** (`cognition/teams.py`): once a day the main model looks at what was asked in 30 days, who did it how well, and may propose one agent or department for work that comes again and again. Made only after a yes.
+- **Meetings**: "standup with HR", "all managers", mixed (`structure.who`). Agents meet among themselves with `POST /api/v1/meetings/among-agents` (`meeting.among`): one call of the model writes the whole talk, because NVIDIA refuses too often
+  for one call for each word; it is kept with its minutes, and the person is told only what matters or what is theirs to decide.
+- **Invitations to the person** (`overseer/invitations.py`, `planned_meetings.asked` and `.answer`): who calls, why, what to decide. Never two things at one time (own meetings, connected calendars, told to be quiet): then it is the next free time within
+  three hours of the hour that was wanted. The same matter joins the meeting that is there. On the linked Telegram with the buttons I come, Another time, No; also on the calendar page, in the chat and by voice. Did it not get out, it is tried again every 4 s and
+  the page says so after 20 s; nobody says "sent" before it was. Moved by an agent, the person is asked anew; moved by the person, it is their answer.
+- **Words and deeds** (`at_once`, `conversation.turn`): "Creating the HR department now" was said and nobody did. The list of departments was not demanded by the schema, so it came empty; then the work was given away as a job, and a line meant for
+  "which one do you mean?" dropped it. Now only a deed that waits for an answer (`ask`) holds back the job, and then the words are found anew.

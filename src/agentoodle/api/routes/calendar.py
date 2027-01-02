@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from agentoodle.db import PlatformSession, get_db
-from agentoodle.overseer import calendar, meeting
+from agentoodle.overseer import calendar, invitations, meeting
 from agentoodle.scheduling import reminders
 from agentoodle.security import require_api_key
 from agentoodle.voice.models import PlannedMeeting
@@ -39,6 +39,7 @@ class Change(BaseModel):
     repeats: str | None = None
     remind: int | None = None
     only: str | None = Field(None, description="of one that repeats, only the time that begins then")
+    by: str = Field("", description="the agent that changes it of its own accord; the person who was invited is asked anew then. Empty: the person wants it")
 
 
 class Which(BaseModel):
@@ -99,7 +100,16 @@ def one(number: UUID, db: Session = Depends(get_db)):
 def change(number: UUID, payload: Change, db: Session = Depends(get_db)):
     """Move a planned meeting to another time, or change its length, people, agenda or title."""
     p, new = _one(db, number), payload.model_dump(exclude_none=True)
-    p = _done(db, lambda: calendar.change(db, p, new.pop("only", None), **new))
+    by = new.pop("by", "")
+
+    def work() -> PlannedMeeting:
+        if by and "starts_at" in new and (busy := invitations.clash(db, calendar.local(new["starts_at"]), new.get("minutes") or p.minutes, p.id)):
+            raise ValueError(f"The person has something else then: {busy}.")
+        got = calendar.change(db, p, new.pop("only", None), **new)
+        if "starts_at" in new:
+            invitations.moved(db, got, by)
+        return got
+    p = _done(db, work)
     return {**calendar.shown(db, p), "beside": calendar._beside(db, p)}
 
 
@@ -109,6 +119,37 @@ def cancel(number: UUID, payload: Which, db: Session = Depends(get_db)):
     p = _one(db, number)
     _done(db, lambda: calendar.cancel(db, p, payload.only))
     return calendar.shown(db, p)
+
+
+class Invite(BaseModel):
+    by: str = Field(description="your own name: who calls the meeting")
+    title: str = Field(min_length=1, max_length=200)
+    why: str = Field(min_length=1, description="what is serious about it, in one or two sentences")
+    decide: list[str] = Field(default_factory=list, description="what the person has to decide, one line each")
+    when: str = Field("", description="the person's local time as 2027-01-03T16:00, an hour at which a person is up; empty: in an hour, or as soon as they are free after it")
+    minutes: int = 30
+    people: list[str] = Field(default_factory=list, description="who else comes: agents, departments, levels")
+    join: str = Field("", description="the number of an open invitation about the same matter: yours is added to it")
+    another: bool = Field(False, description="true when there are open invitations and none of them is about this")
+
+
+class Answer(BaseModel):
+    answer: str = Field(description="yes, no or another time")
+    when: str = Field("", description="with another time: the person's local time as 2027-01-03T16:00")
+    note: str = Field("", description="what they said to it")
+
+
+@router.post("/invitations")
+def invite(payload: Invite, db: Session = Depends(get_db)):
+    """Agents, leaders and departments ask the person to a meeting, when something serious has to be discussed or decided with them. Small things are written or told instead. Never two things at one time: is the hour taken, it is the next free one."""
+    return _done(db, lambda: invitations.invite(db, **payload.model_dump()))
+
+
+@router.post("/meetings/{number}/answer")
+def answer(number: UUID, payload: Answer, db: Session = Depends(get_db)):
+    """Answer an invitation as the person said it: they come, they do not, or another time suits them. Only with their own words for it."""
+    p = _one(db, number)
+    return calendar.shown(db, _done(db, lambda: invitations.answer(db, p, payload.answer, payload.when, payload.note)))
 
 
 @router.post("/meetings/{number}/begin")

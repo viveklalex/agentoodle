@@ -203,6 +203,10 @@ class Hand:
         self._big: dict[str, str] = {}
         self._shown = [*self.own, *(self.searched[g].shown(g, SAID.get(g) or ten.TEN[g], room) if g in self.searched else self._one(g, s) for g, s in self.groups.items())]
 
+    def everybodys(self) -> frozenset[str]:
+        """Tools every agent has without being given them."""
+        return frozenset(ten._fn(s)["name"] for s in self.own) | {"memory", "notes"}
+
     def _actions(self, group: str) -> dict[str, tuple[str, str | None]]:
         if group not in self._acts:
             self._acts[group] = ten._actions(self.groups[group])

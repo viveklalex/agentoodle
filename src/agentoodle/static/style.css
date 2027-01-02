@@ -2222,3 +2222,44 @@ textarea.mono{font-family:var(--mono);font-size:12.5px}
 .mm-parts { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
 #spModels progress { width: 130px; height: 6px; accent-color: #10b981; }
 #spModels .nowrap { white-space: nowrap; }
+
+/* ---------- departments, levels and positions (structure.js) ---------- */
+.st-top { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 4px 0 16px; color: var(--text-2); font-size: 13px; }
+.st-top > span { padding: 8px 14px; border: 1px solid var(--border-2); border-radius: 999px; background: var(--surface-2); }
+.st-top > i { width: 28px; height: 1px; background: var(--border-2); }
+.st-lead { color: var(--text); font-weight: 600; }
+.st-lead small { margin-left: 8px; color: var(--muted); font-weight: 400; }
+.st-boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 14px; align-items: start; }
+.st-box { padding: 14px; border: 1px solid var(--border-2); border-radius: var(--r); background: var(--surface-2); min-width: 0; }
+.st-box.in { margin-top: 12px; padding: 12px; background: var(--surface); }
+.st-box > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.st-box > p { margin: 4px 0 0; }
+.st-name { padding: 0; border: 0; background: none; color: var(--text); font: 600 15px var(--font); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.st-name:hover { color: var(--accent); }
+.st-tree, .st-tree ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.st-tree ul { margin-left: 18px; padding-left: 12px; border-left: 1px solid var(--border-2); }
+.st-one { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.st-one:hover { border-color: var(--accent); }
+.st-one.dim { opacity: .35; }
+.st-one.busy { border-color: var(--green); }
+.st-one > span:last-child { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.st-one b { font-size: 13.5px; }
+.st-one small { color: var(--muted); font-size: 12px; }
+.st-one .st-now { color: var(--green); }
+.st-none { margin-top: 14px; }
+.st-none > summary { color: var(--muted); font-size: 13px; cursor: pointer; }
+.st-none > .st-tree { grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); align-items: start; }
+.st-dialog { width: min(480px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--border-2); border-radius: 14px; background: var(--surface); color: var(--text); }
+.st-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+.st-dialog form, .st-dialog [data-fresh] { display: grid; gap: 12px; }
+.st-dialog [hidden] { display: none; }
+.st-dialog h3 { margin: 0; overflow-wrap: anywhere; }
+.st-dialog label { display: grid; gap: 5px; color: var(--muted); font-size: 12.5px; }
+.st-dialog footer { display: flex; flex-wrap: wrap; gap: 8px; }
+.st-dialog footer > span { flex: 1; }
+.st-wrong { margin: 0; color: var(--red); font-size: 13px; }
+.st-wrong:empty { display: none; }
+.cal-inv { margin: 10px 0; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; }
+.cal-inv p { margin: 0 0 6px; }
+.cal-small { color: var(--muted); font-size: 12px; }
+.cal-deps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

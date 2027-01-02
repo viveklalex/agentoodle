@@ -171,10 +171,12 @@ def _notify(db: Session, s: Suggestion) -> None:
     """Said in the Overseer chat, where it can be answered and discussed, and shown by the bell (and Telegram, when connected)."""
     try:
         from agentoodle.cognition.explorer import KEEP
+        from agentoodle.cognition.teams import KIND as TEAMS
         from agentoodle.overseer.models import OverseerMessage
         from agentoodle.services.execution_events import add_execution_event
 
         answers = ([{"label": "Yes, keep an agent on it", "means": "useful"}, {"label": "No", "means": "not_useful"}] if s.kind == KEEP else
+                   [{"label": "Yes, make it", "means": "useful"}, {"label": "No", "means": "not_useful"}] if s.kind == TEAMS else
                    [{"label": "Useful", "means": "useful"}, {"label": "Not useful", "means": "not_useful"}])
         m = OverseerMessage(thread="discoveries", role="overseer", text=f"**{s.title}**\n\n{s.body}", initiated=True,
                             refs={"suggestion": str(s.id), "answers": answers, "title": s.title[:80]})

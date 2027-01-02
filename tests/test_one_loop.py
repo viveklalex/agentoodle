@@ -409,6 +409,48 @@ def test_a_part_given_to_an_agent_nobody_has_is_done_by_a_helper_made_for_it(wor
     assert _board(job) == {"One": ["at work", "done"], "Page reader": ["at work", "done"], "Three": ["at work", "done"]}
 
 
+def test_a_manager_leads_its_own_people_inside_a_job_and_nobody_calls_back_up(world):
+    """The Overseer gives the work to the manager, the manager parts of it to its people, and holds what they bring."""
+    from sqlalchemy import delete
+
+    from agentoodle.core import structure
+
+    with SessionLocal() as db:
+        for n in ("Mara", "Wim"):
+            db.add(Agent(name=n, role="worker", description="works", system_prompt=f"You are {n}.", lifecycle_type="persistent"))
+        db.flush()
+        structure.arrange(db, [{"name": "Kitchen", "people": [{"name": "Mara", "position": "Chef"}, {"name": "Wim", "reports_to": "Mara"}]}], "user")
+        db.commit()
+    said = {}
+
+    class Team(Model):
+        async def chat(self, messages, tools=None, **k):
+            if "You are a helper" not in messages[0]["content"]:
+                return await super().chat(messages, tools=tools, **k)
+            who, back = "Mara" if "You are Mara" in messages[0]["content"] else "Wim", [m["content"] for m in messages if m["role"] == "tool"]
+            said.setdefault(who, {"tools": {t["function"]["name"] for t in tools or []}, "head": messages[0]["content"], "back": []})["back"] = back
+            if who == "Mara" and not back:
+                return {"content": "", "tool_calls": [{"id": "1", "function": {"name": "helpers", "arguments": {"tasks": [{"name": "Cut", "task": "cut it", "agent": "Wim"}]}}}]}
+            return {"content": f"{who} is done"}
+
+    job = ask("cook")
+    try:
+        assert go(job, Team([("helpers", {"tasks": [{"name": "Cook", "task": "cook it", "agent": "Mara"}]})], "Served."))["final_output"] == "Served."
+        assert "helpers" in said["Mara"]["tools"] and "These report to you" in said["Mara"]["head"] and "Wim is done" in said["Mara"]["back"][0]
+        assert "helpers" not in said["Wim"]["tools"] and "You report to Mara" in said["Wim"]["head"]
+        from agentoodle.api.routes.lineage import job_graph
+
+        with SessionLocal() as db:
+            nodes = {n["label"]: n for n in job_graph(job, db)["nodes"] if str(n["id"]).startswith("agent:")}
+        assert nodes["Wim"]["parent_label"] == "Mara" and nodes["Mara"]["place"] == "Chef in Kitchen"
+    finally:
+        with SessionLocal() as db:
+            db.execute(delete(structure.Place))
+            db.execute(delete(structure.Department))
+            db.execute(delete(Agent).where(Agent.name.in_(("Mara", "Wim"))))
+            db.commit()
+
+
 def test_the_gate_blocks_what_is_suspicious_and_builds_no_way_round(world, monkeypatch):
     from agentoodle.hitl import supervisor
 

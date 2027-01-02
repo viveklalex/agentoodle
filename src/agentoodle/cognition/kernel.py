@@ -259,6 +259,17 @@ class Kernel:
                 db.rollback()
                 logger.warning("exploring skipped: %s", exc)
                 vitals.failed(db, "exploring on my own", exc)
+        if self._due(c, "teams", 1440) and self._llm_ok(db, c):
+            self._spend(c)
+            self._mark(c, "teams")
+            try:
+                from agentoodle.cognition import teams
+
+                report["teams"] = await teams.step(db, self._chat)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                logger.warning("nobody looked whether an agent is missing: %s", exc)
         if self._due(c, "ideas", _env("COGNITION_TEST_IDEAS_MINUTES", 60)) and explorer.room(db) and self._llm_ok(db, c):
             self._spend(c)
             self._mark(c, "ideas")

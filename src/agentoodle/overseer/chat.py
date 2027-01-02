@@ -179,13 +179,15 @@ def _judged(db: Session, qmsg: OverseerMessage, useful: bool) -> str:
     """The owner said whether something it found out was useful: learned for that area, and acted on when it was an offer."""
     import uuid as _uuid
 
-    from agentoodle.cognition import explorer, proactive
+    from agentoodle.cognition import explorer, proactive, teams
     from agentoodle.cognition.models import Investigation
 
     ref = (qmsg.refs or {}).get("suggestion")
     s = proactive.feedback(db, _uuid.UUID(ref), useful) if ref else None
     if s is None:
         return "Thanks, noted."
+    if s.kind == teams.KIND:
+        return teams.make(s) if useful else "Fine, everything stays as it is. I will not propose it again."
     if s.kind == explorer.KEEP:
         area = next((str((i.scope or {}).get("area")) for i in db.scalars(select(Investigation).where(Investigation.specialty == explorer.SPECIALTY))
                      if f"keep:{explorer.kind_of(str((i.scope or {}).get('area') or ''))}" == s.dedupe_key), "")

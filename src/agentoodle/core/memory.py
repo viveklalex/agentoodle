@@ -11,6 +11,7 @@ import logging
 import re
 from typing import Any
 
+from agentoodle.core.structure import PAPERS
 from agentoodle.evomind import personal
 
 logger = logging.getLogger("agentoodle.memory")
@@ -23,9 +24,24 @@ def _norm_name(name: Any) -> str | None:
     return clean if re.fullmatch(r"[\w-][\w .-]*(/[\w-][\w .-]*)*\.md", clean) and ".." not in clean else None
 
 
-def _documents() -> dict[str, str]:
-    """All documents, whole, by name."""
-    return {name: text for name, d in personal.documents().items() if (text := str(d.get("text") or "").strip())}
+def _mine(agent: Any) -> set[str] | None:
+    """Which papers of departments the one who asks reads; None: every one."""
+    if agent is None:
+        return None
+    from uuid import UUID
+
+    from agentoodle.core import structure
+    from agentoodle.db import PlatformSession
+    from agentoodle.models import Agent
+
+    with PlatformSession() as db:
+        return structure.papers(db, db.get(Agent, UUID(str(agent))))
+
+
+def _documents(agent: Any = None) -> dict[str, str]:
+    """All documents, whole, by name; those of departments only for their people. `agent`: the number of who asks, nothing for the platform and the Overseer."""
+    mine = _mine(agent)
+    return {name: text for name, d in personal.documents().items() if (text := str(d.get("text") or "").strip()) and (mine is None or not name.startswith(PAPERS) or name in mine)}
 
 
 def _owner_facts() -> list[str]:
@@ -40,24 +56,25 @@ def _owner_facts() -> list[str]:
         return []
 
 
-def at_hand() -> str:
+def at_hand(agent: Any = None) -> str:
     """What every agent has in front of it: the two standing documents and the facts about the person whole, and what the other documents are about."""
     try:
-        there, facts = _documents(), _owner_facts()
+        there, facts = _documents(agent), _owner_facts()
+        standing = [*ALWAYS, *(n for n in there if agent is not None and n.startswith(PAPERS) and _mine(agent) is not None)]
     except Exception as exc:  # noqa: BLE001 - an agent works without its memory rather than not at all, and it is said
         logger.warning("the standing memory could not be read: %s: %s", type(exc).__name__, str(exc)[:200])
         return ""
-    parts = [f"### {n}\n{there[n]}" for n in ALWAYS if n in there]
+    parts = [f"### {n}\n{there[n]}" for n in standing if n in there]
     if facts:
         parts.append("### What is known about the person and what they do\n" + "\n".join(f"- {f}" for f in facts))
-    rest = [f"- {n}: {next((ln.strip('# ').strip() for ln in text.splitlines() if ln.strip()), '')}" for n, text in there.items() if n not in ALWAYS]
+    rest = [f"- {n}: {next((ln.strip('# ').strip() for ln in text.splitlines() if ln.strip()), '')}" for n, text in there.items() if n not in standing]
     return "\n\n".join([*parts, *(["### Other documents, open them when they concern your task\n" + "\n".join(rest)] if rest else [])])
 
 
-def _passages(query: str) -> list[dict[str, Any]]:
+def _passages(query: str, agent: Any = None) -> list[dict[str, Any]]:
     """The passages of the documents, and the facts about the person, in which words of the question stand; those with the most of them first."""
     words = {w for w in re.findall(r"\w+", query.lower()) if len(w) > 2}
-    parts = [(name, part) for name, text in _documents().items() for part in re.split(r"\n\s*\n", text)] + [("about the person", f) for f in _owner_facts()]
+    parts = [(name, part) for name, text in _documents(agent).items() for part in re.split(r"\n\s*\n", text)] + [("about the person", f) for f in _owner_facts()]
     found = [(len(words & set(re.findall(r"\w+", f"{name} {part}".lower()))), {"file": name, "text": part.strip()}) for name, part in parts]
     return [f for hits, f in sorted(found, key=lambda x: -x[0]) if hits]
 
@@ -85,7 +102,7 @@ SPEC = {"type": "function", "function": {
 WRITES = {"add", "write", "forget"}
 
 
-async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool = False) -> dict[str, Any]:
+async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool = False, agent: Any = None) -> dict[str, Any]:
     """`older(tool, arguments)` asks the other stores. `foreign`: this job read things from outside, so what it writes down says so."""
     action = str(args.get("action") or "").strip().lower()
     if action == "search":
@@ -108,7 +125,7 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
         else:
             hist_args = {"query": query}
         asked = (("earlier_work", "work_memory_search"), ("the_persons_world", "world_recall"), ("old_chats", "history_search"))
-        said = await asyncio.gather(asyncio.to_thread(_passages, query), *(older(tool, hist_args if tool == "history_search" else {"query": query}) for _, tool in asked), return_exceptions=True)
+        said = await asyncio.gather(asyncio.to_thread(_passages, query, agent), *(older(tool, hist_args if tool == "history_search" else {"query": query}) for _, tool in asked), return_exceptions=True)
         return {"ok": True, **{k: ({"ok": False, "error": str(r)} if isinstance(r, BaseException) else r) for k, r in zip(("files", *(k for k, _ in asked)), said)}}
     if action == "jobs":
         return await older("job_status", {**({"job_id": args["name"]} if args.get("name") else {}), **({"hours": args["hours"]} if args.get("hours") else {})})
@@ -132,9 +149,26 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
     if rel_name is None:
         return {"ok": False, "error": f"{name or 'an empty name'} is no name for a memory document. Use letters, digits and -, for example travel.md or work/invoices.md."}
     try:
-        return await asyncio.to_thread(_document, action, rel_name, str(args.get("text") or "").strip(), may_write, foreign)
+        return await asyncio.to_thread(_document, action, rel_name, str(args.get("text") or "").strip(), may_write, foreign, agent)
     except Exception as exc:  # noqa: BLE001 - said to the agent, which can go on without it
         return {"ok": False, "error": f"The memory could not be {'read' if action == 'open' else 'changed'}: {type(exc).__name__}: {exc}"}
+
+
+def move(name: str, to: str) -> None:
+    """A document gets another name; is there one of that name already, it goes to its end. The earlier one stays in the history."""
+    from agentoodle.db import PlatformSession
+
+    try:
+        if not (text := _documents().get(name)):
+            return
+        with PlatformSession() as db:
+            row = personal.held(db, personal.DOCUMENT + to)
+            before = str((row.value or {}).get("text") or "")
+            row.value = {"text": f"{before}\n\n{text}".strip(), "foreign": bool((row.value or {}).get("foreign") or (personal.documents().get(name) or {}).get("foreign"))}
+            personal.held(db, personal.DOCUMENT + name).forget()
+            db.commit()
+    except Exception as exc:  # noqa: BLE001 - the department has its new name all the same, and it is said
+        logger.warning("%s could not be renamed to %s: %s: %s", name, to, type(exc).__name__, str(exc)[:200])
 
 
 def _ahead() -> list[dict[str, Any]]:
@@ -145,14 +179,16 @@ def _ahead() -> list[dict[str, Any]]:
         return [{k: v for k, v in e.items() if v and k != "open"} for e in ahead.everything(db)]
 
 
-def _document(action: str, name: str, text: str, may_write: bool, foreign: bool) -> dict[str, Any]:
+def _document(action: str, name: str, text: str, may_write: bool, foreign: bool, agent: Any = None) -> dict[str, Any]:
     from agentoodle.db import PlatformSession
 
     record = personal.DOCUMENT + name
+    if name.startswith(PAPERS) and (mine := _mine(agent)) is not None and name not in mine:
+        return {"ok": False, "error": f"{name} belongs to another department. Ask its people.", "there_are": list(_documents(agent))}
     if action == "open":
-        if found := _documents().get(name):
+        if found := _documents(agent).get(name):
             return {"ok": True, "file": name, "text": found}
-        return {"ok": False, "error": f"There is no {name}.", "there_are": list(_documents())}
+        return {"ok": False, "error": f"There is no {name}.", "there_are": list(_documents(agent))}
     if not may_write:
         return {"ok": False, "error": "This job is not to be remembered. Nothing was written."}
     if action != "forget" and not text:
@@ -162,7 +198,7 @@ def _document(action: str, name: str, text: str, may_write: bool, foreign: bool)
         before = str((row.value or {}).get("text") or "")
         if action == "forget":
             if not before:
-                return {"ok": False, "error": f"There is no {name}.", "there_are": list(_documents())}
+                return {"ok": False, "error": f"There is no {name}.", "there_are": list(_documents(agent))}
             row.forget()
             db.commit()
             return {"ok": True, "forgotten": name}

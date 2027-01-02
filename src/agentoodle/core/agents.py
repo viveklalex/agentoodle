@@ -16,16 +16,22 @@ from sqlalchemy.orm import Session
 
 from agentoodle.evomind import access
 from agentoodle.models import Agent, AgentSchedule, ChatSession, Task
+from agentoodle.core import structure
 
+_PERSON = {**structure.PERSON, "properties": {**structure.PERSON["properties"], "description": {"type": "string"}, "instructions": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}}}}
+_DEPARTMENTS = {"type": "array", "items": {**structure.DEPARTMENTS["items"], "properties": {**structure.DEPARTMENTS["items"]["properties"], "people": {"type": "array", "items": _PERSON}}}}
 SPEC = {"type": "function", "function": {
     "name": "agents",
     "description": ("Agents with a name and a way of working of their own, for a kind of work that comes again. Not for a single part of the work at hand: that is what "
                     "helpers are for. Choose an action:\n- create: `name`, `description` in one sentence, `instructions` with everything it has to know (its aim, how it works, what it checks, what it "
                     "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: something new for `name`; with `lives` kept a temporary one stays. - remove: `name` is taken out of the platform (no work, no plans, gone from the page); only when the person asked for it. - back: one that was removed is there again.\n"
+                    "- arrange: departments, levels and positions, in the person's own words, all in one call: `departments`, each with its `name` and, where wanted, `new_name`, `about` (what it is responsible for), `within` (the department a team is part of) and `people`: each with `name`, `position`, `level`, `duties`, `reports_to` (an agent, or the Overseer). "
+                    "Who exists is placed, moved or changed by that; a fitting one is used before a new one is made. For everybody who does not exist yet write the `instructions` at once (and a `description`, and `tools` when it is not to have all of yours), then they are made. Its `name` is a first name that is easy to say, unlike the others; what it does is its `position`. A department with several people has one who leads it and whom the others report to. `people` under a department with the name \"\" are in none. What you leave out stays as it is. "
+                    "remove_department: `name`; its agents stay.\n"
                     "`lives`: kept (the person asked for an agent, or its work will come again), chat (as long as this chat), job (until this job is over). `remembers`: always, job (only within one job), never (each piece of work begins empty). "
                     "`acts`: freely, asks (the platform itself shows the person each change it makes and waits for their yes; neither its instructions nor its task say that it must ask), reads (it changes nothing). What starts it: you give it work with the tool helpers, its name under `agent`, also a single piece; or a plan does: the tool schedule with `agent`. What you do yourself is not done by it: its rules, its tools and its memory do not hold for you.\n"
                     "`sees`: names of other agents whose memory and jobs it may read, their helpers with them; the whole list each time. Only when the person wants that; by itself each sees its own and that of its helpers."),
-    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "list", "change", "remove", "back"]}, "name": {"type": "string"}, "role": {"type": "string"},
+    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "list", "change", "remove", "back", "arrange", "remove_department"]}, "departments": _DEPARTMENTS, "name": {"type": "string"}, "role": {"type": "string"},
                                                     "description": {"type": "string"}, "instructions": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}},
                                                     "sees": {"type": "array", "items": {"type": "string"}}, "lives": {"type": "string", "enum": ["kept", "chat", "job"]},
                                                     "remembers": {"type": "string", "enum": ["always", "job", "never"]}, "acts": {"type": "string", "enum": ["freely", "asks", "reads"]}},
@@ -137,6 +143,9 @@ def own_words(db: Session, agent: Agent) -> str:
     its = f"You are {agent.name}{f' ({agent.role})' if agent.role else ''}, {'an agent the person keeps for this kind of work' if agent.lifecycle_type in ('persistent', 'permanent') else 'made for this work'}. How you work:\n{agent.system_prompt or agent.description or ''}{skills_prompt(db, agent)}"
     from agentoodle.voice import identity
 
+    from agentoodle.overseer import invitations
+
+    its += "".join(f"\n\n{more}" for more in (structure.own_place(db, agent), invitations.of(db, agent)) if more)
     return its + HOW.get(acts(agent), "") + (f"\n\n{tone}" if (tone := identity.words((agent.metadata_json or {}).get("identity") or {})) else "")
 
 
@@ -150,9 +159,11 @@ def there(db: Session, task: Task | None = None) -> str:
     from agentoodle.overseer import trust
 
     rows = here(db, task)
-    record = trust.records(db) if rows else {}
-    lines = [f"- {a.name}: {a.description or a.role}" + (f" ({w})" if (w := trust.words(record.get(str(a.id)))) else "") + ("" if a.lifecycle_type not in ("session", "task") else " (temporary)") for a in rows]
-    return "Agents the person keeps, and temporary ones of this work; a helper can be one of them:\n" + "\n".join(lines) if rows else ""
+    record, see = trust.records(db) if rows else {}, structure._Picture(db)
+    lines = [f"- {a.name}{f' ({place})' if (place := structure.words(see.place(a.id), see.department(a.id))) else ''}: {a.description or a.role}" + (f" ({w})" if (w := trust.words(record.get(str(a.id)))) else "") + ("" if a.lifecycle_type not in ("session", "task") else " (temporary)") for a in rows]
+    led = [f"{d.name}{f' ({d.about})' if d.about else ''}: {', '.join(heads) or 'nobody leads it'}" for d in see.departments.values() if (heads := [a.name for a in see.inside(d) if see.team(a.id)]) or see.inside(d)]
+    return "Agents the person keeps, and temporary ones of this work; a helper can be one of them:\n" + "\n".join(lines) + (
+        "\nDepartments and who leads them: " + "; ".join(led) + ". You judge who suits the work: what is small you do yourself or give to the one who does such work; what belongs to a department and needs several of its people, or a check, goes as a whole to the one who leads it, with `leads`." if led else "") if rows else ""
 
 
 def _let_see(db: Session, agent: Agent, others: list[Agent], by: str) -> None:
@@ -186,8 +197,33 @@ def _settle(agent: Agent, args: dict[str, Any], task: Task | None) -> str:
     return ""
 
 
-def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str, task: Task | None = None) -> dict[str, Any]:
-    """`groups`: what the caller holds itself, each tool with the small ones behind it. It can hand on no more than that."""
+def make(db: Session, said: dict[str, Any], tools: list[str], by: str) -> Agent:
+    """One that is kept, from its name, instructions, description and position."""
+    from agentoodle.plugins.service import grant_tools
+    from agentoodle.schemas import AgentCreate
+    from agentoodle.services.agents import create_agent
+    from agentoodle.voice import identity
+
+    name, text = " ".join(str(said["name"]).split())[:120], str(said.get("instructions") or "").strip()
+    _free(db, name)
+    made = create_agent(db, AgentCreate(name=name, role=str(said.get("position") or said.get("role") or "specialist")[:80], description=str(said.get("description") or said.get("duties") or text.split("\n")[0]), lifecycle_type="persistent", system_prompt=text, metadata={"made_in": "chat"}))
+    made.memory_policy = {**(made.memory_policy or {}), "remembers": "always"}
+    grant_tools(db, made, tools, by, {"via": "structure"})       # what is risky still goes through the gate, each time
+    identity.ensure(db)
+    return made
+
+
+def _free(db: Session, name: str) -> Agent | None:
+    """One that is gone does not hold its name. Gives back who has it otherwise."""
+    if (same := db.scalar(select(Agent).where(Agent.name == name))) is None or same.status != "retired":
+        return same
+    same.name = f"{name[:100]} ({str(same.id)[:8]})"
+    db.flush()
+    return None
+
+
+def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str, task: Task | None = None, own: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """`groups`: what the caller holds itself, each tool with the small ones behind it. It can hand on no more than that. `own`: what every agent has anyway (notes, memory, …): named along, it is no mistake."""
     from agentoodle.plugins.service import grant_tools, revoke_tools
     from agentoodle.schemas import AgentCreate
     from agentoodle.services.agents import create_agent
@@ -195,20 +231,36 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
     action, name = str(args.get("action") or ""), " ".join(str(args.get("name") or "").split())
     if action == "list":
         called, plans = {str(a.id): a.name for a in here(db, task)}, list(db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True))))
-        return {"ok": True, "agents": [{"name": a.name, "role": a.role, "instructions": a.system_prompt, "sees": sorted(called[i] for i in access.given_to_see(db, a) if i in called),
+        see = structure._Picture(db)
+        return {"ok": True, **({"departments": structure.at_hand(db)} if see.departments else {}), "agents": [{"name": a.name, "role": a.role, **({"place": place} if (place := structure.words(see.place(a.id), see.department(a.id))) else {}), "instructions": a.system_prompt, "sees": sorted(called[i] for i in access.given_to_see(db, a) if i in called),
                                         "kind": kinds(a, plans), "remembers": remembers(a), "acts": acts(a), "plans": [p.name for p in plans if p.agent_ids and str(p.agent_ids[0]) == str(a.id)],
                                         "tools": sorted(g for g, small in groups.items() if set(small) & set(a.allowed_tools or []))}
                                        for a in here(db, task)]}
-    if action in ("remove", "back"):
+    if action in ("remove", "back", "arrange", "remove_department"):
         if task is not None and (task.trigger_json or {}).get("by") != "user":
-            return {"ok": False, "error": "Only the person decides who is taken out or comes back, and this work did not come from them. Propose it instead."}
+            return {"ok": False, "error": "Only the person decides who is taken out or comes back, and which departments there are, and this work did not come from them. Propose it instead."}
         from agentoodle.services import agents as staff
 
+        if action in ("arrange", "remove_department"):
+            wanted = structure.filled(args.get("departments"))
+            for p in (p for d in wanted for p in d.get("people") or []):
+                if p.get("tools"):
+                    p["tools"] = [t for t in p["tools"] if t in groups or t not in own]
+            if unknown := [str(t) for d in wanted for p in d.get("people") or [] for t in p.get("tools") or [] if t not in groups]:
+                return {"ok": False, "error": f"There is no tool {', '.join(unknown)} to hand on. There are: {', '.join(groups)}."}
+            try:
+                got = structure.remove(db, name, by) if action == "remove_department" else structure.arrange(
+                    db, wanted, by, lambda p: make(db, p, [t for g in p.get("tools") or groups for t in groups[g]], by))
+                db.commit()
+            except ValueError as exc:
+                db.rollback()
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, **got}
         agent = find(db, name, gone=action == "back")
         if agent is None:
             return {"ok": False, "error": f"There is no agent {name} to {'bring back' if action == 'back' else 'remove'}. There are: {', '.join(a.name for a in (away(db) if action == 'back' else kept(db))) or 'none'}."}
         return {"ok": True, **(staff.bring_back if action == "back" else staff.remove)(db, agent)}
-    said, tools = str(args.get("instructions") or "").strip(), args.get("tools")
+    said, tools = str(args.get("instructions") or "").strip(), args.get("tools") and [t for t in args["tools"] if t in groups or t not in own]
     if unknown := [str(t) for t in tools or [] if t not in groups]:
         return {"ok": False, "error": f"There is no tool {', '.join(unknown)} to hand on. There are: {', '.join(groups)}."}
     small = [t for g in tools or [] for t in groups[g]]
@@ -234,11 +286,8 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
         return {"ok": False, "error": "create needs name, instructions and tools; the other actions are list, change, remove and back."}
     if (wrong := _settle(Agent(metadata_json={}, memory_policy={}), args, task)):
         return {"ok": False, "error": wrong}
-    if (same := db.scalar(select(Agent).where(Agent.name == name))) is not None:
-        if same.status != "retired":
-            return {"ok": False, "error": f"There is an agent {name} already. To give it work, call helpers with \"agent\": \"{name}\"; action change makes it different; another agent needs another name."}
-        same.name = f"{name[:100]} ({str(same.id)[:8]})"          # one that is gone does not hold its name
-        db.flush()
+    if _free(db, name) is not None:
+        return {"ok": False, "error": f"There is an agent {name} already. To give it work, call helpers with \"agent\": \"{name}\"; action change makes it different; another agent needs another name."}
     lives = str(args.get("lives") or "kept")
     small = small if tools is not None or lives == "kept" else [t for some in groups.values() for t in some]          # a temporary one works with what its leader has
     made = create_agent(db, AgentCreate(name=name, role=str(args.get("role") or "specialist"), description=str(args.get("description") or said.split("\n")[0]), lifecycle_type="persistent",
