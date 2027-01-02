@@ -56,6 +56,23 @@ def chart(db: Session = Depends(get_db)):
     return {"overseer": identity.overseer(db)["name"], **got, "people": [{**p, **{k: (at_work.get(p["id"]) or {}).get(k) for k in ("hue", "now", "did")}} for p in got["people"]]}
 
 
+@router.get("/people/{who}")
+def person(who: str, db: Session = Depends(get_db)):
+    """One agent in short, by number, name or position: where it stands, what it is there for, what it is at now."""
+    from agentoodle.core import agents
+    from agentoodle.overseer import meeting
+    from agentoodle.voice import identity
+
+    one = next((a for a in agents.kept(db) if str(a.id) == who), None) or agents.find(db, who)
+    if one is None:
+        raise HTTPException(404, agents.nobody(db, who))
+    got = structure.chart(db)
+    names, units = {p["id"]: p["name"] for p in got["people"]}, {d["id"]: d["name"] for d in got["departments"]}
+    p, w = next(p for p in got["people"] if p["id"] == str(one.id)), next((m for m in meeting.people(db) if m["key"] == str(one.id)), {})
+    return {**p, "department": units.get(p["department"] or "", ""), "reports_to": names.get(p["reports_to"] or "") or identity.overseer(db)["name"], "team": [names[t] for t in p["team"] if t in names],
+            **{k: w.get(k) for k in ("hue", "now", "did", "last", "tone")}}
+
+
 @router.post("")
 async def arrange(payload: Arrange, db: Session = Depends(get_db)):
     """Make, change, rename departments and teams, place and move agents, all in one call. What is not given stays as it is."""

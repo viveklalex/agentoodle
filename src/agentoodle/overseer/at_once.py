@@ -28,7 +28,7 @@ _WORDS = ("\"at_once\": what {person} wants of the platform itself that you do w
           "- stop_job: a job that is under way ends now; its number in `which` (jobs_under_way).\n"
           "- be_quiet: until then you speak only when they speak to you, and of what cannot wait (do not disturb, I am in a call): `minutes`, 60 when they name none. Do they let you speak again before that (you can talk again, I am back), it is be_quiet with `minutes` 0; before that it is not lifted.\n{shut}"
           "- remove_agent: the agent is taken out of the platform (delete, we do not need it any more); bring_back_agent undoes that.{more}\n"
-          "- arrange: departments, levels and positions, in their own words. `departments`: each with `name`, and where they say so `new_name`, `about`, `within` (the department a team is part of) and `people`: agents there are, each with `name`, `position`, `level`, `duties`, `reports_to`. What you leave out stays as it is; under the name \"\" somebody is in no department. Do new agents have to be made for it, nothing of it is done here: all of it is \"{work}\", with everything they said. "
+          "- arrange: departments, levels and positions, in their own words. `departments`: each with `name`, and where they say so `new_name`, `about`, `within` (the department a team is part of) and `people`: agents there are, each with `name`, `position`, `level`, `duties`, `reports_to`. Do they tell how it is (she belongs to design, he reports to her) and it does not stand so in departments, they want it so: hold their words against departments before you agree. What you leave out stays as it is; under the name \"\" somebody is in no department. Do new agents have to be made for it, nothing of it is done here: all of it is \"{work}\", with everything they said. "
           "remove_department: its name in `which`; its agents stay.\n"
           "- accept_invitation, decline_invitation: agents ask them to some meetings of the calendar (called_by); its number in `which`. Does another time suit them, it is move_meeting.\n"
           "Nothing of this is \"{work}\" as well. What you wrote neither here nor there has not happened, and you never say that it has.\n")
@@ -165,8 +165,7 @@ def _do(db: Session, what: str, which: str, meeting: UUID | None, departments: A
     gone = what == "bring_back_agent"
     agent = agents.find(db, which, gone=gone)
     if agent is None:
-        there = agents.away(db) if gone else agents.kept(db)
-        return {"error": f"There is no agent {which}. There are: {', '.join(table.called(a.name) for a in there) or 'none'}."}
+        return {"error": agents.nobody(db, which, agents.away(db) if gone else None)}
     return (staff.bring_back if gone else staff.remove)(db, agent)
 
 

@@ -106,6 +106,28 @@ def words(place: Place | None, department: Department | None) -> str:
     return " in ".join(w for w in (what, department.name if department else "") if w)
 
 
+def positions(db: Session) -> dict[Any, str]:
+    return {p.agent_id: p.position for p in db.scalars(select(Place)) if p.position}
+
+
+def by_name(db: Session, departments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """"The security analyst reports to the IT manager": who is called by the position is put in by name, where only one has it and no new one of that name comes."""
+    from agentoodle.core import agents
+
+    kept, its = agents.kept(db), positions(db)
+    coming = {bare(p.get("name")) for d in departments for p in d.get("people") or [] if str(p.get("instructions") or "").strip()}
+    def real(n: Any) -> Any:
+        return some[0].name if bare(n) not in coming and len(some := agents.mean(kept, its, n)) == 1 else n
+    return [{**d, **({"people": [{**p, "name": real(p.get("name")), **({"reports_to": real(p["reports_to"])} if p.get("reports_to") else {})} for p in d["people"]]} if d.get("people") else {})} for d in departments]
+
+
+def empty_without(db: Session, agent: Agent) -> str:
+    """The department nobody is in any more once this one is gone. Told to remove a whole structure, its agents went and the department stayed (2027-01-02)."""
+    see = _Picture(db)
+    d = see.department(agent.id)
+    return d.name if d is not None and not any(p.department_id == d.id and i in see.agents and i != agent.id for i, p in see.places.items()) else ""
+
+
 def chart(db: Session) -> dict[str, Any]:
     """As the page draws it. `people`: everybody kept, also who stands nowhere yet."""
     from agentoodle.core import agents
@@ -124,9 +146,24 @@ def at_hand(db: Session) -> list[dict[str, Any]]:
     see = _Picture(db)
     def who(a: Agent) -> str:
         p, b = see.places[a.id], see.boss(a.id)
-        return ", ".join(w for w in (a.name, p.position, p.level if bare(p.level) != bare(p.position) else "", f"reports to {b.name}" if b else "") if w)
+        return ", ".join(w for w in (a.name, p.position or "no position said yet", p.level if bare(p.level) != bare(p.position) else "", f"reports to {b.name}" if b else "reports to the Overseer") if w)
     return [{"department": d.name, **({"responsible_for": d.about} if d.about else {}), **({"part_of": see.departments[d.within].name} if d.within in see.departments else {}),
              "people": [who(a) for i, a in see.agents.items() if (p := see.places.get(i)) is not None and p.department_id == d.id] or "nobody yet"} for d in see.departments.values()]
+
+
+def past_the_manager(db: Session, given: list[Any], above: set[Any]) -> str:
+    """Parts of one piece of work go to several who work for the same one: who leads them splits it up and holds the parts against each other. Given singly, the manager was to check sums nobody had shown it and handed in those of another day (2027-01-02)."""
+    see, teams = _Picture(db), {}
+    for i in dict.fromkeys(given):
+        b = see.boss(i)
+        for lead in {i if see.team(i) else None, b.id if b else None} - {None}:
+            teams.setdefault(lead, []).append(i)
+    for lead, some in teams.items():
+        if len(some) > 1 and lead not in above and (others := [see.agents[i].name for i in some if i != lead]):
+            who = see.agents[lead].name
+            return (f"Nobody has begun yet. {' and '.join(others)} work{'s' if len(others) == 1 else ''} for {who}. If these parts belong to one piece of work, give it whole to {who}, as one helper with \"leads\", with everything the person said and every number: {who} hands out the parts, checks them and "
+                    "gives you one result. If they have nothing to do with each other, call again just as you did.")
+    return ""
 
 
 def own_place(db: Session, agent: Agent) -> str:
@@ -218,6 +255,7 @@ def arrange(db: Session, departments: list[dict[str, Any]], by: str, make: Any =
 
     if not departments:
         raise ValueError("Say which departments, each with a name.")
+    departments = by_name(db, departments)
     see, top = _Picture(db), {bare(identity.overseer(db)["name"]), "overseer", "the overseer"}
     there = {bare(d.name): d for d in see.departments.values()}
     kept, out = {bare(a.name): a for a in agents.kept(db)}, {"made": [], "changed": [], "agents_made": [], "placed": []}

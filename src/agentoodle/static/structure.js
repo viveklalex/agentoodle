@@ -10,7 +10,7 @@
   function person(p, group, seen) {
     if (seen.has(p.id)) return ''; seen.add(p.id);
     const team = group.filter(x => x.reports_to === p.id && !seen.has(x.id)), boss = p.reports_to && !group.some(x => x.id === p.reports_to) ? by(p.reports_to) : null;
-    const tile = `<button type="button" class="st-one${p.now?.length ? ' busy' : ''}${shows(p) ? '' : ' dim'}" data-st="person" data-id="${esc(p.id)}" title="${esc(p.duties || p.description || '')}">${face(p)}<span><b>${said(p.name)}</b><small>${esc(p.position || p.role || '')}${p.level ? ` · ${esc(p.level)}` : ''}</small>${boss ? `<small>reports to ${said(boss.name)}</small>` : ''}${p.now?.length ? `<small class="st-now">${esc(p.now[0].title)}</small>` : ''}</span></button>`;
+    const tile = `<button type="button" class="st-one${p.now?.length ? ' busy' : ''}${shows(p) ? '' : ' dim'}" data-who="${esc(p.id)}" title="${esc(p.duties || p.description || '')}">${face(p)}<span><b>${said(p.name)}</b><small>${esc(p.position || p.role || '')}${p.level ? ` · ${esc(p.level)}` : ''}</small>${boss ? `<small>reports to ${said(boss.name)}</small>` : ''}${p.now?.length ? `<small class="st-now">${esc(p.now[0].title)}</small>` : ''}</span></button>`;
     return `<li>${tile}${team.length ? `<ul>${team.map(t => person(t, group, seen)).join('')}</ul>` : ''}</li>`;
   }
   const tree = group => { const seen = new Set(), heads = group.filter(p => !group.some(x => x.id === p.reports_to)); return group.length ? `<ul class="st-tree">${heads.map(p => person(p, group, seen)).join('')}</ul>` : '<p class="muted small">Nobody yet.</p>'; };
@@ -53,16 +53,16 @@
   }
   const place = (p, d) => `<label>Department<select name="department">${options(S.departments, d?.name, 'none')}</select></label><label>Position<input name="position" maxlength="120" value="${esc(p?.position || '')}" placeholder="In your own words"></label><label>Level<input name="level" maxlength="80" list="stLevels" value="${esc(p?.level || '')}" placeholder="In your own words"><datalist id="stLevels">${S.levels.map(l => `<option>${esc(l)}</option>`).join('')}</datalist></label>
       <label>Responsible for<textarea name="duties" rows="2">${esc(p?.duties || '')}</textarea></label><label>Reports to<select name="reports_to">${options(S.people.filter(x => x.id !== p?.id), by(p?.reports_to)?.name, esc(S.overseer))}</select></label>`;
-  const person_ = p => { const { f } = ask(p.name.replace(/_/g, ' '), place(p, dep(p.department)), v => send([{ name: v.department, people: [{ name: p.name, position: v.position, level: v.level, duties: v.duties, reports_to: v.reports_to }] }]), '<button type="button" class="button ghost" data-trace>What it did</button>'); f.querySelector('[data-trace]').onclick = () => { f.closest('dialog').close(); window.openAgentTrace?.(p.id); }; };
+  const person_ = p => { const { f } = ask(p.name.replace(/_/g, ' '), `<label>Name<input name="name" required maxlength="60" value="${esc(p.name)}"></label>${place(p, dep(p.department))}`, async v => { if (v.name.trim() && v.name.trim() !== p.name) { await call(`/api/v1/voice/people/${p.id}`, 'PUT', { name: v.name.trim() }); p = { ...p, name: v.name.trim() }; } return send([{ name: v.department, people: [{ name: p.name, position: v.position, level: v.level, duties: v.duties, reports_to: v.reports_to }] }]); }, '<button type="button" class="button ghost" data-trace>What it did</button>'); f.querySelector('[data-trace]').onclick = () => { f.closest('dialog').close(); window.openAgentTrace?.(p.id); }; };
   function add(d) {
     const free = S.people.filter(p => p.department !== d.id);
-    const { f } = ask(`Add somebody to ${d.name}`, `<label>Who<select name="who"><option value="">a new agent</option>${free.map(p => `<option>${esc(p.name)}</option>`).join('')}</select></label><div data-fresh><label>Name<input name="name" maxlength="120"></label><label>How it works<textarea name="instructions" rows="4" placeholder="Its aim, how it works, what it checks, what it must not do"></textarea></label></div>${place(null, d)}`,
+    const { f } = ask(`Add somebody to ${d.name}`, `<label>Who<select name="who"><option value="">a new agent</option>${free.map(p => `<option>${esc(p.name)}</option>`).join('')}</select></label><div data-fresh><label>Name<input name="name" maxlength="120" placeholder="A name like a person's; what it does is its position"></label><label>How it works<textarea name="instructions" rows="4" placeholder="Its aim, how it works, what it checks, what it must not do"></textarea></label></div>${place(null, d)}`,
     v => send([{ name: v.department, people: [{ name: v.who || v.name, position: v.position, level: v.level, duties: v.duties, reports_to: v.reports_to, ...(v.who ? {} : { instructions: v.instructions, description: v.duties || v.position }) }] }]));
     const w = f.elements.who; w.onchange = () => { f.querySelector('[data-fresh]').hidden = !!w.value; const p = S.people.find(x => x.name === w.value); if (p) { f.elements.position.value = p.position; f.elements.level.value = p.level; f.elements.duties.value = p.duties; f.elements.reports_to.value = by(p.reports_to)?.name || ''; } };
   }
   section.addEventListener('click', e => {
     const b = e.target.closest('[data-st]'); if (!b || !S) return; const id = b.dataset.id;
-    if (b.dataset.st === 'new') department(null); else if (b.dataset.st === 'department') department(dep(id)); else if (b.dataset.st === 'person') person_(by(id));
+    if (b.dataset.st === 'new') department(null); else if (b.dataset.st === 'department') department(dep(id)); 
     else if (b.dataset.st === 'meet') { const those = under(id); window.AgentoodleMeet?.choose(S.people.filter(p => those.has(p.department)).map(p => p.id), dep(id).name); }
   });
   section.addEventListener('change', e => { if (e.target.dataset.stUnit !== undefined) unit = e.target.value; else if (e.target.dataset.stLevel !== undefined) level = e.target.value; else return; draw(); });
@@ -72,5 +72,5 @@
     if (unit && !dep(unit)) unit = ''; if (!S.levels.includes(level)) level = ''; draw();
   }
   window.addEventListener('hashchange', () => look()); setInterval(look, 6000); look();
-  window.AgentoodleStructure = { look };
+  window.AgentoodleStructure = { look, change: async id => { S = S || await call('/api/v1/structure'); const p = by(id); if (p) person_(p); } };
 })();

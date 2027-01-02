@@ -130,12 +130,32 @@ Asked for by the owner on 2027-01-02. A page like Slack: rooms on the left, mess
 - Chat and voice answers are as fast as before while the rooms are busy.
 
 # Names and one profile everywhere (owner, 2027-01-02, 11:50)
-- "Security", "IT admin" are positions, not names. Every agent in the structure also has a name of its own, like a person: the ones already made get one, new ones get one when they are made, unless the owner gives it. The model chooses it (no list in the code), it is not used twice, and the owner can change it.
+- "Security", "IT admin" are positions, not names. Every agent and every assistant also has a human name, a woman's or a man's: those already made get one, and each new one gets one whoever makes it (the owner, the Overseer, a leader, another agent; by page, chat or voice), unless the owner gives it. The model chooses it (no list in the code). No two active agents have the same name; the name of one that is no longer active may be used again, and what the earlier one did stays with the earlier one. The owner can change any name.
 - Shown the same way everywhere: name first, then position, then department if there is one. In meetings, the calendar, invitations, rooms, chat, lineage and by voice.
 - One can say or tag either: the name, or the position ("the IT admin"). If several fit, it asks which one.
 - A click on the name, in any of these places, opens the same small profile: name, position, level, department, reports to, what they do, what they are at now. A further click from there opens the agent in the lineage with everything.
 - Renaming changes no memory, job, meeting, message or right: they all belong to the agent, not to its name.
-- Tests, by page, chat and voice: old agents got names; no name twice; rename and the old things are still there; two agents with one position; an agent without a department; profile from a meeting, a room and the calendar; on to the lineage.
+- Tests, by page, chat and voice: old agents got names; no name twice among the active, also when several are made at once; a name free again after its agent is gone; rename and the old things are still there; two agents with one position; an agent without a department; profile from a meeting, a room and the calendar; on to the lineage.
 
 # The ball is part of Agentoodle, no window of its own (owner, 2027-01-02, 11:50)
 - Opening the ball shows the ball only: nothing in the task bar, no second window, no second ball, however often or quickly it is opened.
+- Look (owner, 2027-01-02, 12:00; picture: `docs/ball-wheel.png`): at rest only the round ball. Under the pointer its options open as a ring around it, in equal parts, each with a sign and a word, in the design and colours of the picture (dark blue, violet to blue glowing edge, thin lines between the parts, the ball in the middle). It replaces the bar beside the ball.
+- Only the look changes: the options are the ones the ball has today and do what they do today. The words in the picture are an example.
+- The part under the pointer lights up; the ring closes when the pointer leaves. Near an edge or corner of the screen the whole ring stays visible. Clicks beside ball and ring go to what lies beneath.
+
+# A face for every agent (owner, 2027-01-02, 13:00; picture: `docs/agent-avatars.png`)
+- Every agent and assistant has a 3D avatar like in the picture: a friendly cartoon head of an invented person, never the likeness of a real one. Old agents get one, new ones get one together with their name, whoever makes them.
+- It fits the name, stays the same for good, and no two active agents have the same one. The owner can choose another.
+- The same picture everywhere the agent is shown: cards, profile, meetings (choosing whom to call in, and the meeting itself), rooms beside each message, chat, calendar, invitations, lineage.
+- Cards in a meeting as in the picture: avatar, name, position, department, last job, and whether available, at work or idle, from what is really so.
+- The pictures lie on this computer and work without internet. Where they come from (free to use, or made by a model) and how big they are is told to the owner before anything is downloaded.
+- While there is no picture, or it does not load, the first letters of the name stand there.
+- Tests: old and new agents, several made at once, a name used again gets its own face, a changed face shows everywhere, small and large, light and dark, many agents on one page without getting slow.
+
+# A meeting is a real discussion (owner, 2027-01-02, 13:10)
+- The owner asks something and one agent answers. After that the others may come in by themselves: add what is missing, suggest something better, correct what is wrong, disagree and say why. The one contradicted answers, holds to it with reasons or changes their mind. Also when agents meet among themselves.
+- Each speaks from their own position, knowledge and memory, and says what it rests on. Nobody disagrees for show; who has nothing new stays silent. Each judges that themselves: no fixed order, no fixed number of turns.
+- One voice at a time, each with their own, by name. The owner can cut in at any moment: then all stop and listen. Whoever is asked by name answers first.
+- It ends when nothing new comes: whoever chairs says what is agreed, what stays open and who sees it differently, and leaves what is the owner's to decide to the owner. The minutes hold the differing views too.
+- The first answer comes as fast as today; the others think meanwhile.
+- Tests, by page and by voice: a wrong figure is corrected by another; two departments with opposite interests; all agree (no needless talk); the owner cuts in, or asks one by name; an agent alone with the owner; no endless back and forth; the model refuses in the middle; the minutes are right.

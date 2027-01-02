@@ -61,7 +61,7 @@ async def weigh(ids: list[UUID], since: datetime | None, ask: Callable[..., Awai
     from agentoodle.api.routes.notifications import describe
     from agentoodle.jobs import team
     from agentoodle.models import ChatMessage, Task
-    from agentoodle.overseer import aware
+    from agentoodle.overseer import aware, invitations
     from agentoodle.overseer.meeting import person
 
     try:
@@ -69,8 +69,12 @@ async def weigh(ids: list[UUID], since: datetime | None, ask: Callable[..., Awai
             me, now = identity.overseer(db), datetime.now(timezone.utc)
             happened = []
             for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.id.in_(ids)).order_by(ExecutionEvent.created_at)):
+                if invitations.settled(db, e):
+                    continue
                 n = describe(e, team.title(t) if e.task_id and (t := db.get(Task, e.task_id)) else "")
                 happened.append({"at": n["at"], "about": n["title"], "text": n["full"]})
+            if not happened:
+                return ""
             lately = db.scalars(select(ChatMessage).where(ChatMessage.created_at > now - timedelta(hours=2)).order_by(ChatMessage.created_at.desc()).limit(12))
             seen = {"the_person": owner_text(db), "what_goes_on": aware.going_on(db), "what_you_two_said": [{"who": "they" if m.role == "user" else "you", "said": m.content} for m in reversed(list(lately))] or "nothing in the last two hours",
                     "you_said_by_yourself": said(db) or "nothing today", "now": clock_line(zone()), "happened": happened}

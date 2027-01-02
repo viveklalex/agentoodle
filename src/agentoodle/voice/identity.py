@@ -4,6 +4,7 @@ Every agent has a voice and a tone of its own from the start, drawn by chance am
 the word that wakes the microphone."""
 from __future__ import annotations
 
+import json
 import random
 from datetime import datetime, timezone
 from typing import Any
@@ -142,7 +143,10 @@ def find(db: Session, who: str) -> Agent | None:
     some = list(db.scalars(select(Agent).where(Agent.status != "retired")))
     got = next((a for a in some if str(a.id) == str(who) or a.name.lower() == str(who).strip().lower()), None)
     if got is None:
-        raise KeyError(f"There is nobody called {who}.")
+        from agentoodle.core import agents
+
+        if (got := agents.find(db, who)) is None:
+            raise KeyError(agents.nobody(db, who))
     return None if got.is_system else got
 
 
@@ -165,10 +169,51 @@ def change(db: Session, who: str, what: dict[str, Any]) -> dict[str, Any]:
     if agent is None:
         _put(db, WHO, {**{k: v for k, v in now.items() if k != "key"}, **new, **({"name": name} if name else {})})
     else:
-        agent.metadata_json = {**(agent.metadata_json or {}), "identity": {**((agent.metadata_json or {}).get("identity") or {}), **new}}
+        agent.metadata_json = {**(agent.metadata_json or {}), **({"named_by": what.get("by") or "person"} if name else {}), "identity": {**((agent.metadata_json or {}).get("identity") or {}), **new}}
+        if name and name.lower() != agent.name.lower():
+            from agentoodle.core import agents
+
+            agents._free(db, name)                          # one that was taken out does not hold it
         agent.name = name or agent.name
     db.flush()
     return of(db, agent)
+
+
+NAMES = ("Each of `agents` works for one person and is to be called as a person is called; what it does is its position. Go through all of them, one by one, `agent` as it stands. \"is_called\": what its name is now: \"person\", a name people give their children (Mira, Omar), or \"work\", a position, a task, a tool, a "
+         "description or an abbreviation (IT Manager, Budget Analyst, Hiring Worker). \"name\": for \"person\" the same as it is; for \"work\" a new one, one first name that is easy to say and to hear, from any part of the world, that goes with its voice (woman or man) and sounds unlike each of `taken` and the others you give.")
+_NAMES = {"type": "object", "required": ["names"], "properties": {"names": {"type": "array", "items": {"type": "object", "required": ["agent", "is_called", "name"], "properties": {"agent": {"type": "string"}, "is_called": {"type": "string", "enum": ["person", "work"]}, "name": {"type": "string"}}}}}}
+
+
+async def name_them(session: Any, ask: Any) -> list[str]:
+    """"Security" is a position and no name (owner, 2027-01-02): everybody in a department or with a position gets a name of its own, once, unless the person gave one. Everything it has belongs to its number, so nothing else changes."""
+    from agentoodle.core import agents, structure
+
+    with session() as db:
+        its = structure.positions(db) | {p.agent_id: p.position for p in db.scalars(select(structure.Place)) if p.department_id}
+        new = [a for a in agents.kept(db) if a.id in its and not (a.metadata_json or {}).get("named_by")]
+        asked = {"agents": [{"agent": a.name, "position": its[a.id] or a.role, "voice": "woman" if _sounds_like(sound(db, of(db, a)))[0][1:2] == "f" else "man"} for a in new], "taken": [overseer(db)["name"], *(a.name for a in agents.kept(db) if a not in new)]}
+        db.commit()
+    if not new:
+        return []
+    said = json.loads((await ask("decision", [{"role": "system", "content": NAMES}, {"role": "user", "content": json.dumps(asked, ensure_ascii=False)}], _NAMES)).get("content") or "{}")
+    said, out = {structure.bare(n.get("agent")): n for n in said.get("names") or []}, []
+    with session() as db:
+        for a in agents.kept(db):
+            if a.id not in {n.id for n in new} or structure.bare(a.name) not in said or (a.metadata_json or {}).get("named_by"):
+                continue
+            n, was = said[structure.bare(a.name)], a.name
+            if n.get("is_called") != "person":
+                if structure.bare(name := str(n.get("name") or "")) in ("", structure.bare(was), structure.bare(its[a.id])):
+                    continue                                # asked again next time
+                try:
+                    change(db, str(a.id), {"name": name, "by": "platform"})
+                except ValueError:                          # taken meanwhile: another one next time
+                    continue
+                out.append(f"{was}: {name}")
+            else:
+                a.metadata_json = {**(a.metadata_json or {}), "named_by": "itself"}
+        db.commit()
+    return out
 
 
 def words(identity: dict[str, Any]) -> str:

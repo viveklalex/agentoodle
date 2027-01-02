@@ -182,8 +182,10 @@ def begin(db: Session, p: PlannedMeeting, page: str = "") -> Meeting:
     if on is not None and on.id == p.meeting_id:
         return on
     keys = [k for k in p.people if (a := db.get(Agent, UUID(k))) is not None and a.status == "active"] if p.people else [x["key"] for x in meeting.people(db)]
+    from agentoodle.overseer import invitations
+
     asked = p.asked or {}
-    m = meeting.begin(db, p.title, keys, page, [*([f"Why {asked['by']} called this meeting: {asked.get('why')}"] if asked.get("by") else []), *(p.agenda or []), *(f"To decide by the person: {d}" for d in asked.get("decide") or [])])
+    m = meeting.begin(db, p.title, keys, page, [*([f"Why {invitations.called_by(p)} called this meeting: {asked.get('why')}"] if asked.get("by") else []), *(p.agenda or []), *(f"To decide by the person: {d}" for d in asked.get("decide") or [])])
     p.answer = "yes" if p.answer else ""
     p.meeting_id = m.id
     if p.repeats:

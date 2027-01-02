@@ -227,3 +227,29 @@ def test_a_meeting_needs_somebody_else_and_an_answer(client):
     with pytest.raises(RuntimeError, match="no answer"):
         asyncio.run(meeting.among("inv_finance", "Costs", ["inv_it"], [], _model()[0]))
     assert client.post("/api/v1/meetings/among-agents", json={"by": "Zoe", "topic": "x", "with": ["inv_it"]}).status_code == 422
+
+
+def test_an_answered_invitation_is_no_news_and_who_asked_keeps_it_under_another_name():
+
+
+
+    from agentoodle.overseer import unasked
+    from agentoodle.voice import identity
+
+    async def never(*a, **k):
+        raise AssertionError("nothing is left to weigh")
+    with PlatformSession() as db:
+        who = db.scalar(select(Agent).where(Agent.is_system.is_(False), Agent.status == "active")) or Agent(name="Asker", role="x", description="x", system_prompt="x", lifecycle_type="persistent")
+        db.add(who)
+        db.flush()
+        got = invitations.invite(db, who.name, "The budget", "It is used up.", ["More money?"], (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT11:00"))
+        p = db.get(PlannedMeeting, uuid.UUID(got["meeting"]["id"]))
+        told = next(e for e in db.scalars(select(ExecutionEvent).where(ExecutionEvent.event_type == "notify")) if (e.details or {}).get("planned") == str(p.id))
+        assert not invitations.settled(db, told)
+        identity.change(db, str(who.id), {"name": "Rosalind"})
+        assert invitations.shown(p)["by"] == "Rosalind" and "The budget" in invitations.of(db, who)
+        invitations.answer(db, p, invitations.NO)
+        assert invitations.settled(db, told)
+        db.commit()
+        number = told.id
+    assert asyncio.run(unasked.weigh([number], None, never)) == ""

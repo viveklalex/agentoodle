@@ -376,7 +376,7 @@
       <div class="ins-now"><span>Doing now</span><p>${esc(node.activity || 'Waiting to start')}</p>${node.activity_at ? `<small>${esc(when(node.activity_at))}</small>` : ''}</div>
       <div class="ins-grid">
         <div><span>Role</span><b>${esc(node.role || '—')}</b></div><div><span>Lifecycle</span><b>${esc(node.lifecycle || '—')}</b></div>
-        <div><span>Work given by</span><b>${esc(node.type === 'leader' ? state.graph?.job?.given_by || '—' : node.parent_label || '—')}</b></div>${node.place ? `<div><span>Place</span><b>${esc(node.place)}</b></div>` : ''}<div><span>Checked by</span><b>${esc(node.type === 'leader' ? [...new Set((state.graph?.job?.checked || []).map(c => c.by))].join(', ') || 'nobody yet' : node.parent_label || '—')}</b></div><div><span>Sub-agents</span><b>${(node.children || []).length}</b></div>
+        <div><span>Work given by</span><b>${esc(node.type === 'leader' ? state.graph?.job?.given_by || '—' : node.parent_label || '—')}</b></div>${node.place ? `<div><span>Place</span><b data-who="${esc(node.agent_id || node.label)}">${esc(node.place)}</b></div>` : ''}<div><span>Checked by</span><b>${esc(node.type === 'leader' ? [...new Set((state.graph?.job?.checked || []).map(c => c.by))].join(', ') || 'nobody yet' : node.parent_label || '—')}</b></div><div><span>Sub-agents</span><b>${(node.children || []).length}</b></div>
         <div><span>Tokens</span><b>${compact(node.tokens)}</b></div><div><span>Model time</span><b>${((node.latency_ms || 0) / 1000).toFixed(1)}s</b></div>
         <div><span>Memory</span><b>STM ${mem.stm || 0} · WM ${mem.wm || 0} · LTM ${mem.ltm || 0}</b></div><div><span>MCP servers</span><b>${(node.mcp_servers || []).join(', ') || 'built-in only'}</b></div>
       </div>

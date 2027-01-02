@@ -98,7 +98,9 @@ def remove(db: Session, agent: Agent) -> dict[str, Any]:
     """Out of the platform, for good or until it is called back: it gets no work, its plans are switched off, a meeting goes on without it. What it did stays on record, so this can be undone (`bring_back`)."""
     from agentoodle.overseer import meeting
 
-    number, off = str(agent.id), []
+    from agentoodle.core import structure
+
+    number, off, left = str(agent.id), [], structure.empty_without(db, agent)
     set_agent_status(db, agent.id, "retired")
     for plan in db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True))):
         if number in {str(i) for i in plan.agent_ids or []}:
@@ -108,7 +110,7 @@ def remove(db: Session, agent: Agent) -> dict[str, Any]:
     if (m := meeting.now(db)) is not None:
         meeting.leave(m, [number])
     db.commit()
-    return {"removed": agent.name, **({"plans_switched_off": off} if off else {})}
+    return {"removed": agent.name, **({"plans_switched_off": off} if off else {}), **({"department_now_empty": f"{left} stays, with nobody in it; was it to go as well, it is removed by itself."} if left else {})}
 
 
 def bring_back(db: Session, agent: Agent) -> dict[str, Any]:

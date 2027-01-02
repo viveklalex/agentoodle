@@ -327,7 +327,7 @@ def test_what_waits_for_the_person_is_what_was_read_and_what_they_promised_thems
             return await super().chat(messages, **k)
     arrive("Can you come? <asks>", "Everything cheaper <offer>")
     for text in ("I will send you the plan on Friday", "Thanks, that was nice"):
-        db.add(IntegrationItem(connection_id=conn.id, namespace=conn.namespace, external_id=uuid.uuid4().hex, container_id=uuid.uuid4().hex, text=text, direction="out", raw={}))
+        db.add(IntegrationItem(connection_id=conn.id, namespace=conn.namespace, external_id=uuid.uuid4().hex, container_id=uuid.uuid4().hex, text=text, direction="out", raw={}, created_at=now() + timedelta(seconds=1)))       # the clock of Windows stands still for 15 ms
     db.commit()
     model = Reads()
     assert asyncio.run(watch.look(db, model))["promises"] == 1

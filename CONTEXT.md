@@ -2330,3 +2330,16 @@ Asked for in `docs/ORGANIZATION_REQUIREMENTS.md` (written down by a session besi
   the page says so after 20 s; nobody says "sent" before it was. Moved by an agent, the person is asked anew; moved by the person, it is their answer.
 - **Words and deeds** (`at_once`, `conversation.turn`): "Creating the HR department now" was said and nobody did. The list of departments was not demanded by the schema, so it came empty; then the work was given away as a job, and a line meant for
   "which one do you mean?" dropped it. Now only a deed that waits for an answer (`ask`) holds back the job, and then the words are found anew.
+- **Names** (`identity.name_them`, run by `leaders.forever` every 20 s): everybody in the structure is called like a person, chosen once by the model; `named_by` in the agent's metadata says person, platform or itself. `agents.find` and `identity.find` take a
+  name or a position; have several that position, `agents.nobody` says so and it is asked. An invitation keeps its caller by number (`by_id`), so another name loses nothing.
+- **One small profile** (`static/profile.js`): any element with `data-who` (number or name) opens it: chart, meeting, calendar, chat, lineage. Data from `GET /api/v1/structure/people/{who}`.
+- **Leaders and managers**: `leaders.appoint` offers the managers first, also several jobs at a time; work on the platform itself has no leader (`nobody_leads`). Before that a second "Finance Manager" was made for a job of Finance.
+  `structure.past_the_manager`: parts for several people of one manager are sent back once with the word that the whole goes to the manager; asked for again it is done as it is.
+- **Results of earlier work**: in the way of an earlier job (`evomind/ways.py`) the grade names what came out then, and it was handed in as the result of today. It is now said there, and over the memories, that it belongs to that time.
+  The agents' own meeting first writes `known` (what each record really says); before, it made up the names of firms.
+- **Answered invitations are no news** (`invitations.settled`): one that was declined was read out 20 minutes later.
+- **The ball** (`voice/host.py`): its browser starts hidden and is taken out of the task bar before it is shown; one lock for opening; a round whose page is gone is ended (`_no_ball`), otherwise it stood there for a minute beside the next one.
+  Try it through the product (POST /api/v1/voice/widget); the system's Python lacks what the page needs and the ball loses its page after ten seconds.
+- **Tried live (2027-01-02)**: IT by chat, HR by voice, Finance on the page; they stay. A film crew by chat, a circle refused, removed. A Finance job through its manager with the right sum; standup with HR by voice; agents' meeting; invitations to one hour
+  (the second moved by half an hour), Telegram, declined on the page, both answered by chat. All 1,661 tests pass. Small questions took 20 to 100 s while NVIDIA refused; one call each, nothing of ours in it.
+- **Rooms**: not built. The picture of the layout is with the owner.

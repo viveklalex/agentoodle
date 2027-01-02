@@ -178,5 +178,5 @@ def told(db: Session, task_id: Any, goal: str, agent: Agent | None, near: Iterab
     took = f", took {round((best.finished_at - best.started_at).total_seconds() / 60, 1)} minutes" if best.started_at and best.finished_at else ""
     others = f" It went best of the {len(known)} graded jobs with this request." if len(known) > 1 and v else ""
     return (f"BACKGROUND: AN EARLIER JOB LIKE THIS. Job {best.id} was asked: \"{best.prompt}\".{others} It was {worth}{took}. The calls it made are below, in order, with their arguments. This is context and no "
-            "plan: you decide yourself how you go about it, the same way, a part of it or a better one. Numbers of tabs, refs, dates and files are of that time, and what is wanted now is what the person says now:\n"
+            "plan: you decide yourself how you go about it, the same way, a part of it or a better one. What came of it then, also where its grade names it, is of that time, as are numbers of tabs, refs, dates and files: what you report comes from your own calls in this job and never from here. What is wanted now is what the person says now:\n"
             + "\n".join(did)), str(best.id)

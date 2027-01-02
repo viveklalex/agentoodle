@@ -20,7 +20,7 @@ from agentoodle.config import get_settings
 from agentoodle.db import PlatformSession, get_db
 from agentoodle.jobs import team
 from agentoodle.models import Agent, ExecutionEvent, Task
-from agentoodle.overseer import conversation, leaders, unasked
+from agentoodle.overseer import conversation, invitations, leaders, unasked
 from agentoodle.security import require_api_key
 from agentoodle.services.audit import record_audit
 from agentoodle.services.execution_events import add_execution_event
@@ -327,6 +327,8 @@ def news(later: BackgroundTasks, since: datetime | None = None, db: Session = De
         if e.event_type == unasked.KIND:
             if (say := (e.details or {}).get("say")) and not quiet:
                 out.append({"id": str(e.id), "at": e.created_at.isoformat(), "rank": "important", "who": me["name"], "key": me["key"], "voice": identity.sound(db, me), "text": say, "task_id": None, "open": None})
+            continue
+        if invitations.settled(db, e):
             continue
         task = db.get(Task, e.task_id) if e.task_id else None
         trigger = (task.trigger_json or {}) if task else {}

@@ -10,7 +10,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from agentoodle.core import agents
 from agentoodle.models import Agent
@@ -73,10 +73,24 @@ def free(db: Session, after: datetime, minutes: int, but: UUID | None = None, ho
 
 
 # ------------------------------------------------------------------------------------------------ inviting
+def called_by(p: PlannedMeeting) -> str:
+    """Who asked, by the name it has now: an agent that was given another name lost what it had asked for."""
+    asked = p.asked or {}
+    one = object_session(p).get(Agent, UUID(asked["by_id"])) if asked.get("by_id") and object_session(p) is not None else None
+    return one.name if one is not None else str(asked.get("by") or "")
+
+
+def settled(db: Session, event: Any) -> bool:
+    """News of an invitation that was answered meanwhile is none any more: one that was declined was read out twenty minutes later (2027-01-02)."""
+    number = (event.details or {}).get("planned")
+    p = db.get(PlannedMeeting, UUID(str(number))) if number else None
+    return bool(number) and (p is None or p.status != "planned" or p.answer not in ("", OPEN))
+
+
 def shown(p: PlannedMeeting) -> dict[str, Any] | None:
     """What the invitation is, for the page, the Overseer and Telegram. None: the person planned it themselves."""
     asked = p.asked or {}
-    return None if not asked.get("by") else {"by": asked["by"], "why": asked.get("why") or "", "decide": asked.get("decide") or [], "answer": p.answer or OPEN, "sent": asked.get("sent"), "not_sent": asked.get("not_sent") or ""}
+    return None if not asked.get("by") else {"by": called_by(p), "why": asked.get("why") or "", "decide": asked.get("decide") or [], "answer": p.answer or OPEN, "sent": asked.get("sent"), "not_sent": asked.get("not_sent") or ""}
 
 
 def waiting(db: Session) -> list[PlannedMeeting]:
@@ -91,11 +105,7 @@ def _one_after_the_other(db: Session) -> None:
 
 def invite(db: Session, by: str, title: str, why: str, decide: list[str] | None, when: str = "", minutes: int = 30, people: list[str] | None = None, join: str = "", another: bool = False) -> dict[str, Any]:
     """{ok, meeting …}. Is the hour taken, it is the next free one, and that is said. `join`: the number of an open one about the same matter."""
-    caller = agents.find(db, by)
-    lead = identity.overseer(db)["name"]
-    if caller is None and by.strip().lower() not in ("overseer", lead.lower()):
-        raise ValueError(f"Say who calls the meeting: there is no agent {by}. There are: {', '.join(a.name for a in agents.kept(db)) or 'none'}.")
-    name = caller.name if caller is not None else lead
+    caller, name = agents.caller(db, by)
     points = [d.strip() for d in decide or [] if d.strip()]
     if not why.strip():
         raise ValueError("Say why it needs the person: what is serious about it, in one or two sentences.")
@@ -123,7 +133,7 @@ def invite(db: Session, by: str, title: str, why: str, decide: list[str] | None,
     if at is None:
         raise ValueError("The person has no free time in the next two weeks near that hour. Write it to them instead.")
     p = calendar.plan(db, title, at, minutes, None, some or None)
-    p.asked, p.answer = {"by": name, "why": why.strip(), "decide": points}, OPEN
+    p.asked, p.answer = {"by": name, **({"by_id": str(caller.id)} if caller is not None else {}), "why": why.strip(), "decide": points}, OPEN
     db.flush()
     begins = here(p.starts_at)
     add_execution_event(db, "notify", f"{name} asks you to a meeting: {p.title}, {begins}", level="warning", details={"title": f"{name} asks you to a meeting", "message": f"{p.title}, {begins}. {why.strip()}", "source": "calendar", "planned": str(p.id),
@@ -149,7 +159,7 @@ def answer(db: Session, p: PlannedMeeting, how: str, when: str = "", note: str =
     p.answer = NO if how == NO else YES
     p.asked = {**(p.asked or {}), "answered": iso(_now()), **({"note": note.strip()} if note.strip() else {})}
     db.flush()
-    add_execution_event(db, "invitation.answered", f"{p.title}: {how}", details={"planned": str(p.id), "by": (p.asked or {}).get("by"), "answer": how, "note": note, "starts_at": iso(p.starts_at)})
+    add_execution_event(db, "invitation.answered", f"{p.title}: {how}", details={"planned": str(p.id), "by": called_by(p), "answer": how, "note": note, "starts_at": iso(p.starts_at)})
     return p
 
 
@@ -158,7 +168,7 @@ def of(db: Session, agent: Agent) -> str:
     out = []
     for p in db.scalars(select(PlannedMeeting).where(PlannedMeeting.answer != "", PlannedMeeting.created_at > _now() - timedelta(days=14)).order_by(PlannedMeeting.created_at)):
         asked = p.asked or {}
-        if asked.get("by") == agent.name:
+        if asked.get("by_id") == str(agent.id) or not asked.get("by_id") and asked.get("by") == agent.name:
             out.append(f"- {p.title}, {here(p.starts_at)}: " + ({OPEN: "not answered yet", YES: "they come" if p.status == "planned" else "it was held" if p.status == "held" else p.status, NO: "they declined"}.get(p.answer, p.answer)) + (f" ({asked['note']})" if asked.get("note") else ""))
     return "Meetings you asked the person to:\n" + "\n".join(out) if out else ""
 
@@ -172,7 +182,7 @@ def moved(db: Session, p: PlannedMeeting, by: str = "") -> None:
 
 def open_ones(db: Session) -> str:
     """For who answers the person in writing: "yes, I come" on Telegram is about one of these."""
-    some = [f"- {p.id}: {p.title}, {here(p.starts_at)}, called by {(p.asked or {}).get('by')}: {(p.asked or {}).get('why')}" for p in waiting(db)]
+    some = [f"- {p.id}: {p.title}, {here(p.starts_at)}, called by {called_by(p)}: {(p.asked or {}).get('why')}" for p in waiting(db)]
     return "Agents asked the person to these meetings, and they have not answered yet. Do they answer one in this talk, carry it out (tool platform: answer an invitation):\n" + "\n".join(some) if some else ""
 
 
@@ -188,7 +198,7 @@ def outbound(db: Session, sent: set[str]) -> list[dict[str, Any]]:
         if p.status == "planned" and p.answer == OPEN and now_ not in sent:
             with_ = ", ".join(x["name"] for x in calendar._people(db, p.people))
             points = "\n".join(f"• {d}" for d in asked.get("decide") or [])
-            out.append({"id": now_, "invitation": str(p.id), "text": f"📅 {'Moved: ' if was else ''}{meeting.called(asked.get('by', ''))} asks you to a meeting\n{p.title}\n{when}\nWith: {with_ or 'the Overseer'}\n\n{asked.get('why', '')}" + (f"\n\nTo decide:\n{points}" if points else ""),
+            out.append({"id": now_, "invitation": str(p.id), "text": f"📅 {'Moved: ' if was else ''}{meeting.called(called_by(p))} asks you to a meeting\n{p.title}\n{when}\nWith: {with_ or 'the Overseer'}\n\n{asked.get('why', '')}" + (f"\n\nTo decide:\n{points}" if points else ""),
                         "buttons": [("✅ I come", f"i:{p.id}:1"), ("🕒 Another time", f"i:{p.id}:t"), ("❌ No", f"i:{p.id}:0")]})
         elif p.status == "cancelled" and p.answer != NO and was and f"{name}:off" not in sent:
             out.append({"id": f"{name}:off", "text": f"📅 Called off: {p.title}, {when}"})
@@ -208,7 +218,7 @@ def stuck(db: Session, why: str) -> None:
         if not (p.asked or {}).get("sent") and not (p.asked or {}).get("not_sent"):
             p.asked = {**(p.asked or {}), "not_sent": why[:200]}
             add_execution_event(db, "notify", f"The invitation to {p.title} has not reached Telegram", level="warning", details={"title": "An invitation has not reached Telegram", "source": "calendar", "planned": str(p.id), "open": f"#/calendar?meeting={p.id}", "urgency": "high",
-                                                                                                                                         "message": f"{(p.asked or {}).get('by')} asks you to a meeting: {p.title}, {here(p.starts_at)}. Telegram cannot be reached just now; it is tried again."})
+                                                                                                                                         "message": f"{called_by(p)} asks you to a meeting: {p.title}, {here(p.starts_at)}. Telegram cannot be reached just now; it is tried again."})
 
 
 def pressed(db: Session, number: str, what: str) -> tuple[str, list[tuple[str, str]]]:

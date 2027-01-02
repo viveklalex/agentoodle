@@ -69,6 +69,9 @@ def pytest_sessionfinish():
 def clean_database():
     _VAULT.mkdir(parents=True, exist_ok=True)               # Windows puts empty folders away when the drive is nearly full
     Base.metadata.drop_all(bind=engine)
+    from agentoodle.core import structure as _structure  # noqa: F401
+    from agentoodle.voice import models as _voice  # noqa: F401
+
     Base.metadata.create_all(bind=engine)
     yield
     Base.metadata.drop_all(bind=engine)

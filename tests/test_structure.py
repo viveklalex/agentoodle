@@ -281,3 +281,58 @@ def test_a_new_one_with_a_name_that_is_taken_does_not_empty_the_place_of_the_oth
             structure.arrange(db, [{"name": its, "people": [{"name": hand.name, "position": "", "reports_to": "", "instructions": "Work."}]}], "person", lambda p: None)
         db.rollback()
         assert structure._Picture(db).boss(hand.id).id == boss.id
+
+
+def test_one_is_called_by_name_or_by_position_and_asked_for_when_several_have_it():
+    from agentoodle.core import agents
+    from agentoodle.services import agents as staff
+    from agentoodle.voice import identity
+
+    with PlatformSession() as db:
+        boss, hand, other = _three(db)
+        unit = structure._Picture(db).department(hand.id).name
+        structure.arrange(db, [{"name": unit, "people": [{"name": hand.name, "position": "Security Analyst"}]}], "user")
+        assert agents.find(db, "the nobody") is None and agents.find(db, "security_analyst").id == hand.id == identity.find(db, "Security Analyst").id
+        structure.arrange(db, [{"name": unit, "people": [{"name": "security analyst", "level": "senior", "reports_to": "manager"}]}], "user")          # by position, both
+        see = structure._Picture(db)
+        assert see.place(hand.id).level == "senior" and see.boss(hand.id).id == boss.id
+        structure.arrange(db, [{"name": unit, "people": [{"name": other.name, "position": "Security Analyst"}]}], "user")
+        assert agents.find(db, "Security Analyst") is None and "Several are Security Analyst" in agents.nobody(db, "Security Analyst") and other.name in agents.nobody(db, "Security Analyst")
+        db.commit()
+        for a in (boss, hand):
+            assert "department_now_empty" not in staff.remove(db, a)
+        assert unit in staff.remove(db, other)["department_now_empty"]
+
+
+def test_everybody_in_the_structure_gets_a_name_of_its_own_once_and_keeps_all_it_has():
+    import asyncio
+    import json
+
+    from agentoodle.voice import identity
+
+    asked = []
+    with PlatformSession() as db:
+        boss, hand, other = _three(db)
+        identity.change(db, str(other.id), {"name": "Ottilie"})                             # the person named this one
+        db.commit()
+        numbers, was = (boss.id, hand.id, other.id), (boss.name, hand.name)
+
+    async def ask(role, messages, schema="json"):
+        asked.append(json.loads(messages[1]["content"]))
+        return {"content": json.dumps({"names": [{"agent": was[0], "is_called": "work", "name": "Mateo"}, {"agent": was[1], "is_called": "work", "name": "ottilie"}]})}
+    assert asyncio.run(identity.name_them(PlatformSession, ask)) == [f"{was[0]}: Mateo"]
+    assert {a["agent"] for a in asked[0]["agents"]} == set(was) and all(a["voice"] in ("woman", "man") for a in asked[0]["agents"]) and "Ottilie" in asked[0]["taken"]
+    with PlatformSession() as db:
+        see = structure._Picture(db)
+        assert see.agents[numbers[0]].name == "Mateo" and see.boss(numbers[1]).id == numbers[0] and see.agents[numbers[1]].name == was[1]        # the name was taken: another one next time
+    asyncio.run(identity.name_them(PlatformSession, ask))
+    assert [a["agent"] for a in asked[1]["agents"]] == [was[1]]
+
+
+def test_the_small_profile(client):
+    with PlatformSession() as db:
+        boss, hand, _ = _three(db)
+        number, names = str(hand.id), (boss.name, hand.name)
+    got = client.get(f"/api/v1/structure/people/{number}").json()
+    assert got["name"] == names[1] and got["reports_to"] == names[0] and got["department"].startswith("Alpha") and got["now"] == []
+    assert client.get(f"/api/v1/structure/people/{names[0]}").json()["team"] == [names[1]] and client.get("/api/v1/structure/people/nobody at all").status_code == 404

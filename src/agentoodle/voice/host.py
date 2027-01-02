@@ -184,25 +184,78 @@ def _round() -> str:
     return f"{port}.{key}"
 
 
+def _tuck(pid: int) -> bool:
+    """The browser's window as soon as it is there, before its page has a name: for a few seconds it stood in the task bar (owner, 2027-01-02)."""
+    user, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def each(h, _):
+        owner, kind, text = ctypes.c_ulong(), ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(8)
+        user.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(owner))
+        user.GetClassNameW(ctypes.c_void_p(h), kind, 64)
+        user.GetWindowTextW(ctypes.c_void_p(h), text, 8)
+        if owner.value == pid and kind.value.startswith("Chrome_WidgetWin") and text.value:
+            found.append(h)
+        return True
+    user.EnumWindows(each, None)
+    user.GetWindowLongPtrW.restype, user.GetWindowLongPtrW.argtypes, user.SetWindowLongPtrW.argtypes = ctypes.c_ssize_t, [ctypes.c_void_p, ctypes.c_int], [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+    for h in found:
+        user.ShowWindow(ctypes.c_void_p(h), 0)
+        user.SetWindowLongPtrW(ctypes.c_void_p(h), -20, user.GetWindowLongPtrW(ctypes.c_void_p(h), -20) & ~0x40000 | 0x80)
+        user.SetWindowPos(ctypes.c_void_p(h), None, -4000, -4000, 520, 360, 0x0014)
+        user.ShowWindow(ctypes.c_void_p(h), 8)
+    return bool(found)
+
+
+def _no_ball() -> int:
+    """Ends every round whose page is gone: one that was shut before its page had found it stood there for a minute, and the next one beside it."""
+    user, found = ctypes.windll.user32, set()
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def each(h, _):
+        owner, kind = ctypes.c_ulong(), ctypes.create_unicode_buffer(64)
+        user.GetClassNameW(ctypes.c_void_p(h), kind, 64)
+        if kind.value == "AgentoodleOrb":
+            user.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(owner))
+            found.add(owner.value)
+        return True
+    user.EnumWindows(each, None)
+    for pid in found:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=HIDDEN)
+    return len(found)
+
+
+_ONE = threading.Lock()                 # pressed twice, the second press waits and finds the window the first one opened: two balls stood there (2027-01-02)
+
+
 def widget(what: str) -> dict[str, Any]:
+    with _ONE:
+        return _widget(what)
+
+
+def _widget(what: str) -> dict[str, Any]:
     h = _window()
     was = ctypes.windll.user32.GetForegroundWindow() if what == "open" and not h else 0        # before the new window takes the front for itself
     if what == "close":
         if h:
             ctypes.windll.user32.PostMessageW(ctypes.c_void_p(h), 0x0010, 0, 0)
+        _no_ball()
         return {"ok": True, "open": False}
     if what == "open" and not h:
         if not (edge := _edge()):
             return {"ok": False, "error": "Neither Edge nor Chrome is installed here; the small window needs one of them."}
         _strays()
-        subprocess.Popen([edge, f"--app={PAGE}/static/voice.html#orb={_round()}", f"--user-data-dir={DATA / 'voice-window'}", "--window-size=520,360", "--window-position=-4000,-4000", "--no-first-run", "--no-default-browser-check", "--disable-sync",
+        _no_ball()
+        quiet = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=0)           # its first window comes hidden, and is shown once it is out of the task bar
+        browser = subprocess.Popen([edge, f"--app={PAGE}/static/voice.html#orb={_round()}", f"--user-data-dir={DATA / 'voice-window'}", "--window-size=520,360", "--window-position=-4000,-4000", "--no-first-run", "--no-default-browser-check", "--disable-sync",
                           "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
-                          "--disable-features=msEdgeSidebarV2,Translate,CalculateNativeWinOcclusion", *([os.environ["AGENTOODLE_WIDGET_ARGS"]] if os.environ.get("AGENTOODLE_WIDGET_ARGS") else [])])
-        for _ in range(150):                                    # the first time after a start the browser takes long
-            time.sleep(0.2)
-            if h := _window():
-                break
+                          "--disable-features=msEdgeSidebarV2,Translate,CalculateNativeWinOcclusion", *([os.environ["AGENTOODLE_WIDGET_ARGS"]] if os.environ.get("AGENTOODLE_WIDGET_ARGS") else [])], startupinfo=quiet)
+        tucked, until = False, time.monotonic() + 30             # the first time after a start the browser takes long
+        while time.monotonic() < until and not (h := _window()):
+            tucked = tucked or _tuck(browser.pid)
+            time.sleep(0.1 if tucked else 0.01)
         if not h:
+            _no_ball()
             return {"ok": False, "error": "The small window did not open."}
         threading.Thread(target=_out_of_sight, args=(h,), daemon=True, name="voice page").start()
         time.sleep(0.5)

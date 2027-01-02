@@ -612,7 +612,7 @@
     const agentRows = agents.map(node => `
       <div class="job-agent depth-${Math.min(node.depth || 1, 3)}" data-agent-trace="${esc(node.id.replace('agent:', ''))}" role="button" tabindex="0" title="Open agent trace">
         <span class="job-agent-dot s-${esc(node.status)}"></span>
-        <div class="job-agent-main"><strong>${esc(node.label)}</strong>
+        <div class="job-agent-main"><strong${node.agent_id ? ` data-who="${esc(node.agent_id)}"` : ''}>${esc(node.label)}</strong>
           <small>${esc(node.type.replace('_', '-'))} · ${esc(node.role || '')} · ${esc(node.lifecycle || '')}${node.tools_requested?.length ? ` · ${node.tools_requested.length} tools` : ''}</small>
           ${node.activity ? `<small class="job-agent-activity">${esc(node.activity)}</small>` : ''}</div>
         ${statusChip(node.status)}

@@ -26,7 +26,7 @@ SPEC = {"type": "function", "function": {
                     "helpers are for. Choose an action:\n- create: `name`, `description` in one sentence, `instructions` with everything it has to know (its aim, how it works, what it checks, what it "
                     "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: something new for `name`; with `lives` kept a temporary one stays. - remove: `name` is taken out of the platform (no work, no plans, gone from the page); only when the person asked for it. - back: one that was removed is there again.\n"
                     "- arrange: departments, levels and positions, in the person's own words, all in one call: `departments`, each with its `name` and, where wanted, `new_name`, `about` (what it is responsible for), `within` (the department a team is part of) and `people`: each with `name`, `position`, `level`, `duties`, `reports_to` (an agent, or the Overseer). "
-                    "Who exists is placed, moved or changed by that; a fitting one is used before a new one is made. For everybody who does not exist yet write the `instructions` at once (and a `description`, and `tools` when it is not to have all of yours), then they are made. Its `name` is a first name that is easy to say, unlike the others; what it does is its `position`. A department with several people has one who leads it and whom the others report to. `people` under a department with the name \"\" are in none. What you leave out stays as it is. "
+                    "Who exists is placed, moved or changed by that; a fitting one is used before a new one is made. For everybody who does not exist yet write the `instructions` at once (and a `description`, and `tools` when it is not to have all of yours), then they are made. Its `name` is its own, like a person's: a first name that is easy to say and to hear, unlike the others; what it does (IT Manager, Security Analyst) is its `position` and never its name, unless the person gives it that very name. A department with several people has one who leads it and whom the others report to. `people` under a department with the name \"\" are in none. What you leave out stays as it is. "
                     "remove_department: `name`; its agents stay.\n"
                     "`lives`: kept (the person asked for an agent, or its work will come again), chat (as long as this chat), job (until this job is over). `remembers`: always, job (only within one job), never (each piece of work begins empty). "
                     "`acts`: freely, asks (the platform itself shows the person each change it makes and waits for their yes; neither its instructions nor its task say that it must ask), reads (it changes nothing). What starts it: you give it work with the tool helpers, its name under `agent`, also a single piece; or a plan does: the tool schedule with `agent`. What you do yourself is not done by it: its rules, its tools and its memory do not hold for you.\n"
@@ -122,19 +122,47 @@ def since_then(gone: list[Agent], text: str, ended: Any) -> list[str]:
 
 
 def find(db: Session, name: str, gone: bool = False) -> Agent | None:
-    """By its name as it is written or as one says it: "ai news researcher" is ai_news_researcher."""
-    bare = lambda n: " ".join(str(n or "").replace("_", " ").lower().split())  # noqa: E731
-    return next((a for a in (away(db) if gone else kept(db)) if bare(a.name) == bare(name)), None)
+    """By its name as it is written or as one says it ("ai news researcher" is ai_news_researcher), or by its position, where only one has it."""
+    some = mean(away(db) if gone else kept(db), structure.positions(db), name)
+    return some[0] if len(some) == 1 else None
+
+
+def mean(some: list[Agent], positions: dict[Any, str], name: Any) -> list[Agent]:
+    """Whom a name or a position can mean. A name goes before a position."""
+    said = structure.bare(name)
+    return ([a for a in some if structure.bare(a.name) == said][:1] or [a for a in some if structure.bare(positions.get(a.id)) == said]) if said else []
+
+
+def nobody(db: Session, name: str, there: list[Agent] | None = None) -> str:
+    """What is said when `find` found nobody: several have that position, or there is none."""
+    there, positions = kept(db) if there is None else there, structure.positions(db)
+    if len(some := mean(there, positions, name)) > 1:
+        return f"Several are {name}: {', '.join(a.name for a in some)}. Say which one, by its name; if the words of the person do not show it, ask them."
+    return f"There is no agent {name}. There are: {', '.join(a.name + (f' ({p})' if (p := positions.get(a.id)) else '') for a in there) or 'none'}."
 
 
 def named(db: Session, name: str, task: Task | None = None) -> Agent | None:
-    return next((a for a in here(db, task) if a.name.lower() == str(name or "").strip().lower()), None)
+    said = structure.bare(name)
+    return next((a for a in here(db, task) if structure.bare(a.name) == said), None) or find(db, name) if said else None
 
 
 def chosen(db: Session, ids: list[Any] | None, task: Task | None = None) -> list[Agent]:
     """The agents a job was given to."""
     wanted = {str(i) for i in ids or []}
     return [a for a in here(db, task) if str(a.id) in wanted] if wanted else []
+
+
+def caller(db: Session, name: str) -> tuple[Agent | None, str]:
+    """Who calls a meeting: one of the agents, or the Overseer, by whichever of its names. (the agent, its name)"""
+    from agentoodle.services.agents import main_agent
+    from agentoodle.voice import identity
+
+    one, me = find(db, name), identity.overseer(db)["name"]
+    if one is not None:
+        return one, one.name
+    if structure.bare(name) in {"overseer", "the overseer", structure.bare(me), structure.bare(getattr(main_agent(db), "name", ""))}:
+        return None, me
+    raise ValueError(f"Say who calls the meeting. {nobody(db, name)}")
 
 
 def own_words(db: Session, agent: Agent) -> str:
@@ -163,7 +191,7 @@ def there(db: Session, task: Task | None = None) -> str:
     lines = [f"- {a.name}{f' ({place})' if (place := structure.words(see.place(a.id), see.department(a.id))) else ''}: {a.description or a.role}" + (f" ({w})" if (w := trust.words(record.get(str(a.id)))) else "") + ("" if a.lifecycle_type not in ("session", "task") else " (temporary)") for a in rows]
     led = [f"{d.name}{f' ({d.about})' if d.about else ''}: {', '.join(heads) or 'nobody leads it'}" for d in see.departments.values() if (heads := [a.name for a in see.inside(d) if see.team(a.id)]) or see.inside(d)]
     return "Agents the person keeps, and temporary ones of this work; a helper can be one of them:\n" + "\n".join(lines) + (
-        "\nDepartments and who leads them: " + "; ".join(led) + ". You judge who suits the work: what is small you do yourself or give to the one who does such work; what belongs to a department and needs several of its people, or a check, goes as a whole to the one who leads it, with `leads`." if led else "") if rows else ""
+        "\nDepartments and who leads them: " + "; ".join(led) + ". You judge who suits the work: what is small you do yourself or give to the one who does such work; what belongs to a department and needs several of its people, or a check, goes as a whole to the one who leads it, as one helper with `leads`, in the words of the person: who of its people does which part, and the check, is settled there and not by you, also when the person says how many of them or who checks." if led else "") if rows else ""
 
 
 def _let_see(db: Session, agent: Agent, others: list[Agent], by: str) -> None:
@@ -206,7 +234,7 @@ def make(db: Session, said: dict[str, Any], tools: list[str], by: str) -> Agent:
 
     name, text = " ".join(str(said["name"]).split())[:120], str(said.get("instructions") or "").strip()
     _free(db, name)
-    made = create_agent(db, AgentCreate(name=name, role=str(said.get("position") or said.get("role") or "specialist")[:80], description=str(said.get("description") or said.get("duties") or text.split("\n")[0]), lifecycle_type="persistent", system_prompt=text, metadata={"made_in": "chat"}))
+    made = create_agent(db, AgentCreate(name=name, role=str(said.get("position") or said.get("role") or "specialist")[:80], description=str(said.get("description") or said.get("duties") or text.split("\n")[0]), lifecycle_type="persistent", system_prompt=text, metadata={"made_in": "chat", **({"named_by": "person"} if by == "person" else {})}))
     made.memory_policy = {**(made.memory_policy or {}), "remembers": "always"}
     grant_tools(db, made, tools, by, {"via": "structure"})       # what is risky still goes through the gate, each time
     identity.ensure(db)
@@ -258,7 +286,7 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
             return {"ok": True, **got}
         agent = find(db, name, gone=action == "back")
         if agent is None:
-            return {"ok": False, "error": f"There is no agent {name} to {'bring back' if action == 'back' else 'remove'}. There are: {', '.join(a.name for a in (away(db) if action == 'back' else kept(db))) or 'none'}."}
+            return {"ok": False, "error": nobody(db, name, away(db) if action == "back" else None)}
         return {"ok": True, **(staff.bring_back if action == "back" else staff.remove)(db, agent)}
     said, tools = str(args.get("instructions") or "").strip(), args.get("tools") and [t for t in args["tools"] if t in groups or t not in own]
     if unknown := [str(t) for t in tools or [] if t not in groups]:
@@ -270,7 +298,7 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
     if action == "change":
         agent = named(db, name, task)
         if agent is None:
-            return {"ok": False, "error": f"There is no agent {name}. There are: {', '.join(a.name for a in here(db, task)) or 'none yet'}."}
+            return {"ok": False, "error": nobody(db, name, here(db, task))}
         if wrong := _settle(agent, args, task):
             db.rollback()
             return {"ok": False, "error": wrong}

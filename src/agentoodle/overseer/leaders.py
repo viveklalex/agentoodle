@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -31,8 +32,9 @@ OPEN = ("running", "queued", "planning", "awaiting_approval", "needs_configurati
 Ask = Callable[..., Awaitable[dict[str, Any]]]
 
 CHOOSE = ("You lead all jobs of one person. This job takes longer and gets a leader the person can talk to. `free` are your leaders who lead nothing now. If one of them fits this kind of work, take that one: \"take\" is its name "
-          "and the rest stays \"\". Otherwise \"take\" is \"\" and you make a new one: \"name\", one first name that is easy to say and to hear, from any part of the world, and sounds unlike each of `names`; \"role\", two or three words; "
-          "\"voice\", \"woman\" or \"man\", as people expect with that name; \"description\", one sentence on the kind of work it leads, not only this job; \"personality\", one or two sentences on how it is and talks, unlike the others. \"title\": this job in two to five words, in the person's language.")
+          "and the rest stays \"\"; who has a place in a department leads what belongs there, before anybody else. `at_work` have parts of it already: does one of them lead it, take that one. Is it only about the platform itself (making or changing agents, departments, "
+          "meetings, reminders, settings), you do it yourself: \"take\" is \"nobody\". Otherwise \"take\" is \"\" and you make a new one: \"name\", one first name that is easy to say and to hear, from any part of the world, and sounds unlike each of `names`; \"role\", two or three words; "
+          "\"voice\", \"woman\" or \"man\", as people expect with that name; \"description\", one sentence on the kind of work it leads, not only this job; \"personality\", one or two sentences on how it is and talks, unlike the others. \"title\": this job in two to five words, in the language `job` is written in.")
 _CHOOSE = {"type": "object", "required": ["take", "name", "voice", "role", "description", "personality", "title"], "properties": {k: {"type": "string"} for k in ("take", "voice", "name", "role", "description", "personality", "title")}}
 
 
@@ -52,12 +54,20 @@ def all_of(db: Session) -> list[Agent]:
     return [a for a in db.scalars(select(Agent).where(Agent.status == "active", Agent.is_system.is_(False)).order_by(Agent.created_at)) if (a.metadata_json or {}).get("leads")]
 
 
+def managers(db: Session) -> list[Agent]:
+    """Who leads people in the structure. They can lead several jobs at a time, as their people do the work."""
+    from agentoodle.core import structure
+
+    see = structure._Picture(db)
+    return [a for i, a in see.agents.items() if see.team(i)]
+
+
 def waiting(db: Session, now: datetime | None = None) -> list[Task]:
     """Jobs of the person that take longer and have nobody over them yet."""
     now, out = now or datetime.now(timezone.utc), []
     for t in db.scalars(select(Task).where(Task.status.in_(("running", "awaiting_approval"))).order_by(Task.created_at)):
         began = db.scalar(select(ExecutionEvent.created_at).where(ExecutionEvent.task_id == t.id, ExecutionEvent.event_type == "task.started").order_by(ExecutionEvent.created_at).limit(1))
-        if (t.trigger_json or {}).get("type") != "overseer" and began is not None and now - aware(began) >= LONGER and led_by(db, t) is None:
+        if (t.trigger_json or {}).get("type") != "overseer" and began is not None and now - aware(began) >= LONGER and led_by(db, t) is None and not (t.trigger_json or {}).get("nobody_leads"):
             out.append(t)
     return out
 
@@ -83,8 +93,12 @@ def _made(db: Session, said: dict[str, Any]) -> Agent | None:
 async def appoint(db: Session, task: Task, ask: Ask) -> Agent | None:
     """Puts a leader over a job. None when nobody could be found or made; then it is tried again at the next look."""
     busy, mine = _busy(db, task.id), all_of(db)
-    free = [a for a in mine if str(a.id) not in busy]
-    asked = {"job": task.prompt, "free": [{"name": a.name, "role": a.role, "leads": a.description} for a in free], "names": [identity.overseer(db)["name"], *db.scalars(select(Agent.name).where(Agent.status != "retired"))]}
+    from agentoodle.core import structure
+
+    see, first = structure._Picture(db), managers(db)
+    free = [*first, *(a for a in mine if str(a.id) not in busy and a not in first)]
+    at_work = [h["name"] for h in team.of(db, [task])[task.id]["helpers"]]
+    asked = {"job": task.prompt, **({"at_work": at_work} if at_work else {}), "free": [{"name": a.name, "role": a.role, "leads": a.description, **({"place": p} if (p := structure.words(see.place(a.id), see.department(a.id))) else {})} for a in free], "names": [identity.overseer(db)["name"], *db.scalars(select(Agent.name).where(Agent.status != "retired"))]}
     number = task.id
     db.commit()                                                # nothing is held while it thinks
     said: dict[str, Any] = {}
@@ -93,8 +107,13 @@ async def appoint(db: Session, task: Task, ask: Ask) -> Agent | None:
     except Exception as exc:  # noqa: BLE001 - the model is away: one of those who are there
         logger.warning("no leader could be chosen: %s: %s", type(exc).__name__, str(exc)[:200])
     said = said if isinstance(said, dict) else {}
-    who = next((a for a in free if a.name.lower() == str(said.get("take") or "").strip().lower()), None) or (_made(db, said) if said else None) or (free[0] if free and not said else None)
+    nobody = str(said.get("take") or "").strip().lower() == "nobody"
+    who = None if nobody else next((a for a in free if a.name.lower() == str(said.get("take") or "").strip().lower()), None) or (_made(db, said) if said else None) or (free[0] if free and not said else None)
     task = db.get(Task, number, with_for_update=True)
+    if nobody and task is not None:
+        task.trigger_json = {**(task.trigger_json or {}), "nobody_leads": True}
+        db.commit()
+        return None
     if who is None or task is None or task.status not in OPEN:
         db.rollback()
         return None
@@ -130,6 +149,7 @@ async def forever() -> None:
     from agentoodle.db import PlatformSession
     from agentoodle.overseer import killswitch
 
+    names = 0.0
     while True:
         try:
             if not killswitch.is_engaged():
@@ -138,6 +158,9 @@ async def forever() -> None:
                         if (task := db.get(Task, number)) is not None:
                             await appoint(db, task, ask)
                     forget_old(db)
+                if time.monotonic() >= names:
+                    names = time.monotonic() + 20
+                    await identity.name_them(PlatformSession, ask)
         except Exception:  # noqa: BLE001 - the work goes on without a name over it
             logger.exception("the leaders could not be looked after")
         await asyncio.sleep(ROUND)

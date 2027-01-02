@@ -430,7 +430,7 @@ def test_a_manager_leads_its_own_people_inside_a_job_and_nobody_calls_back_up(wo
             who, back = "Mara" if "You are Mara" in messages[0]["content"] else "Wim", [m["content"] for m in messages if m["role"] == "tool"]
             said.setdefault(who, {"tools": {t["function"]["name"] for t in tools or []}, "head": messages[0]["content"], "back": []})["back"] = back
             if who == "Mara" and not back:
-                return {"content": "", "tool_calls": [{"id": "1", "function": {"name": "helpers", "arguments": {"tasks": [{"name": "Cut", "task": "cut it", "agent": "Wim"}]}}}]}
+                return {"content": "", "tool_calls": [{"id": "1", "function": {"name": "helpers", "arguments": {"tasks": [{"name": "wim", "task": "cut it"}]}}}]}
             return {"content": f"{who} is done"}
 
     job = ask("cook")
@@ -443,6 +443,17 @@ def test_a_manager_leads_its_own_people_inside_a_job_and_nobody_calls_back_up(wo
         with SessionLocal() as db:
             nodes = {n["label"]: n for n in job_graph(job, db)["nodes"] if str(n["id"]).startswith("agent:")}
         assert nodes["Wim"]["parent_label"] == "Mara" and nodes["Mara"]["place"] == "Chef in Kitchen"
+
+        # parts for the manager and one of its people side by side: it is said once that the whole belongs to the manager; asked for again, it is done as it is
+        both, back = ("helpers", {"tasks": [{"name": "Wim", "task": "cut it"}, {"name": "Chef", "task": "check what Wim cut"}]}), []
+
+        class Side(Team):
+            async def chat(self, messages, tools=None, **k):
+                if "You are a helper" not in messages[0]["content"]:
+                    back[:] = [m["content"] for m in messages if m["role"] == "tool"]
+                return await super().chat(messages, tools=tools, **k)
+        assert go(ask("cook again"), Side([both], [both], "Served."))["final_output"] == "Served."
+        assert "Wim works for Mara" in back[0] and "is done" not in back[0] and "Wim is done" in back[1] and "Mara is done" in back[1]
     finally:
         with SessionLocal() as db:
             db.execute(delete(structure.Place))

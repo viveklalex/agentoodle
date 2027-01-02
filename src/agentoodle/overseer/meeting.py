@@ -60,13 +60,15 @@ _LIST = {"type": "array", "items": {"type": "string"}}
 _MINUTES = {"type": "object", "required": ["title", "summary", "open", "agreed"], "properties": {"title": {"type": "string"}, "summary": {"type": "string"}, "open": _LIST, "agreed": _LIST}}
 
 AMONG = ("Agents of {person} meet among themselves, without {person}. {by} called it, {me}, the Overseer, chairs. You get who is here, each with its place, its manner and its own record, the matter, and the points to settle. Write what they say to each other until the points are settled or it is clear what keeps them from it. "
-         "Each speaks only from its own record and from what was said here; where somebody does not know a thing, it says so. Somebody objects where there is a real reason to; nobody agrees for the sake of agreeing, nothing is said twice, and no work, number or result is made up. Nothing is carried out in the meeting: what follows from it is done after it. "
+         "Each speaks only from its own record, from the matter and from what was said here. Which programs, services, firms, people, amounts or dates {person} has or uses, nobody here knows unless it stands there: then it is not named, not even as an example, but it is open, with who finds it out.  Somebody objects where there is a real reason to; nobody agrees for the sake of agreeing, nothing is said twice, and no work, number or result is made up. Nothing is carried out in the meeting: what follows from it is done after it. "
          "What only {person} can decide (money, messages to people outside, what cannot be undone, their own plans and tastes) they do not decide; it goes to them with what the agents would advise. JSON, in the language of {person} ({language}):\n"
+         "\"known\": first, for each who is here, what its record really says about this matter; \"nothing\" where it says nothing. All that follows is built on this alone.\n"
          "\"said\": each word in its order: \"who\", one of those here or {me}, and \"text\", one to four sentences.\n"
-         "\"summary\": two to five plain sentences. \"agreed\": what was decided, one line each: what, who decided it, why, and who does what next. \"open\": what stays undecided and what is missing for it.\n"
-         "\"for_the_person\": what {person} has to decide, one line each with the advice; mostly empty.\n"
+         "\"summary\": two to five plain sentences. \"agreed\": what was decided, each a plain sentence that says what, why, and who does what next. \"open\": what stays undecided and what is missing for it.\n"
+         "\"for_the_person\": what {person} has to decide, each a plain sentence with the advice; mostly empty.\n"
          "\"worth_telling\": one or two sentences to {person} when what came of it matters to them now, else empty.")
-_AMONG = {"type": "object", "required": ["said", "summary", "agreed", "open", "for_the_person", "worth_telling"], "properties": {
+_AMONG = {"type": "object", "required": ["known", "said", "summary", "agreed", "open", "for_the_person", "worth_telling"], "properties": {
+    "known": _LIST,
     "said": {"type": "array", "items": {"type": "object", "required": ["who", "text"], "properties": {"who": {"type": "string"}, "text": {"type": "string"}}}},
     "summary": {"type": "string"}, "agreed": _LIST, "open": _LIST, "for_the_person": _LIST, "worth_telling": {"type": "string"}}}
 
@@ -387,9 +389,7 @@ async def among(by: str, topic: str, with_: list[str], points: list[str], ask: A
 
     session = session or PlatformSession
     with session() as db:
-        caller, me = core.find(db, by), identity.overseer(db)
-        if caller is None and by.strip().lower() not in ("overseer", me["name"].lower()):
-            raise ValueError(f"Say who calls the meeting: there is no agent {by}.")
+        (caller, _), me = core.caller(db, by), identity.overseer(db)
         keys = _numbers(db, [*([caller.name] if caller else []), *with_])
         if len(keys) < (1 if caller is None else 2):
             raise ValueError("A meeting needs somebody else. Name agents, departments or levels.")

@@ -196,3 +196,22 @@ def test_what_was_said_is_kept_as_long_as_the_person_wants(client, job):
         identity.settings(db, {"keep_words_days": 7})
         assert leaders.forget_old(db) == 1
         assert [w["text"] for w in leaders.words(db, number)] == ["1 days ago"]
+
+
+def test_the_manager_of_the_department_leads_its_jobs_and_work_on_the_platform_needs_nobody(job):
+    """A job through Finance got a new "Priya, Finance Manager" over it beside the one there was (2027-01-02)."""
+    from agentoodle.core import structure
+
+    with PlatformSession() as db:
+        for n in ("Ines", "Paul"):
+            db.add(Agent(name=n, role="worker", description="Money", system_prompt="x", lifecycle_type="persistent"))
+        db.flush()
+        structure.arrange(db, [{"name": "Finance", "people": [{"name": "Ines", "position": "Finance Manager"}, {"name": "Paul", "reports_to": "Ines"}]}], "user")
+        db.commit()
+    asked, take = [], {**NEW, "take": "Ines", "name": ""}
+    assert _appoint(job("Work out the budget"), _says(take, asked=asked)) == "Ines" == _appoint(job("And the next one"), _says(take))          # several at a time
+    assert '"place": "Finance Manager in Finance"' in asked[0][1]["content"] and "Paul" not in json.dumps(json.loads(asked[0][1]["content"])["free"])
+    own = job("Make a department HR")
+    assert _appoint(own, _says({**NEW, "take": "nobody", "name": ""})) is None
+    with PlatformSession() as db:
+        assert own not in [t.id for t in leaders.waiting(db)]
