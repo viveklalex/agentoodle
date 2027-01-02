@@ -58,7 +58,7 @@ def of(db: Session, tasks: list[Task]) -> dict[UUID, dict[str, Any]]:
         name = d.get("helper_name") or d.get("by")
         key = d.get("key") or name
         if kind == "agent.started" and d.get("role") == "helper" and key:
-            team[key] = {"key": key, "name": name, "leader": d.get("leader"), "agent_id": d.get("helper_agent_id") or None, "what": str(d.get("task") or ""), "state": "at work", "since": _iso(at), "last": _iso(at)}
+            team[key] = {"key": key, "name": name, "leader": d.get("leader"), "agent_id": d.get("helper_agent_id") or None, "position": d.get("position") or "", "what": str(d.get("task") or ""), "state": "at work", "since": _iso(at), "last": _iso(at)}
         elif d.get("state") and key and key not in team:             # it waits for what others find
             team[key] = {"key": key, "name": name, "leader": d.get("leader"), "agent_id": None, "what": str(d.get("what") or ""), "state": d["state"], "since": _iso(at), "last": _iso(at)}
         elif key in team:
@@ -79,4 +79,4 @@ def rows(team: dict[str, Any]) -> list[dict[str, Any]]:
     """From the Overseer down, one line for each, for a page."""
     lead = team["leader"]
     return [{"name": OVERSEER, "level": 0, "state": "", "note": "leads all jobs"}, {"name": lead["name"], "level": 1, "state": lead["state"], "note": "leads this job"},
-            *({"name": h["name"], "level": h["level"] + 1, "state": h["state"], "note": _short(h["what"].strip().split("\n")[0], 110), "last": h["last"]} for h in team["helpers"])]
+            *({"name": h["name"], "position": h.get("position", ""), "level": h["level"] + 1, "state": h["state"], "note": _short(h["what"].strip().split("\n")[0], 110), "last": h["last"]} for h in team["helpers"])]

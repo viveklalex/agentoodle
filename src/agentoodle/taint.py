@@ -88,8 +88,10 @@ def _owners_words(db: Session, top) -> str:
     from agentoodle.jobs.service import PREVIOUS_RUN
     from agentoodle.models import AgentSchedule
 
-    if top is None or (top.trigger_json or {}).get("type") == "overseer":
+    if top is None or (top.trigger_json or {}).get("type") == "overseer" or (top.trigger_json or {}).get("by") == "agents":
         return ""
+    if said := (top.trigger_json or {}).get("owner_said"):                                 # from a room or a meeting: the job is worded by an agent
+        return str(said).lower()
     job = db.get(AgentSchedule, top.schedule_id) if top.schedule_id else None
     return (job.prompt if job else (top.prompt or "").partition(PREVIOUS_RUN)[0]).lower()
 

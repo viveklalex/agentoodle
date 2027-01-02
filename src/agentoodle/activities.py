@@ -250,7 +250,7 @@ def _used(db: Session, task: Any) -> int:
 
 def is_background(task: Any) -> bool:
     """Nobody sits in front of it: it began by itself, by a plan or by an event."""
-    return (task.trigger_json or {}).get("type") in {"overseer", "schedule", "event", "after", "continuous", "watch"} and (task.trigger_json or {}).get("by") != "user"
+    return (task.trigger_json or {}).get("type") in {"overseer", "schedule", "event", "after", "continuous", "watch", "room"} and (task.trigger_json or {}).get("by") != "user"
 
 
 def today(db: Session, hours: int = 24) -> dict[str, Any]:

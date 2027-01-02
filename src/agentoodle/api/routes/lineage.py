@@ -163,6 +163,7 @@ def plan_of(task: Task, helpers: dict[UUID, list[dict]] | None = None) -> dict:
                 "agent_id": aid,
                 "name": n,
                 "role": "helper",
+                "position": d.get("position") or "",
                 "parent_key": keys.get(d.get("leader")) or (lead[0] if lead else None),
                 "lifecycle_type": "persistent" if real_id else "helper",
                 "description": d.get("task") or "",

@@ -23,7 +23,7 @@ _DEPARTMENTS = {"type": "array", "items": {**structure.DEPARTMENTS["items"], "pr
 SPEC = {"type": "function", "function": {
     "name": "agents",
     "description": ("Agents with a name and a way of working of their own, for a kind of work that comes again. Not for a single part of the work at hand: that is what "
-                    "helpers are for. Choose an action:\n- create: `name`, `description` in one sentence, `instructions` with everything it has to know (its aim, how it works, what it checks, what it "
+                    "helpers are for. Choose an action:\n- create: `name`, its own, like a person's: a first name that is easy to say and to hear, unlike the others; `role`, its position in one to four words (Price Watcher); did the person give it a name themselves, it is that one, with `name_given` true. `description` in one sentence, `instructions` with everything it has to know (its aim, how it works, what it checks, what it "
                     "must not do), and the `tools` it needs, by the names of your own.\n- list: the agents there are. - change: something new for `name`; with `lives` kept a temporary one stays. - remove: `name` is taken out of the platform (no work, no plans, gone from the page); only when the person asked for it. - back: one that was removed is there again.\n"
                     "- arrange: departments, levels and positions, in the person's own words, all in one call: `departments`, each with its `name` and, where wanted, `new_name`, `about` (what it is responsible for), `within` (the department a team is part of) and `people`: each with `name`, `position`, `level`, `duties`, `reports_to` (an agent, or the Overseer). "
                     "Who exists is placed, moved or changed by that; a fitting one is used before a new one is made. For everybody who does not exist yet write the `instructions` at once (and a `description`, and `tools` when it is not to have all of yours), then they are made. Its `name` is its own, like a person's: a first name that is easy to say and to hear, unlike the others; what it does (IT Manager, Security Analyst) is its `position` and never its name, unless the person gives it that very name. A department with several people has one who leads it and whom the others report to. `people` under a department with the name \"\" are in none. What you leave out stays as it is. "
@@ -31,7 +31,7 @@ SPEC = {"type": "function", "function": {
                     "`lives`: kept (the person asked for an agent, or its work will come again), chat (as long as this chat), job (until this job is over). `remembers`: always, job (only within one job), never (each piece of work begins empty). "
                     "`acts`: freely, asks (the platform itself shows the person each change it makes and waits for their yes; neither its instructions nor its task say that it must ask), reads (it changes nothing). What starts it: you give it work with the tool helpers, its name under `agent`, also a single piece; or a plan does: the tool schedule with `agent`. What you do yourself is not done by it: its rules, its tools and its memory do not hold for you.\n"
                     "`sees`: names of other agents whose memory and jobs it may read, their helpers with them; the whole list each time. Only when the person wants that; by itself each sees its own and that of its helpers."),
-    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "list", "change", "remove", "back", "arrange", "remove_department"]}, "departments": _DEPARTMENTS, "name": {"type": "string"}, "role": {"type": "string"},
+    "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create", "list", "change", "remove", "back", "arrange", "remove_department"]}, "departments": _DEPARTMENTS, "name": {"type": "string"}, "role": {"type": "string"}, "name_given": {"type": "boolean"},
                                                     "description": {"type": "string"}, "instructions": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}},
                                                     "sees": {"type": "array", "items": {"type": "string"}}, "lives": {"type": "string", "enum": ["kept", "chat", "job"]},
                                                     "remembers": {"type": "string", "enum": ["always", "job", "never"]}, "acts": {"type": "string", "enum": ["freely", "asks", "reads"]}},
@@ -123,27 +123,37 @@ def since_then(gone: list[Agent], text: str, ended: Any) -> list[str]:
 
 def find(db: Session, name: str, gone: bool = False) -> Agent | None:
     """By its name as it is written or as one says it ("ai news researcher" is ai_news_researcher), or by its position, where only one has it."""
-    some = mean(away(db) if gone else kept(db), structure.positions(db), name)
+    some = mean(away(db) if gone else kept(db), positions(db), name)
     return some[0] if len(some) == 1 else None
 
 
+def positions(db: Session) -> dict[Any, str]:
+    """What each does: its position in the structure, else what it was made as."""
+    return {a.id: a.role for a in db.scalars(select(Agent).where(Agent.is_system.is_(False))) if a.role} | structure.positions(db)
+
+
 def mean(some: list[Agent], positions: dict[Any, str], name: Any) -> list[Agent]:
-    """Whom a name or a position can mean. A name goes before a position."""
+    """Whom a name or a position can mean. A name goes before a position, and that before a name it had earlier."""
     said = structure.bare(name)
-    return ([a for a in some if structure.bare(a.name) == said][:1] or [a for a in some if structure.bare(positions.get(a.id)) == said]) if said else []
+    return ([a for a in some if structure.bare(a.name) == said][:1] or [a for a in some if structure.bare(positions.get(a.id)) == said]
+            or [a for a in some if said in map(structure.bare, (a.metadata_json or {}).get("called_before") or [])]) if said else []
 
 
 def nobody(db: Session, name: str, there: list[Agent] | None = None) -> str:
     """What is said when `find` found nobody: several have that position, or there is none."""
-    there, positions = kept(db) if there is None else there, structure.positions(db)
-    if len(some := mean(there, positions, name)) > 1:
+    there, its = kept(db) if there is None else there, positions(db)
+    if len(some := mean(there, its, name)) > 1:
         return f"Several are {name}: {', '.join(a.name for a in some)}. Say which one, by its name; if the words of the person do not show it, ask them."
-    return f"There is no agent {name}. There are: {', '.join(a.name + (f' ({p})' if (p := positions.get(a.id)) else '') for a in there) or 'none'}."
+    return f"There is no agent {name}. There are: {', '.join(a.name + (f' ({p})' if (p := its.get(a.id)) else '') for a in there) or 'none'}."
 
 
 def named(db: Session, name: str, task: Task | None = None) -> Agent | None:
-    said = structure.bare(name)
-    return next((a for a in here(db, task) if structure.bare(a.name) == said), None) or find(db, name) if said else None
+    if not (said := structure.bare(name)):
+        return None
+    if (one := next((a for a in here(db, task) if structure.bare(a.name) == said), None) or find(db, name)) is not None:
+        return one
+    some = mean(here(db, task), positions(db), name)            # a temporary one by its position or earlier name
+    return some[0] if len(some) == 1 else None
 
 
 def chosen(db: Session, ids: list[Any] | None, task: Task | None = None) -> list[Agent]:
@@ -171,16 +181,17 @@ def own_words(db: Session, agent: Agent) -> str:
     its = f"You are {agent.name}{f' ({agent.role})' if agent.role else ''}, {'an agent the person keeps for this kind of work' if agent.lifecycle_type in ('persistent', 'permanent') else 'made for this work'}. How you work:\n{agent.system_prompt or agent.description or ''}{skills_prompt(db, agent)}"
     from agentoodle.voice import identity
 
-    from agentoodle.overseer import invitations
+    from agentoodle.overseer import invitations, rooms
 
-    its += "".join(f"\n\n{more}" for more in (structure.own_place(db, agent), invitations.of(db, agent)) if more)
+    its += "".join(f"\n\n{more}" for more in (structure.own_place(db, agent), rooms.of(db, agent), invitations.of(db, agent)) if more)
     return its + HOW.get(acts(agent), "") + (f"\n\n{tone}" if (tone := identity.words((agent.metadata_json or {}).get("identity") or {})) else "")
 
 
-def for_this_job(name: str, instructions: Any) -> str:
+def for_this_job(name: str, instructions: Any, position: Any = "") -> str:
     """Nobody the person keeps fits a part: then the one who leads says who does it and how. It is there for this job and gone afterwards."""
     said = str(instructions or "").strip()
-    return f"You are {name}, made for this job. How you work:\n{said}" if said else ""
+    its = " ".join(str(position or "").split())
+    return f"You are {name}{f' ({its})' if its else ''}, made for this job. How you work:\n{said}" if said else ""
 
 
 def there(db: Session, task: Task | None = None) -> str:
@@ -319,7 +330,7 @@ def run(db: Session, args: dict[str, Any], groups: dict[str, list[str]], by: str
     lives = str(args.get("lives") or "kept")
     small = small if tools is not None or lives == "kept" else [t for some in groups.values() for t in some]          # a temporary one works with what its leader has
     made = create_agent(db, AgentCreate(name=name, role=str(args.get("role") or "specialist"), description=str(args.get("description") or said.split("\n")[0]), lifecycle_type="persistent",
-                                        system_prompt=said, metadata={"made_in": "chat"}))
+                                        system_prompt=said, metadata={"made_in": "chat", **({"named_by": "person"} if args.get("name_given") else {})}))
     _settle(made, {"remembers": "job" if lives == "job" else "always", **{k: v for k, v in args.items() if v}}, task)
     _let_see(db, made, [a for a in others.values()], by)
     grant_tools(db, made, small, by, {"via": "chat"})             # what is risky still goes through the gate, each time

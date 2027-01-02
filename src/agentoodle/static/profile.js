@@ -19,5 +19,5 @@
     };
   }
   document.addEventListener('click', e => { const b = e.target.closest?.('[data-who]'); if (!b?.dataset.who || ['overseer', 'person'].includes(b.dataset.who)) return; e.preventDefault(); e.stopPropagation(); open(b.dataset.who, b); }, true);
-  window.AgentoodleProfile = { open };
+  window.AgentoodleWho = { open };
 })();

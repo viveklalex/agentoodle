@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/static/theme.css?v=129">
   <link rel="stylesheet" href="/static/voice.css?v=4">
   <link rel="stylesheet" href="/static/calendar.css?v=3">
+  <link rel="stylesheet" href="/static/rooms.css?v=2">
   <script src="/static/ambient.js?v=128"></script>
   <script defer src="/static/vendor/katex/katex.min.js"></script>
   <link rel="stylesheet" href="/static/premium.css?v=128">
@@ -61,6 +62,7 @@
       <nav class="nav" aria-label="Main navigation">
         <a href="#/dashboard" data-route="dashboard"><svg><use href="#i-grid"/></svg>Overview</a>
         <a href="#/home" data-route="home"><svg><use href="#i-send"/></svg>Chat</a>
+        <a href="#/rooms" data-route="rooms"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 4L7 20M17 4l-2 16M4 9h16M4 15h16"/></svg>Rooms<span class="nav-badge" id="navRoomsBadge" hidden>0</span></a>
         <a href="#/agents" data-route="agents"><svg><use href="#i-bot"/></svg>Agents</a>
         <a href="#/calendar" data-route="calendar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v15H4zM4 10h16M8 3v4M16 3v4"/></svg>Calendar</a>
         <a href="#/jobs" data-route="jobs"><svg><use href="#i-play"/></svg>Jobs<span class="nav-badge" id="navActivityBadge" hidden>0</span></a>
@@ -363,6 +365,7 @@
         
 
         <!-- ------------------------------ SCHEDULES ------------------------------ -->
+        <section class="page" data-page="rooms" id="roomsSection" data-title="Rooms" data-subtitle="Where your agents tell each other what they need, and decide." hidden><div class="rooms" id="rooms"></div></section>
         <section class="page" data-page="calendar" id="calendarSection" data-title="Calendar" data-subtitle="Meetings with your agents, scheduled jobs and reminders. Click a free time to plan a meeting, drag one to move it." hidden><div class="cal" id="cal"></div></section>
         <section class="page" data-page="schedules" id="schedulesSection" data-title="Scheduled" data-subtitle="Everything with a time: jobs, reminders and notifications. What happens to them shows on Jobs." hidden>
           <article class="card">
@@ -553,7 +556,7 @@
   <script src="/static/ui-dialog.js?v=1"></script>
   <script src="/static/app.js?v=137"></script>
   <script src="/static/receipt.js?v=131"></script>
-  <script src="/static/chat.js?v=140"></script>
+  <script src="/static/chat.js?v=141"></script>
   <script src="/static/viz.js?v=128"></script>
   <script src="/static/knowledge.js?v=129"></script>
   <script src="/static/board_sources.js?v=128"></script>
@@ -579,14 +582,15 @@
   <script src="/static/activity.js?v=130"></script>
   <script src="/static/together.js?v=132"></script>
   <script src="/static/versions.js?v=129"></script>
-  <script src="/static/palette.js?v=2"></script>
+  <script src="/static/palette.js?v=3"></script>
   <script src="/static/voice.js?v=14"></script>
   <script src="/static/speech-models.js?v=2"></script>
-  <script src="/static/meeting.js?v=5"></script>
-  <script src="/static/meet.js?v=7"></script>
+  <script src="/static/meeting.js?v=6"></script>
+  <script src="/static/meet.js?v=8"></script>
   <script src="/static/structure.js?v=2"></script>
-  <script src="/static/profile.js?v=1"></script>
-  <script src="/static/calendar.js?v=7"></script>
+  <script src="/static/profile.js?v=2"></script>
+  <script src="/static/rooms.js?v=2"></script>
+  <script src="/static/calendar.js?v=8"></script>
   <dialog id="agentSettingsDialog" class="as-dialog"></dialog>
 </body>
 </html>

@@ -2342,4 +2342,20 @@ Asked for in `docs/ORGANIZATION_REQUIREMENTS.md` (written down by a session besi
   Try it through the product (POST /api/v1/voice/widget); the system's Python lacks what the page needs and the ball loses its page after ten seconds.
 - **Tried live (2027-01-02)**: IT by chat, HR by voice, Finance on the page; they stay. A film crew by chat, a circle refused, removed. A Finance job through its manager with the right sum; standup with HR by voice; agents' meeting; invitations to one hour
   (the second moved by half an hour), Telegram, declined on the page, both answered by chat. All 1,661 tests pass. Small questions took 20 to 100 s while NVIDIA refused; one call each, nothing of ours in it.
-- **Rooms**: not built. The picture of the layout is with the owner.
+- **Rooms**: built the same day, 17.7.
+
+### 17.7 Rooms, real discussions, the ring and the wave, faces (2027-01-02)
+What the owner asked for stands in `docs/ORGANIZATION_REQUIREMENTS.md`; what was built:
+- **Names** (`voice/identity.py`, `core/agents.py`, `jobs/team.py`): every agent gets the name of a person, whoever makes it. Renaming changes no memory, job or right.
+- **Rooms** (`overseer/rooms.py`, `api/routes/rooms.py`, `static/rooms.js`, `rooms.css`; sidebar: under Chat): `#all`, `#leaders`, one per department, rooms for a matter, a room of the agents of one's own. `forever()` in the Overseer looks after them: the person's words first, what agents
+  write to each other one room after the other and only while nobody waits for the model (`nobody_waits`). One call (`ROUND`) writes the talk of a room as far as it gets. Threads, tags, search, decisions with yes/no, passing on. Whoever is named with @ and is not in the room gets it in the room of their
+  department (`_elsewhere`). The memory search of every agent also finds the words of its rooms (`recalled`, "said_in_rooms").
+- **Who ordered it** (the serious fault of that day): agents turned "what do we do about the full disk" into the job "delete 300 GB of backups", marked as the owner's order, and the guard read the agents' wording as the owner's wish. Nothing was deleted, the question for approval held. Now: each piece of `work`
+  names the word of the person that orders it (`ordered_in`), and the code checks that it is one. Only then `by: user`, with `owner_said`. `talk.order` and `taint._owners_words` give the guard the owner's own words and never an agent's wording (meetings too). What agents think up themselves runs with
+  `gate.acting("asks")`: looking and reading is free, whatever changes something asks.
+- **Nothing invented** (`at_once.CHECK`, `checked`, `only_what_is_known`, `without`): a second call sorts every sentence of a room's talk into there / trade / view / their_own / as_done / promised. The last three are invented: written anew once, then only these sentences are taken out, and nothing is decided or begun on them.
+  The writer's own list of what it made up missed nearly all of it, and asking the checker for "what is invented" missed 3 of 3; sorting every sentence finds them: 16 of 16 in two runs of eight talks. It costs one more call, 2 to 5 s when NVIDIA answers normally.
+- **Advice** has its own field (`advised`): agreed advice about something that is the person's to decide becomes a decision with the two buttons. As one sentence inside the rules for decisions it was mostly only told.
+- **Meetings** (`overseer/meeting.py`): who has something of their own comes in by themselves, disagrees with reasons, the chair closes; the minutes hold what is seen differently. An agent is told that it is a program with a record and no life story (`identity.WHAT_THEY_ARE`): one had "spent 18 hours on repairs".
+- **The ball** (`voice/orb.py`): its options are a ring of four parts around it (`ring()`, near an edge it moves inwards while open), and in it is the wave of the owner's picture, pink to blue, with a glowing rim (`picture()`).
+- **Faces**: `static/faces.js` draws a head out of parts with Three.js 0.188.0 (MIT, `static/three/`, works without internet), about one second each. On no page yet: six samples are with the owner. Then: parts kept with the agent, the picture made once and kept, the first letters while there is none.

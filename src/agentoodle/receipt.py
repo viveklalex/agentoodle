@@ -72,6 +72,7 @@ def _helpers(db: Session, task: Task) -> list[dict[str, str]]:
             continue
         seen[name.lower()] = {
             "name": name,
+            "position": str(d.get("position") or ""),
             "task": str(d.get("task") or "")[:400],
             "model": str(d.get("model") or "")[:120],
             "kept": "true" if name.lower() in existing_names else "",
@@ -122,6 +123,7 @@ def _compounding(db: Session, task: Task, cur_tokens: int, cur_seconds: float | 
 
 def keep_team(db: Session, task: Task) -> dict[str, Any]:
     """Promote ephemeral helpers from this job into reusable persistent Agent rows."""
+    from agentoodle.core import agents
     from agentoodle.models import Agent
 
     helpers = _helpers(db, task)
@@ -129,14 +131,18 @@ def keep_team(db: Session, task: Task) -> dict[str, Any]:
         return {"created": [], "reused": [], "total": 0}
     created, reused = [], []
     for h in helpers:
-        existing = db.scalar(select(Agent).where(Agent.name == h["name"]))
+        name = h["name"]
+        existing = agents._free(db, name)
+        if existing is not None and h["position"] and agents.structure.bare(h["position"]) != agents.structure.bare(agents.positions(db).get(existing.id)):
+            name, existing = f"{h['position'][:100]} ({str(task.id)[:8]})", None           # another one of that name does other work: this one gets a name of its own, as everybody does (identity.name_them)
+            existing = db.scalar(select(Agent).where(Agent.name == name))
         if existing is not None:
             reused.append({"id": str(existing.id), "name": existing.name})
             continue
         prompt = h["task"] or f"You are {h['name']}, a specialist agent promoted from job {str(task.id)[:8]}."
         agent = Agent(
-            name=h["name"],
-            role="specialist",
+            name=name,
+            role=h["position"][:80] or "specialist",
             description=f"Promoted from job: {(task.prompt or '').strip()[:140]}",
             lifecycle_type="persistent",
             status="active",

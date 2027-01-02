@@ -125,8 +125,10 @@ async def run(args: dict[str, Any], older, may_write: bool = True, foreign: bool
         else:
             hist_args = {"query": query}
         asked = (("earlier_work", "work_memory_search"), ("the_persons_world", "world_recall"), ("old_chats", "history_search"))
-        said = await asyncio.gather(asyncio.to_thread(_passages, query, agent), *(older(tool, hist_args if tool == "history_search" else {"query": query}) for _, tool in asked), return_exceptions=True)
-        return {"ok": True, **{k: ({"ok": False, "error": str(r)} if isinstance(r, BaseException) else r) for k, r in zip(("files", *(k for k, _ in asked)), said)}}
+        from agentoodle.overseer import rooms
+
+        said = await asyncio.gather(asyncio.to_thread(_passages, query, agent), asyncio.to_thread(rooms.recalled, query, agent), *(older(tool, hist_args if tool == "history_search" else {"query": query}) for _, tool in asked), return_exceptions=True)
+        return {"ok": True, **{k: ({"ok": False, "error": str(r)} if isinstance(r, BaseException) else r) for k, r in zip(("files", "said_in_rooms", *(k for k, _ in asked)), said)}}
     if action == "jobs":
         return await older("job_status", {**({"job_id": args["name"]} if args.get("name") else {}), **({"hours": args["hours"]} if args.get("hours") else {})})
     if action == "connected":

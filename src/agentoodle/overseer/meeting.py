@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from agentoodle.core import agents as core
@@ -33,8 +34,9 @@ LEFT = timedelta(minutes=30)              # nobody has the meeting open any more
 AWAY = timedelta(minutes=3)               # the page that held it says nothing any more (it tells every few seconds that it is there): another one may take it up
 
 TURN = ("You lead a spoken meeting of {person} with their agents. Its chair is {me}, the Overseer, who leads all agents. {manner} You get who is here, each with its manner and its own record (what it does, did, and said), and what was said. "
-        "Decide who speaks now and give that one its words. As in a good meeting: {me} greets in one sentence and begins; those speak who have something to say about the matter, each on what it knows best, and they answer each other; nobody goes round the table "
-        "for its own sake, nothing is said twice. Everybody here was called in by {person}, also those whose own work is over (over): they are here to tell of it. What is only the name of the matter is no order. A record and an earlier meeting tell how it was on their day. Whom these_agents_exist_no_longer names is gone since then, whatever they say: nobody lists such a one or says it is still there. What earlier_meetings left open or agreed and nobody spoke of yet, {me} asks for where it belongs to the matter, once. Is there an agenda, {me} names it in the first sentence and leads from point to point: each is spoken of by those it concerns, and {me} says what comes next, until all are done; {person} may change it at any time. In a standup each says in turn, from its own record, what it did last, what it does now and what it waits for.\n"
+        "Decide who speaks now and give that one its words. As in a good meeting: has nobody said anything yet, {me} greets in one sentence and begins; those speak who have something to say about the matter, each on what it knows best, and they answer each other; nobody goes round the table "
+        "for its own sake, nothing is said twice. Has {person} said or asked something, whoever it is for, or knows it best, answers it at once with the thing itself: {me} does not greet then, does not say the question again and does not hand it on, and speaks first only when it is the one who knows. It is a real discussion: once one has answered, whoever knows more, knows it better or sees it otherwise comes in by itself: adds what is missing, offers something better, puts right a wrong figure or fact, or disagrees and says why. Who is contradicted answers: holds to it with reasons, or changes its mind and says so. Each speaks from its own place, knowledge and record and says what it rests on, and looks after what its own work stands for, also against another's. Nobody disagrees for show, and nobody only agrees. When nothing new comes any more, {me} says in one or two sentences what is agreed, what stays open and who sees it differently, and leaves to {person} what is theirs to decide. Everybody here was called in by {person}, also those whose own work is over (over): they are here to tell of it. What only {person} can answer is asked of {person} and of no agent; and no agent, {me} neither, sends another off to do something: what should be done is put to {person}, who says yes or no. What is only the name of the matter is no order. A record and an earlier meeting tell how it was on their day. Whom these_agents_exist_no_longer names is gone since then, whatever they say: nobody lists such a one or says it is still there. What earlier_meetings left open or agreed and nobody spoke of yet, {me} asks for where it belongs to the matter, once. Is there an agenda, {me} names it in the first sentence and leads from point to point: each is spoken of by those it concerns, and {me} says what comes next, until all are done; {person} may change it at any time. In a standup each says in turn, from its own record, what it did last, what it does now and what it waits for.\n"
+        + identity.WHAT_THEY_ARE +
         "What {person} says was heard by a microphone: names and technical words are often written down wrongly, as others that sound alike. {person} comes first: whom they name answers itself; otherwise the one who knows it, or {me}, who can answer for everybody from their records. JSON, in this order:\n"
         "\"meant\": new_words as they were surely meant, whole: each name and technical word that sounds like another one put right, going by what one would sensibly ask for and by what was said before (the newest SQ light version is the newest SQLite version); empty when there are none. Everything that follows goes by this, with these spellings.\n"
         "\"ends\": what {person} wants to have ended by new_words. \"an answer\": somebody is speaking or has just answered, and they have heard enough of it (stop, enough, thank you): the meeting goes on and waits for them. \"the meeting\": they say so of the meeting itself or take leave of everybody (let us end here, we are done, that is all for today, goodbye); then {me} says goodbye. Else \"nothing\".\n"
@@ -44,33 +46,37 @@ TURN = ("You lead a spoken meeting of {person} with their agents. Its chair is {
         "chatted. Never what an agent only proposed.\n"
         "\"who\": the name of who speaks now, one of those here, or {me}.\n"
         "\"not_done_yet\": everything asked for in this meeting that has no result yet: all you wrote in work, and each job under begun that is not done. Of these the words that follow can only say that they begin or are under way.\n"
+        "\"known\": what the record of that one, or what was said here, really holds about this matter, in few words; \"nothing\" where it holds nothing. What {person} owns, uses, pays or lived through, what happened and what was measured, is known only from there.\n"
         "\"text\": what it says, as itself and in its own manner, in the language of {person} ({language}): one to three short sentences as one talks; no lists, links or signs, it is heard. Only from its own record and from what was said; where there is nothing it says so "
-        "openly. Never made-up work, numbers or results. Beside what stands in at_once, in the meeting itself nobody makes, saves, sends or fetches anything; only jobs do. So what was asked for here is done only when its job stands under begun as done; while it is in work above, or under begun "
+        "openly. Never made-up work, numbers or results: it builds on known. What its trade knows in general it may say, as that (usually, as a rule, an estimate), never as something seen or done here; what would have to be known to decide it says too, and who could find it out. Nobody promises a deed or a day for it: a step that should follow and is no job yet is offered to {person} (shall I book it?). Beside what stands in at_once, in the meeting itself nobody makes, saves, sends or fetches anything; only jobs do. So what was asked for here is done only when its job stands under begun as done; while it is in work above, or under begun "
         "and not done, it begins or is under way, and the words say that, never that it is done or saved.\n"
         + at_once.CLAIM +
-        "\"waits\": true when after this it is for {person} to speak: they are asked something, they were just answered, or what there was to say is said. Agents do not talk on among themselves for long without them.\n"
+        "\"comes_in\": each who is here and who, after these words, has something of its own to them that was not said yet, from its record or its place, \"who\" and in few words \"what\": a wrong figure or fact it would put right, a point that is missing, a better way, a reason against it, or an answer to being contradicted. It counts only when it can say that now, from what it knows: wanting to know something, offering to look, or agreeing is none. Look through everybody here for it, one by one; empty when there is nobody, and in small talk.\n"
+        "\"waits\": true when after this it is for {person} to speak: they are asked something themselves, or what there was to say is said and comes_in is empty. While somebody comes in it is false, and that one speaks next. Does it go on only with what {person} knows or decides, or with a job they have to agree to, then the one who speaks now says where the talk stands, puts that question or that job to {person}, and it is true.\n"
+        "{found}"
         "Everything asked for so far was done at once (did), has become a job, or it has not been done at all.")
-_TURN = {"type": "object", "required": ["meant", "ends", "at_once", "work", "who", "not_done_yet", "text", "claimed", "waits"], "properties": {
+_TURN = {"type": "object", "required": ["meant", "ends", "at_once", "work", "who", "not_done_yet", "known", "text", "claimed", "comes_in", "waits", "found"], "properties": {
     "meant": {"type": "string"}, "ends": {"type": "string", "enum": ["nothing", "an answer", "the meeting"]}, "at_once": at_once.schema(True),
     "work": {"type": "array", "items": {"type": "object", "required": ["task", "by"], "properties": {"task": {"type": "string"}, "by": {"type": "string"}}}},
-    "who": {"type": "string"}, "not_done_yet": {"type": "array", "items": {"type": "string"}}, "text": {"type": "string"}, "claimed": at_once.claimed(True), "waits": {"type": "boolean"}}}
+    "who": {"type": "string"}, "not_done_yet": {"type": "array", "items": {"type": "string"}}, "known": {"type": "string"}, "text": {"type": "string"}, "claimed": at_once.claimed(True), "comes_in": {"type": "array", "items": {"type": "object", "required": ["who", "what"], "properties": {"who": {"type": "string"}, "what": {"type": "string"}}}}, "waits": {"type": "boolean"}, "found": at_once.FOUND_}}
 MINUTES = ("You are {me}, the Overseer. The meeting with {person} is over. Write what stays of it, in their language, only what was said. JSON: \"title\": what it was about, three to seven words; \"summary\": two to five plain sentences; "
-           "\"agreed\": what was decided or begun, one line each, with who does it; \"open\": what they left undecided, and what somebody really asked or raised in the meeting and got no answer to, one line each; mostly empty. Each thing stands in one of the two: that something stays open is no decision, it belongs in open; what was only told, asked and answered, or who came and went, belongs in neither. Nothing of your own in any of it.")
+           "\"agreed\": what was decided or begun, one line each, with who does it; \"open\": what they left undecided, and what somebody really asked or raised in the meeting and got no answer to, one line each; mostly empty; \"differing\": who saw something otherwise to the end, one line each with who, what and why; empty when they came to one view. Each thing stands in one of agreed and open: that something stays open is no decision, it belongs in open; what was only told, asked and answered, or who came and went, belongs in neither. Nothing of your own in any of it.")
 _LIST = {"type": "array", "items": {"type": "string"}}
-_MINUTES = {"type": "object", "required": ["title", "summary", "open", "agreed"], "properties": {"title": {"type": "string"}, "summary": {"type": "string"}, "open": _LIST, "agreed": _LIST}}
+_MINUTES = {"type": "object", "required": ["title", "summary", "open", "agreed", "differing"], "properties": {"title": {"type": "string"}, "summary": {"type": "string"}, "open": _LIST, "agreed": _LIST, "differing": _LIST}}
 
 AMONG = ("Agents of {person} meet among themselves, without {person}. {by} called it, {me}, the Overseer, chairs. You get who is here, each with its place, its manner and its own record, the matter, and the points to settle. Write what they say to each other until the points are settled or it is clear what keeps them from it. "
-         "Each speaks only from its own record, from the matter and from what was said here. Which programs, services, firms, people, amounts or dates {person} has or uses, nobody here knows unless it stands there: then it is not named, not even as an example, but it is open, with who finds it out.  Somebody objects where there is a real reason to; nobody agrees for the sake of agreeing, nothing is said twice, and no work, number or result is made up. Nothing is carried out in the meeting: what follows from it is done after it. "
+         + identity.WHAT_THEY_ARE +
+         "Each speaks only from its own record, from the matter and from what was said here. Which programs, services, firms, people, amounts or dates {person} has or uses, nobody here knows unless it stands there: then it is not named, not even as an example, but it is open, with who finds it out.  It is a real discussion: others add what is missing, offer something better, put right what is wrong, object where there is a real reason to, each for what its own work stands for and with what it rests on; who is contradicted holds to it with reasons or changes its mind. Nobody disagrees for show, nobody agrees for the sake of agreeing, nothing is said twice, and no work, number or result is made up. Nothing is carried out in the meeting: what follows from it is done after it. "
          "What only {person} can decide (money, messages to people outside, what cannot be undone, their own plans and tastes) they do not decide; it goes to them with what the agents would advise. JSON, in the language of {person} ({language}):\n"
          "\"known\": first, for each who is here, what its record really says about this matter; \"nothing\" where it says nothing. All that follows is built on this alone.\n"
          "\"said\": each word in its order: \"who\", one of those here or {me}, and \"text\", one to four sentences.\n"
-         "\"summary\": two to five plain sentences. \"agreed\": what was decided, each a plain sentence that says what, why, and who does what next. \"open\": what stays undecided and what is missing for it.\n"
+         "\"summary\": two to five plain sentences. \"agreed\": what was decided, each a plain sentence that says what, why, and who does what next. \"open\": what stays undecided and what is missing for it. \"differing\": who still sees something otherwise, with the reason; empty when nobody does.\n"
          "\"for_the_person\": what {person} has to decide, each a plain sentence with the advice; mostly empty.\n"
          "\"worth_telling\": one or two sentences to {person} when what came of it matters to them now, else empty.")
-_AMONG = {"type": "object", "required": ["known", "said", "summary", "agreed", "open", "for_the_person", "worth_telling"], "properties": {
+_AMONG = {"type": "object", "required": ["known", "said", "summary", "agreed", "open", "differing", "for_the_person", "worth_telling"], "properties": {
     "known": _LIST,
     "said": {"type": "array", "items": {"type": "object", "required": ["who", "text"], "properties": {"who": {"type": "string"}, "text": {"type": "string"}}}},
-    "summary": {"type": "string"}, "agreed": _LIST, "open": _LIST, "for_the_person": _LIST, "worth_telling": {"type": "string"}}}
+    "summary": {"type": "string"}, "agreed": _LIST, "open": _LIST, "differing": _LIST, "for_the_person": _LIST, "worth_telling": {"type": "string"}}}
 
 
 def person(db: Session) -> str:
@@ -239,13 +245,15 @@ def shown(db: Session, m: Meeting) -> dict[str, Any]:
             "people": [them[k] for k in m.people or [] if k in them], "words": [word(w) for w in _all(db, m) if w.how in ("said", "heard", "interrupted")]}
 
 
-def _record(db: Session, agent: Agent) -> dict[str, Any]:
-    """What one has in front of it when it speaks: what it leads now, from the log, and what it did, the newest whole."""
-    jobs, gone = _jobs(db, [agent])[str(agent.id)], core.away(db)
+def _record(db: Session, agent: Agent, room: str = "") -> dict[str, Any]:
+    """What one has in front of it when it speaks: what it leads now, from the log, and what it did, the newest whole. Work from a personal room is spoken of only in that `room`."""
+    every = _jobs(db, [agent])[str(agent.id)]
+    jobs, gone = [t for t in every if not (t.trigger_json or {}).get("private") or (t.trigger_json or {}).get("room") == room], core.away(db)
+    hidden = [t.id for t in every if t not in jobs]
     def since(t: Task) -> dict[str, Any]:
         out = core.since_then(gone, f"{t.prompt} {(t.result or {}).get('final_output') or ''}", t.finished_at)
         return {"since_then": out} if out else {}
-    told = list(dict.fromkeys(d["assistant_text_preview"] for d in db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.agent_id == agent.id, ExecutionEvent.event_type == "llm.response").order_by(ExecutionEvent.created_at.desc()))
+    told = list(dict.fromkeys(d["assistant_text_preview"] for d in db.scalars(select(ExecutionEvent.details).where(ExecutionEvent.agent_id == agent.id, ExecutionEvent.event_type == "llm.response", *([or_(ExecutionEvent.task_id.is_(None), ExecutionEvent.task_id.not_in(hidden))] if hidden else [])).order_by(ExecutionEvent.created_at.desc()))
                                if d and d.get("assistant_text_preview")))[:3]
     under = {j["id"]: {k: v for k, v in j.items() if k not in ("id", "theirs", "leader")} for j in lead.under_way(db, lambda t: any(t.id == x.id for x in jobs), log=True)} if any(t.status in leaders.OPEN for t in jobs) else {}
     over = [t for t in jobs if t.status in team.OVER]
@@ -255,7 +263,7 @@ def _record(db: Session, agent: Agent) -> dict[str, Any]:
 
 
 def _said(m: Meeting, words: list[MeetingWord]) -> list[dict[str, str]]:
-    return [{"who": w.name, "says": w.text, **({"broken_off": "the person began to speak"} if w.how == "interrupted" else {}), **({"did": did} if (did := (w.payload or {}).get("did")) else {})} for w in words]
+    return [{"who": w.name, "says": w.text, **({"broken_off": "the person began to speak"} if w.how == "interrupted" else {}), **({"did": did} if (did := (w.payload or {}).get("did")) else {}), **({"wanted_to_come_in": c} if w is words[-1] and (c := (w.payload or {}).get("comes_in")) else {})} for w in words]
 
 
 def _begun(db: Session, words: list[MeetingWord]) -> list[dict[str, Any]]:
@@ -299,7 +307,7 @@ async def next_(number: UUID, page: str, ask: Ask, session: Any = None) -> dict[
         db.commit()
 
     async def think(more: dict[str, Any]) -> dict[str, Any]:
-        how = TURN.format(language=language, me=me["name"], person=name, manner=identity.words(me), at_once=at_once.words(name, "work", True) if asked else f'"at_once": stays empty now: {name} has said nothing new.\n')
+        how = TURN.format(found=at_once.FOUND.format(person=name), language=language, me=me["name"], person=name, manner=identity.words(me), at_once=at_once.words(name, "work", True) if asked else f'"at_once": stays empty now: {name} has said nothing new.\n')
         return json.loads((await ask("decision", [{"role": "system", "content": how}, {"role": "user", "content": json.dumps({**seen, **more}, ensure_ascii=False, default=str)}], _TURN)).get("content") or "{}")
 
     asked = bool(words) and words[-1].who == "person"                    # only what they have just said is carried out, never what the matter or an agent says
@@ -310,26 +318,36 @@ async def next_(number: UUID, page: str, ask: Ask, session: Any = None) -> dict[
                 return None
         new, did = await at_once.by_hand(plan, think, session, number)
         plan = {**new, "work": plan.get("work")}
+    new, _ = await at_once.only_what_is_known(plan, think, {**seen, "did": did})
+    plan = {**new, "work": plan.get("work"), "ends": plan.get("ends")}
+    bare = lambda t: " ".join(re.findall(r"\w+", str(t or "").casefold()))  # noqa: E731
+    heard = {bare(w.text) for w in words[max((n for n, w in enumerate(words) if w.who == "person"), default=-1) + 1:]}
+    if not asked and bare(plan.get("text")) in heard:                     # word for word what was said already: nothing new comes, so the talk is at its end or waits for the person
+        plan = await think({"just_tried_again": f"{plan.get('text')} This was said already. Either somebody has something new, or {me['name']} says in a sentence where the matter stands and what {name} can decide or tell, and waits."})
+        if bare(plan.get("text")) in heard:
+            return None
     who = next((p for p in here if _same(p["name"], plan.get("who"))), None)
-    text, waits = str(plan.get("text") or "").strip(), plan.get("waits") is True
+    text = str(plan.get("text") or "").strip()
+    come = [c for c in plan.get("comes_in") or [] if any(_same(p["name"], c.get("who")) for p in here if p is not who) or who is not None and _same(me["name"], c.get("who"))]
+    waits = plan.get("waits") is True and not come
     with session() as db:
         m = still(db)
         if any(w.number > last for w in _all(db, m)):
             return None                                                                   # the person spoke: this is no longer what follows
         speaker = identity.of(db, db.get(Agent, UUID(who["key"])) if who else None)
-        jobs = [_start(db, m, here, w) for w in (plan.get("work") or [] if asked else []) if str(w.get("task") or "").strip() and not any(_same(w["task"], j["task"]) and not j.get("what_came_of_it") for j in begun)]
+        jobs = [_start(db, m, here, w, " ".join(new_words)) for w in (plan.get("work") or [] if asked else []) if str(w.get("task") or "").strip() and not any(_same(w["task"], j["task"]) and not j.get("what_came_of_it") for j in begun)]
         ends = plan.get("ends") == "the meeting" and any(w.who == "person" for w in words)
-        w = _add(db, m, who=speaker["key"], name=called(speaker["name"]), text=text or "Please go on.", how="planned", payload={**({"begun": jobs} if jobs else {}), **({"did": did} if did else {})})
+        w = _add(db, m, who=speaker["key"], name=called(speaker["name"]), text=text or "Please go on.", how="planned", payload={**({"begun": jobs} if jobs else {}), **({"comes_in": come} if come else {}), **({"did": did} if did else {})})
         out = {"changed": bool(did), **word(w), "sound": identity.sound(db, speaker), "hue": speaker.get("hue"), "waits": waits or not text, "ends": ends}
         db.commit()
         return out
 
 
-def _start(db: Session, m: Meeting, here: list[dict[str, Any]], work: dict[str, Any]) -> dict[str, str]:
+def _start(db: Session, m: Meeting, here: list[dict[str, Any]], work: dict[str, Any], owner_said: str = "") -> dict[str, str]:
     from agentoodle.core import begin as jobs
 
     by = next((p for p in here if _same(p["name"], work.get("by")) and not p["over"]), None)
-    t = jobs.job(db, str(work["task"]), trigger={"type": "meeting", "by": "user", "meeting": str(m.id), **({"led_by": by["key"]} if by and by["leads"] else {})}, agent_ids=[by["key"]] if by and not by["leads"] else None)
+    t = jobs.job(db, str(work["task"]), trigger={"type": "meeting", "by": "user", "meeting": str(m.id), **({"owner_said": owner_said} if owner_said else {}), **({"led_by": by["key"]} if by and by["leads"] else {})}, agent_ids=[by["key"]] if by and not by["leads"] else None)
     db.flush()
     return {"task_id": str(t.id), "task": str(work["task"]), "by": by["name"] if by else identity.overseer(db)["name"]}
 
@@ -376,7 +394,7 @@ async def end(number: UUID, ask: Ask, session: Any = None) -> dict[str, Any]:
     with session() as db:
         m = db.get(Meeting, number)
         if got:
-            m.title, m.minutes = str(got.get("title") or "")[:200], {k: got.get(k) for k in ("summary", "agreed", "open")}
+            m.title, m.minutes = str(got.get("title") or "")[:200], {k: got.get(k) for k in ("summary", "agreed", "open", "differing") if k != "differing" or got.get(k)}
         out = shown(db, m)
         db.commit()
         return out
@@ -406,7 +424,7 @@ async def among(by: str, topic: str, with_: list[str], points: list[str], ask: A
         raise RuntimeError("The meeting came to nothing: the model gave no answer. Call it again later.")
     with session() as db:
         m = Meeting(topic=topic.strip(), title=topic.strip()[:200], people=[p["key"] for p in here], page="", agenda=points or None, created_at=began, ended_at=datetime.now(timezone.utc),
-                    minutes={k: got.get(k) for k in ("summary", "agreed", "open")} | {"called_by": seen["called_by"], **({"for_the_person": got["for_the_person"]} if got.get("for_the_person") else {})})
+                    minutes={k: got.get(k) for k in ("summary", "agreed", "open", "differing") if k != "differing" or got.get(k)} | {"called_by": seen["called_by"], **({"for_the_person": got["for_the_person"]} if got.get("for_the_person") else {})})
         db.add(m)
         db.flush()
         for w in said_:

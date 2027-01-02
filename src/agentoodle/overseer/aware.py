@@ -34,7 +34,7 @@ def going_on(db: Session, but: Any = None) -> dict[str, Any]:
     runs = [j for j in lead.under_way(db, lambda t: not aloud(t), but) if j["theirs"]]
     talked = db.scalar(select(ChatMessage.created_at).where(ChatMessage.role == "user", *([ChatMessage.id != _number(trigger["message_id"])] if trigger.get("message_id") else [])).order_by(ChatMessage.created_at.desc()).limit(1))
     from agentoodle.core import agents, structure
-    from agentoodle.overseer import unasked
+    from agentoodle.overseer import rooms, unasked
 
     gone = agents.away(db)
     over, told = [], _aware(talked) if talked else now
@@ -60,6 +60,7 @@ def going_on(db: Session, but: Any = None) -> dict[str, Any]:
         "jobs_over_in_the_last_24_hours": over or "none",
         "calendar": calendar.ahead(db) or "no meeting is planned",
         "meetings_held": meeting.held(db) or "none",
+        **({"rooms": rooms_} if (rooms_ := rooms.at_hand(db)) else {}),
         **({"you_said_by_yourself_today": own} if (own := unasked.said(db)) else {}),
         **({"you_keep_quiet_until": at(quiet)} if (quiet := identity.quiet(db)) else {}),
         "planned": [{"number": str(s.id), "kind": "reminder" if s.execution_mode == "notify" else "job", "what": s.name, "next": at(s.next_run_at), **({} if s.cron_expression.startswith("@") else {"repeats": s.cron_expression})} for s in db.scalars(select(AgentSchedule).where(AgentSchedule.enabled.is_(True)).order_by(AgentSchedule.next_run_at))] or "nothing",

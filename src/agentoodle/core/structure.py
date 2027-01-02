@@ -114,7 +114,7 @@ def by_name(db: Session, departments: list[dict[str, Any]]) -> list[dict[str, An
     """"The security analyst reports to the IT manager": who is called by the position is put in by name, where only one has it and no new one of that name comes."""
     from agentoodle.core import agents
 
-    kept, its = agents.kept(db), positions(db)
+    kept, its = agents.kept(db), agents.positions(db)
     coming = {bare(p.get("name")) for d in departments for p in d.get("people") or [] if str(p.get("instructions") or "").strip()}
     def real(n: Any) -> Any:
         return some[0].name if bare(n) not in coming and len(some := agents.mean(kept, its, n)) == 1 else n

@@ -559,7 +559,7 @@
   function hear(m) {
     window.dispatchEvent(new CustomEvent('agentoodle:live', { detail: m }));       // one line to the platform for the whole page: jobs.js listens too
     if (m.k === 'chat' && m.j === state.sessionId && !state.sending) openSession(m.j);
-    if (m.k === 'board' || m.k === 'chat' || m.k === 'ui') return;
+    if (m.k === 'board' || m.k === 'chat' || m.k === 'ui' || m.k === 'room') return;
     if (m.k === 'all') {
       Object.entries(m.jobs).forEach(([id, items]) => { liveOf(id).items = items; changed.add(id); });
     } else if (m.k === 'over') {

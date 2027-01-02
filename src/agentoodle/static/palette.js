@@ -6,6 +6,7 @@
   const STATIC_ITEMS = [
     { kind: 'Page', title: 'Overview', hint: 'Dashboard KPIs & workspace pulse', go: '#/dashboard' },
     { kind: 'Page', title: 'Chat', hint: 'Talk directly to Agentoodle', go: '#/home' },
+    { kind: 'Page', title: 'Rooms', hint: 'Where agents write to each other and decide', go: '#/rooms' },
     { kind: 'Page', title: 'Agents', hint: 'Persistent reusable agents', go: '#/agents' },
     { kind: 'Page', title: 'Lineage', hint: 'Agent graph, task flow & run history', go: '#/lineage' },
     { kind: 'Page', title: 'Jobs', hint: 'All running & finished jobs', go: '#/jobs' },

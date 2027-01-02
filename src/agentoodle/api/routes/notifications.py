@@ -24,7 +24,7 @@ def _destination(r: ExecutionEvent, d: dict, ask: bool) -> str:
         return f"overseer:{d.get('thread') or 'overseer-initiated'}"          # Home → Overseer chat → Questions for you
     if r.event_type in {"approval.pending", "hitl.requested"}:
         return "#/approvals"                                                  # the approval card itself
-    if d.get("open") and d.get("source") in {"apps", "together", "calendar"}:
+    if d.get("open") and d.get("source") in {"apps", "together", "calendar", "rooms"}:
         return str(d["open"])                                                 # the app that dropped
     if d.get("activity"):
         return "#/activity"                                                   # what the platform does by itself

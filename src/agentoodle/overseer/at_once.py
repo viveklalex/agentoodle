@@ -3,6 +3,8 @@ meeting, it said "they are gone" and had no way to (owner, 2027-01-01: "the Over
 Everything here can be undone in a moment; what cannot, and what touches safety, access and keys, goes its own way (itself.py)."""
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from uuid import UUID
@@ -13,9 +15,9 @@ from agentoodle.core import agents, structure
 from agentoodle.services import agents as staff
 from agentoodle.voice.models import Meeting, PlannedMeeting
 
-ALWAYS = ("open_page", "meet_now", "plan_meeting", "move_meeting", "cancel_meeting", "remind", "cancel_reminder", "stop_job", "be_quiet", "stop_listening", "remove_agent", "bring_back_agent", "arrange", "remove_department", "accept_invitation", "decline_invitation")
+ALWAYS = ("open_page", "meet_now", "plan_meeting", "move_meeting", "cancel_meeting", "remind", "cancel_reminder", "stop_job", "be_quiet", "stop_listening", "remove_agent", "bring_back_agent", "arrange", "remove_department", "accept_invitation", "decline_invitation", "write_in_room")
 MEETING = ("call_in", "send_out")
-ABOUT_NOBODY = ("open_page", "meet_now", "plan_meeting", "remind", "be_quiet", "stop_listening", "arrange")          # names nobody in `which`, so nobody else can be meant
+ABOUT_NOBODY = ("write_in_room", "open_page", "meet_now", "plan_meeting", "remind", "be_quiet", "stop_listening", "arrange")          # names nobody in `which`, so nobody else can be meant
 _WORDS = ("\"at_once\": what {person} wants of the platform itself that you do with your own hands, now; else empty. It is carried out the moment you write it, before your words are heard: so your words say it is done, and name whom or what and when, so that a mistake is heard. Only what they clearly asked for. Each: "
           "{{\"what\": one of these, \"which\": the exact name or number it is about, \"could_also_be\": everybody else at hand whom these words may mean just as well, going by what was said before and by how a name sounds (names are often misheard, and a garbled one is not sure); empty only when it can be nobody else, and title, with, when, minutes, agenda, repeats, only, departments: filled where a line below names them, else empty}}. That one, "
           "both, it mean whom you two just spoke of; spoke you of nobody, it can be any of them. Where could_also_be names somebody it is not carried out, and you ask who is meant.\n"
@@ -31,6 +33,7 @@ _WORDS = ("\"at_once\": what {person} wants of the platform itself that you do w
           "- arrange: departments, levels and positions, in their own words. `departments`: each with `name`, and where they say so `new_name`, `about`, `within` (the department a team is part of) and `people`: agents there are, each with `name`, `position`, `level`, `duties`, `reports_to`. Do they tell how it is (she belongs to design, he reports to her) and it does not stand so in departments, they want it so: hold their words against departments before you agree. What you leave out stays as it is; under the name \"\" somebody is in no department. Do new agents have to be made for it, nothing of it is done here: all of it is \"{work}\", with everything they said. "
           "remove_department: its name in `which`; its agents stay.\n"
           "- accept_invitation, decline_invitation: agents ask them to some meetings of the calendar (called_by); its number in `which`. Does another time suit them, it is move_meeting.\n"
+          "- write_in_room: in one of the rooms where the agents write to each other, for them or in your own name. `which`: the room; `title`: the whole text, with @Name before whom it is meant for. The answer comes there, not here.\n"
           "Nothing of this is \"{work}\" as well. What you wrote neither here nor there has not happened, and you never say that it has.\n")
 SHUT = "- stop_listening: the microphone is shut until they press the ball or the microphone again. Only when they want you to stop listening or switch the microphone off; your words tell how you are woken.\n"
 NOW = ("- meet_now: a meeting, a standup, a talk with agents begins at once in its own window; you do not hold it here in words. `with` and `agenda` as below, `title`. Is it one of the calendar, its number in `which`.\n")
@@ -40,6 +43,19 @@ FAILED = ("just_tried is what you have just done with your own hands: ok true ha
 WORDS = "Nothing more is carried out now. Only say truly what has happened (ok true) and what has not, and ask for what is missing."
 CLAIMED = ("Your words say that this has just been done: {what}. It has not: nothing of it was carried out. Did they want it, write it in at_once, whole, and only that: it is carried out at once. Did they not, say what is true.")
 CLAIM = "\"claimed\": which deeds of the at_once list your words say have just been done, in answer to what was said last (somebody left, it is planned, it is cancelled, I will remind you), also when they say that you do it this moment and you gave it to nobody as work; empty when they say nothing of the kind.\n"
+FOUND = ("\"found\": go through your words once more: each thing they tell as looked up, checked, measured, seen or carried out, and each figure, name or event of {person}'s own things: \"what\", in few words, and \"stands_in\": the words of what you got that say it, copied exactly, or \"nowhere\". "
+         "What the trade knows in general, what is reckoned from given figures, views, questions and offers do not belong here; often empty.\n")
+NOT_FOUND = ("Your words tell this as known, and it stands nowhere in what you got: {what}. Your first try is thrown away, nobody has read it, and nobody hears of this note. What was written or said by others in what you got was really said and holds. Write everything anew without what stands nowhere and without anything that was built on it, decisions too; where it matters, say that it is not known, what one would advise all the same, and what would have to be found out.")
+CHECK = ("You check what programs wrote to each other, before it is sent. While they wrote, none of them could look at, run, measure, delete or finish anything, and {person} told them nothing but what stands in `there`. `written` is what they want to send. Go through written sentence by sentence, leaving none out, and give each its kind:\n"
+         "- there: tells what stands in there, also in other words or reckoned from it.\n- trade: what holds for such things everywhere, not only for {person}'s (what wears out, what usually costs more).\n- view: an advice, opinion, question, offer, wish, condition, or that they do not know something, have no record of it or nobody looked yet. Also: that they pass something on, when it stands under `pass_on`, and that they take on what stands under `work`: both are carried out together with these words.\n"
+         "- their_own: a fact about {person}'s own things, people, rules, limits, accounts, sellers or past (a make, a date, a number, a folder, who may approve what) that stands nowhere in there. That a colleague says it does not make it known.\n"
+         "- as_done: says something was looked up, checked, measured, run, deleted, finished or spent time on, and there holds no such result.\n"
+         "- promised: says that the one who writes does, will do or is doing something outside this talk (order, buy, look up, send, set up, fix, ask somebody), and no job for it stands under `work` or in there, and no `pass_on` or @Name brings it to whom it is for. Saying \"yes, go ahead\" or offering it is no promise.\n"
+         "A sentence with parts of two kinds gets the later one of this list. \"who\": whose words, \"sentence\": copied, \"where\": the words in there it rests on, or \"\". JSON.")
+INVENTED = ("their_own", "as_done", "promised")
+_KINDS = {"type": "object", "required": ["sentences"], "properties": {"sentences": {"type": "array", "items": {"type": "object", "required": ["who", "sentence", "where", "kind"], "properties": {
+    "who": {"type": "string"}, "sentence": {"type": "string"}, "where": {"type": "string"}, "kind": {"type": "string", "enum": ["there", "trade", "view", *INVENTED]}}}}}}
+FOUND_ = {"type": "array", "items": {"type": "object", "required": ["what", "stands_in"], "properties": {"what": {"type": "string"}, "stands_in": {"type": "string"}, "who": {"type": "string"}}}}
 _FIELDS = {"title": {"type": "string"}, "with": {"type": "array", "items": {"type": "string"}}, "when": {"type": "string"}, "minutes": {"type": "integer"}, "agenda": {"type": "array", "items": {"type": "string"}}, "repeats": {"type": "string"}, "only": {"type": "string"}}
 
 
@@ -143,6 +159,18 @@ def _mine(db: Session, w: dict[str, Any], which: str) -> dict[str, Any]:
     return {k: v for k, v in got.items() if k != "ok"}
 
 
+def _write(db: Session, which: str, text: str) -> dict[str, Any]:
+    from agentoodle.overseer import rooms
+
+    rooms.tend(db)
+    r = rooms.find(db, which)
+    if r is None or not rooms.may(db, r, rooms.OVERSEER):
+        return {"error": f"There is no room {which}. There are: {', '.join('#' + x.name for x in rooms.mine(db, rooms.OVERSEER))}."}
+    rooms.write(db, r, text, rooms.OVERSEER)
+    db.commit()
+    return {"room": r.name}
+
+
 def _do(db: Session, what: str, which: str, meeting: UUID | None, departments: Any = None) -> dict[str, Any]:
     from agentoodle.overseer import meeting as table
 
@@ -186,7 +214,7 @@ async def carry_out(wanted: Any, session: Callable[[], Session], meeting: UUID |
                 got = {} if got.get("ok") else {"error": got.get("error") or "It could not be opened."}
             else:
                 with session() as db:
-                    got = _meet(db, w) if what.endswith(("_meeting", "meet_now", "_invitation")) else _mine(db, w, which) if what in ("remind", "cancel_reminder", "stop_job", "be_quiet", "stop_listening") else _do(db, what, which, meeting, w.get("departments"))
+                    got = _write(db, which, str(w.get("title") or "")) if what == "write_in_room" else _meet(db, w) if what.endswith(("_meeting", "meet_now", "_invitation")) else _mine(db, w, which) if what in ("remind", "cancel_reminder", "stop_job", "be_quiet", "stop_listening") else _do(db, what, which, meeting, w.get("departments"))
                 if what == "meet_now" and "error" not in got:
                     await itself.show("agents")
         except Exception as exc:  # noqa: BLE001 - what went wrong is said, whatever it was
@@ -197,6 +225,43 @@ async def carry_out(wanted: Any, session: Callable[[], Session], meeting: UUID |
 
 def claimed(in_meeting: bool = False) -> dict[str, Any]:
     return {"type": "array", "items": schema(in_meeting)["items"]["properties"]["what"]}
+
+
+def _bare(text: Any) -> str:
+    return " ".join(re.findall(r"\w+", str(text or "").casefold()))
+
+
+def made_up(got: dict[str, Any], given: Any, strict: bool = True) -> list[str]:
+    """What the words tell as known though it stands nowhere. `strict`: also what was named as its place must really stand there."""
+    all_ = f" {_bare(given if isinstance(given, str) else json.dumps(given, ensure_ascii=False, default=str))} " if strict else ""
+    return [str(f.get("what")) for f in got.get("found") or [] if (place := _bare(f.get("stands_in"))) in ("", "nowhere") or strict and f" {place} " not in all_]
+
+
+async def checked(ask: Any, person: str, given: Any, got: dict[str, Any]) -> dict[str, Any]:
+    """Somebody else looks over what was written: whoever made something up does not list it."""
+    written = {k: got[k] for k in ("text", "said", "decided", "advised", "pass_on", "work", "tell_person") if got.get(k)}
+    if not written:
+        return got
+    seen = json.loads((await ask("decision", [{"role": "system", "content": CHECK.format(person=person)}, {"role": "user", "content": json.dumps({"there": given, "written": written}, ensure_ascii=False, default=str)}], _KINDS)).get("content") or "{}")
+    return {**got, "found": [{"what": str(f.get("sentence")), "who": str(f.get("who") or ""), "kind": f.get("kind"), "stands_in": "nowhere"} for f in seen.get("sentences") or [] if f.get("kind") in INVENTED]}
+
+
+async def only_what_is_known(got: dict[str, Any], think: Callable[[dict[str, Any]], Any], given: Any, check: Callable[[dict[str, Any]], Any] | None = None) -> tuple[dict[str, Any], bool]:
+    """A check nobody made was told with its result, and a deletion was decided on it (2027-01-02): such words are written anew, once. Second: whether they now rest on what is there."""
+    got = await check(got) if check else got
+    if not (what := made_up(got, given)):
+        return got, True
+    got = await think({"just_written": {k: got[k] for k in ("text", "said", "decided") if got.get(k)}, "note": NOT_FOUND.format(what="; ".join(what))})
+    got = await check(got) if check else got
+    return got, not made_up(got, given, strict=False)
+
+
+def without(text: str, sentences: list[str]) -> str:
+    """What is left of a word when the invented sentences are taken out."""
+    for s in sentences:
+        text = text.replace(s, " ") if s else text
+    left = " ".join(text.split())
+    return left if re.sub(r"@[\w-]+", "", left).strip(" ,.:;-*") else ""
 
 
 async def by_hand(got: dict[str, Any], think: Callable[[dict[str, Any]], Any], session: Callable[[], Session], meeting: UUID | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:

@@ -59,13 +59,14 @@ CODE = _spec("code", "Run Python or JavaScript in the sandbox: calculate, parse 
 HELPERS = _spec("helpers", "Spawn parallel sub-agents (fresh context, same tools) for independent tasks or independent review. Don't use for single or sequential steps of your own; but work that an agent with a name shall do always goes to it here, also a single piece, and is never done in its name. "
                 "All begin at the same time and know nothing of each other's results, but for those with `after`: they begin when the named ones are done and are handed their reports.",
                 {"tasks": {"type": "array", "items": {"type": "object", "properties": {
-                    "name": {"type": "string", "description": "short helper name"},
+                    "name": {"type": "string", "description": "its own name, as a person has one: a first name, a woman's or a man's, easy to say, unlike each other's here and unlike that of any agent there is; for an agent there is, that agent's name"},
+                    "position": {"type": "string", "description": "what it does here, in one to four words (Price Researcher, Checker), in the person's language"},
                     "task": {"type": "string", "description": "goal, known facts, exact paths/URLs, constraints, and expected report"},
                     "agent": {"type": "string", "description": "only the exact name of an agent there is: one the person keeps, as it is listed for you, or one made for this chat or job. It is no tool and no kind of helper; leave it out otherwise"},
                     "after": {"type": "array", "items": {"type": "string"}, "description": "names of helpers in this call whose reports this one needs to work with. Every checker, judge or writer of what others find needs it"},
                     "instructions": {"type": "string", "description": "for a part that needs a specialist whom nobody kept is: who it is, how it works and what it checks. It is made for this job and gone afterwards; with the agents tool one that will be needed again is kept"},
                     "leads": {"type": "boolean", "description": "true only if this helper should manage its own sub-helpers"}},
-                    "required": ["name", "task"]}},
+                    "required": ["name", "position", "task"]}},
                  "lead_as": {"type": "string", "description": "two to five words for the whole job you lead, in the person's language; they see it as its name"}}, ["tasks"])
 ASK_FIRST = _spec("ask_first", "Lay something before the person in the middle of the work and wait for their yes. Only when they said that they want to see or decide it first: the plan, a draft, which of several ways. "
                   "They want everything else done without being asked, and what needs their permission by the rules is asked for by itself. In a talk where nothing is begun yet, simply end your answer with the question instead. "

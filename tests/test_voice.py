@@ -223,23 +223,38 @@ def test_only_its_name_wakes_it_and_what_sounds_like_it_is_read_first(along, rea
     assert woke == ([wakes] if wakes else []) and models.reads == reads and ear.asleep is (wakes is None)
 
 
-def test_the_round_has_a_soft_edge_and_its_buttons_beside_it():
-    from agentoodle.voice.orb import Orb, buttons
+def test_the_round_has_a_soft_edge_and_a_ring_of_options_around_it():
+    import math
 
-    o = Orb(1.25)
-    o.look["state"] = "listening"
-    seen = [o.draw(n * .05) for n in range(20)][-1]
-    px, room, beside, side = o.sizes()
-    cover = seen[side // 2, :, 3]
-    assert cover[side // 2] == 1 and cover[0] < .1 and seen.shape[1] == side                       # nothing is there beside the ball until the pointer comes
-    assert [name for _, _, name in buttons(o.look)] == ["Mute", "Chat", "Open", "Close"]           # no pause
-    assert o.hit(side // 2, side // 2) == "ball" and o.hit(1, 1) == ""
-    o.inside = True
-    assert [o.draw(1 + n * .05) for n in range(20)][-1][:, :beside, 3].max() > .9 and o.hit(40, side // 2) == "mute"
+    from agentoodle.voice.orb import HOLE, RING, Orb, buttons
+
+    for scale in (1.0, 1.25, 1.5, 2.0):
+        o = Orb(scale)
+        o.look["state"] = "listening"
+        seen = [o.draw(n * .05) for n in range(20)][-1]
+        side = o.sizes()[2]
+        cover = seen[side // 2, :, 3]
+        assert cover[side // 2] == 1 and cover[0] < .1 and seen.shape[:2] == (side, side)          # nothing is there around the ball until the pointer comes
+        assert [name for _, _, name in buttons(o.look)] == ["Mute", "Chat", "Open", "Close"]       # no pause
+        assert o.hit(side // 2, side // 2) == "ball" and o.hit(1, 1) == ""
+        o.inside = True
+        seen = [o.draw(1 + n * .05) for n in range(20)][-1]
+        wide, high = o.whole()
+        mid, far = wide / 2, (RING + HOLE) / 2 * scale
+        assert seen.shape[:2] == (high, wide) and wide == high and seen[0, 0, 3] == 0 and o.hit(mid, mid) == "ball"
+        at = lambda turn, far=far: o.hit(mid + math.sin(math.radians(turn)) * far, mid - math.cos(math.radians(turn)) * far)  # noqa: E731
+        assert [at(0), at(90), at(180), at(270)] == ["mute", "chat", "open", "off"] and [at(44), at(46), at(-44), at(-46)] == ["mute", "chat", "mute", "off"]
+        assert at(0, (RING + 2) * scale) == "" and at(0, (HOLE - 3) * scale) == "ring"             # beside it nothing is pressed
+        before = seen[round(mid), round(mid + far) + 8, :3].sum()
+        o.over = "chat"
+        assert o.draw(3.0)[round(mid), round(mid + far) + 8, :3].sum() > before + .1               # what is under the pointer lights up
     o.look["muted"] = True
     assert buttons(o.look)[0][2] == "Unmute"
-    o.look.update(state="idle")
+    o.look.update(state="idle", text="The microphone is not there.")
     assert buttons(o.look)[0][0] == "start"
+    o.inside = False
+    seen = [s for n in range(20) if (s := o.draw(4 + n * .05)) is not None][-1]
+    assert o.whole()[0] > o.whole()[1] and seen[:, :200, 3].max() > .9 and o.hit(60, o.whole()[1] / 2) == ""          # a sentence stands beside it, without the pointer
 
 
 def test_a_page_that_windows_brought_back_without_its_round_is_ended(monkeypatch):

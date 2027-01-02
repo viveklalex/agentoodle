@@ -25,6 +25,9 @@ TONES = ["warm and calm", "brisk and to the point", "cheerful and light", "thoug
 WHO, SETTINGS = "overseer_identity", "voice"
 SET = {"on": False, "wake": False, "news": True, "widget_at_start": False, "keep_audio_days": 0, "keep_words_days": 0, "meeting": False, "quiet_until": "", "language": languages.USUAL}      # 0 days: no sound is kept; the words are kept for good
 NAME = "Overseer"
+WHAT_THEY_ARE = ("The agents are programs on {person}'s computer with a name, a trade and a place, made not long ago; they are no people and this is no story. What one of them lived through, did, saw, counted or was told is its record, and nothing besides: no record of a thing means it knows nothing of it. They have no colleagues but those named here, "
+                 "no users, devices, tickets, stock, suppliers or chiefs they could tell of. Approval limits, policies, budgets, accounts, approved sellers, rules of the house: there are none unless one is written here, and what is usual elsewhere is told as usual elsewhere. {person}'s own things (what they own and use, who else is there, what was paid, what was agreed) they know only as far as it stands here word for word. {person} decides about real money and real work by what is said: one invented name, figure or event does harm, "
+                 "and \"I do not know that\" helps. So they bring what their trade knows in general, said as that, reckon with what was told, and name what has to be found out: by asking {person}, or by a job that looks. While they talk nobody can look, run, measure or check anything: only a job can, and what it found stands among what you got. Whoever says they just looked has made it up.\n")
 
 
 def _value(db: Session, key: str) -> dict[str, Any]:
@@ -169,7 +172,7 @@ def change(db: Session, who: str, what: dict[str, Any]) -> dict[str, Any]:
     if agent is None:
         _put(db, WHO, {**{k: v for k, v in now.items() if k != "key"}, **new, **({"name": name} if name else {})})
     else:
-        agent.metadata_json = {**(agent.metadata_json or {}), **({"named_by": what.get("by") or "person"} if name else {}), "identity": {**((agent.metadata_json or {}).get("identity") or {}), **new}}
+        agent.metadata_json = {**(agent.metadata_json or {}), **({"named_by": what.get("by") or "person"} if name else {}), **({"called_before": [*((agent.metadata_json or {}).get("called_before") or []), agent.name]} if name and name.lower() != agent.name.lower() else {}), "identity": {**((agent.metadata_json or {}).get("identity") or {}), **new}}
         if name and name.lower() != agent.name.lower():
             from agentoodle.core import agents
 
@@ -180,35 +183,44 @@ def change(db: Session, who: str, what: dict[str, Any]) -> dict[str, Any]:
 
 
 NAMES = ("Each of `agents` works for one person and is to be called as a person is called; what it does is its position. Go through all of them, one by one, `agent` as it stands. \"is_called\": what its name is now: \"person\", a name people give their children (Mira, Omar), or \"work\", a position, a task, a tool, a "
-         "description or an abbreviation (IT Manager, Budget Analyst, Hiring Worker). \"name\": for \"person\" the same as it is; for \"work\" a new one, one first name that is easy to say and to hear, from any part of the world, that goes with its voice (woman or man) and sounds unlike each of `taken` and the others you give.")
-_NAMES = {"type": "object", "required": ["names"], "properties": {"names": {"type": "array", "items": {"type": "object", "required": ["agent", "is_called", "name"], "properties": {"agent": {"type": "string"}, "is_called": {"type": "string", "enum": ["person", "work"]}, "name": {"type": "string"}}}}}}
+         "description or an abbreviation (IT Manager, Budget Analyst, Hiring Worker). \"name\": for \"person\" the same as it is; for \"work\" a new one, one first name that is easy to say and to hear, from any part of the world, that goes with its voice (woman or man) and sounds unlike each of `taken` and the others you give. \"position\": what it does, in one to four words, as it stands in `position`; where that is a sentence or says nothing (specialist), a short one from its name and `does`.")
+_NAMES = {"type": "object", "required": ["names"], "properties": {"names": {"type": "array", "items": {"type": "object", "required": ["agent", "is_called", "name", "position"], "properties": {"agent": {"type": "string"}, "is_called": {"type": "string", "enum": ["person", "work"]}, "name": {"type": "string"}, "position": {"type": "string"}}}}}}
+
+
+def everybody(db: Session) -> list[Agent]:
+    """All who are there now: the kept ones, and those of a running job or chat."""
+    from agentoodle.core import agents
+
+    return [*agents.kept(db), *(a for a in db.scalars(select(Agent).where(Agent.status == "active", Agent.is_system.is_(False), Agent.lifecycle_type.in_((agents.LIVES["chat"], agents.LIVES["job"]))).order_by(Agent.created_at)) if (a.metadata_json or {}).get(agents.ONLY_FOR))]
 
 
 async def name_them(session: Any, ask: Any) -> list[str]:
-    """"Security" is a position and no name (owner, 2027-01-02): everybody in a department or with a position gets a name of its own, once, unless the person gave one. Everything it has belongs to its number, so nothing else changes."""
+    """"Security" is a position and no name (owner, 2027-01-02): everybody gets a name of its own, once, unless the person gave one, whoever made it and for however long. Everything it has belongs to its number, so nothing else changes."""
     from agentoodle.core import agents, structure
 
     with session() as db:
-        its = structure.positions(db) | {p.agent_id: p.position for p in db.scalars(select(structure.Place)) if p.department_id}
-        new = [a for a in agents.kept(db) if a.id in its and not (a.metadata_json or {}).get("named_by")]
-        asked = {"agents": [{"agent": a.name, "position": its[a.id] or a.role, "voice": "woman" if _sounds_like(sound(db, of(db, a)))[0][1:2] == "f" else "man"} for a in new], "taken": [overseer(db)["name"], *(a.name for a in agents.kept(db) if a not in new)]}
+        its = agents.positions(db)
+        new = [a for a in everybody(db) if not (a.metadata_json or {}).get("named_by")]
+        asked = {"agents": [{"agent": a.name, "position": its.get(a.id, ""), "does": a.description or "", "voice": "woman" if _sounds_like(sound(db, of(db, a)))[0][1:2] == "f" else "man"} for a in new], "taken": [overseer(db)["name"], *(a.name for a in everybody(db) if a not in new)]}
         db.commit()
     if not new:
         return []
     said = json.loads((await ask("decision", [{"role": "system", "content": NAMES}, {"role": "user", "content": json.dumps(asked, ensure_ascii=False)}], _NAMES)).get("content") or "{}")
     said, out = {structure.bare(n.get("agent")): n for n in said.get("names") or []}, []
     with session() as db:
-        for a in agents.kept(db):
+        for a in everybody(db):
             if a.id not in {n.id for n in new} or structure.bare(a.name) not in said or (a.metadata_json or {}).get("named_by"):
                 continue
             n, was = said[structure.bare(a.name)], a.name
             if n.get("is_called") != "person":
-                if structure.bare(name := str(n.get("name") or "")) in ("", structure.bare(was), structure.bare(its[a.id])):
+                if structure.bare(name := str(n.get("name") or "")) in ("", structure.bare(was), structure.bare(its.get(a.id))):
                     continue                                # asked again next time
                 try:
                     change(db, str(a.id), {"name": name, "by": "platform"})
                 except ValueError:                          # taken meanwhile: another one next time
                     continue
+                if a.id not in structure.positions(db) and (does := " ".join(str(n.get("position") or "").split())[:80]):
+                    a.description, a.role = a.description or a.role, does
                 out.append(f"{was}: {name}")
             else:
                 a.metadata_json = {**(a.metadata_json or {}), "named_by": "itself"}

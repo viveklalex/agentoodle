@@ -148,7 +148,9 @@ Asked for by the owner on 2027-01-02. A page like Slack: rooms on the left, mess
 - It fits the name, stays the same for good, and no two active agents have the same one. The owner can choose another.
 - The same picture everywhere the agent is shown: cards, profile, meetings (choosing whom to call in, and the meeting itself), rooms beside each message, chat, calendar, invitations, lineage.
 - Cards in a meeting as in the picture: avatar, name, position, department, last job, and whether available, at work or idle, from what is really so.
-- The pictures lie on this computer and work without internet. Where they come from (free to use, or made by a model) and how big they are is told to the owner before anything is downloaded.
+- Made with Three.js (MIT; owner's choice, 2027-01-02): our own face maker puts a round, friendly 3D head together from parts (head, skin, eyes, hair, beard, glasses, cap, headset, colours), each free to combine. No image model, no FLUX, no Character Studio, and no code copied from projects without a licence. Three.js lies with the other files of the platform and works without internet.
+- Six sample faces, women and men, are shown to the owner beside `docs/agent-avatars.png` before all agents get theirs.
+- What is kept for an agent is the choice of its parts; the small picture is made once and kept, so that a page with many agents stays quick.
 - While there is no picture, or it does not load, the first letters of the name stand there.
 - Tests: old and new agents, several made at once, a name used again gets its own face, a changed face shows everywhere, small and large, light and dark, many agents on one page without getting slow.
 
@@ -159,3 +161,10 @@ Asked for by the owner on 2027-01-02. A page like Slack: rooms on the left, mess
 - It ends when nothing new comes: whoever chairs says what is agreed, what stays open and who sees it differently, and leaves what is the owner's to decide to the owner. The minutes hold the differing views too.
 - The first answer comes as fast as today; the others think meanwhile.
 - Tests, by page and by voice: a wrong figure is corrected by another; two departments with opposite interests; all agree (no needless talk); the owner cuts in, or asks one by name; an agent alone with the owner; no endless back and forth; the model refuses in the middle; the minutes are right.
+
+# More intelligent over long work (owner, 2027-01-02; after everything above is ready, part of the long final round)
+- From one sentence of the owner, one agent sees by itself whether the work needs others, makes or calls them, shares the work out, lets one check another, and ends those no longer needed. Nobody has to ask for it, and a small thing stays with one agent.
+- Work without end goes on: look, think, decide, act, check what came of it, learn, again. Each round builds on the last one and does not begin anew.
+- Suggested in the side chat, from reading the code: a pause of 0 between rounds seems to become 300 s (`jobs/service.py`, `gap_seconds or 300`); one page per long job that grows with findings, decisions, actions and where it stands; an aim and a stop in the owner's own words ("until ...", "stop if ..."), judged by the agents.
+- More intelligent means better thinking, not more rules: no hard-coding, no fixed flow, no cap, no new check for each mistake. Measured before and after with the same tasks.
+- The main model stays. Another one is used only when the owner adds it and chooses it.

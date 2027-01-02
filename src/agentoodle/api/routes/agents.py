@@ -28,6 +28,7 @@ def list_agents(db: Session = Depends(get_db)):
 
 @router.post("", response_model=AgentRead, status_code=201)
 def register_agent(payload: AgentCreate, db: Session = Depends(get_db)):
+    payload.metadata = {"named_by": "person", **(payload.metadata or {})}          # it stands there as they wrote it
     return create_agent(db, payload)
 
 

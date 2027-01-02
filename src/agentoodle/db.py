@@ -157,6 +157,7 @@ def init_db() -> None:
     from agentoodle.plugins import check as _check  # noqa: F401  (what was found out about plugins)
     from agentoodle.core import structure as _structure  # noqa: F401  (departments, and who stands where)
     from agentoodle.voice import models as _voice  # noqa: F401  (voices, and talks with the leaders of jobs)
+    from agentoodle.overseer import rooms as _rooms  # noqa: F401  (rooms, and what is written there)
     from agentoodle import fsguard as _fsguard  # noqa: F401  (filesystem permission grants and decisions)
 
     if engine.dialect.name == "postgresql":

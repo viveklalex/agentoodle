@@ -207,3 +207,28 @@ def test_a_question_about_a_job_begins_no_second_one(client):
         assert json.loads(asked[0][1]["content"])["new_words"] == [words]
         client.post(f"/api/v1/meetings/{m['id']}/words/{word['id']}", json={"how": "heard"})
     assert len(begun[0]) == 1 and not begun[1]
+
+
+def test_others_come_in_by_themselves_before_it_is_the_persons_turn(client):
+    m, asked = client.post("/api/v1/meetings", json={"page": "a", "with": [_key("Kiran"), _key("Priya")]}).json(), []
+    client.post(f"/api/v1/meetings/{m['id']}/say", json={"text": "What does it cost?"})
+    w = asyncio.run(meeting.next_(UUID(m["id"]), "a", _says({**turn("Kiran", "300.", waits=True), "comes_in": [{"who": "priya", "what": "350, the fee is missing"}]})))
+    assert w["waits"] is False                                                                          # Priya has something to it: the person need not ask for it
+    client.post(f"/api/v1/meetings/{m['id']}/words/{w['id']}", json={"how": "heard"})
+    w = asyncio.run(meeting.next_(UUID(m["id"]), "a", _says({**turn("Priya", "No, 350.", waits=True), "comes_in": [{"who": "Priya", "what": "myself"}, {"who": "Nobody", "what": "x"}]}, asked=asked)))
+    assert "the fee is missing" in asked[0][1]["content"] and w["name"] == "Priya" and w["waits"] is True        # whoever just spoke, or is not here, does not hold it up
+    client.post(f"/api/v1/meetings/{m['id']}/words/{w['id']}", json={"how": "heard"})
+    got = asyncio.run(meeting.end(UUID(m["id"]), _says({"title": "Cost", "summary": "350.", "agreed": ["350"], "open": [], "differing": ["Kiran holds to 300, without the fee"]})))
+    assert got["minutes"]["differing"] == ["Kiran holds to 300, without the fee"]
+
+
+def test_what_was_said_is_not_said_again(client):
+    m = client.post("/api/v1/meetings", json={"page": "a", "with": [_key("Kiran"), _key("Priya")]}).json()
+    client.post(f"/api/v1/meetings/{m['id']}/say", json={"text": "Why was it down?"})
+    more = {"comes_in": [{"who": "Priya", "what": "looks for it"}]}
+    w = asyncio.run(meeting.next_(UUID(m["id"]), "a", _says({**turn("Kiran", "I look at it now."), **more})))
+    client.post(f"/api/v1/meetings/{m['id']}/words/{w['id']}", json={"how": "heard"})
+    w = asyncio.run(meeting.next_(UUID(m["id"]), "a", _says({**turn("Kiran", "I look at it now."), **more}, {**turn(text="Nobody knows why. Shall somebody look?", waits=True), "comes_in": []})))
+    assert w["text"] == "Nobody knows why. Shall somebody look?" and w["waits"]
+    client.post(f"/api/v1/meetings/{m['id']}/words/{w['id']}", json={"how": "heard"})
+    assert asyncio.run(meeting.next_(UUID(m["id"]), "a", _says(turn("Kiran", "i look at it now"), turn("Kiran", "I look at it now.")))) is None        # then it is the person's turn

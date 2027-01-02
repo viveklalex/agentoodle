@@ -246,6 +246,22 @@ def _names(said: Any) -> list[str]:
     return [str(w) for w in (said if isinstance(said, list) else [said] if said else [])]
 
 
+def _somebody_elses(task_id: Any, given: list[dict[str, Any]]) -> str:
+    """A helper that is given the name of an agent there is, for other work than that agent's, would do it as that agent, with its memory and its rights."""
+    with SessionLocal() as db:
+        from agentoodle.jobs import team
+
+        here, its = db.get(Task, task_id), agents.positions(db)
+        others = team.of(db, list(db.scalars(select(Task).where(Task.status == "running", Task.id != task_id))))
+        busy = {agents.structure.bare(h["name"]): h for o in others.values() for h in o["helpers"] if h["state"] in ("at work", "waiting") and not h["agent_id"]}
+        for t in given:
+            if not t.get("agent") and (h := busy.get(agents.structure.bare(t.get("name")))):
+                return f"Somebody in another job is called {h['name']} just now. Give this helper another name."
+            if not t.get("agent") and t.get("position") and (a := agents.named(db, str(t.get("name") or ""), here)) is not None and agents.structure.bare(t["position"]) not in ("", agents.structure.bare(its.get(a.id))):
+                return f"{a.name} is an agent there is{f' ({its[a.id]})' if its.get(a.id) else ''}. Shall {a.name} do this part, put the name under `agent`; if not, give this helper another name."
+    return ""
+
+
 def _waits_for_itself(needs: list[list[int]]) -> list[int]:
     """Those who wait in a ring, or for one in it."""
     left = set(range(len(needs)))
@@ -1330,7 +1346,9 @@ class Loop:
                     self.sent_up = True                    # said once; then it is as they want it
                     return {"ok": False, "error": said}
         names = [str(t.get("name") or f"Helper {n + 1}") for n, t in enumerate(given)]
-        called = {w.lower(): n for n, t in reversed(list(enumerate(given))) for w in (str(t.get("agent") or ""), names[n]) if w}
+        if said := await off_loop(_somebody_elses, self.job.task_id, given):
+            return {"ok": False, "error": said}
+        called = {w.lower(): n for n, t in reversed(list(enumerate(given))) for w in (str(t.get("position") or ""), str(t.get("agent") or ""), names[n]) if w}
         needs = [sorted({called[w.lower()] for w in _names(t.get("after")) if w.lower() in called} - {n}) for n, t in enumerate(given)]
         if circle := _waits_for_itself(needs):
             return {"ok": False, "error": f"With `after` these wait for each other, so none of them could begin: {', '.join(names[n] for n in circle)}."}
@@ -1340,7 +1358,7 @@ class Loop:
             key = working_state._ITEM + hashlib.sha256(f"{self.key}|{len(self.messages)}|{n}|{task}".encode()).hexdigest()[:30]
             if done := working_state.items_done(self.job.task_id, [key]).get(key):          # finished before the platform was restarted
                 return done
-            itself, note = agents.for_this_job(name, t.get("instructions")), ""
+            itself, note = agents.for_this_job(name, t.get("instructions"), t.get("position")), ""
             with SessionLocal() as db:
                 here = db.get(Task, self.job.task_id)
                 kept = agents.named(db, t.get("agent") or name, here)          # also where only the name was given: a helper called "finance_manager" worked and signed as the Finance Manager, and was nobody (2027-01-02)
@@ -1352,12 +1370,13 @@ class Loop:
                 mind, act = agents.remembers(kept) if kept else self.job.mind, agents.acts(kept)
                 job = replace(self.job, agent_id=kept.id, model=kept.model_name or self.job.model, mind=mind, remember=self.job.remember and mind == "always") if kept else self.job       # it works with its own permissions
                 name, itself = (kept.name, agents.own_words(db, kept)) if kept else (name, itself)
+                position = agents.positions(db).get(kept.id, "") if kept else " ".join(str(t.get("position") or "").split())
             own_key, part = key[len(working_state._ITEM):], task.strip().splitlines()[0]
             if needs[n]:
                 self._where_it_is(own_key, name, WAITING, part)
                 await asyncio.wait([team[k] for k in needs[n]])
                 task += "\n\nWhat they reported whom this builds on:\n" + "\n\n".join(f"### {names[k]}{'' if r['ok'] else ' (did not get it done)'}\n{r.get('report') or r.get('error')}" for k in needs[n] for r in [team[k].result()])
-            who = {"helper_name": name, "helper_agent_id": str(kept.id) if kept else "", "by": name, "key": own_key, "leader": self.key}
+            who = {"helper_name": name, "helper_agent_id": str(kept.id) if kept else "", **({"position": position} if position else {}), "by": name, "key": own_key, "leader": self.key}
             talk_of = f"{working_state._ITEM}talk:{job.agent_id}"            # what it did in this job before, when it is called again
             before = [] if kept is None or mind == "never" else (working_state.items_done(self.job.task_id, [talk_of]).get(talk_of) or {}).get("messages") or []
             async with line:
@@ -1415,7 +1434,7 @@ class Loop:
                 if not said.proceed:
                     return {"ok": False, "error": f"They did not say yes{f': {said.reason}' if said.reason else ''}. Leave it as it is."}
         self._event("tool.started", "Calling tool: platform", {"tool": "platform", "arguments": args})
-        result = await itself.run(args)
+        result = await itself.run(args, self.name)
         self._log("platform", args, result)
         return result
 
@@ -2068,15 +2087,17 @@ async def _execute(db: Session, task: Task, client: Any) -> dict[str, Any]:
         from agentoodle.overseer import aware
 
         asked += GOES_ON.format(what=json.dumps(aware.going_on(db, task_id), ensure_ascii=False, default=str)) + SPOKEN          # how to say it stands last: before the long records it was forgotten, and a list was read out
+    from agentoodle.overseer import rooms
+
     who = identity.of(db, agent)
     db.commit()
     before = talk.before(db, trigger["session_id"], trigger.get("message_id")) if trigger.get("session_id") and job.mind != "never" else []
-    messages = [{"role": "system", "content": await off_loop(_system, job, False, agents.own_words(db, agent) if given and len(given) == 1 else f"The person calls you {who['name']}. {identity.words(who)}".strip() if who["name"] != identity.NAME else "")}, *before, {"role": "user", "content": asked}]
+    messages = [{"role": "system", "content": await off_loop(_system, job, False, agents.own_words(db, agent) if given and len(given) == 1 else f"The person calls you {who['name']}. {identity.words(who)}\n{rooms.there_are(db)}".strip() if who["name"] != identity.NAME else rooms.there_are(db))}, *before, {"role": "user", "content": asked}]
     name = agent.name if len(given) == 1 else "Agentoodle"
     ending, error, main = "completed", None, None
     try:
         main = Loop(job, f"{MODE}:main", name, messages)
-        with gate.acting(agents.acts(agent)):
+        with gate.acting(agents.acts(agent)), gate.acting("asks" if talk.agents_own(task) else "freely"):
             answer = await main.run()
     except EthicsRefusal as exc:
         answer = _refusal(exc.verdict)

@@ -505,6 +505,9 @@ class Brain:
         from agentoodle.overseer.leaders import forever as leaders
 
         self._leaders = asyncio.create_task(leaders())          # work that takes longer gets somebody over it whom the person can talk to
+        from agentoodle.overseer.rooms import forever as rooms
+
+        self._rooms = asyncio.create_task(rooms())              # what is written in the rooms is looked at, and what their jobs brought is written there
         self._learning = asyncio.create_task(learn_forever())   # from each job soon after it is over, so that the next one like it knows
         while True:
             try:

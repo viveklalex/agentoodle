@@ -336,3 +336,51 @@ def test_the_small_profile(client):
     got = client.get(f"/api/v1/structure/people/{number}").json()
     assert got["name"] == names[1] and got["reports_to"] == names[0] and got["department"].startswith("Alpha") and got["now"] == []
     assert client.get(f"/api/v1/structure/people/{names[0]}").json()["team"] == [names[1]] and client.get("/api/v1/structure/people/nobody at all").status_code == 404
+
+
+def test_names_for_everybody_also_outside_departments_and_an_old_name_still_finds_it():
+    import asyncio
+    import json
+
+    from agentoodle.models import Agent
+    from agentoodle.voice import identity
+
+    with PlatformSession() as db:
+        for a in agents.kept(db):                                    # of other tests
+            a.metadata_json = {**(a.metadata_json or {}), "named_by": "itself"}
+        one = Agent(name="sheet_news_writer", role="Writes news items into a sheet", description="", lifecycle_type="persistent", status="active", metadata_json={})
+        given = Agent(name="Row Keeper", role="keeps rows", description="", lifecycle_type="persistent", status="active", metadata_json={"named_by": "person"})
+        db.add_all([one, given])
+        db.commit()
+        number, other = one.id, given.id
+
+    async def ask(role, messages, schema="json"):
+        assert [a["agent"] for a in json.loads(messages[1]["content"])["agents"]] == ["sheet_news_writer"]
+        return {"content": json.dumps({"names": [{"agent": "sheet_news_writer", "is_called": "work", "name": "Anouk", "position": "Sheet News Writer"}]})}
+    assert asyncio.run(identity.name_them(PlatformSession, ask)) == ["sheet_news_writer: Anouk"]
+    with PlatformSession() as db:
+        a = db.get(Agent, number)
+        assert (a.name, a.role, a.description) == ("Anouk", "Sheet News Writer", "Writes news items into a sheet")
+        assert {agents.find(db, n).id for n in ("anouk", "sheet news writer", "sheet_news_writer")} == {number} and db.get(Agent, other).name == "Row Keeper"
+        a.status = "retired"
+        db.commit()
+        assert agents._free(db, "Anouk") is None and db.get(Agent, number).name.startswith("Anouk (")       # the name is free again; what the earlier one did stays with its number
+        db.get(Agent, other).status = "retired"
+        db.commit()
+
+
+def test_a_helper_does_not_take_the_name_of_an_agent_with_other_work():
+    from agentoodle.core import loop
+    from agentoodle.models import Agent, Task
+
+    with PlatformSession() as db:
+        a = Agent(name="Ximena", role="Hiring Specialist", lifecycle_type="persistent", status="active", metadata_json={"named_by": "itself"})
+        t = Task(prompt="names", status="running")
+        db.add_all([a, t])
+        db.commit()
+        number, job = a.id, t.id
+    assert "Ximena is an agent there is (Hiring Specialist)" in loop._somebody_elses(job, [{"name": "Ximena", "position": "Checker", "task": "x"}])
+    assert not loop._somebody_elses(job, [{"name": "Ximena", "agent": "Ximena", "position": "Checker", "task": "x"}, {"name": "Ximena", "position": "hiring specialist", "task": "x"}, {"name": "Bo", "position": "Checker", "task": "x"}])
+    with PlatformSession() as db:
+        db.get(Agent, number).status, db.get(Task, job).status = "retired", "completed"
+        db.commit()

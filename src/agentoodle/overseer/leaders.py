@@ -78,8 +78,11 @@ def _made(db: Session, said: dict[str, Any]) -> Agent | None:
     from agentoodle.services.agents import create_agent
 
     name = " ".join(str(said.get("name") or "").split()[:1])[:40]
-    if len(name) < 2 or name.lower() in {a.lower() for a in db.scalars(select(Agent.name))} or name.lower() == identity.overseer(db)["name"].lower():
+    if len(name) < 2 or name.lower() in {a.lower() for a in db.scalars(select(Agent.name).where(Agent.status != "retired"))} or name.lower() == identity.overseer(db)["name"].lower():
         return None
+    from agentoodle.core import agents
+
+    agents._free(db, name)                                     # of one that is gone
     main = db.scalar(select(Agent).where(Agent.is_system.is_(True), Agent.status == "active").order_by(Agent.created_at).limit(1))
     made = create_agent(db, AgentCreate(name=name, role=str(said.get("role") or "job leader")[:80], description=str(said.get("description") or ""), lifecycle_type="persistent",
                                         system_prompt=str(said.get("description") or "You lead jobs."), metadata={"leads": True, "identity": {"personality": str(said.get("personality") or ""), "sounds": str(said.get("voice") or "")}}))
