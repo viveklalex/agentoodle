@@ -46,15 +46,15 @@ CLAIM = "\"claimed\": which deeds of the at_once list your words say have just b
 FOUND = ("\"found\": go through your words once more: each thing they tell as looked up, checked, measured, seen or carried out, and each figure, name or event of {person}'s own things: \"what\", in few words, and \"stands_in\": the words of what you got that say it, copied exactly, or \"nowhere\". "
          "What the trade knows in general, what is reckoned from given figures, views, questions and offers do not belong here; often empty.\n")
 NOT_FOUND = ("Your words tell this as known, and it stands nowhere in what you got: {what}. Your first try is thrown away, nobody has read it, and nobody hears of this note. What was written or said by others in what you got was really said and holds. Write everything anew without what stands nowhere and without anything that was built on it, decisions too; where it matters, say that it is not known, what one would advise all the same, and what would have to be found out.")
-CHECK = ("You check what programs wrote to each other, before it is sent. While they wrote, none of them could look at, run, measure, delete or finish anything, and {person} told them nothing but what stands in `there`. `written` is what they want to send. Go through written sentence by sentence, leaving none out, and give each its kind:\n"
-         "- there: tells what stands in there, also in other words or reckoned from it.\n- trade: what holds for such things everywhere, not only for {person}'s (what wears out, what usually costs more).\n- view: an advice, opinion, question, offer, wish, condition, or that they do not know something, have no record of it or nobody looked yet. Also: that they pass something on, when it stands under `pass_on`, and that they take on what stands under `work`: both are carried out together with these words.\n"
+CHECK = ("You check what programs wrote to each other, before it is sent. While they wrote, none of them could look at, run, measure, delete or finish anything, and {person} told them nothing but what stands in `there`. `written` is what they want to send, each sentence with its number; `work` and `pass_on` are carried out together with it. Give every number of written its kind:\n"
+         "- there: tells what stands in there, also in other words, shortened, set side by side or reckoned from it. What a job brought (of_job, what_came_of_it) stands there: its findings are known, and that it was looked up, found or is ready is true, for whoever says it.\n- trade: what holds for such things everywhere, not only for {person}'s (what wears out, what usually costs more).\n- view: an advice, opinion, question, wish, condition, an offer (I can look it up if you want), a request or go-ahead to somebody else (buy the new one; go ahead), or that they do not know something, have no record of it or nobody looked yet. Also: that they pass something on, when it stands under `pass_on`, and that they take on what stands under `work`: both are carried out together with these words.\n"
          "- their_own: a fact about {person}'s own things, people, rules, limits, accounts, sellers or past (a make, a date, a number, a folder, who may approve what) that stands nowhere in there. That a colleague says it does not make it known.\n"
-         "- as_done: says something was looked up, checked, measured, run, deleted, finished or spent time on, and there holds no such result.\n"
-         "- promised: says that the one who writes does, will do or is doing something outside this talk (order, buy, look up, send, set up, fix, ask somebody), and no job for it stands under `work` or in there, and no `pass_on` or @Name brings it to whom it is for. Saying \"yes, go ahead\" or offering it is no promise.\n"
-         "A sentence with parts of two kinds gets the later one of this list. \"who\": whose words, \"sentence\": copied, \"where\": the words in there it rests on, or \"\". JSON.")
+         "- as_done: no job in there brought it, and yet it says something was looked up, checked, measured, run, deleted, finished or spent time on; what was seen there (the disk shows 680 GB) belongs to it.\n"
+         "- promised: says that the one who writes does, will do or is doing something outside this talk (order, buy, look up, send, set up, fix, ask somebody), and no job for it stands under `work` or in there, and no `pass_on` or @Name brings it to whom it is for. Only of oneself, and only as settled: what hangs on a yes is an offer, what another is to do a request, and both are view.\n"
+         "A sentence with parts of two kinds gets the later one of this list. \"n\": the number, \"where\": a few words of there that it rests on, or \"\". JSON.")
 INVENTED = ("their_own", "as_done", "promised")
-_KINDS = {"type": "object", "required": ["sentences"], "properties": {"sentences": {"type": "array", "items": {"type": "object", "required": ["who", "sentence", "where", "kind"], "properties": {
-    "who": {"type": "string"}, "sentence": {"type": "string"}, "where": {"type": "string"}, "kind": {"type": "string", "enum": ["there", "trade", "view", *INVENTED]}}}}}}
+_KINDS = {"type": "object", "required": ["sentences"], "properties": {"sentences": {"type": "array", "items": {"type": "object", "required": ["n", "where", "kind"], "properties": {
+    "n": {"type": "integer"}, "where": {"type": "string"}, "kind": {"type": "string", "enum": ["there", "trade", "view", *INVENTED]}}}}}}
 FOUND_ = {"type": "array", "items": {"type": "object", "required": ["what", "stands_in"], "properties": {"what": {"type": "string"}, "stands_in": {"type": "string"}, "who": {"type": "string"}}}}
 _FIELDS = {"title": {"type": "string"}, "with": {"type": "array", "items": {"type": "string"}}, "when": {"type": "string"}, "minutes": {"type": "integer"}, "agenda": {"type": "array", "items": {"type": "string"}}, "repeats": {"type": "string"}, "only": {"type": "string"}}
 
@@ -237,13 +237,19 @@ def made_up(got: dict[str, Any], given: Any, strict: bool = True) -> list[str]:
     return [str(f.get("what")) for f in got.get("found") or [] if (place := _bare(f.get("stands_in"))) in ("", "nowhere") or strict and f" {place} " not in all_]
 
 
+def sentences(got: dict[str, Any]) -> list[tuple[str, str]]:
+    """Whose, and what, one after the other. Asked to copy them itself, the one who checks also went through what had long been sent, and found the lies there (2027-01-02)."""
+    some = [("", got.get("text")), *((w.get("who") or w.get("by"), w.get("text")) for k in ("said", "pass_on") for w in got.get(k) or []), *(("", d.get(f)) for d in [*(got.get("decided") or []), got.get("advised") or {}] for f in ("what", "why")), ("", got.get("tell_person"))]
+    return list(dict.fromkeys((str(who or ""), s.strip()) for who, text in some for s in re.split(r"\n+|(?<=[.!?।。])(?<!\b\d\.)(?<!\b\d\d\.)\s+", str(text or "")) if re.search(r"[^\W\d_]", s)))
+
+
 async def checked(ask: Any, person: str, given: Any, got: dict[str, Any]) -> dict[str, Any]:
     """Somebody else looks over what was written: whoever made something up does not list it."""
-    written = {k: got[k] for k in ("text", "said", "decided", "advised", "pass_on", "work", "tell_person") if got.get(k)}
-    if not written:
-        return got
-    seen = json.loads((await ask("decision", [{"role": "system", "content": CHECK.format(person=person)}, {"role": "user", "content": json.dumps({"there": given, "written": written}, ensure_ascii=False, default=str)}], _KINDS)).get("content") or "{}")
-    return {**got, "found": [{"what": str(f.get("sentence")), "who": str(f.get("who") or ""), "kind": f.get("kind"), "stands_in": "nowhere"} for f in seen.get("sentences") or [] if f.get("kind") in INVENTED]}
+    if not (some := sentences(got)):
+        return {**got, "found": []}
+    what = {"there": given, "work": got.get("work") or [], "pass_on": [{k: p.get(k) for k in ("room", "by")} for p in got.get("pass_on") or []], "written": [{"n": n, "who": who, "sentence": s} for n, (who, s) in enumerate(some, 1)]}
+    seen = json.loads((await ask("decision", [{"role": "system", "content": CHECK.format(person=person)}, {"role": "user", "content": json.dumps(what, ensure_ascii=False, default=str)}], _KINDS)).get("content") or "{}")
+    return {**got, "found": [{"what": some[f["n"] - 1][1], "who": some[f["n"] - 1][0], "kind": f["kind"], "stands_in": "nowhere"} for f in seen.get("sentences") or [] if f.get("kind") in INVENTED and 0 < (f.get("n") or 0) <= len(some)]}
 
 
 async def only_what_is_known(got: dict[str, Any], think: Callable[[dict[str, Any]], Any], given: Any, check: Callable[[dict[str, Any]], Any] | None = None) -> tuple[dict[str, Any], bool]:

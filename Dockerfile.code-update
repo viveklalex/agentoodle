@@ -1,7 +1,9 @@
 # Offline code update: puts the current src/ on top of the last full image (all dependencies already inside).
 # Use when the network is down:  docker build -f Dockerfile.code-update -t agentoodle-app:latest .
-# A normal `docker compose build` (Dockerfile) rebuilds everything, including dependencies.
-FROM agentoodle-app:latest
+# A normal `docker compose build` (Dockerfile) rebuilds everything, including dependencies. After one, name it as the new base:  docker tag agentoodle-app:latest agentoodle-base:latest
+# The base stays the same from one update to the next. Built on agentoodle-app:latest itself, every update lay on top of the one before: after 156 of them the image had 651 layers
+# and 15 GB instead of 5, and Docker refused to build ("mount options is too long", 2027-01-02).
+FROM agentoodle-base:latest
 # What was removed from the code is to be gone from the image too
 USER root
 RUN rm -rf /usr/local/lib/python3.11/site-packages/agentoodle ./src/agentoodle

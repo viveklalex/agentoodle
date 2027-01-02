@@ -21,7 +21,8 @@ def says(**what):
 
     async def ask(role, messages, schema="json"):
         if messages[0]["content"].startswith("You check what programs wrote"):
-            return {"content": json.dumps({"sentences": checks.pop(0) if checks else []})}
+            some = json.loads(messages[1]["content"])["written"]
+            return {"content": json.dumps({"sentences": [{"n": w["n"], "where": "", "kind": f["kind"]} for f in (checks.pop(0) if checks else []) for w in some if f["sentence"] in w["sentence"]]})}
         asked.append(json.loads(messages[1]["content"]) | {"_rule": messages[0]["content"]})
         return {"content": json.dumps({**SILENT, **(what["each"][len(asked) - 1] if "each" in what else what)})}
     ask.asked = asked
